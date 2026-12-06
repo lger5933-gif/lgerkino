@@ -342,8 +342,8 @@ final class Phase5SearchAndOptimizationTests: XCTestCase {
         XCTAssertEqual(KinoImageCache.directorySizeBytes(at: tempDir), 1024)
     }
 
-    func testAllSixRoadmapMilestonesAreReadyForV1() {
-        XCTAssertEqual(MilestoneStatus.roadmap.count, 6)
+    func testAllRoadmapMilestonesAreReady() {
+        XCTAssertEqual(MilestoneStatus.roadmap.count, 7)
         XCTAssertTrue(MilestoneStatus.roadmap.allSatisfy(\.isReady))
     }
 }

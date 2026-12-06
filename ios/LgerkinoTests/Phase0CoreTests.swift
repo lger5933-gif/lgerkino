@@ -104,8 +104,8 @@ final class Phase0CoreTests: XCTestCase {
         XCTAssertFalse(reloaded.autoEnterPiP)
     }
 
-    func testRoadmapContainsSixPhasesWithPhase0Ready() {
-        XCTAssertEqual(MilestoneStatus.roadmap.count, 6)
+    func testRoadmapContainsSevenPhasesWithPhase0Ready() {
+        XCTAssertEqual(MilestoneStatus.roadmap.count, 7)
         XCTAssertTrue(MilestoneStatus.roadmap.first?.isReady == true)
     }
 }
