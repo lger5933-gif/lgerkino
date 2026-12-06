@@ -113,6 +113,79 @@ jobs:
             ${{ runner.temp }}/artifacts/Lgerkino-unsigned.ipa.sha256
           retention-days: 30
 
+      - name: Publish Release & Update SideStore Source (lgerkino-releases)
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        id: sidestore
+        env:
+          RELEASES_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+          RELEASES_REPO: lger5933-gif/lgerkino-releases
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RELEASES_TOKEN:-}" ]; then
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            echo "reason=RELEASES_REPO_TOKEN secret is not configured yet" >> "$GITHUB_OUTPUT"
+            echo "::notice::RELEASES_REPO_TOKEN is not set; skipping automatic SideStore source publish."
+            exit 0
+          fi
+
+          IPA_SRC="$RUNNER_TEMP/artifacts/Lgerkino-unsigned.ipa"
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$RUNNER_TEMP/Lgerkino.xcarchive/Products/Applications/Lgerkino.app/Info.plist")
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$RUNNER_TEMP/Lgerkino.xcarchive/Products/Applications/Lgerkino.app/Info.plist")
+          TAG="v${VERSION}-b${BUILD}"
+          ASSET_NAME="Lgerkino-${TAG}.ipa"
+          ASSET_PATH="$RUNNER_TEMP/artifacts/${ASSET_NAME}"
+          SHA_PATH="${ASSET_PATH}.sha256"
+
+          cp "$IPA_SRC" "$ASSET_PATH"
+          shasum -a 256 "$ASSET_PATH" > "$SHA_PATH"
+
+          RELEASE_NOTES="Lgerkino v${VERSION} (Build ${BUILD}) — GitHub Actions CI Run #${{ github.run_number }}"
+          if [ -n "${COMMIT_MSG:-}" ]; then
+            FIRST_LINE=$(printf '%s\n' "$COMMIT_MSG" | head -n 1)
+            RELEASE_NOTES="${RELEASE_NOTES}"$'\n'"• ${FIRST_LINE}"
+          fi
+
+          export GH_TOKEN="$RELEASES_TOKEN"
+          if gh release view "$TAG" --repo "$RELEASES_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSET_PATH" "$SHA_PATH" --repo "$RELEASES_REPO" --clobber
+          else
+            gh release create "$TAG" "$ASSET_PATH" "$SHA_PATH" \
+              --repo "$RELEASES_REPO" \
+              --title "Lgerkino v${VERSION} (Build ${BUILD})" \
+              --notes "$RELEASE_NOTES"
+          fi
+
+          DOWNLOAD_URL="https://github.com/${RELEASES_REPO}/releases/download/${TAG}/${ASSET_NAME}"
+          ICON_URL="https://raw.githubusercontent.com/${RELEASES_REPO}/main/icon.png"
+          WORK_REPO="$RUNNER_TEMP/lgerkino-releases"
+
+          rm -rf "$WORK_REPO"
+          git clone "https://x-access-token:${RELEASES_TOKEN}@github.com/${RELEASES_REPO}.git" "$WORK_REPO"
+          cp "ios/Lgerkino/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-Default.png" "$WORK_REPO/icon.png"
+
+          python3 scripts/update_sidestore_source.py \
+            --ipa "$ASSET_PATH" \
+            --download-url "$DOWNLOAD_URL" \
+            --icon-url "$ICON_URL" \
+            --website "https://github.com/${RELEASES_REPO}" \
+            --existing "$WORK_REPO/apps.json" \
+            --output "$WORK_REPO/apps.json" \
+            --release-notes "$RELEASE_NOTES"
+
+          cd "$WORK_REPO"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add icon.png apps.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: publish Lgerkino ${TAG} SideStore source"
+            git push origin main
+          fi
+
+          echo "published=true" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "source_url=https://raw.githubusercontent.com/${RELEASES_REPO}/main/apps.json" >> "$GITHUB_OUTPUT"
+
       - name: Write Build Summary
         run: |
           SIZE=$(du -h "$RUNNER_TEMP/artifacts/Lgerkino-unsigned.ipa" | awk '{print $1}')
@@ -123,5 +196,10 @@ jobs:
             echo "- **Artifact**: \`Lgerkino-unsigned.ipa\` (${SIZE})"
             echo "- **SHA-256**: \`${SHA}\`"
             echo "- **Target**: iOS 16.0+ Universal (iPhone & iPad · Single Target)"
-            echo "- **Install**: TrollStore / SideStore / 轻松签 / 全能签 / AltStore"
+            if [ "${{ steps.sidestore.outputs.published }}" = "true" ]; then
+              echo "- **SideStore Release**: \`${{ steps.sidestore.outputs.tag }}\`"
+              echo "- **SideStore Source**: \`${{ steps.sidestore.outputs.source_url }}\`"
+            else
+              echo "- **SideStore Auto-Publish**: Skipped (${{ steps.sidestore.outputs.reason || 'non-main branch' }})"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
