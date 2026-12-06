@@ -271,12 +271,22 @@ public actor EmbeddedCatPawRuntime {
         public let data: Data
         public let port: Int
         public let openedWebURL: URL?
+        public let danmuURL: String?
+
+        public init(status: Int, data: Data, port: Int, openedWebURL: URL?, danmuURL: String? = nil) {
+            self.status = status
+            self.data = data
+            self.port = port
+            self.openedWebURL = openedWebURL
+            self.danmuURL = danmuURL
+        }
     }
 
     private var control: ControlFilePayload?
     private var launchTask: Task<ControlFilePayload, Error>?
     private var relistenTask: Task<ControlFilePayload, Error>?
-    private var initializedRoutes: Set<String> = []
+    private var workerPortByBundleKey: [String: Int] = [:]
+    private var inflightWorkerBoot: [String: Task<Int, Error>] = [:]
     private var cachedBundleByURL: [String: CachedBundleFiles] = [:]
     private var lastWebsiteURLByBundle: [String: URL] = [:]
     private var mostRecentBundleURL: URL?
@@ -286,13 +296,14 @@ public actor EmbeddedCatPawRuntime {
 
     public init() {
         let localCfg = URLSessionConfiguration.ephemeral
-        localCfg.timeoutIntervalForRequest = 45
-        localCfg.timeoutIntervalForResource = 60
+        localCfg.timeoutIntervalForRequest = 30
+        localCfg.timeoutIntervalForResource = 45
+        localCfg.httpMaximumConnectionsPerHost = 12
         self.session = URLSession(configuration: localCfg)
 
         let dlCfg = URLSessionConfiguration.default
-        dlCfg.timeoutIntervalForRequest = 30
-        dlCfg.timeoutIntervalForResource = 90
+        dlCfg.timeoutIntervalForRequest = 25
+        dlCfg.timeoutIntervalForResource = 75
         dlCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         self.downloadSession = URLSession(configuration: dlCfg)
     }
@@ -327,21 +338,50 @@ public actor EmbeddedCatPawRuntime {
 
     // MARK: - Public High-Level API
 
+    /// Background pre-warm on app launch when a cached CatPaw bundle already exists on disk (zero network calls).
+    public func prewarm(bundleURL: URL) async {
+        guard Self.isFrameworkPresent else { return }
+        let keyStr = bundleURL.absoluteString
+        let bundleKey = Self.bundleKey(for: keyStr)
+        let bundleDir = Self.storageRoot.appendingPathComponent("bundles/\(bundleKey)", isDirectory: true)
+        let localJS = bundleDir.appendingPathComponent("index.js")
+        guard FileManager.default.fileExists(atPath: localJS.path) else { return }
+
+        let localConfigJS = bundleDir.appendingPathComponent("index.config.js")
+        let cached = CachedBundleFiles(
+            bundleKey: bundleKey,
+            bundlePath: localJS.path,
+            configPath: FileManager.default.fileExists(atPath: localConfigJS.path) ? localConfigJS.path : nil
+        )
+        cachedBundleByURL[keyStr] = cached
+        mostRecentBundleURL = bundleURL
+        _ = try? await ensureWorkerPort(for: cached, bundleURL: bundleURL)
+    }
+
     public func loadSubscription(
         subscriptionURL: URL,
         subscription: SubscriptionItem,
         forceRedownload: Bool = false
     ) async throws -> SubscriptionRefreshResult {
-        let cached = try await ensureBundleDownloaded(from: subscriptionURL, forceRedownload: forceRedownload)
+        let (cached, didRedownload) = try await ensureBundleDownloaded(from: subscriptionURL, forceRedownload: forceRedownload)
         mostRecentBundleURL = subscriptionURL
+
+        if didRedownload {
+            workerPortByBundleKey.removeValue(forKey: cached.bundleKey)
+            inflightWorkerBoot.removeValue(forKey: cached.bundleKey)
+        }
 
         let response = try await sendControlCall([
             "action": "loadBundle",
             "bundleKey": cached.bundleKey,
             "bundlePath": cached.bundlePath,
-            "configPath": cached.configPath ?? ""
+            "configPath": cached.configPath ?? "",
+            "reload": didRedownload
         ])
 
+        if let port = response["port"] as? Int, port > 0 {
+            workerPortByBundleKey[cached.bundleKey] = port
+        }
         if let webStr = response["websiteURL"] as? String, let webURL = URL(string: webStr) {
             lastWebsiteURLByBundle[subscriptionURL.absoluteString] = webURL
         }
@@ -351,9 +391,6 @@ public actor EmbeddedCatPawRuntime {
             throw EmbeddedCatPawError.hostError(err)
         }
 
-        // Reset initialized routes on bundle reload
-        initializedRoutes = initializedRoutes.filter { !$0.hasPrefix(cached.bundleKey + "|") }
-
         return try CatPawBundleHelper.parseCatPawConfigJSON(
             data: Data(bodyStr.utf8),
             bundleURL: subscriptionURL,
@@ -361,56 +398,43 @@ public actor EmbeddedCatPawRuntime {
         )
     }
 
+    /// Direct zero-hop HTTP call straight to the bundle Worker's Fastify server (`http://127.0.0.1:<port>`).
+    /// Automatic per-spider `/init` is handled in-process inside `worker.mjs` so only 1 HTTP round-trip is needed.
     public func spiderCall(
         bundleURL: URL,
         route: String,
         method: String,
-        body: [String: Any]
+        body: [String: Any],
+        timeout: TimeInterval = 25
     ) async throws -> SpiderCallOutput {
-        let cached = try await ensureBundleDownloaded(from: bundleURL, forceRedownload: false)
+        let (cached, _) = try await ensureBundleDownloaded(from: bundleURL, forceRedownload: false)
         mostRecentBundleURL = bundleURL
         let cleanRoute = route.hasPrefix("/") ? route : "/\(route)"
-        let initKey = "\(cached.bundleKey)|\(cleanRoute)"
+        let payloadData = try JSONSerialization.data(withJSONObject: body)
 
-        if method != "init" && !initializedRoutes.contains(initKey) {
-            _ = try? await sendControlCall([
-                "action": "request",
-                "bundleKey": cached.bundleKey,
-                "bundlePath": cached.bundlePath,
-                "configPath": cached.configPath ?? "",
-                "route": "\(cleanRoute)/init",
-                "method": "POST",
-                "body": [String: Any]()
-            ])
-            initializedRoutes.insert(initKey)
+        let port = try await ensureWorkerPort(for: cached, bundleURL: bundleURL)
+        do {
+            return try await performDirectWorkerPost(
+                port: port,
+                path: "\(cleanRoute)/\(method)",
+                body: payloadData,
+                timeout: timeout
+            )
+        } catch let urlErr as URLError where urlErr.code == .cannotConnectToHost || urlErr.code == .networkConnectionLost || urlErr.code == .cannotFindHost {
+            // iOS reclaimed listening sockets while backgrounded: relisten and retry once on the new direct port
+            workerPortByBundleKey.removeValue(forKey: cached.bundleKey)
+            inflightWorkerBoot.removeValue(forKey: cached.bundleKey)
+            if let staleControl = control {
+                _ = try? await triggerRelisten(after: staleControl)
+            }
+            let freshPort = try await ensureWorkerPort(for: cached, bundleURL: bundleURL)
+            return try await performDirectWorkerPost(
+                port: freshPort,
+                path: "\(cleanRoute)/\(method)",
+                body: payloadData,
+                timeout: timeout
+            )
         }
-
-        let response = try await sendControlCall([
-            "action": "request",
-            "bundleKey": cached.bundleKey,
-            "bundlePath": cached.bundlePath,
-            "configPath": cached.configPath ?? "",
-            "route": "\(cleanRoute)/\(method)",
-            "method": "POST",
-            "body": body
-        ])
-
-        let status = (response["status"] as? Int) ?? 200
-        let port = (response["port"] as? Int) ?? 0
-        if port > 0, let webURL = URL(string: "http://127.0.0.1:\(port)/website") {
-            lastWebsiteURLByBundle[bundleURL.absoluteString] = webURL
-        }
-        let bodyStr = (response["body"] as? String) ?? ""
-        let openedStr = response["openedWebURL"] as? String
-        let openedURL = CatPawBundleHelper.extractLocalWebsiteURL(from: openedStr)
-            ?? (openedStr.flatMap(URL.init(string:)))
-
-        return SpiderCallOutput(
-            status: status,
-            data: Data(bodyStr.utf8),
-            port: port,
-            openedWebURL: openedURL
-        )
     }
 
     /// Returns a live `http://127.0.0.1:<port>/website` URL for a given CatPawOpen bundle (booting/relistening if needed).
@@ -418,7 +442,7 @@ public actor EmbeddedCatPawRuntime {
         guard let target = bundleURL ?? mostRecentBundleURL else {
             throw EmbeddedCatPawError.hostError("当前没有已加载的猫源（.js.md5）订阅")
         }
-        let cached = try await ensureBundleDownloaded(from: target, forceRedownload: false)
+        let (cached, _) = try await ensureBundleDownloaded(from: target, forceRedownload: false)
         mostRecentBundleURL = target
 
         let response = try await sendControlCall([
@@ -428,6 +452,9 @@ public actor EmbeddedCatPawRuntime {
             "configPath": cached.configPath ?? ""
         ])
 
+        if let port = response["port"] as? Int, port > 0 {
+            workerPortByBundleKey[cached.bundleKey] = port
+        }
         guard let webStr = response["websiteURL"] as? String, let webURL = URL(string: webStr) else {
             throw EmbeddedCatPawError.hostError("无法获取猫源配置页面地址")
         }
@@ -449,24 +476,115 @@ public actor EmbeddedCatPawRuntime {
         return rawURL
     }
 
-    // MARK: - Bundle Download & Caching
+    // MARK: - Direct Worker Port Resolution & Zero-Hop HTTP
 
-    private func ensureBundleDownloaded(from subscriptionURL: URL, forceRedownload: Bool) async throws -> CachedBundleFiles {
-        let keyStr = subscriptionURL.absoluteString
-        if !forceRedownload,
-           let existing = cachedBundleByURL[keyStr],
-           FileManager.default.fileExists(atPath: existing.bundlePath) {
-            return existing
+    private func ensureWorkerPort(for cached: CachedBundleFiles, bundleURL: URL) async throws -> Int {
+        if let existingPort = workerPortByBundleKey[cached.bundleKey], existingPort > 0 {
+            return existingPort
+        }
+        if let inflight = inflightWorkerBoot[cached.bundleKey] {
+            return try await inflight.value
         }
 
-        let digest = SHA256.hash(data: Data(keyStr.utf8)).map { String(format: "%02x", $0) }.joined()
-        let bundleKey = String(digest.prefix(16))
+        let task = Task<Int, Error> {
+            let response = try await self.sendControlCall([
+                "action": "ensureWorker",
+                "bundleKey": cached.bundleKey,
+                "bundlePath": cached.bundlePath,
+                "configPath": cached.configPath ?? ""
+            ])
+            guard let port = response["port"] as? Int, port > 0 else {
+                let err = (response["error"] as? String) ?? "无法获取猫源本地服务端口"
+                throw EmbeddedCatPawError.hostError(err)
+            }
+            return port
+        }
+        inflightWorkerBoot[cached.bundleKey] = task
+        do {
+            let port = try await task.value
+            workerPortByBundleKey[cached.bundleKey] = port
+            inflightWorkerBoot.removeValue(forKey: cached.bundleKey)
+            if let webURL = URL(string: "http://127.0.0.1:\(port)/website") {
+                lastWebsiteURLByBundle[bundleURL.absoluteString] = webURL
+            }
+            return port
+        } catch {
+            inflightWorkerBoot.removeValue(forKey: cached.bundleKey)
+            throw error
+        }
+    }
+
+    private func performDirectWorkerPost(
+        port: Int,
+        path: String,
+        body: Data,
+        timeout: TimeInterval
+    ) async throws -> SpiderCallOutput {
+        guard let url = URL(string: "http://127.0.0.1:\(port)\(path)") else {
+            throw EmbeddedCatPawError.hostError("无效的猫源路由：\(path)")
+        }
+        var req = URLRequest(url: url, timeoutInterval: max(2.0, timeout))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "content-type")
+        req.httpBody = body
+
+        let (data, response) = try await session.data(for: req)
+        let http = response as? HTTPURLResponse
+        let status = http?.statusCode ?? 200
+        let openedStr = http?.value(forHTTPHeaderField: "x-lgerkino-opened-web-url")
+        let openedURL = CatPawBundleHelper.extractLocalWebsiteURL(from: openedStr)
+            ?? (openedStr.flatMap(URL.init(string:)))
+        let danmuHeader = http?.value(forHTTPHeaderField: "x-lgerkino-danmu-url")
+            .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap { $0.isEmpty ? nil : $0 }
+
+        return SpiderCallOutput(
+            status: status,
+            data: data,
+            port: port,
+            openedWebURL: openedURL,
+            danmuURL: danmuHeader
+        )
+    }
+
+    // MARK: - Bundle Download & Caching
+
+    private static func bundleKey(for urlString: String) -> String {
+        let digest = SHA256.hash(data: Data(urlString.utf8)).map { String(format: "%02x", $0) }.joined()
+        return String(digest.prefix(16))
+    }
+
+    private func ensureBundleDownloaded(
+        from subscriptionURL: URL,
+        forceRedownload: Bool
+    ) async throws -> (files: CachedBundleFiles, didRedownload: Bool) {
+        let keyStr = subscriptionURL.absoluteString
+        let fm = FileManager.default
+        if !forceRedownload,
+           let existing = cachedBundleByURL[keyStr],
+           fm.fileExists(atPath: existing.bundlePath) {
+            return (existing, false)
+        }
+
+        let bundleKey = Self.bundleKey(for: keyStr)
         let bundleDir = Self.storageRoot.appendingPathComponent("bundles/\(bundleKey)", isDirectory: true)
-        try? FileManager.default.createDirectory(at: bundleDir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: bundleDir, withIntermediateDirectories: true)
 
         let localJS = bundleDir.appendingPathComponent("index.js")
         let localMD5 = bundleDir.appendingPathComponent("index.js.md5")
         let localConfigJS = bundleDir.appendingPathComponent("index.config.js")
+        let hasLocalJS = fm.fileExists(atPath: localJS.path)
+
+        // Fast zero-network path on cold app start when bundle is already cached on disk
+        if !forceRedownload && hasLocalJS {
+            let entry = CachedBundleFiles(
+                bundleKey: bundleKey,
+                bundlePath: localJS.path,
+                configPath: fm.fileExists(atPath: localConfigJS.path) ? localConfigJS.path : nil
+            )
+            cachedBundleByURL[keyStr] = entry
+            return (entry, false)
+        }
 
         let resolved = CatPawBundleHelper.resolveBundleURLs(from: subscriptionURL)
 
@@ -483,22 +601,23 @@ public actor EmbeddedCatPawRuntime {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
 
-        let hasLocalJS = FileManager.default.fileExists(atPath: localJS.path)
         let needsDownload: Bool
         if !hasLocalJS {
             needsDownload = true
-        } else if forceRedownload {
-            if let remoteMD5, let localStoredMD5, remoteMD5 == localStoredMD5 {
-                needsDownload = false
-            } else {
-                needsDownload = true
-            }
-        } else {
+        } else if let remoteMD5, let localStoredMD5, remoteMD5 == localStoredMD5 {
             needsDownload = false
+        } else {
+            needsDownload = true
         }
 
+        var configPath: String? = fm.fileExists(atPath: localConfigJS.path) ? localConfigJS.path : nil
+
         if needsDownload {
-            let jsData = try await fetchRawBytes(from: resolved.bundleJS)
+            // Download index.js and optional sibling index.config.js in parallel
+            async let jsTask = fetchRawBytes(from: resolved.bundleJS)
+            async let cfgTask = fetchOptionalRawBytes(from: resolved.configJSURL)
+
+            let jsData = try await jsTask
             guard jsData.count > 128 else {
                 throw EmbeddedCatPawError.bundleDownloadFailed("脚本包内容过短或无效（\(jsData.count) 字节）")
             }
@@ -506,14 +625,17 @@ public actor EmbeddedCatPawRuntime {
             if let remoteMD5 {
                 try? remoteMD5.write(to: localMD5, atomically: true, encoding: .utf8)
             }
-        }
 
-        // Fetch optional sibling index.config.js (best-effort)
-        var configPath: String?
-        if FileManager.default.fileExists(atPath: localConfigJS.path) && !needsDownload {
-            configPath = localConfigJS.path
-        } else if let cfgURL = resolved.configJSURL,
-                  let cfgData = try? await fetchRawBytes(from: cfgURL),
+            if let cfgData = await cfgTask,
+               cfgData.count > 16,
+               let cfgStr = String(data: cfgData, encoding: .utf8),
+               !cfgStr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("<!doctype"),
+               !cfgStr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("<html") {
+                try? cfgData.write(to: localConfigJS, options: .atomic)
+                configPath = localConfigJS.path
+            }
+        } else if configPath == nil,
+                  let cfgData = await fetchOptionalRawBytes(from: resolved.configJSURL),
                   cfgData.count > 16,
                   let cfgStr = String(data: cfgData, encoding: .utf8),
                   !cfgStr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("<!doctype"),
@@ -528,11 +650,16 @@ public actor EmbeddedCatPawRuntime {
             configPath: configPath
         )
         cachedBundleByURL[keyStr] = entry
-        return entry
+        return (entry, needsDownload)
+    }
+
+    private func fetchOptionalRawBytes(from url: URL?) async -> Data? {
+        guard let url else { return nil }
+        return try? await fetchRawBytes(from: url)
     }
 
     private func fetchRawBytes(from url: URL) async throws -> Data {
-        var req = URLRequest(url: url, timeoutInterval: 30)
+        var req = URLRequest(url: url, timeoutInterval: 25)
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await downloadSession.data(for: req)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
@@ -617,6 +744,7 @@ public actor EmbeddedCatPawRuntime {
 
         let fresh = try await task.value
         control = fresh
+        workerPortByBundleKey.removeAll()
         return fresh
     }
 

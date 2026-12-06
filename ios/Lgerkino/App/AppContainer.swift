@@ -226,10 +226,12 @@ public final class AppContainer: ObservableObject {
             }
         }
 
-        // Auto-migrate any existing enabled CatPawOpen (.js.md5) subscription that was added before v1.5.0
+        // Pre-warm ready CatPawOpen (.js.md5) bundles in background and auto-refresh any unmigrated ones
         if EmbeddedCatPawRuntime.isFrameworkPresent {
-            let pendingCatPawSubs = resolvedStore.subscriptions.filter { sub in
-                guard sub.enabled && CatPawBundleHelper.isCatPawSubscriptionURL(sub.url) else { return false }
+            let enabledCatPawSubs = resolvedStore.subscriptions.filter {
+                $0.enabled && CatPawBundleHelper.isCatPawSubscriptionURL($0.url)
+            }
+            let pendingCatPawSubs = enabledCatPawSubs.filter { sub in
                 let cached = resolvedStore.document.cachedSites[sub.id] ?? []
                 return !cached.contains(where: { $0.apiType == 14 })
             }
@@ -240,6 +242,11 @@ public final class AppContainer: ObservableObject {
                         _ = try? await self.refreshSubscription(sub)
                     }
                 }
+            } else if let primaryReady = enabledCatPawSubs.first,
+                      let bundleURL = URL(string: primaryReady.url.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                Task.detached(priority: .utility) {
+                    await EmbeddedCatPawRuntime.shared.prewarm(bundleURL: bundleURL)
+                }
             }
         }
     }
@@ -249,6 +256,16 @@ public final class AppContainer: ObservableObject {
         KinoHaptics.shared.selection()
         detailPushDepth = 0
         selectedTab = tab
+    }
+
+    /// Switches to Search tab and immediately searches VOD sites (used by CatPaw `msearch:` cards like Douban home).
+    public func triggerVodSearch(keyword: String) {
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        KinoHaptics.shared.selection()
+        detailPushDepth = 0
+        selectedTab = .search
+        searchAggregator.search(keyword: trimmed, scope: .vod)
     }
 
     public func pushDetailView() {

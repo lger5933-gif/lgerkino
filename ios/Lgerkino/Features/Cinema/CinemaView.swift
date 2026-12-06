@@ -702,6 +702,10 @@ struct CinemaView: View {
     }
 
     private func openVodOrConfig(_ vod: VodItem) {
+        if vod.vodId.lowercased().hasPrefix("msearch:") {
+            container.triggerVodSearch(keyword: vod.vodName)
+            return
+        }
         if let active = container.activeSite,
            (CatPawBundleHelper.isConfigCenterSite(active)
             || vod.vodId.lowercased().contains("config-center")

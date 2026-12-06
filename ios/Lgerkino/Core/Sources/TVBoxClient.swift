@@ -965,6 +965,34 @@ public actor TVBoxClient {
 
     /// Probes a single site's reachability and latency (5s timeout) for one-tap source health checks.
     public func probeSiteHealth(site: SiteConfig, timeout: TimeInterval = 5.0) async -> SiteHealthCheckResult {
+        if site.apiType == 14 {
+            let start = Date()
+            do {
+                let coords = try resolveCatPawCoordinates(site: site)
+                let output = try await EmbeddedCatPawRuntime.shared.spiderCall(
+                    bundleURL: coords.bundleURL,
+                    route: coords.route,
+                    method: "home",
+                    body: [:],
+                    timeout: timeout
+                )
+                let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+                let homeJSON = Self.parseJSONObject(output.data) ?? [:]
+                let cats = Self.parseCategories(homeJSON["class"])
+                let list = homeJSON["list"] as? [[String: Any]] ?? []
+                let ok = output.status == 200 && (!cats.isEmpty || !list.isEmpty || CatPawBundleHelper.isConfigCenterSite(site) || site.isUtilityStub)
+                return SiteHealthCheckResult(
+                    siteId: site.id,
+                    ok: ok,
+                    latencyMs: ms,
+                    itemCount: list.count,
+                    detail: ok ? nil : "站点返回空数据"
+                )
+            } catch {
+                let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+                return SiteHealthCheckResult(siteId: site.id, ok: false, latencyMs: ms, itemCount: 0, detail: error.localizedDescription)
+            }
+        }
         if !LocalStore.isSiteLikelyReachable(site) {
             return SiteHealthCheckResult(siteId: site.id, ok: false, latencyMs: 0, itemCount: 0, detail: "指向失效本机地址")
         }
@@ -1025,10 +1053,10 @@ public actor TVBoxClient {
         }
     }
 
-    /// Concurrently checks reachability for a list of sites (in batches of 8 to keep mobile networking smooth).
+    /// Concurrently checks reachability for a list of sites (in batches of 12 to keep mobile networking fast & smooth).
     public func probeSitesHealth(sites: [SiteConfig], timeout: TimeInterval = 5.0) async -> [String: SiteHealthCheckResult] {
         var results: [String: SiteHealthCheckResult] = [:]
-        let batchSize = 8
+        let batchSize = 12
         var index = 0
         while index < sites.count {
             if Task.isCancelled { break }
@@ -1857,10 +1885,12 @@ public actor TVBoxClient {
             bundleURL: coords.bundleURL,
             route: coords.route,
             method: "play",
-            body: ["flag": flag, "id": id, "flags": [flag]]
+            body: ["flag": flag, "id": id, "flags": [flag]],
+            timeout: 20
         )
         let json = Self.parseJSONObject(output.data) ?? [:]
         var parsed = Self.parsePlayURLResponse(json: json, fallbackURL: id)
+        let resolvedDanmu = (parsed.danmu?.isEmpty == false) ? parsed.danmu : output.danmuURL
 
         // Prefer direct cloud CDN URL embedded in `/proxy/...?pst=...` to avoid buffering 4K streams through mobile Node heap
         if let direct = CatPawBundleHelper.extractDirectMediaFromProxyURL(parsed.url) {
@@ -1871,23 +1901,30 @@ public actor TVBoxClient {
             parsed = PlayUrlResult(
                 url: direct.url,
                 headers: mergedHeaders.isEmpty ? nil : mergedHeaders,
-                danmu: parsed.danmu,
+                danmu: resolvedDanmu,
                 subtitles: parsed.subtitles,
                 parse: parsed.parse,
                 jx: parsed.jx
             )
         } else if parsed.url.hasPrefix("http://127.0.0.1:") || parsed.url.hasPrefix("http://localhost:") {
             let relocated = await EmbeddedCatPawRuntime.shared.relocateLoopbackURLIfNeeded(parsed.url)
-            if relocated != parsed.url {
-                parsed = PlayUrlResult(
-                    url: relocated,
-                    headers: parsed.headers,
-                    danmu: parsed.danmu,
-                    subtitles: parsed.subtitles,
-                    parse: parsed.parse,
-                    jx: parsed.jx
-                )
-            }
+            parsed = PlayUrlResult(
+                url: relocated,
+                headers: parsed.headers,
+                danmu: resolvedDanmu,
+                subtitles: parsed.subtitles,
+                parse: parsed.parse,
+                jx: parsed.jx
+            )
+        } else if resolvedDanmu != parsed.danmu {
+            parsed = PlayUrlResult(
+                url: parsed.url,
+                headers: parsed.headers,
+                danmu: resolvedDanmu,
+                subtitles: parsed.subtitles,
+                parse: parsed.parse,
+                jx: parsed.jx
+            )
         }
 
         return parsed
@@ -1899,7 +1936,8 @@ public actor TVBoxClient {
             bundleURL: coords.bundleURL,
             route: coords.route,
             method: "search",
-            body: ["wd": keyword, "quick": true, "pg": "\(page)"]
+            body: ["wd": keyword, "quick": true, "pg": "\(page)"],
+            timeout: 8
         )
         let json = Self.parseJSONObject(output.data) ?? [:]
         let rawList = json["list"] as? [[String: Any]] ?? []

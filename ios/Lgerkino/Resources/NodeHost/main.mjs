@@ -1,10 +1,13 @@
-// Lgerkino Embedded CatPawOpen Node Host
-// Manages isolated Worker threads for CatPawOpen (.js.md5 / index.js) bundles,
-// persists CatPawOpen config profiles on disk, bridges openInternalWebview/openWeb
-// config-page triggers, and recovers sockets automatically after iOS background suspension.
+// Lgerkino Embedded CatPawOpen Direct Node Host (v1.6.0)
+// - Forces writable sandbox cwd & NODE_PATH immediately so iOS's read-only '/' root never causes EPERM.
+// - Enables V8 bytecode compile cache for fast JIT-less ARM64 cold starts.
+// - Runs each CatPawOpen bundle in an isolated Worker whose Fastify HTTP server is called DIRECTLY
+//   by Swift (zero double-hop proxy overhead) while this control server handles lifecycle, profile
+//   persistence, bridge events (openInternalWebview / danmuPush), and iOS background socket recovery.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import moduleAPI from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,10 +25,35 @@ if (!controlFile || !relistenFile) {
   process.exit(2);
 }
 
+// 1. Immediately switch out of iOS read-only '/' root into writable Application Support storage
+const dataRoot = path.join(storageDir, 'data');
 const profilesDir = path.join(storageDir, 'profiles');
-fs.mkdirSync(profilesDir, { recursive: true });
-const defaultProfilePath = path.join(profilesDir, 'catpaw-profile.json');
+const compileCacheDir = path.join(storageDir, 'v8-compile-cache');
+const tmpDir = path.join(storageDir, 'tmp');
 
+for (const dir of [dataRoot, profilesDir, compileCacheDir, tmpDir]) {
+  fs.mkdirSync(dir, { recursive: true });
+}
+
+try {
+  process.chdir(dataRoot);
+} catch (err) {
+  process.stderr.write(`[LgerkinoNodeHost] chdir(${dataRoot}) failed: ${err?.message || err}\n`);
+}
+process.env.NODE_PATH = dataRoot;
+process.env.TMPDIR = tmpDir;
+process.env.HOST = '127.0.0.1';
+process.env.CATVOD_DISABLE_AUTOSTART = '1';
+
+if (typeof moduleAPI.enableCompileCache === 'function') {
+  try {
+    moduleAPI.enableCompileCache(compileCacheDir);
+  } catch {
+    // ignore if unsupported in runtime build
+  }
+}
+
+const legacyProfilePath = path.join(profilesDir, 'catpaw-profile.json');
 const authToken = crypto.randomBytes(24).toString('hex');
 const workerHeapMB = Math.round(Math.min(512, Math.max(256, os.totalmem() / (1024 * 1024) / 8)));
 
@@ -42,25 +70,51 @@ process.on('unhandledRejection', (err) => log('UNHANDLED', err?.stack || String(
 
 // MARK: - Profile Persistence & Message Bridge (catDartServerPort)
 
-const webviewWatchers = new Set();
+let activeBundleKey = 'default';
+// bundleKey -> worker entry
+const workers = new Map();
 
-function readPersistedProfile() {
+function profilePathFor(bundleKey) {
+  const safe = String(bundleKey || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
+  return path.join(profilesDir, `profile-${safe}.json`);
+}
+
+function readPersistedProfile(bundleKey) {
+  const target = profilePathFor(bundleKey);
+  const candidates = [target, legacyProfilePath];
+  for (const file of candidates) {
+    try {
+      if (!fs.existsSync(file)) continue;
+      const raw = fs.readFileSync(file, 'utf8');
+      if (raw && raw.trim()) {
+        return JSON.parse(raw);
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return null;
+}
+
+function writePersistedProfile(bundleKey, data) {
+  const target = profilePathFor(bundleKey);
   try {
-    if (!fs.existsSync(defaultProfilePath)) return null;
-    const raw = fs.readFileSync(defaultProfilePath, 'utf8');
-    return JSON.parse(raw);
-  } catch {
-    return null;
+    const tmp = `${target}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmp, JSON.stringify(data), 'utf8');
+    fs.renameSync(tmp, target);
+  } catch (err) {
+    log('PROFILE_SAVE_ERR', err?.message || String(err));
   }
 }
 
-function writePersistedProfile(data) {
-  try {
-    const tmp = `${defaultProfilePath}.tmp.${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify(data), 'utf8');
-    fs.renameSync(tmp, defaultProfilePath);
-  } catch (err) {
-    log('PROFILE_SAVE_ERR', err?.message || String(err));
+function notifyActiveWorker(msg) {
+  const entry = workers.get(activeBundleKey);
+  if (entry && !entry.exited) {
+    try {
+      entry.worker.postMessage(msg);
+    } catch {
+      // ignore
+    }
   }
 }
 
@@ -83,7 +137,7 @@ const bridgeServer = http.createServer(async (req, res) => {
 
   const action = String(msg.action || '');
   if (action === 'queryProfile') {
-    const saved = readPersistedProfile();
+    const saved = readPersistedProfile(activeBundleKey);
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify(saved));
     return;
@@ -91,7 +145,8 @@ const bridgeServer = http.createServer(async (req, res) => {
 
   if (action === 'saveProfile') {
     if (msg.opt && typeof msg.opt === 'object') {
-      writePersistedProfile(msg.opt);
+      writePersistedProfile(activeBundleKey, msg.opt);
+      notifyActiveWorker({ type: 'profileSaved' });
     }
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ ok: true }));
@@ -101,29 +156,42 @@ const bridgeServer = http.createServer(async (req, res) => {
   if (action === 'openInternalWebview' || action === 'openWeb') {
     const url = String(msg.opt?.url || '').trim();
     if (/^http:\/\/(127\.0\.0\.1|localhost|\d+\.\d+\.\d+\.\d+):\d+(\/|$)/i.test(url)) {
-      for (const fn of webviewWatchers) {
-        try {
-          fn(url);
-        } catch {
-          // ignore
-        }
-      }
+      notifyActiveWorker({ type: 'bridgeEvent', kind: 'openWeb', url });
     }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+    return;
+  }
+
+  if (action === 'danmuPush') {
+    const url = String(msg.opt?.url || '').trim();
+    if (url) {
+      notifyActiveWorker({ type: 'bridgeEvent', kind: 'danmuPush', url });
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+    return;
+  }
+
+  if (action === 'getPlayInfo') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({}));
+    return;
   }
 
   res.writeHead(200, { 'content-type': 'application/json' });
   res.end('null');
 });
+bridgeServer.keepAliveTimeout = 60_000;
 
 // MARK: - Bundle Worker Registry
 
-// bundleKey -> { worker, port, previousPorts: Set<number>, bundlePath, configPath, readyPromise }
-const workers = new Map();
 let relistenSeq = 1;
 
 async function ensureWorker(bundleKey, bundlePath, configPath) {
   const existing = workers.get(bundleKey);
   if (existing && !existing.exited) {
+    activeBundleKey = bundleKey;
     await existing.readyPromise;
     return existing;
   }
@@ -140,12 +208,33 @@ async function ensureWorker(bundleKey, bundlePath, configPath) {
     }
   }
 
+  // Isolate each bundle's writable working directory (wexfnwconfig.json, vod_cache, .cache)
+  const safeKey = String(bundleKey || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const bundleDataDir = path.join(dataRoot, safeKey);
+  fs.mkdirSync(bundleDataDir, { recursive: true });
+  try {
+    process.chdir(bundleDataDir);
+  } catch {
+    // keep dataRoot
+  }
+  activeBundleKey = bundleKey;
+
   const workerFile = path.join(__dirname, 'worker.mjs');
   const worker = new Worker(workerFile, {
     workerData: {
       bundlePath,
       configPath: configPath || '',
       bridgePort,
+      dataDir: bundleDataDir,
+      compileCacheDir,
+    },
+    env: {
+      ...process.env,
+      NODE_PATH: bundleDataDir,
+      TMPDIR: tmpDir,
+      HOST: '127.0.0.1',
+      CATVOD_DISABLE_AUTOSTART: '1',
+      NODE_ENV: 'development',
     },
     resourceLimits: {
       maxOldGenerationSizeMb: workerHeapMB,
@@ -232,58 +321,10 @@ function relistenWorker(entry) {
   });
 }
 
-async function forwardToWorker(entry, route, method, body) {
-  const cleanRoute = route.startsWith('/') ? route : `/${route}`;
-  const targetURL = `http://127.0.0.1:${entry.port}${cleanRoute}`;
-  const isDetail = cleanRoute.endsWith('/detail');
-
-  let openedWebURL = null;
-  let notifyOpened = null;
-  const watcher = (url) => {
-    openedWebURL = url;
-    if (notifyOpened) notifyOpened();
-  };
-
-  if (isDetail) webviewWatchers.add(watcher);
-
-  try {
-    const init = {
-      method: method || 'POST',
-      headers: {},
-    };
-    if (init.method !== 'GET' && init.method !== 'HEAD') {
-      init.headers['content-type'] = 'application/json';
-      init.body = typeof body === 'string' ? body : JSON.stringify(body ?? {});
-    }
-
-    const resp = await fetch(targetURL, init);
-    const text = await resp.text();
-
-    if (isDetail && !openedWebURL) {
-      let hasPlayable = false;
-      try {
-        const parsed = JSON.parse(text);
-        hasPlayable = Array.isArray(parsed?.list) && parsed.list.some((v) => v && v.vod_play_url);
-      } catch {
-        hasPlayable = true;
-      }
-      if (!hasPlayable) {
-        await new Promise((resolve) => {
-          notifyOpened = resolve;
-          setTimeout(resolve, 260);
-        });
-      }
-    }
-
-    return {
-      status: resp.status,
-      body: text,
-      port: entry.port,
-      openedWebURL,
-    };
-  } finally {
-    if (isDetail) webviewWatchers.delete(watcher);
-  }
+async function fetchWorkerConfig(entry) {
+  const resp = await fetch(`http://127.0.0.1:${entry.port}/config`, { method: 'GET' });
+  const text = await resp.text();
+  return { status: resp.status, body: text };
 }
 
 // MARK: - Control HTTP Server
@@ -334,9 +375,18 @@ async function handleControlRequest(req, res) {
     }
 
     if (action === 'loadBundle') {
-      const { bundleKey, bundlePath, configPath } = payload;
+      const { bundleKey, bundlePath, configPath, reload } = payload;
+      if (reload && workers.has(bundleKey)) {
+        const old = workers.get(bundleKey);
+        workers.delete(bundleKey);
+        try {
+          await old.worker.terminate();
+        } catch {
+          // ignore
+        }
+      }
       const entry = await ensureWorker(bundleKey, bundlePath, configPath);
-      const cfg = await forwardToWorker(entry, '/config', 'GET', null);
+      const cfg = await fetchWorkerConfig(entry);
       sendJSON(200, {
         port: entry.port,
         websiteURL: `http://127.0.0.1:${entry.port}/website`,
@@ -346,11 +396,13 @@ async function handleControlRequest(req, res) {
       return;
     }
 
-    if (action === 'request') {
-      const { bundleKey, bundlePath, configPath, route, method, body } = payload;
+    if (action === 'ensureWorker') {
+      const { bundleKey, bundlePath, configPath } = payload;
       const entry = await ensureWorker(bundleKey, bundlePath, configPath);
-      const result = await forwardToWorker(entry, route, method || 'POST', body ?? {});
-      sendJSON(200, result);
+      sendJSON(200, {
+        port: entry.port,
+        websiteURL: `http://127.0.0.1:${entry.port}/website`,
+      });
       return;
     }
 
@@ -400,6 +452,7 @@ const controlServer = http.createServer((req, res) => {
     }
   });
 });
+controlServer.keepAliveTimeout = 60_000;
 
 function listenLocal(srv) {
   return new Promise((resolve, reject) => {
@@ -451,7 +504,7 @@ async function main() {
   bridgePort = await listenLocal(bridgeServer);
   controlPort = await listenLocal(controlServer);
   writeControlFile({ port: controlPort, token: authToken, bridgePort });
-  log('READY', `control=${controlPort}`, `bridge=${bridgePort}`, `heap=${workerHeapMB}MB`);
+  log('READY', `control=${controlPort}`, `bridge=${bridgePort}`, `cwd=${process.cwd()}`, `heap=${workerHeapMB}MB`);
 
   try {
     fs.watch(relistenFile, () => {

@@ -333,4 +333,48 @@ final class Phase8CloudDriveAndConfigCenterTests: XCTestCase {
         XCTAssertEqual(direct.url, "https://cdn.example.com/4k.mkv")
         XCTAssertEqual(direct.headers["Referer"], "https://pan.quark.cn/")
     }
+
+    @MainActor
+    func testLocalStoreScrubsGarbageCatPawSitesAndKeepsNativeApiType14() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lgerkino-catpaw-scrub-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let sub = SubscriptionItem(
+            id: "sub-9280",
+            name: "9280.kstore.vip",
+            url: "https://9280.kstore.vip/cat/index.js.md5",
+            type: .tvbox,
+            enabled: true,
+            lastError: "猫源运行异常：EPERM"
+        )
+        let garbage1 = SiteConfig(
+            id: "sub-9280::batch_0", subscriptionId: sub.id, subscriptionName: sub.name,
+            subscriptionType: .tvbox, key: "batch_0", name: "const url =", api: "https://invalid.example/", apiType: 1
+        )
+        let garbage2 = SiteConfig(
+            id: "sub-9280::batch_1", subscriptionId: sub.id, subscriptionName: sub.name,
+            subscriptionType: .tvbox, key: "batch_1", name: "}`);return{page:l,pagecount:1", api: "https://invalid2.example/", apiType: 1
+        )
+        let validCatPaw = SiteConfig(
+            id: "sub-9280::nodejs_guazi", subscriptionId: sub.id, subscriptionName: sub.name,
+            subscriptionType: .tvbox, key: "nodejs_guazi", name: "瓜子|秒播", api: "/spider/guazi/3",
+            baseUrl: sub.url, apiType: 14
+        )
+
+        var doc = CinemaStoreDocument()
+        doc.subscriptions = [sub]
+        doc.cachedSites[sub.id] = [garbage1, garbage2, validCatPaw]
+        doc.lastSiteId = garbage1.id
+        let encoded = try JSONEncoder().encode(doc)
+        try encoded.write(to: tempDir.appendingPathComponent("cinema-store.json"), options: .atomic)
+
+        let reloaded = LocalStore(storageDirectory: tempDir)
+        let kept = reloaded.document.cachedSites[sub.id] ?? []
+        XCTAssertEqual(kept.count, 1)
+        XCTAssertEqual(kept.first?.key, "nodejs_guazi")
+        XCTAssertEqual(kept.first?.apiType, 14)
+        XCTAssertNil(reloaded.document.lastSiteId)
+    }
 }

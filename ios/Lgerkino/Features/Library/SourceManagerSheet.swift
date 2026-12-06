@@ -29,6 +29,13 @@ struct SourceManagerSheet: View {
     @State private var bannerMessage: String?
     @State private var bannerIsError: Bool = false
     @State private var expandedSubId: String?
+    @State private var catPawWebsiteTarget: CatPawSubWebsiteTarget?
+
+    private struct CatPawSubWebsiteTarget: Identifiable {
+        let id = UUID()
+        let title: String
+        let bundleURL: URL
+    }
 
     private struct PendingMultiRepoContext: Identifiable {
         let id = UUID()
@@ -133,6 +140,14 @@ struct SourceManagerSheet: View {
                 ConfigCenterSheet(initialTab: configCenterInitialTab)
                     .environmentObject(container)
             }
+            #if canImport(WebKit) && canImport(UIKit)
+            .sheet(item: $catPawWebsiteTarget) { target in
+                CatPawConfigWebSheet(
+                    title: "\(target.title) · 配置中心",
+                    bundleURL: target.bundleURL
+                )
+            }
+            #endif
         }
         .preferredColorScheme(.dark)
     }
@@ -257,6 +272,7 @@ struct SourceManagerSheet: View {
         let sites = container.store.document.cachedSites[sub.id] ?? []
         let isExpanded = expandedSubId == sub.id
         let isInline = sub.url.lowercased().hasPrefix("local://")
+        let isCatPaw = CatPawBundleHelper.isCatPawSubscriptionURL(sub.url)
         let deadSitesCount = sites.filter { site in
             if let h = healthBySiteId[site.id] { return !h.ok }
             return false
@@ -270,8 +286,8 @@ struct SourceManagerSheet: View {
                             .font(KinoTheme.Typography.cardTitle)
                             .foregroundStyle(KinoTheme.Palette.textPrimary)
                         KinoTelemetryBadge(
-                            isInline ? "本地批量" : (sub.type == .catvod ? "CATVOD" : "直连源"),
-                            tone: sub.type == .catvod ? .amber : .online
+                            isInline ? "本地批量" : (isCatPaw ? "猫源引擎" : (sub.type == .catvod ? "CATVOD" : "直连源")),
+                            tone: (isCatPaw || sub.type == .catvod) ? .amber : .online
                         )
                     }
 
@@ -338,6 +354,24 @@ struct SourceManagerSheet: View {
                             .background(KinoTheme.Palette.amberGlow, in: Capsule(style: .continuous))
                         }
                         .disabled(isRefreshing)
+
+                        if isCatPaw, let bundleURL = URL(string: sub.url.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                            Button {
+                                KinoHaptics.shared.tap()
+                                catPawWebsiteTarget = CatPawSubWebsiteTarget(title: sub.name, bundleURL: bundleURL)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "globe")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                    Text("配置页面")
+                                        .font(KinoTheme.Typography.metaMedium)
+                                }
+                                .foregroundStyle(KinoTheme.Palette.amberBright)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(KinoTheme.Palette.amberGlow, in: Capsule(style: .continuous))
+                            }
+                        }
 
                         Button {
                             editingSubscription = sub

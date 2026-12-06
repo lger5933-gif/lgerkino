@@ -39,14 +39,36 @@ public final class LocalStore: ObservableObject {
 
         var loadedDoc = Self.loadDocument(primary: storeFileURL, backup: backupFileURL)
         var scrubbedAny = false
+        let catPawSubIds = Set(
+            loadedDoc.subscriptions
+                .filter { CatPawBundleHelper.isCatPawSubscriptionURL($0.url) }
+                .map(\.id)
+        )
         for (subId, sites) in loadedDoc.cachedSites {
+            let isCatPawSub = catPawSubIds.contains(subId)
             let clean = sites.filter { site in
-                let badName = site.name.count > 160 || site.name.contains("Object.defineProperty") || site.name.contains("thread-stream")
+                if isCatPawSub && site.apiType != 14 {
+                    return false
+                }
+                let badName = site.name.count > 120
+                    || site.name.contains("Object.defineProperty")
+                    || site.name.contains("thread-stream")
+                    || site.name.hasPrefix("const ")
+                    || site.name.contains("return{")
+                    || site.name.contains("escapeHtml(")
+                    || site.name.contains("function(")
+                    || site.name.contains("duration||")
                 let badApi = site.api.contains("git+http") || site.api.count > 1000
                 return !badName && !badApi
             }
             if clean.count != sites.count {
                 loadedDoc.cachedSites[subId] = clean
+                if let subIdx = loadedDoc.subscriptions.firstIndex(where: { $0.id == subId }) {
+                    loadedDoc.subscriptions[subIdx].siteCount = clean.count
+                    if isCatPawSub && clean.isEmpty {
+                        loadedDoc.subscriptions[subIdx].lastError = nil
+                    }
+                }
                 scrubbedAny = true
             }
         }
