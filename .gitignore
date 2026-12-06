@@ -1,0 +1,30 @@
+# Xcode & Generated Project (generated on-demand from ios/project.yml via XcodeGen)
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+DerivedData/
+build/
+*.ipa
+*.xcarchive
+*.dSYM.zip
+*.dSYM
+
+# SwiftPM & CocoaPods
+.swiftpm/
+.build/
+Packages/
+
+# macOS / Windows OS Noise
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Secrets & Certificates (NEVER commit P12 / mobileprovision / cookies)
+*.p12
+*.mobileprovision
+*.cer
+*.pem
+.env
+.env.*
+cinema-store.json
+lgerkino-backup.json

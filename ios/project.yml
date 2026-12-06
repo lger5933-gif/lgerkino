@@ -1,0 +1,98 @@
+name: Lgerkino
+options:
+  bundleIdPrefix: com.lgerkino
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "16.0"
+  minimumXcodeGenVersion: "2.38.0"
+  createIntermediateGroups: true
+  defaultConfig: Debug
+
+settings:
+  base:
+    SWIFT_VERSION: "5.10"
+    MARKETING_VERSION: "0.3.0"
+    CURRENT_PROJECT_VERSION: "3"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: "NO"
+    ENABLE_USER_SCRIPT_SANDBOXING: "YES"
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Manual
+    GENERATE_INFOPLIST_FILE: "NO"
+
+packages:
+  KSPlayer:
+    url: https://github.com/kingslay/KSPlayer.git
+    exactVersion: 2.3.4
+
+targets:
+  Lgerkino:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: Lgerkino
+        excludes:
+          - "**/*.md"
+          - "Resources/Info.plist"
+    dependencies:
+      - package: KSPlayer
+        product: KSPlayer
+    settings:
+      base:
+        PRODUCT_NAME: Lgerkino
+        PRODUCT_BUNDLE_IDENTIFIER: com.lgerkino.app
+        INFOPLIST_FILE: Lgerkino/Resources/Info.plist
+        CODE_SIGN_IDENTITY: "-"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: "NO"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+      configs:
+        Debug:
+          SWIFT_OPTIMIZATION_LEVEL: "-Onone"
+          ENABLE_TESTABILITY: "YES"
+        Release:
+          SWIFT_OPTIMIZATION_LEVEL: "-O"
+          SWIFT_COMPILATION_MODE: wholemodule
+
+  LgerkinoTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: LgerkinoTests
+    dependencies:
+      - target: Lgerkino
+    settings:
+      base:
+        PRODUCT_NAME: LgerkinoTests
+        PRODUCT_BUNDLE_IDENTIFIER: com.lgerkino.app.tests
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Lgerkino.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Lgerkino"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+schemes:
+  Lgerkino:
+    build:
+      targets:
+        Lgerkino: all
+        LgerkinoTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      gatherCoverageData: false
+      targets:
+        - name: LgerkinoTests
+          parallelizable: false
+          randomExecutionOrder: true
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release

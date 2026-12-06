@@ -1,0 +1,500 @@
+import Foundation
+
+// MARK: - Desktop `cinema-store.json` Lossless Bidirectional Schema
+
+/// Complete portable backup & local store payload compatible with desktop `映胶 · KINO FILM` (`cinema-store.json` and `kino-film-backup-v1`).
+/// Preserves desktop-specific fields (`desktopSettings`, `livePrefs`, `windowBounds`, `angelLiveCookies`) losslessly on round-trip.
+public struct CinemaStoreDocument: Codable, Equatable, Sendable {
+    public var format: String?
+    public var exportedAt: Double?
+
+    // Core shared VOD & Danmu data
+    public var settings: DesktopAppSettingsSnapshot?
+    public var subscriptions: [SubscriptionItem]
+    public var sitePreferences: [String: SitePreference]
+    public var cachedSites: [String: [SiteConfig]]
+    public var history: [WatchHistoryItem]
+    public var favorites: [FavoriteItem]
+    public var lastSiteId: String?
+    public var recentSiteIds: [String]
+
+    // Live TV & Angel Live data (preserved across round-trips & used in Phase 3)
+    public var liveSources: [LiveSourceItem]
+    public var liveFavorites: [LiveFavoriteItem]
+    public var lastLiveSourceId: String?
+    public var lastLiveChannelId: String?
+    public var livePrefs: [String: AnyCodableValue]?
+    public var angelLiveSources: [AngelLiveSourceItem]
+    public var angelLiveCookies: [String: String]
+
+    // Search & Desktop Window Metadata (preserved losslessly)
+    public var searchPrefs: SearchPreferences
+    public var windowBounds: [String: AnyCodableValue]?
+
+    // Lgerkino iOS/iPadOS extensions (ignored gracefully by desktop)
+    public var showMemories: [String: ShowPlaybackMemory]
+
+    public init(
+        format: String? = "kino-film-backup-v1",
+        exportedAt: Double? = nil,
+        settings: DesktopAppSettingsSnapshot? = nil,
+        subscriptions: [SubscriptionItem] = [],
+        sitePreferences: [String: SitePreference] = [:],
+        cachedSites: [String: [SiteConfig]] = [:],
+        history: [WatchHistoryItem] = [],
+        favorites: [FavoriteItem] = [],
+        lastSiteId: String? = nil,
+        recentSiteIds: [String] = [],
+        liveSources: [LiveSourceItem] = [],
+        liveFavorites: [LiveFavoriteItem] = [],
+        lastLiveSourceId: String? = nil,
+        lastLiveChannelId: String? = nil,
+        livePrefs: [String: AnyCodableValue]? = nil,
+        angelLiveSources: [AngelLiveSourceItem] = [],
+        angelLiveCookies: [String: String] = [:],
+        searchPrefs: SearchPreferences = SearchPreferences(),
+        windowBounds: [String: AnyCodableValue]? = nil,
+        showMemories: [String: ShowPlaybackMemory] = [:]
+    ) {
+        self.format = format
+        self.exportedAt = exportedAt
+        self.settings = settings
+        self.subscriptions = subscriptions
+        self.sitePreferences = sitePreferences
+        self.cachedSites = cachedSites
+        self.history = history
+        self.favorites = favorites
+        self.lastSiteId = lastSiteId
+        self.recentSiteIds = recentSiteIds
+        self.liveSources = liveSources
+        self.liveFavorites = liveFavorites
+        self.lastLiveSourceId = lastLiveSourceId
+        self.lastLiveChannelId = lastLiveChannelId
+        self.livePrefs = livePrefs
+        self.angelLiveSources = angelLiveSources
+        self.angelLiveCookies = angelLiveCookies
+        self.searchPrefs = searchPrefs
+        self.windowBounds = windowBounds
+        self.showMemories = showMemories
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case format, exportedAt, settings, subscriptions, sitePreferences, cachedSites
+        case history, favorites, lastSiteId, recentSiteIds
+        case liveSources, liveFavorites, lastLiveSourceId, lastLiveChannelId, livePrefs
+        case angelLiveSources, angelLiveCookies, searchPrefs, windowBounds, showMemories
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.format = try c.decodeIfPresent(String.self, forKey: .format)
+        self.exportedAt = try c.decodeIfPresent(Double.self, forKey: .exportedAt)
+        self.settings = try c.decodeIfPresent(DesktopAppSettingsSnapshot.self, forKey: .settings)
+        self.subscriptions = (try? c.decodeIfPresent([SubscriptionItem].self, forKey: .subscriptions)) ?? []
+        self.sitePreferences = (try? c.decodeIfPresent([String: SitePreference].self, forKey: .sitePreferences)) ?? [:]
+        self.cachedSites = (try? c.decodeIfPresent([String: [SiteConfig]].self, forKey: .cachedSites)) ?? [:]
+        self.history = (try? c.decodeIfPresent([WatchHistoryItem].self, forKey: .history)) ?? []
+        self.favorites = (try? c.decodeIfPresent([FavoriteItem].self, forKey: .favorites)) ?? []
+        self.lastSiteId = try c.decodeIfPresent(String.self, forKey: .lastSiteId)
+        self.recentSiteIds = (try? c.decodeIfPresent([String].self, forKey: .recentSiteIds)) ?? []
+        self.liveSources = (try? c.decodeIfPresent([LiveSourceItem].self, forKey: .liveSources)) ?? []
+        self.liveFavorites = (try? c.decodeIfPresent([LiveFavoriteItem].self, forKey: .liveFavorites)) ?? []
+        self.lastLiveSourceId = try c.decodeIfPresent(String.self, forKey: .lastLiveSourceId)
+        self.lastLiveChannelId = try c.decodeIfPresent(String.self, forKey: .lastLiveChannelId)
+        self.livePrefs = try c.decodeIfPresent([String: AnyCodableValue].self, forKey: .livePrefs)
+        self.angelLiveSources = (try? c.decodeIfPresent([AngelLiveSourceItem].self, forKey: .angelLiveSources)) ?? []
+        self.angelLiveCookies = (try? c.decodeIfPresent([String: String].self, forKey: .angelLiveCookies)) ?? [:]
+        self.searchPrefs = (try? c.decodeIfPresent(SearchPreferences.self, forKey: .searchPrefs)) ?? SearchPreferences()
+        self.windowBounds = try c.decodeIfPresent([String: AnyCodableValue].self, forKey: .windowBounds)
+        self.showMemories = (try? c.decodeIfPresent([String: ShowPlaybackMemory].self, forKey: .showMemories)) ?? [:]
+    }
+}
+
+/// Captures desktop `AppSettings` including `danmu` while preserving unknown desktop keys verbatim.
+public struct DesktopAppSettingsSnapshot: Codable, Equatable, Sendable {
+    public var defaultSpeed: Double?
+    public var holdSpeed: Double?
+    public var rememberSpeedAcrossEpisodes: Bool?
+    public var autoCropBlackBars: Bool?
+    public var videoScaleMode: String?
+    public var danmu: DanmuSettings?
+    public var extra: [String: AnyCodableValue]
+
+    public init(
+        defaultSpeed: Double? = 1.0,
+        holdSpeed: Double? = 2.0,
+        rememberSpeedAcrossEpisodes: Bool? = true,
+        autoCropBlackBars: Bool? = false,
+        videoScaleMode: String? = "fit",
+        danmu: DanmuSettings? = .default,
+        extra: [String: AnyCodableValue] = [:]
+    ) {
+        self.defaultSpeed = defaultSpeed
+        self.holdSpeed = holdSpeed
+        self.rememberSpeedAcrossEpisodes = rememberSpeedAcrossEpisodes
+        self.autoCropBlackBars = autoCropBlackBars
+        self.videoScaleMode = videoScaleMode
+        self.danmu = danmu
+        self.extra = extra
+    }
+
+    private struct DynamicKey: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    private static let knownKeys: Set<String> = [
+        "defaultSpeed", "holdSpeed", "rememberSpeedAcrossEpisodes",
+        "autoCropBlackBars", "videoScaleMode", "danmu"
+    ]
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: DynamicKey.self)
+        func key(_ name: String) -> DynamicKey { DynamicKey(stringValue: name)! }
+
+        self.defaultSpeed = try container.decodeIfPresent(Double.self, forKey: key("defaultSpeed"))
+        self.holdSpeed = try container.decodeIfPresent(Double.self, forKey: key("holdSpeed"))
+        self.rememberSpeedAcrossEpisodes = try container.decodeIfPresent(Bool.self, forKey: key("rememberSpeedAcrossEpisodes"))
+        self.autoCropBlackBars = try container.decodeIfPresent(Bool.self, forKey: key("autoCropBlackBars"))
+        self.videoScaleMode = try container.decodeIfPresent(String.self, forKey: key("videoScaleMode"))
+        self.danmu = try? container.decodeIfPresent(DanmuSettings.self, forKey: key("danmu"))
+
+        var extras: [String: AnyCodableValue] = [:]
+        for k in container.allKeys where !Self.knownKeys.contains(k.stringValue) {
+            if let value = try? container.decode(AnyCodableValue.self, forKey: k) {
+                extras[k.stringValue] = value
+            }
+        }
+        self.extra = extras
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: DynamicKey.self)
+        func key(_ name: String) -> DynamicKey { DynamicKey(stringValue: name)! }
+
+        for (k, v) in extra {
+            try container.encode(v, forKey: key(k))
+        }
+        try container.encodeIfPresent(defaultSpeed, forKey: key("defaultSpeed"))
+        try container.encodeIfPresent(holdSpeed, forKey: key("holdSpeed"))
+        try container.encodeIfPresent(rememberSpeedAcrossEpisodes, forKey: key("rememberSpeedAcrossEpisodes"))
+        try container.encodeIfPresent(autoCropBlackBars, forKey: key("autoCropBlackBars"))
+        try container.encodeIfPresent(videoScaleMode, forKey: key("videoScaleMode"))
+        try container.encodeIfPresent(danmu, forKey: key("danmu"))
+    }
+}
+
+// MARK: - Backup Codec & Conflict-Free Merger
+
+public struct BackupImportSummary: Equatable, Sendable {
+    public let subscriptionsCount: Int
+    public let cachedSitesCount: Int
+    public let historyCount: Int
+    public let favoritesCount: Int
+    public let liveSourcesCount: Int
+    public let angelLiveSourcesCount: Int
+    public let danmuServersCount: Int
+}
+
+public enum CinemaBackupError: Error, LocalizedError, Equatable {
+    case emptyPayload
+    case invalidJSON(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptyPayload:
+            return "备份文件内容为空"
+        case .invalidJSON(let detail):
+            return "无法解析 cinema-store.json：\(detail)"
+        }
+    }
+}
+
+public enum CinemaBackupCodec {
+    /// Decodes a desktop `cinema-store.json` or portable `kino-film-backup-v1` JSON payload (handles UTF-8 BOM).
+    public static func decode(data: Data) throws -> CinemaStoreDocument {
+        guard !data.isEmpty else { throw CinemaBackupError.emptyPayload }
+        let cleanData: Data
+        if data.starts(with: [0xEF, 0xBB, 0xBF]) {
+            cleanData = data.dropFirst(3)
+        } else {
+            cleanData = data
+        }
+        do {
+            return try JSONDecoder().decode(CinemaStoreDocument.self, from: cleanData)
+        } catch {
+            throw CinemaBackupError.invalidJSON(error.localizedDescription)
+        }
+    }
+
+    public static func decode(jsonString: String) throws -> CinemaStoreDocument {
+        let trimmed = jsonString
+            .replacingOccurrences(of: "\u{FEFF}", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let data = trimmed.data(using: .utf8), !trimmed.isEmpty else {
+            throw CinemaBackupError.emptyPayload
+        }
+        return try decode(data: data)
+    }
+
+    /// Encodes a `CinemaStoreDocument` as pretty-printed JSON 100% readable by desktop `映胶 · KINO FILM`.
+    public static func encode(_ document: CinemaStoreDocument) throws -> Data {
+        var copy = document
+        if copy.format == nil {
+            copy.format = "kino-film-backup-v1"
+        }
+        copy.exportedAt = Date().timeIntervalSince1970 * 1000
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(copy)
+    }
+
+    /// Deterministic conflict-free merge between `local` and `incoming` documents.
+    /// - History: union by `id`, newer `updatedAt` wins (sorted descending, capped at 250).
+    /// - Favorites: union by `id`, newer `addedAt` wins (sorted descending).
+    /// - Subscriptions: union by `id` (or normalized URL), preserves newer `lastUpdatedAt` & local `runtimeUrl` if remote lacks one.
+    /// - Show memories: union by `showId`, newer `updatedAt` wins.
+    /// - Danmu servers & blockWords: deduplicated union.
+    public static func merge(
+        local: CinemaStoreDocument,
+        incoming: CinemaStoreDocument,
+        preferIncomingScalarSettings: Bool = true
+    ) -> CinemaStoreDocument {
+        // 1. Merge subscriptions
+        var subByID: [String: SubscriptionItem] = [:]
+        var subOrder: [String] = []
+        for sub in local.subscriptions {
+            subByID[sub.id] = sub
+            subOrder.append(sub.id)
+        }
+        for inc in incoming.subscriptions {
+            if let existing = subByID[inc.id] {
+                let incTs = inc.lastUpdatedAt ?? 0
+                let locTs = existing.lastUpdatedAt ?? 0
+                var chosen = incTs >= locTs ? inc : existing
+                // Preserve non-empty runtimeUrl across LAN/desktop setups
+                if (chosen.runtimeUrl ?? "").isEmpty {
+                    chosen.runtimeUrl = existing.runtimeUrl ?? inc.runtimeUrl
+                }
+                if (chosen.configPagePath ?? "").isEmpty {
+                    chosen.configPagePath = existing.configPagePath ?? inc.configPagePath
+                }
+                subByID[inc.id] = chosen
+            } else {
+                subByID[inc.id] = inc
+                subOrder.append(inc.id)
+            }
+        }
+        let mergedSubs = subOrder.compactMap { subByID[$0] }
+
+        // 2. Merge cachedSites
+        var mergedCachedSites = local.cachedSites
+        for (subId, sites) in incoming.cachedSites where !sites.isEmpty {
+            mergedCachedSites[subId] = sites
+        }
+
+        // 3. Merge sitePreferences
+        var mergedSitePrefs = local.sitePreferences
+        for (k, v) in incoming.sitePreferences {
+            mergedSitePrefs[k] = v
+        }
+
+        // 4. Merge history (newer `updatedAt` wins)
+        var historyMap: [String: WatchHistoryItem] = [:]
+        for item in local.history {
+            historyMap[item.id] = item
+        }
+        for item in incoming.history {
+            if let existing = historyMap[item.id] {
+                if item.updatedAt >= existing.updatedAt {
+                    historyMap[item.id] = item
+                }
+            } else {
+                historyMap[item.id] = item
+            }
+        }
+        let mergedHistory = historyMap.values
+            .sorted { $0.updatedAt > $1.updatedAt }
+            .prefix(250)
+            .map { $0 }
+
+        // 5. Merge favorites (newer `addedAt` wins)
+        var favMap: [String: FavoriteItem] = [:]
+        for item in local.favorites {
+            favMap[item.id] = item
+        }
+        for item in incoming.favorites {
+            if let existing = favMap[item.id] {
+                if item.addedAt >= existing.addedAt {
+                    favMap[item.id] = item
+                }
+            } else {
+                favMap[item.id] = item
+            }
+        }
+        let mergedFavorites = favMap.values.sorted { $0.addedAt > $1.addedAt }
+
+        // 6. Merge show memories (newer `updatedAt` wins)
+        var memoryMap = local.showMemories
+        for (showId, mem) in incoming.showMemories {
+            if let existing = memoryMap[showId] {
+                if mem.updatedAt >= existing.updatedAt {
+                    memoryMap[showId] = mem
+                }
+            } else {
+                memoryMap[showId] = mem
+            }
+        }
+
+        // 7. Merge live sources & Angel Live sources
+        var liveSrcMap: [String: LiveSourceItem] = [:]
+        var liveSrcOrder: [String] = []
+        for s in local.liveSources {
+            liveSrcMap[s.id] = s
+            liveSrcOrder.append(s.id)
+        }
+        for s in incoming.liveSources {
+            if liveSrcMap[s.id] == nil { liveSrcOrder.append(s.id) }
+            liveSrcMap[s.id] = s
+        }
+        let mergedLiveSources = liveSrcOrder.compactMap { liveSrcMap[$0] }
+
+        var liveFavMap: [String: LiveFavoriteItem] = [:]
+        for f in local.liveFavorites { liveFavMap[f.id] = f }
+        for f in incoming.liveFavorites {
+            if let existing = liveFavMap[f.id], existing.addedAt > f.addedAt { continue }
+            liveFavMap[f.id] = f
+        }
+        let mergedLiveFavs = liveFavMap.values.sorted { $0.addedAt > $1.addedAt }
+
+        var angelSrcMap: [String: AngelLiveSourceItem] = [:]
+        var angelSrcOrder: [String] = []
+        for s in local.angelLiveSources {
+            angelSrcMap[s.id] = s
+            angelSrcOrder.append(s.id)
+        }
+        for s in incoming.angelLiveSources {
+            if angelSrcMap[s.id] == nil { angelSrcOrder.append(s.id) }
+            angelSrcMap[s.id] = s
+        }
+        let mergedAngelSources = angelSrcOrder.compactMap { angelSrcMap[$0] }
+
+        var mergedAngelCookies = local.angelLiveCookies
+        for (k, v) in incoming.angelLiveCookies where !v.isEmpty {
+            mergedAngelCookies[k] = v
+        }
+
+        // 8. Merge settings & Danmu servers/blockWords
+        let mergedSettings = mergeSettings(
+            local: local.settings,
+            incoming: incoming.settings,
+            preferIncoming: preferIncomingScalarSettings
+        )
+
+        // 9. Merge recentSiteIds & searchPrefs
+        var recentSites: [String] = []
+        for id in incoming.recentSiteIds + local.recentSiteIds where !recentSites.contains(id) {
+            recentSites.append(id)
+        }
+
+        var recentSearches: [String] = []
+        for q in incoming.searchPrefs.recentSearches + local.searchPrefs.recentSearches where !recentSearches.contains(q) {
+            recentSearches.append(q)
+        }
+        let excludedSites = Array(Set(local.searchPrefs.excludedSiteIds).union(incoming.searchPrefs.excludedSiteIds)).sorted()
+
+        return CinemaStoreDocument(
+            format: "kino-film-backup-v1",
+            exportedAt: Date().timeIntervalSince1970 * 1000,
+            settings: mergedSettings,
+            subscriptions: mergedSubs,
+            sitePreferences: mergedSitePrefs,
+            cachedSites: mergedCachedSites,
+            history: mergedHistory,
+            favorites: mergedFavorites,
+            lastSiteId: incoming.lastSiteId ?? local.lastSiteId,
+            recentSiteIds: Array(recentSites.prefix(8)),
+            liveSources: mergedLiveSources,
+            liveFavorites: mergedLiveFavs,
+            lastLiveSourceId: incoming.lastLiveSourceId ?? local.lastLiveSourceId,
+            lastLiveChannelId: incoming.lastLiveChannelId ?? local.lastLiveChannelId,
+            livePrefs: incoming.livePrefs ?? local.livePrefs,
+            angelLiveSources: mergedAngelSources,
+            angelLiveCookies: mergedAngelCookies,
+            searchPrefs: SearchPreferences(
+                recentSearches: Array(recentSearches.prefix(20)),
+                excludedSiteIds: excludedSites
+            ),
+            windowBounds: incoming.windowBounds ?? local.windowBounds,
+            showMemories: memoryMap
+        )
+    }
+
+    private static func mergeSettings(
+        local: DesktopAppSettingsSnapshot?,
+        incoming: DesktopAppSettingsSnapshot?,
+        preferIncoming: Bool
+    ) -> DesktopAppSettingsSnapshot? {
+        guard let incoming else { return local }
+        guard let local else { return incoming }
+
+        var mergedExtra = local.extra
+        for (k, v) in incoming.extra {
+            mergedExtra[k] = v
+        }
+
+        let mergedDanmu: DanmuSettings?
+        if let locD = local.danmu, let incD = incoming.danmu {
+            var serversByURL: [String: DanmuServerConfig] = [:]
+            var serverOrder: [String] = []
+            for s in locD.servers {
+                let norm = s.url.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+                serversByURL[norm] = s
+                serverOrder.append(norm)
+            }
+            for s in incD.servers {
+                let norm = s.url.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+                if serversByURL[norm] == nil {
+                    serverOrder.append(norm)
+                }
+                serversByURL[norm] = preferIncoming ? s : (serversByURL[norm] ?? s)
+            }
+            var mergedWords: [String] = []
+            for w in locD.blockWords + incD.blockWords where !mergedWords.contains(w) {
+                mergedWords.append(w)
+            }
+            let base = preferIncoming ? incD : locD
+            mergedDanmu = DanmuSettings(
+                enabled: base.enabled,
+                fontSize: base.fontSize,
+                opacity: base.opacity,
+                speed: base.speed,
+                areaLimit: base.areaLimit,
+                displayPosition: base.displayPosition,
+                timeOffset: base.timeOffset,
+                blockWords: mergedWords,
+                servers: serverOrder.compactMap { serversByURL[$0] }
+            )
+        } else {
+            mergedDanmu = incoming.danmu ?? local.danmu
+        }
+
+        return DesktopAppSettingsSnapshot(
+            defaultSpeed: preferIncoming ? (incoming.defaultSpeed ?? local.defaultSpeed) : (local.defaultSpeed ?? incoming.defaultSpeed),
+            holdSpeed: preferIncoming ? (incoming.holdSpeed ?? local.holdSpeed) : (local.holdSpeed ?? incoming.holdSpeed),
+            rememberSpeedAcrossEpisodes: preferIncoming
+                ? (incoming.rememberSpeedAcrossEpisodes ?? local.rememberSpeedAcrossEpisodes)
+                : (local.rememberSpeedAcrossEpisodes ?? incoming.rememberSpeedAcrossEpisodes),
+            autoCropBlackBars: preferIncoming
+                ? (incoming.autoCropBlackBars ?? local.autoCropBlackBars)
+                : (local.autoCropBlackBars ?? incoming.autoCropBlackBars),
+            videoScaleMode: preferIncoming
+                ? (incoming.videoScaleMode ?? local.videoScaleMode)
+                : (local.videoScaleMode ?? incoming.videoScaleMode),
+            danmu: mergedDanmu,
+            extra: mergedExtra
+        )
+    }
+}

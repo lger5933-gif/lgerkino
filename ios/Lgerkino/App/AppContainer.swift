@@ -1,0 +1,213 @@
+import Combine
+import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
+
+/// Snapshot of live hardware and runtime capabilities displayed inside the Library telemetry card.
+public struct DeviceTelemetry: Equatable, Sendable {
+    public let deviceCategory: String
+    public let systemVersion: String
+    public let maxRefreshRate: Int
+    public let screenPointsDescription: String
+    public let appVersion: String
+    public let buildNumber: String
+    public let bundleIdentifier: String
+
+    @MainActor
+    public static func current() -> DeviceTelemetry {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let appVersion = (info["CFBundleShortVersionString"] as? String) ?? "0.2.0"
+        let buildNumber = (info["CFBundleVersion"] as? String) ?? "2"
+        let bundleId = Bundle.main.bundleIdentifier ?? "com.lgerkino.app"
+
+        #if canImport(UIKit)
+        let device = UIDevice.current
+        let screen = UIScreen.main
+        let bounds = screen.bounds
+        let width = Int(min(bounds.width, bounds.height).rounded())
+        let height = Int(max(bounds.width, bounds.height).rounded())
+        let scale = Int(screen.scale.rounded())
+        let category = device.userInterfaceIdiom == .pad ? "iPadOS" : "iOS"
+        let maxFPS = screen.maximumFramesPerSecond
+        return DeviceTelemetry(
+            deviceCategory: category,
+            systemVersion: "\(device.systemName) \(device.systemVersion)",
+            maxRefreshRate: maxFPS,
+            screenPointsDescription: "\(width)×\(height) @\(scale)x",
+            appVersion: appVersion,
+            buildNumber: buildNumber,
+            bundleIdentifier: bundleId
+        )
+        #else
+        return DeviceTelemetry(
+            deviceCategory: "iOS",
+            systemVersion: "iOS 16+",
+            maxRefreshRate: 120,
+            screenPointsDescription: "393×852 @3x",
+            appVersion: appVersion,
+            buildNumber: buildNumber,
+            bundleIdentifier: bundleId
+        )
+        #endif
+    }
+}
+
+/// Root dependency injection container and shared reactive UI state for Lgerkino.
+@MainActor
+public final class AppContainer: ObservableObject {
+    @Published public var selectedTab: AppTab = .cinema
+    @Published public var activePlaybackRequest: PlaybackMediaRequest?
+    @Published public var activeSite: SiteConfig?
+    @Published public var storeRevision: Int = 0
+
+    @Published public var hapticsEnabled: Bool {
+        didSet {
+            userDefaults.set(hapticsEnabled, forKey: DefaultsKey.hapticsEnabled)
+            KinoHaptics.shared.isEnabled = hapticsEnabled
+        }
+    }
+    @Published public var preferredHoldSpeed: Double {
+        didSet {
+            userDefaults.set(preferredHoldSpeed, forKey: DefaultsKey.holdSpeed)
+        }
+    }
+    @Published public var autoEnterPiP: Bool {
+        didSet {
+            userDefaults.set(autoEnterPiP, forKey: DefaultsKey.autoEnterPiP)
+        }
+    }
+    @Published public var rememberSpeedAcrossEpisodes: Bool {
+        didSet {
+            userDefaults.set(rememberSpeedAcrossEpisodes, forKey: DefaultsKey.rememberSpeed)
+        }
+    }
+    @Published public var autoPlayNextEpisode: Bool {
+        didSet {
+            userDefaults.set(autoPlayNextEpisode, forKey: DefaultsKey.autoPlayNext)
+        }
+    }
+    @Published public var telemetry: DeviceTelemetry
+
+    public let keychain: KeychainStore
+    public let store: LocalStore
+    public let tvboxClient: TVBoxClient
+    public let webdavService: WebDAVSyncService
+    public let iptvService: IPTVService
+    public let angelLiveManager: AngelLiveManager
+    public let liveDanmuService: LiveDanmuService
+    private let userDefaults: UserDefaults
+    private var cancellables: Set<AnyCancellable> = []
+
+    private enum DefaultsKey {
+        static let hapticsEnabled = "lgerkino.pref.hapticsEnabled"
+        static let holdSpeed = "lgerkino.pref.holdSpeed"
+        static let autoEnterPiP = "lgerkino.pref.autoEnterPiP"
+        static let rememberSpeed = "lgerkino.pref.rememberSpeed"
+        static let autoPlayNext = "lgerkino.pref.autoPlayNext"
+    }
+
+    public init(
+        userDefaults: UserDefaults = .standard,
+        keychain: KeychainStore = KeychainStore(),
+        store: LocalStore? = nil,
+        tvboxClient: TVBoxClient = TVBoxClient()
+    ) {
+        self.userDefaults = userDefaults
+        self.keychain = keychain
+        let resolvedStore = store ?? LocalStore()
+        self.store = resolvedStore
+        self.tvboxClient = tvboxClient
+        self.webdavService = WebDAVSyncService(keychain: keychain)
+        self.iptvService = IPTVService(store: resolvedStore)
+        let angelMgr = AngelLiveManager(store: resolvedStore, keychain: keychain)
+        self.angelLiveManager = angelMgr
+        self.liveDanmuService = LiveDanmuService(angelLive: angelMgr)
+
+        let storedHaptics = userDefaults.object(forKey: DefaultsKey.hapticsEnabled) as? Bool ?? true
+        let storedHoldSpeed = userDefaults.object(forKey: DefaultsKey.holdSpeed) as? Double ?? 2.0
+        let storedAutoPiP = userDefaults.object(forKey: DefaultsKey.autoEnterPiP) as? Bool ?? true
+        let storedRememberSpeed = userDefaults.object(forKey: DefaultsKey.rememberSpeed) as? Bool ?? true
+        let storedAutoPlayNext = userDefaults.object(forKey: DefaultsKey.autoPlayNext) as? Bool ?? true
+
+        self.hapticsEnabled = storedHaptics
+        self.preferredHoldSpeed = storedHoldSpeed
+        self.autoEnterPiP = storedAutoPiP
+        self.rememberSpeedAcrossEpisodes = storedRememberSpeed
+        self.autoPlayNextEpisode = storedAutoPlayNext
+        self.telemetry = DeviceTelemetry.current()
+        self.activeSite = resolvedStore.preferredActiveSite()
+
+        KinoHaptics.shared.isEnabled = storedHaptics
+        KinoHaptics.shared.prepare()
+
+        // Forward LocalStore updates cleanly so views observing AppContainer refresh reactively
+        resolvedStore.$document
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.storeRevision &+= 1
+                self.reconcileActiveSite()
+            }
+            .store(in: &cancellables)
+
+        // Optional background WebDAV sync on launch
+        if resolvedStore.webdavConfig.autoSyncOnLaunch && resolvedStore.webdavConfig.isConfigured {
+            Task { [weak self] in
+                guard let self else { return }
+                _ = try? await self.webdavService.syncBidirectional(store: self.store)
+            }
+        }
+    }
+
+    public func selectTab(_ tab: AppTab) {
+        guard selectedTab != tab else { return }
+        KinoHaptics.shared.selection()
+        selectedTab = tab
+    }
+
+    public func selectSite(_ site: SiteConfig) {
+        KinoHaptics.shared.selection()
+        activeSite = site
+        store.selectActiveSite(site.id)
+    }
+
+    public func presentPlayer(request: PlaybackMediaRequest) {
+        KinoHaptics.shared.tap()
+        activePlaybackRequest = request
+    }
+
+    /// Refreshes a subscription via `TVBoxClient` and persists discovered sites & TVBox live sources.
+    @discardableResult
+    public func refreshSubscription(_ sub: SubscriptionItem) async throws -> SubscriptionRefreshResult {
+        do {
+            let result = try await tvboxClient.refreshSubscription(sub)
+            var updatedSub = sub
+            if let rt = result.resolvedRuntimeUrl, !rt.isEmpty {
+                updatedSub.runtimeUrl = rt
+            }
+            updatedSub.siteCount = result.sites.count
+            updatedSub.lastUpdatedAt = Date().timeIntervalSince1970 * 1000
+            updatedSub.lastError = result.warning
+            store.upsertSubscription(updatedSub)
+            store.setCachedSites(
+                for: updatedSub.id,
+                sites: result.sites,
+                tvBoxLiveSources: result.liveSources
+            )
+            reconcileActiveSite()
+            return result
+        } catch {
+            store.recordSubscriptionError(id: sub.id, error: error.localizedDescription)
+            throw error
+        }
+    }
+
+    private func reconcileActiveSite() {
+        let visible = store.mergedSites(includeHidden: false)
+        if let current = activeSite, let updated = visible.first(where: { $0.id == current.id }) {
+            activeSite = updated
+        } else {
+            activeSite = store.preferredActiveSite()
+        }
+    }
+}

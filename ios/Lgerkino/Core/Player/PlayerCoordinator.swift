@@ -1,0 +1,1093 @@
+import AVFoundation
+import AVKit
+import Combine
+import Foundation
+import MediaPlayer
+import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
+#if canImport(KSPlayer)
+import KSPlayer
+#endif
+
+/// Dual-engine playback coordinator supporting:
+/// - KSPlayer (`KSAVPlayer` VideoToolbox HDR + `KSMEPlayer` FFmpeg fallback) when linked
+/// - Native `AVPlayer` + `AVPictureInPictureController` fallback with full header/track/NowPlaying support
+@MainActor
+public final class PlayerCoordinator: NSObject, ObservableObject {
+    // MARK: - Published Playback State
+    @Published public private(set) var currentRequest: PlaybackMediaRequest?
+    @Published public private(set) var isPlaying: Bool = false
+    @Published public private(set) var isBuffering: Bool = false
+    @Published public private(set) var currentTime: TimeInterval = 0
+    @Published public private(set) var duration: TimeInterval = 0
+    @Published public private(set) var bufferedTime: TimeInterval = 0
+    @Published public private(set) var errorMessage: String?
+
+    @Published public var playbackRate: Float = 1.0
+    @Published public private(set) var isHoldSpeedActive: Bool = false
+    @Published public private(set) var activeHoldSpeed: Float = 2.0
+    @Published public var aspectMode: VideoAspectMode = .fit
+    @Published public var enginePreference: PlayerEnginePreference = .auto
+    @Published public private(set) var isPiPActive: Bool = false
+    @Published public private(set) var isPiPPossible: Bool = false
+
+    @Published public private(set) var audioTracks: [PlaybackTrackOption] = []
+    @Published public private(set) var subtitleTracks: [PlaybackTrackOption] = []
+    @Published public private(set) var metrics: PlayerRealtimeMetrics = .empty
+    @Published public var toastBanner: String?
+
+    /// Version counter incremented whenever the underlying video view changes so SwiftUI remounts cleanly.
+    @Published public private(set) var surfaceRevision: Int = 0
+
+    // MARK: - Settings & Phase 2 Tracking Callbacks injected from AppContainer / FullScreenPlayerView
+    public var autoEnterPiP: Bool = true
+    public var preferredHoldSpeed: Float = 2.0
+    public var autoPlayNextEpisode: Bool = true
+    public var episodeResolver: ((PlaybackEpisode) async throws -> (URL, [String: String]))?
+    public var angelLiveQualityResolver: ((String, String, String?, AngelLivePlaybackRoute, AngelLiveQualityItem) async throws -> [AngelLivePlaybackRoute])?
+    public var onProgressCheckpoint: ((TimeInterval, TimeInterval, Float, PlaybackMediaRequest) -> Void)?
+    public var onRateChanged: ((Float, PlaybackMediaRequest) -> Void)?
+    public var onEpisodeChanged: ((PlaybackMediaRequest) -> Void)?
+
+    // MARK: - Private Engine State
+    private var rateBeforeHold: Float = 1.0
+    private var telemetryTimer: Timer?
+    private var toastDismissTask: Task<Void, Never>?
+    private var episodeResolveTask: Task<Void, Never>?
+    private var didRegisterRemoteCommands = false
+    private var didApplyIntroSkip = false
+    private var didApplyOutroSkip = false
+    private var lastHistoryCheckpointAt: Date = .distantPast
+
+    #if canImport(KSPlayer)
+    private var ksLayer: KSPlayerLayer?
+    #endif
+
+    // Native AVPlayer fallback (also used when KSPlayer is not linked in lightweight tests)
+    private var avPlayer: AVPlayer?
+    private var avPlayerLayer: AVPlayerLayer?
+    private var avTimeObserver: Any?
+    private var avStatusObservation: NSKeyValueObservation?
+    private var avTimeControlObservation: NSKeyValueObservation?
+    private var avPipController: AVPictureInPictureController?
+
+    public override init() {
+        super.init()
+        configureAudioSession()
+        registerRemoteCommands()
+        #if canImport(UIKit)
+        metrics.displayMaxFPS = UIScreen.main.maximumFramesPerSecond
+        #endif
+    }
+
+    deinit {
+        telemetryTimer?.invalidate()
+    }
+
+    // MARK: - Load & Lifecycle
+
+    public func load(request: PlaybackMediaRequest) {
+        teardownCurrentBackend()
+
+        currentRequest = request
+        enginePreference = request.preferredEngine
+        playbackRate = min(max(request.initialPlaybackRate, 0.5), 3.0)
+        errorMessage = nil
+        currentTime = request.startTime
+        duration = 0
+        bufferedTime = 0
+        isBuffering = true
+        isPlaying = false
+        didApplyIntroSkip = false
+        didApplyOutroSkip = false
+        lastHistoryCheckpointAt = .distantPast
+        audioTracks = []
+        subtitleTracks = []
+
+        configureAudioSession()
+
+        #if canImport(KSPlayer)
+        loadWithKSPlayer(request: request)
+        #else
+        loadWithNativeAVPlayer(request: request)
+        #endif
+
+        surfaceRevision &+= 1
+        startTelemetryTimer()
+        updateNowPlayingInfo()
+    }
+
+    public func switchEngine(_ engine: PlayerEnginePreference) {
+        guard let req = currentRequest else { return }
+        emitProgressCheckpoint(force: true)
+        let resumeAt = currentTime
+        let updated = PlaybackMediaRequest(
+            id: req.id,
+            title: req.title,
+            subtitle: req.subtitle,
+            url: req.url,
+            headers: req.headers,
+            isLive: req.isLive,
+            startTime: req.isLive ? 0 : resumeAt,
+            introSkipSeconds: req.introSkipSeconds,
+            outroSkipSeconds: req.outroSkipSeconds,
+            initialPlaybackRate: playbackRate,
+            preferredEngine: engine,
+            danmuKeyword: req.danmuKeyword,
+            episodes: req.episodes,
+            currentEpisodeIndex: req.currentEpisodeIndex,
+            vodContext: req.vodContext,
+            liveContext: req.liveContext
+        )
+        showToast("切换内核：\(engine.shortLabel)")
+        load(request: updated)
+    }
+
+    public func reloadCurrentStream() {
+        guard let req = currentRequest else { return }
+        showToast("正在重新连接直播流…")
+        load(request: req)
+    }
+
+    public func switchIPTVLine(to index: Int) {
+        guard let req = currentRequest,
+              case .iptv(let sourceId, let sourceName, let channelId, let channelName, let group, let lines, _, let epgNow) = req.liveContext,
+              lines.indices.contains(index),
+              let url = URL(string: lines[index].url) else { return }
+
+        let targetLine = lines[index]
+        let updatedContext: LivePlaybackKind = .iptv(
+            sourceId: sourceId,
+            sourceName: sourceName,
+            channelId: channelId,
+            channelName: channelName,
+            group: group,
+            lines: lines,
+            activeLineIndex: index,
+            epgNowTitle: epgNow
+        )
+        let label = (targetLine.label?.isEmpty == false) ? targetLine.label! : "线路 \(index + 1)"
+        let updated = PlaybackMediaRequest(
+            id: req.id,
+            title: req.title,
+            subtitle: req.subtitle,
+            url: url,
+            headers: targetLine.headers ?? [:],
+            isLive: true,
+            preferredEngine: targetLine.url.lowercased().contains(".flv") ? .ffmpeg : enginePreference,
+            liveContext: updatedContext
+        )
+        showToast("已切换：\(label)")
+        load(request: updated)
+    }
+
+    public func selectAngelLiveQuality(routeIndex: Int, qualityIndex: Int) {
+        guard let req = currentRequest,
+              case .angelLive(let pluginKey, let platform, let platformName, let roomId, let userId, let anchorName, let routes, _, _) = req.liveContext,
+              routes.indices.contains(routeIndex),
+              routes[routeIndex].qualitys.indices.contains(qualityIndex) else { return }
+
+        let route = routes[routeIndex]
+        let quality = route.qualitys[qualityIndex]
+
+        func applyResolved(allRoutes: [AngelLivePlaybackRoute], rIdx: Int, qIdx: Int) {
+            guard allRoutes.indices.contains(rIdx),
+                  allRoutes[rIdx].qualitys.indices.contains(qIdx),
+                  let streamURL = URL(string: allRoutes[rIdx].qualitys[qIdx].url) else { return }
+            let chosen = allRoutes[rIdx].qualitys[qIdx]
+            let updatedCtx: LivePlaybackKind = .angelLive(
+                pluginKey: pluginKey,
+                platform: platform,
+                platformName: platformName,
+                roomId: roomId,
+                userId: userId,
+                anchorName: anchorName,
+                routes: allRoutes,
+                activeRouteIndex: rIdx,
+                activeQualityIndex: qIdx
+            )
+            let nextReq = PlaybackMediaRequest(
+                id: req.id,
+                title: req.title,
+                subtitle: "\(platformName) · \(anchorName) · \(chosen.title)",
+                url: streamURL,
+                headers: chosen.headers ?? [:],
+                isLive: true,
+                preferredEngine: chosen.url.lowercased().contains(".flv") ? .ffmpeg : enginePreference,
+                liveContext: updatedCtx
+            )
+            showToast("已切换：\(allRoutes[rIdx].displayName) · \(chosen.title)")
+            load(request: nextReq)
+        }
+
+        if quality.refreshOnSelect, let resolver = angelLiveQualityResolver {
+            episodeResolveTask?.cancel()
+            isBuffering = true
+            showToast("正在重新签名 \(quality.title)…")
+            episodeResolveTask = Task { [weak self] in
+                do {
+                    let refreshedRoutes = try await resolver(pluginKey, roomId, userId, route, quality)
+                    guard !Task.isCancelled else { return }
+                    let matchedRouteIdx = refreshedRoutes.firstIndex(where: { $0.cdn == route.cdn }) ?? 0
+                    let matchedQualIdx = refreshedRoutes[matchedRouteIdx].qualitys.firstIndex(where: {
+                        $0.qn == quality.qn || $0.title == quality.title
+                    }) ?? 0
+                    await MainActor.run {
+                        applyResolved(allRoutes: refreshedRoutes, rIdx: matchedRouteIdx, qIdx: matchedQualIdx)
+                    }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        self?.isBuffering = false
+                        self?.showToast("切换清晰度失败：\(error.localizedDescription)")
+                    }
+                }
+            }
+        } else {
+            applyResolved(allRoutes: routes, rIdx: routeIndex, qIdx: qualityIndex)
+        }
+    }
+
+    public func selectEpisode(at index: Int) {
+        guard let req = currentRequest, req.episodes.indices.contains(index) else { return }
+        emitProgressCheckpoint(force: true)
+        episodeResolveTask?.cancel()
+
+        let ep = req.episodes[index]
+        let preservedRate = playbackRate
+
+        func launchEpisode(resolvedURL: URL, resolvedHeaders: [String: String]) {
+            let next = PlaybackMediaRequest(
+                id: "\(req.vodContext?.showId ?? req.id)::\(ep.id)",
+                title: req.title,
+                subtitle: ep.title,
+                url: resolvedURL,
+                headers: resolvedHeaders.isEmpty ? req.headers : resolvedHeaders,
+                isLive: false,
+                startTime: 0,
+                introSkipSeconds: req.introSkipSeconds,
+                outroSkipSeconds: req.outroSkipSeconds,
+                initialPlaybackRate: preservedRate,
+                preferredEngine: enginePreference,
+                danmuKeyword: req.danmuKeyword,
+                episodes: req.episodes,
+                currentEpisodeIndex: index,
+                vodContext: req.vodContext
+            )
+            showToast("正在播放：\(ep.title)")
+            load(request: next)
+            onEpisodeChanged?(next)
+        }
+
+        if ep.rawPlayToken != nil, let resolver = episodeResolver {
+            isBuffering = true
+            showToast("正在解析：\(ep.title)...")
+            episodeResolveTask = Task { [weak self] in
+                do {
+                    let (url, headers) = try await resolver(ep)
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        launchEpisode(resolvedURL: url, resolvedHeaders: headers)
+                    }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        self?.isBuffering = false
+                        self?.showToast("选集解析失败：\(error.localizedDescription)")
+                    }
+                }
+            }
+        } else {
+            launchEpisode(resolvedURL: ep.url, resolvedHeaders: ep.headers)
+        }
+    }
+
+    public func playNextEpisodeIfAvailable() -> Bool {
+        guard autoPlayNextEpisode, let req = currentRequest else { return false }
+        let nextIndex = req.currentEpisodeIndex + 1
+        guard req.episodes.indices.contains(nextIndex) else { return false }
+        selectEpisode(at: nextIndex)
+        return true
+    }
+
+    public func shutdown() {
+        emitProgressCheckpoint(force: true)
+        episodeResolveTask?.cancel()
+        episodeResolveTask = nil
+        telemetryTimer?.invalidate()
+        telemetryTimer = nil
+        toastDismissTask?.cancel()
+        teardownCurrentBackend()
+        clearNowPlayingInfo()
+    }
+
+    private func emitProgressCheckpoint(force: Bool) {
+        guard let req = currentRequest, !req.isLive else { return }
+        guard currentTime > 1 || duration > 0 else { return }
+        let now = Date()
+        if !force && now.timeIntervalSince(lastHistoryCheckpointAt) < 5.0 {
+            return
+        }
+        lastHistoryCheckpointAt = now
+        onProgressCheckpoint?(currentTime, duration, playbackRate, req)
+    }
+
+    // MARK: - Transport Controls
+
+    public func play() {
+        #if canImport(KSPlayer)
+        ksLayer?.play()
+        ksLayer?.player.playbackRate = effectiveRate
+        #else
+        avPlayer?.play()
+        avPlayer?.rate = effectiveRate
+        #endif
+        isPlaying = true
+        updateNowPlayingInfo()
+    }
+
+    public func pause() {
+        #if canImport(KSPlayer)
+        ksLayer?.pause()
+        #else
+        avPlayer?.pause()
+        #endif
+        isPlaying = false
+        emitProgressCheckpoint(force: true)
+        updateNowPlayingInfo()
+    }
+
+    public func togglePlayPause() {
+        if isPlaying {
+            pause()
+        } else {
+            play()
+        }
+    }
+
+    public func seek(to time: TimeInterval, autoPlay: Bool = true) {
+        let clamped: TimeInterval
+        if duration > 0 {
+            clamped = min(max(time, 0), duration)
+        } else {
+            clamped = max(time, 0)
+        }
+        currentTime = clamped
+
+        #if canImport(KSPlayer)
+        ksLayer?.seek(time: clamped, autoPlay: autoPlay) { [weak self] _ in
+            Task { @MainActor in
+                self?.updateNowPlayingInfo()
+            }
+        }
+        #else
+        let cmTime = CMTime(seconds: clamped, preferredTimescale: 600)
+        avPlayer?.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor in
+                if autoPlay { self?.play() }
+                self?.updateNowPlayingInfo()
+            }
+        }
+        #endif
+    }
+
+    public func seekBy(delta: TimeInterval) {
+        seek(to: currentTime + delta, autoPlay: isPlaying)
+    }
+
+    public func skipIntro() {
+        guard let req = currentRequest, req.introSkipSeconds > 0 else { return }
+        KinoHaptics.shared.tap()
+        seek(to: req.introSkipSeconds, autoPlay: true)
+        showToast("已跳过片头 (\(Int(req.introSkipSeconds))s)")
+    }
+
+    // MARK: - Playback Speed & Hold-to-Speed
+
+    private var effectiveRate: Float {
+        isHoldSpeedActive ? activeHoldSpeed : playbackRate
+    }
+
+    public func setPlaybackRate(_ rate: Float) {
+        let clamped = min(max(rate, 0.5), 3.0)
+        playbackRate = clamped
+        if !isHoldSpeedActive {
+            applyRateToBackend(clamped)
+        }
+        if let req = currentRequest {
+            onRateChanged?(clamped, req)
+        }
+        showToast(String(format: "播放倍速 %.2gx", clamped))
+        updateNowPlayingInfo()
+    }
+
+    public func beginHoldSpeed(overrideRate: Float? = nil) {
+        guard !isHoldSpeedActive else { return }
+        rateBeforeHold = playbackRate
+        activeHoldSpeed = overrideRate ?? preferredHoldSpeed
+        isHoldSpeedActive = true
+        if !isPlaying {
+            play()
+        }
+        applyRateToBackend(activeHoldSpeed)
+        KinoHaptics.shared.lockEngage()
+    }
+
+    public func endHoldSpeed() {
+        guard isHoldSpeedActive else { return }
+        isHoldSpeedActive = false
+        playbackRate = rateBeforeHold
+        applyRateToBackend(rateBeforeHold)
+        KinoHaptics.shared.soft()
+    }
+
+    private func applyRateToBackend(_ rate: Float) {
+        #if canImport(KSPlayer)
+        ksLayer?.player.playbackRate = rate
+        #else
+        if isPlaying {
+            avPlayer?.rate = rate
+        }
+        #endif
+    }
+
+    // MARK: - Aspect Ratio & PiP
+
+    public func setAspectMode(_ mode: VideoAspectMode) {
+        aspectMode = mode
+        #if canImport(KSPlayer)
+        switch mode {
+        case .fit, .ratio16x9, .ratio21x9:
+            ksLayer?.player.contentMode = .scaleAspectFit
+        case .fill, .autoCrop:
+            ksLayer?.player.contentMode = .scaleAspectFill
+        }
+        #else
+        switch mode {
+        case .fit, .ratio16x9, .ratio21x9:
+            avPlayerLayer?.videoGravity = .resizeAspect
+        case .fill, .autoCrop:
+            avPlayerLayer?.videoGravity = .resizeAspectFill
+        }
+        #endif
+        showToast("画面比例：\(mode.rawValue)")
+    }
+
+    public func togglePiP() {
+        #if canImport(KSPlayer)
+        guard let ksLayer else { return }
+        ksLayer.isPipActive.toggle()
+        isPiPActive = ksLayer.isPipActive
+        #else
+        guard let pip = avPipController, pip.isPictureInPicturePossible else {
+            showToast("当前流暂不支持画中画")
+            return
+        }
+        if pip.isPictureInPictureActive {
+            pip.stopPictureInPicture()
+        } else {
+            pip.startPictureInPicture()
+        }
+        #endif
+    }
+
+    // MARK: - Track Switching (Audio & Subtitles)
+
+    public func selectTrack(_ option: PlaybackTrackOption) {
+        #if canImport(KSPlayer)
+        guard let player = ksLayer?.player else { return }
+        let mediaType: AVMediaType = option.kind == .audio ? .audio : .subtitle
+        let tracks = player.tracks(mediaType: mediaType)
+        if let matched = tracks.first(where: { $0.trackID == option.rawTrackID }) {
+            selectKSPlayerTrack(matched, on: player)
+            refreshTracks()
+            showToast("已切换\(option.kind == .audio ? "音轨" : "字幕")：\(option.title)")
+        }
+        #else
+        guard let item = avPlayer?.currentItem else { return }
+        let characteristic: AVMediaCharacteristic = option.kind == .audio ? .audible : .legible
+        if let group = item.asset.mediaSelectionGroup(forMediaCharacteristic: characteristic) {
+            let idx = Int(option.rawTrackID)
+            if group.options.indices.contains(idx) {
+                item.select(group.options[idx], in: group)
+                refreshTracks()
+                showToast("已切换\(option.kind == .audio ? "音轨" : "字幕")：\(option.title)")
+            }
+        }
+        #endif
+    }
+
+    public func disableSubtitles() {
+        #if canImport(KSPlayer)
+        guard let player = ksLayer?.player else { return }
+        for track in player.tracks(mediaType: .subtitle) {
+            track.isEnabled = false
+        }
+        refreshTracks()
+        showToast("已关闭内封字幕")
+        #else
+        guard let item = avPlayer?.currentItem,
+              let group = item.asset.mediaSelectionGroup(forMediaCharacteristic: .legible) else { return }
+        item.select(nil, in: group)
+        refreshTracks()
+        showToast("已关闭内封字幕")
+        #endif
+    }
+
+    public func showToast(_ message: String) {
+        toastDismissTask?.cancel()
+        withAnimation(KinoTheme.Motion.standard) {
+            toastBanner = message
+        }
+        toastDismissTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_100_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(KinoTheme.Motion.standard) {
+                self?.toastBanner = nil
+            }
+        }
+    }
+
+    // MARK: - Surface Hosting View
+
+    #if canImport(UIKit)
+    public func makeHostVideoView() -> UIView {
+        #if canImport(KSPlayer)
+        if let view = ksLayer?.player.view {
+            view.backgroundColor = .black
+            return view
+        }
+        #endif
+
+        let container = AVPlayerContainerView()
+        container.backgroundColor = .black
+        if let avPlayer {
+            container.playerLayer.player = avPlayer
+            container.playerLayer.videoGravity = (aspectMode == .fill || aspectMode == .autoCrop) ? .resizeAspectFill : .resizeAspect
+            avPlayerLayer = container.playerLayer
+            attachAVPiPController(to: container.playerLayer)
+        }
+        return container
+    }
+    #endif
+
+    // MARK: - KSPlayer Backend Implementation
+
+    #if canImport(KSPlayer)
+    private func loadWithKSPlayer(request: PlaybackMediaRequest) {
+        // Apply Lgerkino thermal-safe buffer limits (15s forward, 30s max) & HW decode priority.
+        KSOptions.hardwareDecode = true
+        KSOptions.preferredForwardBufferDuration = request.isLive ? 3.0 : 15.0
+        KSOptions.maxBufferDuration = request.isLive ? 10.0 : 30.0
+        KSOptions.canStartPictureInPictureAutomaticallyFromInline = autoEnterPiP
+
+        switch request.preferredEngine {
+        case .auto:
+            KSOptions.firstPlayerType = KSAVPlayer.self
+            KSOptions.secondPlayerType = KSMEPlayer.self
+        case .avPlayer:
+            KSOptions.firstPlayerType = KSAVPlayer.self
+            KSOptions.secondPlayerType = nil
+        case .ffmpeg:
+            KSOptions.firstPlayerType = KSMEPlayer.self
+            KSOptions.secondPlayerType = KSAVPlayer.self
+        }
+
+        let options = KSOptions()
+        options.hardwareDecode = true
+        options.preferredForwardBufferDuration = request.isLive ? 3.0 : 15.0
+        options.maxBufferDuration = request.isLive ? 10.0 : 30.0
+        options.canStartPictureInPictureAutomaticallyFromInline = autoEnterPiP
+        options.startPlayTime = request.startTime
+        options.startPlayRate = playbackRate
+        options.registerRemoteControll = true
+        options.isAccurateSeek = true
+        options.nobuffer = request.isLive
+
+        if !request.headers.isEmpty {
+            options.appendHeader(request.headers)
+        }
+        if let ua = request.headers["User-Agent"] ?? request.headers["user-agent"] {
+            options.userAgent = ua
+        }
+        if let referer = request.headers["Referer"] ?? request.headers["referer"] {
+            options.referer = referer
+        }
+
+        let layer = KSPlayerLayer(url: request.url, isAutoPlay: true, options: options, delegate: self)
+        layer.player.allowsExternalPlayback = true
+        layer.player.usesExternalPlaybackWhileExternalScreenIsActive = true
+        self.ksLayer = layer
+        self.isPiPPossible = AVPictureInPictureController.isPictureInPictureSupported()
+    }
+
+    private func selectKSPlayerTrack<T: MediaPlayerTrack>(_ track: T, on player: any MediaPlayerProtocol) {
+        player.select(track: track)
+    }
+    #endif
+
+    // MARK: - Native AVPlayer Fallback Implementation
+
+    private func loadWithNativeAVPlayer(request: PlaybackMediaRequest) {
+        let assetOptions: [String: Any] = request.headers.isEmpty
+            ? [:]
+            : ["AVURLAssetHTTPHeaderFieldsKey": request.headers]
+        let asset = AVURLAsset(url: request.url, options: assetOptions)
+        let item = AVPlayerItem(asset: asset)
+        item.preferredForwardBufferDuration = request.isLive ? 3.0 : 18.0
+
+        let player = AVPlayer(playerItem: item)
+        player.allowsExternalPlayback = true
+        player.usesExternalPlaybackWhileExternalScreenIsActive = true
+        self.avPlayer = player
+
+        avStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
+            Task { @MainActor in
+                guard let self else { return }
+                switch observed.status {
+                case .readyToPlay:
+                    self.isBuffering = false
+                    let dur = observed.duration.seconds
+                    if dur.isFinite && dur > 0 { self.duration = dur }
+                    if request.startTime > 0 {
+                        self.seek(to: request.startTime, autoPlay: true)
+                    } else if !request.isLive && request.introSkipSeconds > 0 && !self.didApplyIntroSkip {
+                        self.didApplyIntroSkip = true
+                        self.seek(to: request.introSkipSeconds, autoPlay: true)
+                        self.showToast("已自动跳过片头 (\(Int(request.introSkipSeconds))s)")
+                    } else {
+                        self.play()
+                    }
+                    self.refreshTracks()
+                case .failed:
+                    self.isBuffering = false
+                    self.errorMessage = observed.error?.localizedDescription ?? "无法加载该视频流"
+                default:
+                    break
+                }
+            }
+        }
+
+        avTimeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] observed, _ in
+            Task { @MainActor in
+                guard let self else { return }
+                switch observed.timeControlStatus {
+                case .playing:
+                    self.isPlaying = true
+                    self.isBuffering = false
+                case .waitingToPlayAtSpecifiedRate:
+                    self.isBuffering = true
+                case .paused:
+                    self.isPlaying = false
+                @unknown default:
+                    break
+                }
+            }
+        }
+
+        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+        avTimeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+            Task { @MainActor in
+                guard let self else { return }
+                let sec = time.seconds
+                if sec.isFinite {
+                    self.currentTime = sec
+                    self.emitProgressCheckpoint(force: false)
+                    self.evaluateAutoOutroSkip(currentTime: sec)
+                }
+                if let range = self.avPlayer?.currentItem?.loadedTimeRanges.first?.timeRangeValue {
+                    let end = CMTimeGetSeconds(CMTimeAdd(range.start, range.duration))
+                    if end.isFinite { self.bufferedTime = end }
+                }
+            }
+        }
+    }
+
+    private func attachAVPiPController(to layer: AVPlayerLayer) {
+        guard AVPictureInPictureController.isPictureInPictureSupported() else {
+            isPiPPossible = false
+            return
+        }
+        let pip = AVPictureInPictureController(playerLayer: layer)
+        pip?.delegate = self
+        pip?.canStartPictureInPictureAutomaticallyFromInline = autoEnterPiP
+        avPipController = pip
+        isPiPPossible = true
+    }
+
+    private func teardownCurrentBackend() {
+        #if canImport(KSPlayer)
+        ksLayer?.delegate = nil
+        ksLayer?.stop()
+        ksLayer = nil
+        #endif
+
+        if let observer = avTimeObserver {
+            avPlayer?.removeTimeObserver(observer)
+            avTimeObserver = nil
+        }
+        avStatusObservation?.invalidate()
+        avStatusObservation = nil
+        avTimeControlObservation?.invalidate()
+        avTimeControlObservation = nil
+        avPipController?.delegate = nil
+        avPipController = nil
+        avPlayer?.pause()
+        avPlayer = nil
+        avPlayerLayer = nil
+        isPiPActive = false
+    }
+
+    // MARK: - Tracks & Live Telemetry Sampling
+
+    private func refreshTracks() {
+        #if canImport(KSPlayer)
+        guard let player = ksLayer?.player else { return }
+        audioTracks = player.tracks(mediaType: .audio).map { track in
+            PlaybackTrackOption(
+                id: "audio-\(track.trackID)",
+                rawTrackID: track.trackID,
+                kind: .audio,
+                title: track.name.isEmpty ? (track.languageCode ?? "音轨 #\(track.trackID)") : track.name,
+                language: track.languageCode,
+                isSelected: track.isEnabled
+            )
+        }
+        subtitleTracks = player.tracks(mediaType: .subtitle).map { track in
+            PlaybackTrackOption(
+                id: "sub-\(track.trackID)",
+                rawTrackID: track.trackID,
+                kind: .subtitle,
+                title: track.name.isEmpty ? (track.languageCode ?? "字幕 #\(track.trackID)") : track.name,
+                language: track.languageCode,
+                isSelected: track.isEnabled
+            )
+        }
+        #else
+        guard let item = avPlayer?.currentItem else { return }
+        if let group = item.asset.mediaSelectionGroup(forMediaCharacteristic: .audible) {
+            let selected = item.currentMediaSelection.selectedMediaOption(in: group)
+            audioTracks = group.options.enumerated().map { idx, opt in
+                PlaybackTrackOption(
+                    id: "audio-\(idx)",
+                    rawTrackID: Int32(idx),
+                    kind: .audio,
+                    title: opt.displayName,
+                    language: opt.locale?.identifier,
+                    isSelected: opt == selected
+                )
+            }
+        }
+        if let group = item.asset.mediaSelectionGroup(forMediaCharacteristic: .legible) {
+            let selected = item.currentMediaSelection.selectedMediaOption(in: group)
+            subtitleTracks = group.options.enumerated().map { idx, opt in
+                PlaybackTrackOption(
+                    id: "sub-\(idx)",
+                    rawTrackID: Int32(idx),
+                    kind: .subtitle,
+                    title: opt.displayName,
+                    language: opt.locale?.identifier,
+                    isSelected: opt == selected
+                )
+            }
+        }
+        #endif
+    }
+
+    private func startTelemetryTimer() {
+        telemetryTimer?.invalidate()
+        telemetryTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.sampleTelemetry()
+            }
+        }
+    }
+
+    private func sampleTelemetry() {
+        var next = metrics
+        #if canImport(UIKit)
+        next.displayMaxFPS = UIScreen.main.maximumFramesPerSecond
+        #endif
+
+        #if canImport(KSPlayer)
+        if let player = ksLayer?.player {
+            let size = player.naturalSize
+            if size.width > 0 && size.height > 0 {
+                next.resolution = "\(Int(size.width))×\(Int(size.height))"
+            }
+            next.sourceFPS = Double(player.nominalFrameRate)
+            next.bufferDuration = max(0, player.playableTime - player.currentPlaybackTime)
+            next.engineName = String(describing: type(of: player))
+            next.hwDecodeLabel = "VideoToolbox HW"
+
+            if let info = player.dynamicInfo {
+                let totalBps = info.videoBitrate + info.audioBitrate
+                if totalBps > 0 {
+                    next.bitrateKbps = totalBps / 1000
+                }
+                next.droppedFrames = Int(info.droppedVideoFrameCount)
+            }
+            if let videoTrack = player.tracks(mediaType: .video).first(where: \.isEnabled) {
+                next.videoCodec = videoTrack.name.isEmpty ? "H.264 / HEVC" : videoTrack.name
+                if videoTrack.dovi != nil {
+                    next.hdrTag = "Dolby Vision"
+                } else if videoTrack.bitDepth >= 10 {
+                    next.hdrTag = "HDR10"
+                } else {
+                    next.hdrTag = "SDR"
+                }
+            }
+        }
+        #else
+        if let item = avPlayer?.currentItem {
+            let size = item.presentationSize
+            if size.width > 0 && size.height > 0 {
+                next.resolution = "\(Int(size.width))×\(Int(size.height))"
+            }
+            next.bufferDuration = max(0, bufferedTime - currentTime)
+            next.engineName = "AVPlayer"
+            next.hwDecodeLabel = "VideoToolbox HW"
+            if let event = item.accessLog()?.events.last {
+                if event.indicatedBitrate > 0 {
+                    next.bitrateKbps = Int(event.indicatedBitrate / 1000)
+                }
+                next.droppedFrames = event.numberOfDroppedVideoFrames
+            }
+        }
+        #endif
+
+        metrics = next
+    }
+
+    // MARK: - Audio Session & Now Playing
+
+    private func configureAudioSession() {
+        #if canImport(UIKit)
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay])
+            try session.setActive(true)
+        } catch {
+            // Non-fatal in simulator environments
+        }
+        #endif
+    }
+
+    private func registerRemoteCommands() {
+        guard !didRegisterRemoteCommands else { return }
+        didRegisterRemoteCommands = true
+
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.isEnabled = true
+        center.playCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.play() }
+            return .success
+        }
+        center.pauseCommand.isEnabled = true
+        center.pauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.pause() }
+            return .success
+        }
+        center.togglePlayPauseCommand.isEnabled = true
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.togglePlayPause() }
+            return .success
+        }
+        center.skipForwardCommand.isEnabled = true
+        center.skipForwardCommand.preferredIntervals = [15]
+        center.skipForwardCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.seekBy(delta: 15) }
+            return .success
+        }
+        center.skipBackwardCommand.isEnabled = true
+        center.skipBackwardCommand.preferredIntervals = [15]
+        center.skipBackwardCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.seekBy(delta: -15) }
+            return .success
+        }
+        center.changePlaybackPositionCommand.isEnabled = true
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else {
+                return .commandFailed
+            }
+            Task { @MainActor in self?.seek(to: posEvent.positionTime) }
+            return .success
+        }
+    }
+
+    private func updateNowPlayingInfo() {
+        guard let req = currentRequest else { return }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: req.title,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? effectiveRate : 0.0,
+            MPNowPlayingInfoPropertyIsLiveStream: req.isLive
+        ]
+        if let subtitle = req.subtitle {
+            info[MPMediaItemPropertyArtist] = subtitle
+        }
+        if duration > 0 {
+            info[MPMediaItemPropertyPlaybackDuration] = duration
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func clearNowPlayingInfo() {
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+}
+
+// MARK: - KSPlayerLayerDelegate
+
+#if canImport(KSPlayer)
+extension PlayerCoordinator: KSPlayerLayerDelegate {
+    public func player(layer: KSPlayerLayer, state: KSPlayerState) {
+        switch state {
+        case .preparing, .buffering:
+            isBuffering = true
+        case .readyToPlay:
+            isBuffering = false
+            duration = layer.player.duration
+            refreshTracks()
+            surfaceRevision &+= 1
+            if let req = currentRequest,
+               !req.isLive,
+               req.startTime < 1.0,
+               req.introSkipSeconds > 0,
+               !didApplyIntroSkip {
+                didApplyIntroSkip = true
+                seek(to: req.introSkipSeconds, autoPlay: true)
+                showToast("已自动跳过片头 (\(Int(req.introSkipSeconds))s)")
+            }
+            updateNowPlayingInfo()
+        case .bufferFinished:
+            isBuffering = false
+            isPlaying = true
+            updateNowPlayingInfo()
+        case .paused:
+            isPlaying = false
+            updateNowPlayingInfo()
+        case .playedToTheEnd:
+            isPlaying = false
+            _ = playNextEpisodeIfAvailable()
+        case .error:
+            isBuffering = false
+            isPlaying = false
+        case .initialized:
+            break
+        }
+    }
+
+    public func player(layer: KSPlayerLayer, currentTime: TimeInterval, totalTime: TimeInterval) {
+        self.currentTime = currentTime
+        if totalTime.isFinite && totalTime > 0 {
+            self.duration = totalTime
+        }
+        self.bufferedTime = layer.player.playableTime
+        self.isPiPActive = layer.isPipActive
+
+        emitProgressCheckpoint(force: false)
+        evaluateAutoOutroSkip(currentTime: currentTime)
+    }
+
+    private func evaluateAutoOutroSkip(currentTime: TimeInterval) {
+        if let req = currentRequest,
+           !req.isLive,
+           req.outroSkipSeconds > 0,
+           duration > req.outroSkipSeconds + 20,
+           currentTime >= duration - req.outroSkipSeconds,
+           !didApplyOutroSkip {
+            didApplyOutroSkip = true
+            if playNextEpisodeIfAvailable() {
+                showToast("跳过片尾 · 自动连播下一集")
+            }
+        }
+    }
+
+    public func player(layer: KSPlayerLayer, finish error: Error?) {
+        if let error {
+            errorMessage = error.localizedDescription
+            isBuffering = false
+            isPlaying = false
+        }
+    }
+
+    public func player(layer: KSPlayerLayer, bufferedCount: Int, consumeTime: TimeInterval) {
+        if bufferedCount == 0 {
+            isBuffering = false
+        }
+    }
+}
+#endif
+
+// MARK: - Native AVPictureInPictureControllerDelegate
+
+extension PlayerCoordinator: AVPictureInPictureControllerDelegate {
+    public nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        Task { @MainActor in
+            self.isPiPActive = true
+        }
+    }
+
+    public nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        Task { @MainActor in
+            self.isPiPActive = false
+        }
+    }
+}
+
+// MARK: - SwiftUI Surface Representable
+
+#if canImport(UIKit)
+private final class AVPlayerContainerView: UIView {
+    override static var layerClass: AnyClass { AVPlayerLayer.self }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+}
+
+public struct PlayerVideoSurfaceView: UIViewRepresentable {
+    @ObservedObject var coordinator: PlayerCoordinator
+
+    public init(coordinator: PlayerCoordinator) {
+        self.coordinator = coordinator
+    }
+
+    public func makeUIView(context: Context) -> UIView {
+        let host = UIView()
+        host.backgroundColor = .black
+        host.clipsToBounds = true
+        mountVideo(in: host)
+        context.coordinator.mountedRevision = coordinator.surfaceRevision
+        return host
+    }
+
+    public func updateUIView(_ uiView: UIView, context: Context) {
+        if context.coordinator.mountedRevision != coordinator.surfaceRevision {
+            mountVideo(in: uiView)
+            context.coordinator.mountedRevision = coordinator.surfaceRevision
+        }
+    }
+
+    public func makeCoordinator() -> SurfaceTracker {
+        SurfaceTracker()
+    }
+
+    public final class SurfaceTracker {
+        var mountedRevision: Int = -1
+    }
+
+    private func mountVideo(in host: UIView) {
+        host.subviews.forEach { $0.removeFromSuperview() }
+        let videoView = coordinator.makeHostVideoView()
+        videoView.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(videoView)
+        NSLayoutConstraint.activate([
+            videoView.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            videoView.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            videoView.topAnchor.constraint(equalTo: host.topAnchor),
+            videoView.bottomAnchor.constraint(equalTo: host.bottomAnchor)
+        ])
+    }
+}
+#endif

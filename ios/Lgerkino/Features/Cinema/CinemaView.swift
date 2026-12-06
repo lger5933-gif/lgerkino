@@ -1,0 +1,880 @@
+import SwiftUI
+
+/// Cinema (点播) root view — SWR-cached live VOD discovery featuring:
+/// - Site switcher capsule (TVBox / MacCMS / T4 / Remote CatVod)
+/// - Immersive Hero Spotlight backed by real featured films (or onboarding hero when unconfigured)
+/// - Live Continue Watching strip synced with `LocalStore.history`
+/// - Dynamic Category pills + collapsible multi-dimensional Filter drawer
+/// - Adaptive 3-col (iPhone) / 5-col (iPad) poster grid with infinite scroll pagination
+struct CinemaView: View {
+    @EnvironmentObject private var container: AppContainer
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    @State private var categories: [CategoryItem] = []
+    @State private var filtersByType: [String: [FilterGroup]] = [:]
+    @State private var selectedCategoryId: String = "__HOME__"
+    @State private var activeFilters: [String: String] = [:]
+    @State private var showFilterPanel: Bool = false
+
+    @State private var homeItems: [VodItem] = []
+    @State private var categoryItems: [VodItem] = []
+    @State private var currentPage: Int = 1
+    @State private var totalPages: Int = 1
+    @State private var heroIndex: Int = 0
+
+    @State private var isLoading: Bool = false
+    @State private var isRefreshingSWR: Bool = false
+    @State private var isLoadingMore: Bool = false
+    @State private var fromCacheBadge: Bool = false
+    @State private var errorMessage: String?
+
+    @State private var showingSitePicker: Bool = false
+    @State private var showingSourceManager: Bool = false
+    @State private var showingSyncCenter: Bool = false
+    @State private var showingPlayerLab: Bool = false
+    @State private var selectedVodForDetail: VodItem?
+
+    @Namespace private var categoryNamespace
+
+    private var gridColumns: [GridItem] {
+        let count = horizontalSizeClass == .regular ? 5 : 3
+        return Array(repeating: GridItem(.flexible(), spacing: 12), count: count)
+    }
+
+    private var displayedItems: [VodItem] {
+        selectedCategoryId == "__HOME__" ? homeItems : categoryItems
+    }
+
+    private var currentFilterGroups: [FilterGroup] {
+        guard selectedCategoryId != "__HOME__" else { return [] }
+        return filtersByType[selectedCategoryId] ?? []
+    }
+
+    private var heroCandidates: [VodItem] {
+        let withPic = homeItems.filter { !$0.vodPic.isEmpty }
+        return Array((withPic.isEmpty ? homeItems : withPic).prefix(5))
+    }
+
+    private var activeSiteLabel: String {
+        container.activeSite?.name ?? "配置点播源"
+    }
+
+    var body: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
+                topBar
+
+                if container.activeSite == nil {
+                    onboardingHeroCard
+                } else if let hero = currentHeroItem {
+                    liveHeroSpotlightCard(item: hero)
+                } else {
+                    onboardingHeroCard
+                }
+
+                continueWatchingSection
+
+                if container.activeSite != nil {
+                    categoryAndFilterSection
+                    posterContentSection
+                } else {
+                    emptySiteGuidanceCard
+                }
+            }
+            .padding(.horizontal, horizontalSizeClass == .regular ? 28 : 16)
+            .padding(.top, 10)
+            .padding(.bottom, horizontalSizeClass == .regular ? 36 : KinoTheme.Spacing.floatingDockClearance)
+        }
+        .refreshable {
+            await reloadActiveSite(forceRefresh: true)
+        }
+        .background(ObsidianBackdrop())
+        .toolbar(.hidden, for: .navigationBar)
+        .navigationDestination(isPresented: Binding(
+            get: { selectedVodForDetail != nil },
+            set: { if !$0 { selectedVodForDetail = nil } }
+        )) {
+            if let item = selectedVodForDetail {
+                VodDetailView(item: item)
+            }
+        }
+        .sheet(isPresented: $showingSitePicker) {
+            SitePickerSheet {
+                showingSourceManager = true
+            }
+            .environmentObject(container)
+        }
+        .sheet(isPresented: $showingSourceManager) {
+            SourceManagerSheet()
+                .environmentObject(container)
+        }
+        .sheet(isPresented: $showingSyncCenter) {
+            SyncAndBackupSheet()
+                .environmentObject(container)
+        }
+        .sheet(isPresented: $showingPlayerLab) {
+            PlayerLabSheet()
+                .environmentObject(container)
+        }
+        .task(id: container.activeSite?.id) {
+            await reloadActiveSite(forceRefresh: false)
+        }
+    }
+
+    private var currentHeroItem: VodItem? {
+        guard !heroCandidates.isEmpty else { return nil }
+        return heroCandidates[heroIndex % heroCandidates.count]
+    }
+
+    // MARK: - Top Site Switcher Bar
+
+    private var topBar: some View {
+        HStack(spacing: 12) {
+            if horizontalSizeClass != .regular {
+                KinoBrandMark(size: 32)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Lgerkino")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                Text(container.activeSite?.subscriptionName ?? "自用聚合影院")
+                    .font(KinoTheme.Typography.meta)
+                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            // Quick Player Lab button
+            Button {
+                KinoHaptics.shared.tap()
+                showingPlayerLab = true
+            } label: {
+                Image(systemName: "waveform.and.magnifyingglass")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+                    .frame(width: 34, height: 34)
+                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.72)
+            }
+            .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
+            .accessibilityLabel("播放器实验室")
+
+            // Site selector capsule
+            Button {
+                KinoHaptics.shared.tap()
+                if container.store.mergedSites(includeHidden: false).isEmpty {
+                    showingSourceManager = true
+                } else {
+                    showingSitePicker = true
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    if isRefreshingSWR || isLoading {
+                        ProgressView()
+                            .scaleEffect(0.65)
+                            .tint(KinoTheme.Palette.amber)
+                    } else {
+                        Circle()
+                            .fill(container.activeSite != nil ? KinoTheme.Palette.onlineGreen : KinoTheme.Palette.amber)
+                            .frame(width: 6, height: 6)
+                            .shadow(
+                                color: (container.activeSite != nil ? KinoTheme.Palette.onlineGreen : KinoTheme.Palette.amber).opacity(0.8),
+                                radius: 3
+                            )
+                    }
+                    Text(activeSiteLabel)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.74)
+            }
+            .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
+        }
+    }
+
+    // MARK: - Live Hero Spotlight Card
+
+    private func liveHeroSpotlightCard(item: VodItem) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            // Atmospheric blurred poster backdrop
+            GeometryReader { geo in
+                KinoPosterImage(urlString: item.vodPic, cornerRadius: KinoTheme.Radius.large)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .blur(radius: 26)
+                    .scaleEffect(1.18)
+                    .opacity(0.42)
+            }
+
+            LinearGradient(
+                colors: [
+                    Color(hex: 0x0B0C10).opacity(0.28),
+                    Color(hex: 0x0B0C10).opacity(0.84),
+                    Color(hex: 0x090A0D).opacity(0.96)
+                ],
+                startPoint: .topTrailing,
+                endPoint: .bottomLeading
+            )
+
+            HStack(alignment: .bottom, spacing: 16) {
+                KinoPosterImage(urlString: item.vodPic, cornerRadius: KinoTheme.Radius.small)
+                    .frame(
+                        width: horizontalSizeClass == .regular ? 124 : 96,
+                        height: horizontalSizeClass == .regular ? 182 : 142
+                    )
+                    .shadow(color: Color.black.opacity(0.55), radius: 14, x: 0, y: 8)
+
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack(spacing: 6) {
+                        KinoTelemetryBadge("SPOTLIGHT", tone: .amber, showDot: true)
+                        if let remarks = item.vodRemarks, !remarks.isEmpty {
+                            KinoTelemetryBadge(remarks, tone: .neutral)
+                        }
+                        if let year = item.vodYear, !year.isEmpty {
+                            KinoTelemetryBadge(year, tone: .neutral)
+                        }
+                    }
+
+                    Text(item.vodName)
+                        .font(horizontalSizeClass == .regular ? KinoTheme.Typography.heroTitle : .system(size: 20, weight: .semibold))
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        .lineLimit(2)
+
+                    if let subtitle = heroMetaLine(item) {
+                        Text(subtitle)
+                            .font(KinoTheme.Typography.meta)
+                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                            .lineLimit(2)
+                    }
+
+                    HStack(spacing: 8) {
+                        KinoAmberButton("立即观看", icon: "play.fill") {
+                            selectedVodForDetail = item
+                        }
+
+                        if heroCandidates.count > 1 {
+                            KinoGlassButton("换一部", icon: "sparkles") {
+                                withAnimation(KinoTheme.Motion.standard) {
+                                    heroIndex = (heroIndex + 1) % heroCandidates.count
+                                }
+                            }
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(18)
+        }
+        .frame(minHeight: horizontalSizeClass == .regular ? 228 : 196)
+        .overlay {
+            RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous)
+                .strokeBorder(KinoTheme.Palette.glassRimGradient, lineWidth: 0.75)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous))
+        .shadow(color: Color.black.opacity(0.45), radius: 22, x: 0, y: 12)
+        .onTapGesture {
+            KinoHaptics.shared.tap()
+            selectedVodForDetail = item
+        }
+    }
+
+    private func heroMetaLine(_ item: VodItem) -> String? {
+        var parts: [String] = []
+        if let type = item.typeName, !type.isEmpty { parts.append(type) }
+        if let area = item.vodArea, !area.isEmpty { parts.append(area) }
+        if let actor = item.vodActor, !actor.isEmpty { parts.append(actor) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    // MARK: - Onboarding Hero Card (When Unconfigured)
+
+    private var onboardingHeroCard: some View {
+        ZStack(alignment: .bottomLeading) {
+            RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(hex: 0x1D202A),
+                            Color(hex: 0x12141B),
+                            Color(hex: 0x0B0C10)
+                        ],
+                        startPoint: .topTrailing,
+                        endPoint: .bottomLeading
+                    )
+                )
+                .overlay(alignment: .topTrailing) {
+                    RadialGradient(
+                        colors: [
+                            KinoTheme.Palette.amber.opacity(0.24),
+                            KinoTheme.Palette.amber.opacity(0.05),
+                            Color.clear
+                        ],
+                        center: .topTrailing,
+                        startRadius: 12,
+                        endRadius: 260
+                    )
+                }
+                .overlay(alignment: .topTrailing) {
+                    Circle()
+                        .strokeBorder(Color.white.opacity(0.06), lineWidth: 1)
+                        .frame(width: 210, height: 210)
+                        .overlay {
+                            Circle()
+                                .inset(by: 24)
+                                .strokeBorder(KinoTheme.Palette.amber.opacity(0.14), lineWidth: 0.75)
+                        }
+                        .offset(x: 62, y: -56)
+                }
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    KinoTelemetryBadge("OBSIDIAN CINEMA", tone: .amber, showDot: true)
+                    KinoTelemetryBadge("\(container.telemetry.maxRefreshRate)Hz HDR", tone: .neutral)
+                    KinoTelemetryBadge("DESKTOP SYNC", tone: .online)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("沉浸私享放映室")
+                        .font(KinoTheme.Typography.heroTitle)
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+
+                    Text("一键导入桌面端「映胶」的 cinema-store.json，或添加 TVBox / T4 / 局域网 CatVod 订阅，即刻开启 120Hz 原生点播与跨端续播。")
+                        .font(KinoTheme.Typography.body)
+                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                HStack(spacing: 10) {
+                    KinoAmberButton("导入桌面端配置", icon: "square.and.arrow.down") {
+                        showingSyncCenter = true
+                    }
+                    KinoGlassButton("添加订阅源", icon: "plus.circle") {
+                        showingSourceManager = true
+                    }
+                }
+                .padding(.top, 2)
+            }
+            .padding(20)
+        }
+        .frame(minHeight: horizontalSizeClass == .regular ? 236 : 220)
+        .overlay {
+            RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous)
+                .strokeBorder(KinoTheme.Palette.glassRimGradient, lineWidth: 0.75)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous))
+        .shadow(color: Color.black.opacity(0.45), radius: 22, x: 0, y: 12)
+    }
+
+    // MARK: - Live Continue Watching Strip
+
+    @ViewBuilder
+    private var continueWatchingSection: some View {
+        let items = container.store.history
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                KinoSectionHeader("继续观看", badge: "\(items.count) 部记录", actionTitle: "全部历史") {
+                    container.selectTab(.library)
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(items.prefix(12)) { hist in
+                            continueWatchingCard(hist)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func continueWatchingCard(_ hist: WatchHistoryItem) -> some View {
+        Button {
+            KinoHaptics.shared.tap()
+            selectedVodForDetail = hist.asVodItem
+        } label: {
+            HStack(spacing: 11) {
+                KinoPosterImage(urlString: hist.vodPic, cornerRadius: 8)
+                    .frame(width: 62, height: 90)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 5) {
+                        KinoTelemetryBadge(hist.routeName, tone: .amber)
+                        if abs(hist.speed - 1.0) > 0.05 {
+                            KinoTelemetryBadge(String(format: "%.2gx", hist.speed), tone: .neutral)
+                        }
+                    }
+
+                    Text(hist.vodName)
+                        .font(KinoTheme.Typography.cardTitle)
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        .lineLimit(1)
+
+                    Text("\(hist.episodeName) · \(PlayerTimeFormatter.format(hist.position)) / \(PlayerTimeFormatter.format(hist.duration))")
+                        .font(KinoTheme.Typography.meta)
+                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        .lineLimit(1)
+
+                    // Warm amber precision progress bar
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule(style: .continuous)
+                                .fill(Color.white.opacity(0.08))
+                            Capsule(style: .continuous)
+                                .fill(KinoTheme.Palette.amberButtonGradient)
+                                .frame(width: max(10, geo.size.width * hist.progressFraction))
+                                .shadow(color: KinoTheme.Palette.amber.opacity(0.6), radius: 3)
+                        }
+                    }
+                    .frame(height: 3.5)
+                    .padding(.top, 2)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(11)
+            .frame(width: 266, height: 112)
+            .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.74)
+        }
+        .buttonStyle(KinoPressButtonStyle(scale: 0.975, triggerHaptic: false))
+    }
+
+    // MARK: - Category Filter Bar & Multi-Dimensional Filter Drawer
+
+    private var categoryAndFilterSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        KinoFilterPill(
+                            title: "推荐",
+                            isSelected: selectedCategoryId == "__HOME__",
+                            namespace: categoryNamespace,
+                            matchID: "cinemaCategory"
+                        ) {
+                            selectCategory("__HOME__")
+                        }
+
+                        ForEach(categories) { cat in
+                            KinoFilterPill(
+                                title: cat.typeName,
+                                isSelected: selectedCategoryId == cat.typeId,
+                                namespace: categoryNamespace,
+                                matchID: "cinemaCategory"
+                            ) {
+                                selectCategory(cat.typeId)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                if !currentFilterGroups.isEmpty {
+                    Button {
+                        KinoHaptics.shared.selection()
+                        withAnimation(KinoTheme.Motion.standard) {
+                            showFilterPanel.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "line.3.horizontal.decrease")
+                                .font(.system(size: 12, weight: .semibold))
+                            if !activeFilters.isEmpty {
+                                Text("\(activeFilters.count)")
+                                    .font(KinoTheme.Typography.micro)
+                            }
+                        }
+                        .foregroundStyle(
+                            (!activeFilters.isEmpty || showFilterPanel)
+                                ? KinoTheme.Palette.amberBright
+                                : KinoTheme.Palette.textSecondary
+                        )
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 8)
+                        .kinoGlassCard(
+                            cornerRadius: KinoTheme.Radius.pill,
+                            tintOpacity: 0.78,
+                            highlighted: !activeFilters.isEmpty || showFilterPanel
+                        )
+                    }
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
+                }
+            }
+
+            if showFilterPanel && !currentFilterGroups.isEmpty {
+                filterDrawerPanel
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+    }
+
+    private var filterDrawerPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(currentFilterGroups) { group in
+                HStack(alignment: .center, spacing: 10) {
+                    Text(group.name)
+                        .font(KinoTheme.Typography.metaMedium)
+                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        .frame(width: 44, alignment: .leading)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(group.value) { opt in
+                                let isSelected = (activeFilters[group.key] ?? "") == opt.v
+                                Button {
+                                    KinoHaptics.shared.selection()
+                                    if opt.v.isEmpty || isSelected {
+                                        activeFilters.removeValue(forKey: group.key)
+                                    } else {
+                                        activeFilters[group.key] = opt.v
+                                    }
+                                    Task {
+                                        await loadCategoryPage(typeId: selectedCategoryId, page: 1, reset: true)
+                                    }
+                                } label: {
+                                    Text(opt.n)
+                                        .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                                        .foregroundStyle(isSelected ? Color(hex: 0x0B0C10) : KinoTheme.Palette.textSecondary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background {
+                                            Capsule(style: .continuous)
+                                                .fill(
+                                                    isSelected
+                                                        ? AnyShapeStyle(KinoTheme.Palette.amberButtonGradient)
+                                                        : AnyShapeStyle(KinoTheme.Palette.surfaceElevated)
+                                                )
+                                        }
+                                }
+                                .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.78)
+    }
+
+    // MARK: - Adaptive Poster Grid
+
+    private var posterContentSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            let sectionTitle = selectedCategoryId == "__HOME__"
+                ? "最新片库"
+                : (categories.first(where: { $0.typeId == selectedCategoryId })?.typeName ?? "分类片库")
+
+            KinoSectionHeader(
+                sectionTitle,
+                subtitle: errorMessage != nil ? nil : (fromCacheBadge ? "SWR 缓存秒开 · 后台同步中" : "\(displayedItems.count) 部影片"),
+                badge: fromCacheBadge ? "SWR" : (selectedCategoryId != "__HOME__" ? "P\(currentPage)/\(max(totalPages, currentPage))" : nil),
+                actionTitle: "刷新"
+            ) {
+                Task { await reloadActiveSite(forceRefresh: true) }
+            }
+
+            if let errorMessage, displayedItems.isEmpty {
+                errorStateCard(message: errorMessage)
+            } else if isLoading && displayedItems.isEmpty {
+                skeletonGrid
+            } else if displayedItems.isEmpty {
+                emptyResultsCard
+            } else {
+                LazyVGrid(columns: gridColumns, spacing: 14) {
+                    ForEach(Array(displayedItems.enumerated()), id: \.element.id) { index, vod in
+                        posterCard(vod)
+                            .onAppear {
+                                if selectedCategoryId != "__HOME__",
+                                   index >= displayedItems.count - 4,
+                                   !isLoadingMore,
+                                   currentPage < totalPages {
+                                    Task {
+                                        await loadCategoryPage(typeId: selectedCategoryId, page: currentPage + 1, reset: false)
+                                    }
+                                }
+                            }
+                    }
+                }
+
+                if isLoadingMore {
+                    HStack {
+                        Spacer()
+                        ProgressView()
+                            .tint(KinoTheme.Palette.amber)
+                        Text("加载更多...")
+                            .font(KinoTheme.Typography.meta)
+                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        Spacer()
+                    }
+                    .padding(.vertical, 12)
+                }
+            }
+        }
+    }
+
+    private func posterCard(_ vod: VodItem) -> some View {
+        Button {
+            KinoHaptics.shared.tap()
+            selectedVodForDetail = vod
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                ZStack(alignment: .topTrailing) {
+                    KinoPosterImage(urlString: vod.vodPic, cornerRadius: KinoTheme.Radius.small)
+                        .aspectRatio(2 / 3, contentMode: .fit)
+
+                    if let remarks = vod.vodRemarks, !remarks.isEmpty {
+                        Text(remarks)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(KinoTheme.Palette.amberBright)
+                            .lineLimit(1)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Color.black.opacity(0.72), in: Capsule(style: .continuous))
+                            .padding(5)
+                    }
+                }
+
+                Text(vod.vodName)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    .lineLimit(1)
+
+                if let meta = vod.vodYear ?? vod.typeName ?? vod.vodArea, !meta.isEmpty {
+                    Text(meta)
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(KinoTheme.Palette.textTertiary)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+    }
+
+    private var skeletonGrid: some View {
+        LazyVGrid(columns: gridColumns, spacing: 14) {
+            ForEach(0..<(horizontalSizeClass == .regular ? 10 : 6), id: \.self) { _ in
+                VStack(alignment: .leading, spacing: 7) {
+                    RoundedRectangle(cornerRadius: KinoTheme.Radius.small, style: .continuous)
+                        .fill(KinoTheme.Palette.surfaceElevated)
+                        .aspectRatio(2 / 3, contentMode: .fit)
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(Color.white.opacity(0.08))
+                        .frame(height: 11)
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(Color.white.opacity(0.04))
+                        .frame(width: 48, height: 8)
+                }
+            }
+        }
+    }
+
+    private func errorStateCard(message: String) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(KinoTheme.Palette.amber)
+                Text("站点加载受阻")
+                    .font(KinoTheme.Typography.cardTitle)
+                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+            }
+            Text(message)
+                .font(KinoTheme.Typography.body)
+                .foregroundStyle(KinoTheme.Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                KinoAmberButton("强制重试", icon: "arrow.clockwise") {
+                    Task { await reloadActiveSite(forceRefresh: true) }
+                }
+                KinoGlassButton("切换站点", icon: "arrow.left.arrow.right") {
+                    showingSitePicker = true
+                }
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.78)
+    }
+
+    private var emptyResultsCard: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "film.stack")
+                .font(.system(size: 28, weight: .light))
+                .foregroundStyle(KinoTheme.Palette.textTertiary)
+            Text("当前分类暂无片源")
+                .font(KinoTheme.Typography.cardTitle)
+                .foregroundStyle(KinoTheme.Palette.textPrimary)
+            Text("可以尝试切换上方分类、重置筛选条件，或切换到其他点播站点。")
+                .font(KinoTheme.Typography.meta)
+                .foregroundStyle(KinoTheme.Palette.textSecondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity)
+        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.65)
+    }
+
+    private var emptySiteGuidanceCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            KinoSectionHeader("快速上手点播生态", badge: "3 步即看")
+
+            VStack(spacing: 10) {
+                guideStepRow(num: "01", title: "一键导入桌面端 cinema-store.json", detail: "自动带入你的订阅源、站序偏好、观影历史、收藏与弹幕配置") {
+                    showingSyncCenter = true
+                }
+                guideStepRow(num: "02", title: "添加 TVBox / T4 / 局域网 CatVod 源", detail: "支持标准 JSON/XML 接口，也可直连电脑或 NAS 上的 CatVodNode") {
+                    showingSourceManager = true
+                }
+                guideStepRow(num: "03", title: "使用播放器实验室试播 4K / HDR", detail: "无需片源即可实测 KSPlayer 双核、120Hz 弹幕、PiP 与投屏") {
+                    showingPlayerLab = true
+                }
+            }
+        }
+    }
+
+    private func guideStepRow(num: String, title: String, detail: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Text(num)
+                    .font(KinoTheme.Typography.telemetry)
+                    .foregroundStyle(KinoTheme.Palette.amberBright)
+                    .frame(width: 34, height: 34)
+                    .background(KinoTheme.Palette.amberGlow, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(KinoTheme.Palette.amberStroke, lineWidth: 0.6)
+                    }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(KinoTheme.Typography.cardTitle)
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    Text(detail)
+                        .font(KinoTheme.Typography.meta)
+                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 6)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(KinoTheme.Palette.textTertiary)
+            }
+            .padding(14)
+            .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.72)
+        }
+        .buttonStyle(KinoPressButtonStyle(scale: 0.985))
+    }
+
+    // MARK: - Data Loading Logic (SWR Cache + Silent Revalidate)
+
+    private func selectCategory(_ typeId: String) {
+        withAnimation(KinoTheme.Motion.pillGlide) {
+            selectedCategoryId = typeId
+            activeFilters = [:]
+            showFilterPanel = false
+        }
+        if typeId != "__HOME__" {
+            Task {
+                await loadCategoryPage(typeId: typeId, page: 1, reset: true)
+            }
+        }
+    }
+
+    private func reloadActiveSite(forceRefresh: Bool) async {
+        guard let site = container.activeSite else {
+            categories = []
+            homeItems = []
+            categoryItems = []
+            errorMessage = nil
+            return
+        }
+
+        selectedCategoryId = "__HOME__"
+        activeFilters = [:]
+        showFilterPanel = false
+        errorMessage = nil
+        heroIndex = 0
+
+        // Step 1: Instant SWR cached display if available
+        if !forceRefresh, let cached = await container.tvboxClient.cachedHome(for: site.id) {
+            categories = cached.categories
+            filtersByType = cached.filters
+            homeItems = cached.list
+            fromCacheBadge = true
+            isRefreshingSWR = true
+        } else {
+            isLoading = true
+            fromCacheBadge = false
+        }
+
+        // Step 2: Background / foreground live fetch
+        do {
+            let live = try await container.tvboxClient.fetchHome(site: site, forceRefresh: forceRefresh)
+            guard container.activeSite?.id == site.id else { return }
+            categories = live.categories
+            filtersByType = live.filters
+            homeItems = live.list
+            fromCacheBadge = false
+            isLoading = false
+            isRefreshingSWR = false
+
+            // Some TVBox/CatVod sites only return categories on `home` and expect first category fetch
+            if live.list.isEmpty, let firstCat = live.categories.first {
+                selectedCategoryId = firstCat.typeId
+                await loadCategoryPage(typeId: firstCat.typeId, page: 1, reset: true)
+            }
+        } catch {
+            guard container.activeSite?.id == site.id else { return }
+            isLoading = false
+            isRefreshingSWR = false
+            if homeItems.isEmpty {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func loadCategoryPage(typeId: String, page: Int, reset: Bool) async {
+        guard let site = container.activeSite else { return }
+        if reset {
+            isLoading = true
+            errorMessage = nil
+        } else {
+            isLoadingMore = true
+        }
+
+        do {
+            let res = try await container.tvboxClient.fetchCategory(
+                site: site,
+                typeId: typeId,
+                page: page,
+                filters: activeFilters
+            )
+            guard container.activeSite?.id == site.id && selectedCategoryId == typeId else { return }
+            if reset {
+                categoryItems = res.list
+            } else {
+                let existingIds = Set(categoryItems.map(\.id))
+                let deduped = res.list.filter { !existingIds.contains($0.id) }
+                categoryItems.append(contentsOf: deduped)
+            }
+            currentPage = res.page
+            totalPages = max(res.pagecount, res.page)
+            isLoading = false
+            isLoadingMore = false
+        } catch {
+            guard container.activeSite?.id == site.id else { return }
+            isLoading = false
+            isLoadingMore = false
+            if reset {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}

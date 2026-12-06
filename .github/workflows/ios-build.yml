@@ -1,0 +1,127 @@
+name: Build Lgerkino iOS IPA
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios-build.yml"
+  pull_request:
+    branches: [main, master]
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios-build.yml"
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: "Optional override for CFBundleVersion"
+        required: false
+        default: ""
+
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build, Test & Package IPA
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect Xcode environment
+        run: |
+          xcodebuild -version
+          xcrun simctl list devices available | head -n 40
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project from ios/project.yml
+        working-directory: ios
+        run: xcodegen generate --spec project.yml
+
+      - name: Resolve latest available iPhone Simulator
+        id: sim
+        run: |
+          SIM_UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              for d in devices:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      candidates.append((runtime, d["name"], d["udid"]))
+          candidates.sort(reverse=True)
+          if not candidates:
+              sys.exit(1)
+          print(candidates[0][2])
+          ')
+          echo "udid=${SIM_UDID}" >> "$GITHUB_OUTPUT"
+          echo "Selected Simulator UDID: ${SIM_UDID}"
+
+      - name: Run Unit Tests (LgerkinoTests)
+        working-directory: ios
+        run: |
+          xcodebuild test \
+            -project Lgerkino.xcodeproj \
+            -scheme Lgerkino \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            CODE_SIGN_IDENTITY="-" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Archive Release unsigned app
+        working-directory: ios
+        run: |
+          BUILD_NUM="${{ github.event.inputs.build_number }}"
+          if [ -z "$BUILD_NUM" ]; then
+            BUILD_NUM="${{ github.run_number }}"
+          fi
+          xcodebuild archive \
+            -project Lgerkino.xcodeproj \
+            -scheme Lgerkino \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath "$RUNNER_TEMP/Lgerkino.xcarchive" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUM" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Package Unsigned IPA (TrollStore / SideStore / P12 Signers)
+        run: |
+          mkdir -p "$RUNNER_TEMP/ipa_stage/Payload"
+          cp -R "$RUNNER_TEMP/Lgerkino.xcarchive/Products/Applications/Lgerkino.app" "$RUNNER_TEMP/ipa_stage/Payload/"
+          mkdir -p "$RUNNER_TEMP/artifacts"
+          (cd "$RUNNER_TEMP/ipa_stage" && zip -qry "$RUNNER_TEMP/artifacts/Lgerkino-unsigned.ipa" Payload)
+          ls -lh "$RUNNER_TEMP/artifacts/Lgerkino-unsigned.ipa"
+          shasum -a 256 "$RUNNER_TEMP/artifacts/Lgerkino-unsigned.ipa" | tee "$RUNNER_TEMP/artifacts/Lgerkino-unsigned.ipa.sha256"
+
+      - name: Upload Unsigned IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lgerkino-unsigned-ipa-run-${{ github.run_number }}
+          path: |
+            ${{ runner.temp }}/artifacts/Lgerkino-unsigned.ipa
+            ${{ runner.temp }}/artifacts/Lgerkino-unsigned.ipa.sha256
+          retention-days: 30
+
+      - name: Write Build Summary
+        run: |
+          SIZE=$(du -h "$RUNNER_TEMP/artifacts/Lgerkino-unsigned.ipa" | awk '{print $1}')
+          SHA=$(awk '{print $1}' "$RUNNER_TEMP/artifacts/Lgerkino-unsigned.ipa.sha256")
+          {
+            echo "## Lgerkino iOS Build Succeeded"
+            echo ""
+            echo "- **Artifact**: \`Lgerkino-unsigned.ipa\` (${SIZE})"
+            echo "- **SHA-256**: \`${SHA}\`"
+            echo "- **Target**: iOS 16.0+ Universal (iPhone & iPad · Single Target)"
+            echo "- **Install**: TrollStore / SideStore / 轻松签 / 全能签 / AltStore"
+          } >> "$GITHUB_STEP_SUMMARY"
