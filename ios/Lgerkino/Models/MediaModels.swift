@@ -1233,7 +1233,7 @@ public struct MilestoneStatus: Identifiable, Hashable, Sendable {
             phase: "PHASE 4",
             title: "纯净原生 Bilibili 模块",
             detail: "扫码登录、Keychain 凭证共享、Wbi + 4K HDR DASH 与 Protobuf 分段弹幕",
-            isReady: false
+            isReady: true
         ),
         MilestoneStatus(
             id: "phase5",

@@ -159,6 +159,7 @@ public struct PlaybackMediaRequest: Identifiable, Hashable, Sendable {
     public let currentEpisodeIndex: Int
     public let vodContext: VodPlaybackContext?
     public let liveContext: LivePlaybackKind?
+    public let bilibiliContext: BiliPlaybackContext?
 
     public init(
         id: String = UUID().uuidString,
@@ -176,7 +177,8 @@ public struct PlaybackMediaRequest: Identifiable, Hashable, Sendable {
         episodes: [PlaybackEpisode] = [],
         currentEpisodeIndex: Int = 0,
         vodContext: VodPlaybackContext? = nil,
-        liveContext: LivePlaybackKind? = nil
+        liveContext: LivePlaybackKind? = nil,
+        bilibiliContext: BiliPlaybackContext? = nil
     ) {
         self.id = id
         self.title = title
@@ -194,6 +196,7 @@ public struct PlaybackMediaRequest: Identifiable, Hashable, Sendable {
         self.currentEpisodeIndex = currentEpisodeIndex
         self.vodContext = vodContext
         self.liveContext = liveContext
+        self.bilibiliContext = bilibiliContext
     }
 
     /// Curated open test streams for Phase 1 real-device testing (HLS 4K/HDR, MP4 60fps, Live HLS).

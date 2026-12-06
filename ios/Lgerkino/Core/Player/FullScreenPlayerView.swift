@@ -121,9 +121,75 @@ public struct FullScreenPlayerView: View {
             )
         }
 
-        // Persist VOD watch history checkpoint to LocalStore (compatible with desktop cinema-store.json)
+        // Bilibili DASH quality/audio switcher (re-generates local .mpd manifest and resumes cleanly)
+        coordinator.bilibiliQualityResolver = { [weak container] biliCtx, qn, audioId in
+            guard let container else { throw BilibiliError.emptyPlayStream }
+            let bundle = try await container.bilibiliClient.resolvePlayback(
+                aid: biliCtx.aid,
+                bvid: biliCtx.bvid,
+                cid: biliCtx.cid,
+                epId: biliCtx.epId,
+                isBangumi: biliCtx.isBangumi,
+                preferredQn: qn,
+                preferredAudioId: audioId ?? biliCtx.activeAudioId
+            )
+            guard let url = bundle.playbackURL else {
+                throw BilibiliError.emptyPlayStream
+            }
+            let updatedCtx = BiliPlaybackContext(
+                aid: bundle.aid,
+                bvid: bundle.bvid,
+                cid: bundle.cid,
+                epId: bundle.epId,
+                isBangumi: biliCtx.isBangumi,
+                durationSeconds: bundle.durationSeconds,
+                qualityOptions: bundle.qualityOptions,
+                activeQn: bundle.activeQn,
+                audioOptions: bundle.audioStreams,
+                activeAudioId: bundle.activeAudioId,
+                isDASH: bundle.stagedMPDURL != nil
+            )
+            return (url, bundle.headers, updatedCtx)
+        }
+
+        // Bilibili in-player HUD interactions (like / coin / fav / triple)
+        coordinator.bilibiliInteractionHandler = { [weak container] biliCtx, action in
+            guard let container else { throw BilibiliError.loginRequired }
+            switch action {
+            case "like":
+                let liked = try await container.bilibiliClient.toggleLike(bvid: biliCtx.bvid, currentlyLiked: false)
+                KinoHaptics.shared.tap()
+                return liked ? "已点赞" : "已取消点赞"
+            case "coin":
+                try await container.bilibiliClient.giveCoin(bvid: biliCtx.bvid, count: 1)
+                KinoHaptics.shared.confirm()
+                return "投币成功 (+1)"
+            case "fav":
+                let faved = try await container.bilibiliClient.toggleDefaultFavorite(aid: biliCtx.aid, currentlyFavorited: false)
+                KinoHaptics.shared.tap()
+                return faved ? "已加入默认收藏夹" : "已取消收藏"
+            case "triple":
+                _ = try await container.bilibiliClient.performTripleCombo(bvid: biliCtx.bvid)
+                KinoHaptics.shared.success()
+                return "一键三连成功！"
+            default:
+                return ""
+            }
+        }
+
+        // Persist VOD watch history checkpoint to LocalStore & report Bilibili cloud watch progress
         coordinator.onProgressCheckpoint = { [weak container] position, duration, rate, req in
-            guard let container, let ctx = req.vodContext else { return }
+            guard let container else { return }
+            if let biliCtx = req.bilibiliContext {
+                Task {
+                    await container.bilibiliClient.reportWatchProgress(
+                        aid: biliCtx.aid,
+                        cid: biliCtx.cid,
+                        progressSeconds: Int(max(0, position))
+                    )
+                }
+            }
+            guard let ctx = req.vodContext else { return }
             let epTitle = req.episodes.indices.contains(req.currentEpisodeIndex)
                 ? req.episodes[req.currentEpisodeIndex].title
                 : (req.subtitle ?? "正片")
@@ -162,7 +228,7 @@ public struct FullScreenPlayerView: View {
             triggerDanmuForRequest(nextReq)
         }
 
-        // Lazy CatVod / T4 episode URL resolution for in-player episode switching & auto-next
+        // Lazy episode URL resolution for VOD CatVod/T4 AND Bilibili 分P/合集/番剧选集
         if let ctx = request.vodContext {
             coordinator.episodeResolver = { [weak container] episode in
                 guard let container,
@@ -179,6 +245,34 @@ public struct FullScreenPlayerView: View {
                     throw TVBoxClientError.playURLNotFound
                 }
                 return (url, resolved.headers ?? [:])
+            }
+        } else if request.bilibiliContext != nil {
+            coordinator.episodeResolver = { [weak container] episode in
+                guard let container,
+                      let token = episode.rawPlayToken,
+                      token.hasPrefix("bili::") else {
+                    return (episode.url, episode.headers)
+                }
+                let parts = token.components(separatedBy: "::")
+                guard parts.count >= 7 else { return (episode.url, episode.headers) }
+                let isBangumi = parts[1] == "pgc"
+                let aid = Int64(parts[2]) ?? 0
+                let bvid = parts[3]
+                let cid = Int64(parts[4]) ?? 0
+                let epIdVal = Int64(parts[5]) ?? 0
+                let qn = Int(parts[6]) ?? 120
+                let bundle = try await container.bilibiliClient.resolvePlayback(
+                    aid: aid,
+                    bvid: bvid,
+                    cid: cid,
+                    epId: epIdVal > 0 ? epIdVal : nil,
+                    isBangumi: isBangumi,
+                    preferredQn: qn
+                )
+                guard let url = bundle.playbackURL else {
+                    throw BilibiliError.emptyPlayStream
+                }
+                return (url, bundle.headers)
             }
         }
     }
@@ -201,6 +295,21 @@ public struct FullScreenPlayerView: View {
                 }
             case .iptv:
                 container.liveDanmuService.setUnsupported()
+            }
+        } else if let biliCtx = req.bilibiliContext {
+            container.liveDanmuService.disconnect()
+            danmuEngine.clear()
+            danmuMatchTask = Task {
+                let items = await container.bilibiliClient.fetchAllDanmuSegments(
+                    cid: biliCtx.cid,
+                    durationSeconds: max(biliCtx.durationSeconds, 360)
+                )
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    if !items.isEmpty {
+                        danmuEngine.loadTimeline(items, label: "Bilibili Protobuf 分段弹幕")
+                    }
+                }
             }
         } else if let ctx = req.vodContext {
             container.liveDanmuService.disconnect()

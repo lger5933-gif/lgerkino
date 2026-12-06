@@ -28,6 +28,7 @@ struct PlayerHUDView: View {
         case settings
         case episodes
         case liveStream
+        case bilibiliStream
         var id: String { rawValue }
     }
 
@@ -420,6 +421,23 @@ struct PlayerHUDView: View {
                     .buttonStyle(.plain)
                 }
 
+                // Bilibili DASH quality / audio & quick interaction pill
+                if let biliCtx = coordinator.currentRequest?.bilibiliContext {
+                    Button {
+                        KinoHaptics.shared.selection()
+                        activeDrawer = .bilibiliStream
+                        onInteraction()
+                    } label: {
+                        Text(biliCtx.activeQualityLabel)
+                            .font(KinoTheme.Typography.metaMedium)
+                            .foregroundStyle(KinoTheme.Palette.amberBright)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.65, highlighted: true)
+                    }
+                    .buttonStyle(.plain)
+                }
+
                 // Episodes button if multi-episode
                 if let eps = coordinator.currentRequest?.episodes, eps.count > 1 {
                     Button {
@@ -583,6 +601,8 @@ struct PlayerHUDView: View {
                         episodesSheet
                     case .liveStream:
                         liveStreamPickerSheet
+                    case .bilibiliStream:
+                        bilibiliStreamPickerSheet
                     }
                 }
                 .padding(20)
@@ -987,6 +1007,100 @@ struct PlayerHUDView: View {
                                     }
                                     .buttonStyle(.plain)
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var bilibiliStreamPickerSheet: some View {
+        if let biliCtx = coordinator.currentRequest?.bilibiliContext {
+            VStack(alignment: .leading, spacing: 18) {
+                KinoSectionHeader("Bilibili 画质与互动", badge: biliCtx.bvid.isEmpty ? "番剧 DASH" : biliCtx.bvid)
+
+                // Restrained Like / Coin / Favorite / Triple Combo inside Player HUD
+                if !biliCtx.bvid.isEmpty {
+                    HStack(spacing: 10) {
+                        KinoGlassButton("点赞", icon: "hand.thumbsup") {
+                            coordinator.triggerBilibiliInteraction("like")
+                        }
+                        KinoGlassButton("投币", icon: "bitcoinsign.circle") {
+                            coordinator.triggerBilibiliInteraction("coin")
+                        }
+                        KinoGlassButton("收藏", icon: "star") {
+                            coordinator.triggerBilibiliInteraction("fav")
+                        }
+                        KinoAmberButton("一键三连", icon: "sparkles") {
+                            coordinator.triggerBilibiliInteraction("triple")
+                        }
+                    }
+                }
+
+                if !biliCtx.qualityOptions.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("视频画质 (DASH)")
+                            .font(KinoTheme.Typography.metaMedium)
+                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                            ForEach(biliCtx.qualityOptions) { opt in
+                                let isCurrent = opt.qn == biliCtx.activeQn
+                                Button {
+                                    coordinator.selectBilibiliQuality(qn: opt.qn, audioId: biliCtx.activeAudioId)
+                                    activeDrawer = nil
+                                } label: {
+                                    VStack(spacing: 3) {
+                                        Text(opt.description)
+                                            .font(KinoTheme.Typography.metaMedium)
+                                            .foregroundStyle(isCurrent ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary)
+                                            .lineLimit(1)
+                                        if !opt.codecLabel.isEmpty {
+                                            Text(opt.codecLabel)
+                                                .font(.system(size: 9.5, weight: .semibold))
+                                                .foregroundStyle(opt.isHDR ? KinoTheme.Palette.amber : KinoTheme.Palette.textTertiary)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .padding(.horizontal, 6)
+                                    .kinoGlassCard(cornerRadius: 10, tintOpacity: 0.72, highlighted: isCurrent)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+
+                if !biliCtx.audioOptions.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("音频轨 (Hi-Res / 杜比 / AAC)")
+                            .font(KinoTheme.Typography.metaMedium)
+                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), spacing: 8) {
+                            ForEach(biliCtx.audioOptions) { audio in
+                                let isCurrent = audio.qn == biliCtx.activeAudioId
+                                Button {
+                                    coordinator.selectBilibiliQuality(qn: biliCtx.activeQn, audioId: audio.qn)
+                                    activeDrawer = nil
+                                } label: {
+                                    HStack {
+                                        Text(audio.audioQualityLabel)
+                                            .font(KinoTheme.Typography.metaMedium)
+                                            .foregroundStyle(isCurrent ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary)
+                                        Spacer()
+                                        if isCurrent {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .foregroundStyle(KinoTheme.Palette.amber)
+                                        }
+                                    }
+                                    .padding(11)
+                                    .kinoGlassCard(cornerRadius: 10, tintOpacity: 0.72, highlighted: isCurrent)
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
                     }

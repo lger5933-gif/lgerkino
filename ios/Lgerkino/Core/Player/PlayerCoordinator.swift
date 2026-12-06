@@ -47,6 +47,8 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     public var autoPlayNextEpisode: Bool = true
     public var episodeResolver: ((PlaybackEpisode) async throws -> (URL, [String: String]))?
     public var angelLiveQualityResolver: ((String, String, String?, AngelLivePlaybackRoute, AngelLiveQualityItem) async throws -> [AngelLivePlaybackRoute])?
+    public var bilibiliQualityResolver: ((BiliPlaybackContext, Int, Int?) async throws -> (URL, [String: String], BiliPlaybackContext))?
+    public var bilibiliInteractionHandler: ((BiliPlaybackContext, String) async throws -> String)?
     public var onProgressCheckpoint: ((TimeInterval, TimeInterval, Float, PlaybackMediaRequest) -> Void)?
     public var onRateChanged: ((Float, PlaybackMediaRequest) -> Void)?
     public var onEpisodeChanged: ((PlaybackMediaRequest) -> Void)?
@@ -139,7 +141,8 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
             episodes: req.episodes,
             currentEpisodeIndex: req.currentEpisodeIndex,
             vodContext: req.vodContext,
-            liveContext: req.liveContext
+            liveContext: req.liveContext,
+            bilibiliContext: req.bilibiliContext
         )
         showToast("切换内核：\(engine.shortLabel)")
         load(request: updated)
@@ -250,6 +253,70 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         }
     }
 
+    public func selectBilibiliQuality(qn: Int, audioId: Int? = nil) {
+        guard let req = currentRequest,
+              let biliCtx = req.bilibiliContext,
+              let resolver = bilibiliQualityResolver else { return }
+
+        let resumeAt = currentTime
+        let preservedRate = playbackRate
+        episodeResolveTask?.cancel()
+        isBuffering = true
+        showToast("正在切换画质：\(BiliQualityOption.defaultTitle(for: qn))…")
+
+        episodeResolveTask = Task { [weak self] in
+            do {
+                let (url, headers, updatedCtx) = try await resolver(biliCtx, qn, audioId)
+                guard !Task.isCancelled else { return }
+                let nextReq = PlaybackMediaRequest(
+                    id: req.id,
+                    title: req.title,
+                    subtitle: updatedCtx.activeQualityLabel,
+                    url: url,
+                    headers: headers,
+                    isLive: false,
+                    startTime: resumeAt,
+                    introSkipSeconds: req.introSkipSeconds,
+                    outroSkipSeconds: req.outroSkipSeconds,
+                    initialPlaybackRate: preservedRate,
+                    preferredEngine: updatedCtx.isDASH ? .ffmpeg : .auto,
+                    episodes: req.episodes,
+                    currentEpisodeIndex: req.currentEpisodeIndex,
+                    vodContext: req.vodContext,
+                    liveContext: req.liveContext,
+                    bilibiliContext: updatedCtx
+                )
+                await MainActor.run {
+                    self?.showToast("已切换：\(updatedCtx.activeQualityLabel)")
+                    self?.load(request: nextReq)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    self?.isBuffering = false
+                    self?.showToast("切换画质失败：\(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    public func triggerBilibiliInteraction(_ action: String) {
+        guard let biliCtx = currentRequest?.bilibiliContext,
+              let handler = bilibiliInteractionHandler else { return }
+        Task { [weak self] in
+            do {
+                let message = try await handler(biliCtx, action)
+                await MainActor.run {
+                    self?.showToast(message)
+                }
+            } catch {
+                await MainActor.run {
+                    self?.showToast(error.localizedDescription)
+                }
+            }
+        }
+    }
+
     public func selectEpisode(at index: Int) {
         guard let req = currentRequest, req.episodes.indices.contains(index) else { return }
         emitProgressCheckpoint(force: true)
@@ -274,7 +341,9 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
                 danmuKeyword: req.danmuKeyword,
                 episodes: req.episodes,
                 currentEpisodeIndex: index,
-                vodContext: req.vodContext
+                vodContext: req.vodContext,
+                liveContext: req.liveContext,
+                bilibiliContext: updatedBilibiliContext(from: req.bilibiliContext, episode: ep)
             )
             showToast("正在播放：\(ep.title)")
             load(request: next)
@@ -609,6 +678,10 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         if !request.headers.isEmpty {
             options.appendHeader(request.headers)
         }
+        if request.url.isFileURL && request.url.pathExtension.lowercased() == "mpd" {
+            // Required by FFmpeg dash demuxer when opening a local `.mpd` manifest referencing remote `https://` `.m4s` segments
+            options.formatContextOptions["protocol_whitelist"] = "file,http,https,tcp,tls,crypto,async,cache,data,httpproxy"
+        }
         if let ua = request.headers["User-Agent"] ?? request.headers["user-agent"] {
             options.userAgent = ua
         }
@@ -936,6 +1009,31 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
 
     private func clearNowPlayingInfo() {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+
+    private func updatedBilibiliContext(from existing: BiliPlaybackContext?, episode: PlaybackEpisode) -> BiliPlaybackContext? {
+        guard let existing,
+              let token = episode.rawPlayToken,
+              token.hasPrefix("bili::") else { return existing }
+        let parts = token.components(separatedBy: "::")
+        guard parts.count >= 6 else { return existing }
+        let aid = Int64(parts[2]) ?? existing.aid
+        let bvid = parts[3].isEmpty ? existing.bvid : parts[3]
+        let cid = Int64(parts[4]) ?? existing.cid
+        let epIdVal = Int64(parts[5]) ?? 0
+        return BiliPlaybackContext(
+            aid: aid,
+            bvid: bvid,
+            cid: cid,
+            epId: epIdVal > 0 ? epIdVal : nil,
+            isBangumi: parts[1] == "pgc",
+            durationSeconds: existing.durationSeconds,
+            qualityOptions: existing.qualityOptions,
+            activeQn: existing.activeQn,
+            audioOptions: existing.audioOptions,
+            activeAudioId: existing.activeAudioId,
+            isDASH: existing.isDASH
+        )
     }
 }
 

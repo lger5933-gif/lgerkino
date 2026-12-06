@@ -96,6 +96,7 @@ public final class AppContainer: ObservableObject {
     public let iptvService: IPTVService
     public let angelLiveManager: AngelLiveManager
     public let liveDanmuService: LiveDanmuService
+    public let bilibiliClient: BilibiliClient
     private let userDefaults: UserDefaults
     private var cancellables: Set<AnyCancellable> = []
 
@@ -123,6 +124,8 @@ public final class AppContainer: ObservableObject {
         let angelMgr = AngelLiveManager(store: resolvedStore, keychain: keychain)
         self.angelLiveManager = angelMgr
         self.liveDanmuService = LiveDanmuService(angelLive: angelMgr)
+        let biliClient = BilibiliClient(keychain: keychain, angelLiveManager: angelMgr)
+        self.bilibiliClient = biliClient
 
         let storedHaptics = userDefaults.object(forKey: DefaultsKey.hapticsEnabled) as? Bool ?? true
         let storedHoldSpeed = userDefaults.object(forKey: DefaultsKey.holdSpeed) as? Double ?? 2.0
@@ -141,12 +144,18 @@ public final class AppContainer: ObservableObject {
         KinoHaptics.shared.isEnabled = storedHaptics
         KinoHaptics.shared.prepare()
 
-        // Forward LocalStore updates cleanly so views observing AppContainer refresh reactively
+        // Forward LocalStore & BilibiliClient updates cleanly so views observing AppContainer refresh reactively
         resolvedStore.$document
             .sink { [weak self] _ in
                 guard let self else { return }
                 self.storeRevision &+= 1
                 self.reconcileActiveSite()
+            }
+            .store(in: &cancellables)
+
+        biliClient.objectWillChange
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
             }
             .store(in: &cancellables)
 

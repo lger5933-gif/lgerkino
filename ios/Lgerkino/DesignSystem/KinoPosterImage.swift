@@ -66,6 +66,8 @@ public final class KinoImageCache: @unchecked Sendable {
         if let host = url.host?.lowercased() {
             if host.contains("doubanio.com") {
                 request.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
+            } else if host.contains("hdslb.com") || host.contains("bilibili.com") {
+                request.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
             } else if host.contains("baidu.com") {
                 request.setValue("https://www.baidu.com/", forHTTPHeaderField: "Referer")
             } else {
