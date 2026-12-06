@@ -274,9 +274,16 @@ public enum CinemaBackupCodec {
                 let incTs = inc.lastUpdatedAt ?? 0
                 let locTs = existing.lastUpdatedAt ?? 0
                 var chosen = incTs >= locTs ? inc : existing
-                // Preserve non-empty runtimeUrl across LAN/desktop setups
-                if (chosen.runtimeUrl ?? "").isEmpty {
-                    chosen.runtimeUrl = existing.runtimeUrl ?? inc.runtimeUrl
+                // Preserve non-empty, non-loopback runtimeUrl across LAN/desktop setups
+                let chosenRT = chosen.runtimeUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let existingRT = existing.runtimeUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let incRT = inc.runtimeUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let chosenIsLoopback = chosenRT.isEmpty || chosenRT.contains("127.0.0.1") || chosenRT.lowercased().contains("localhost")
+                let existingIsValidLAN = !existingRT.isEmpty && !existingRT.contains("127.0.0.1") && !existingRT.lowercased().contains("localhost")
+                if chosen.type == .catvod && chosenIsLoopback && existingIsValidLAN {
+                    chosen.runtimeUrl = existingRT
+                } else if chosenRT.isEmpty {
+                    chosen.runtimeUrl = existingRT.isEmpty ? (incRT.isEmpty ? nil : incRT) : existingRT
                 }
                 if (chosen.configPagePath ?? "").isEmpty {
                     chosen.configPagePath = existing.configPagePath ?? inc.configPagePath
@@ -475,7 +482,16 @@ public enum CinemaBackupCodec {
                 displayPosition: base.displayPosition,
                 timeOffset: base.timeOffset,
                 blockWords: mergedWords,
-                servers: serverOrder.compactMap { serversByURL[$0] }
+                servers: serverOrder.compactMap { serversByURL[$0] },
+                lineSpacing: base.lineSpacing,
+                density: base.density,
+                fontWeightBold: base.fontWeightBold,
+                strokeWidth: base.strokeWidth,
+                allowScroll: base.allowScroll,
+                allowTop: base.allowTop,
+                allowBottom: base.allowBottom,
+                allowColorful: base.allowColorful,
+                antiOverlap: base.antiOverlap
             )
         } else {
             mergedDanmu = incoming.danmu ?? local.danmu

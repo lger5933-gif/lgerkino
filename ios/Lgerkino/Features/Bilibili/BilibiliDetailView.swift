@@ -36,6 +36,7 @@ struct BilibiliDetailView: View {
     @State private var showFullDescription = false
     @State private var showingAuthSheet = false
     @State private var isPressingTriple = false
+    @State private var didTrackDetailPush = false
 
     private let qualityChoices: [(qn: Int, label: String)] = [
         (127, "8K/杜比优先"),
@@ -68,7 +69,20 @@ struct BilibiliDetailView: View {
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
-                    heroCoverSection
+                    if horizontalSizeClass == .regular, !isLoading, errorMessage == nil, let detail {
+                        HStack(alignment: .top, spacing: 20) {
+                            heroCoverSection
+                                .frame(maxWidth: 480)
+                            VStack(alignment: .leading, spacing: 12) {
+                                titleAndOwnerCard(detail)
+                                interactionBar(detail)
+                                qualityPreferenceBar
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    } else {
+                        heroCoverSection
+                    }
 
                     if isLoading {
                         HStack(spacing: 10) {
@@ -96,9 +110,11 @@ struct BilibiliDetailView: View {
                         .padding(22)
                         .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.74)
                     } else if let detail {
-                        titleAndOwnerCard(detail)
-                        interactionBar(detail)
-                        qualityPreferenceBar
+                        if horizontalSizeClass != .regular {
+                            titleAndOwnerCard(detail)
+                            interactionBar(detail)
+                            qualityPreferenceBar
+                        }
                         if activeCollection.count > 1 {
                             collectionSection(detail)
                         }
@@ -110,9 +126,11 @@ struct BilibiliDetailView: View {
                         }
                     }
                 }
+                .frame(maxWidth: 1080, alignment: .leading)
                 .padding(.horizontal, horizontalSizeClass == .regular ? 28 : 16)
                 .padding(.top, 12)
                 .padding(.bottom, 44)
+                .frame(maxWidth: .infinity)
             }
 
             if let feedbackToast {
@@ -133,6 +151,18 @@ struct BilibiliDetailView: View {
         }
         .task(id: currentTarget.id) {
             await loadTarget(currentTarget)
+        }
+        .onAppear {
+            if !didTrackDetailPush {
+                didTrackDetailPush = true
+                container.pushDetailView()
+            }
+        }
+        .onDisappear {
+            if didTrackDetailPush {
+                didTrackDetailPush = false
+                container.popDetailView()
+            }
         }
     }
 
@@ -532,7 +562,7 @@ struct BilibiliDetailView: View {
                 activeQn: bundle.activeQn,
                 audioOptions: bundle.audioStreams,
                 activeAudioId: bundle.activeAudioId,
-                isDASH: bundle.stagedMPDURL != nil
+                isDASH: bundle.hlsProxyURL != nil || bundle.stagedMPDURL != nil
             )
 
             let subtitleParts = [
@@ -549,7 +579,7 @@ struct BilibiliDetailView: View {
                 headers: bundle.headers,
                 isLive: false,
                 startTime: 0,
-                preferredEngine: bundle.stagedMPDURL != nil ? .ffmpeg : .auto,
+                preferredEngine: bundle.recommendedEngine,
                 episodes: episodes,
                 currentEpisodeIndex: min(max(partIndex, 0), max(episodes.count - 1, 0)),
                 bilibiliContext: biliCtx

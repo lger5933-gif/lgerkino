@@ -92,7 +92,8 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     public var autoPlayNextEpisode: Bool = true
     public var episodeResolver: ((PlaybackEpisode) async throws -> (URL, [String: String]))?
     public var angelLiveQualityResolver: ((String, String, String?, AngelLivePlaybackRoute, AngelLiveQualityItem) async throws -> [AngelLivePlaybackRoute])?
-    public var bilibiliQualityResolver: ((BiliPlaybackContext, Int, Int?) async throws -> (URL, [String: String], BiliPlaybackContext))?
+    public var bilibiliQualityResolver: ((BiliPlaybackContext, Int, Int?) async throws -> (URL, [String: String], BiliPlaybackContext, PlayerEnginePreference))?
+    public var bilibiliFallbackResolver: ((BiliPlaybackContext) async throws -> (URL, [String: String]))?
     public var bilibiliInteractionHandler: ((BiliPlaybackContext, String) async throws -> String)?
     public var onProgressCheckpoint: ((TimeInterval, TimeInterval, Float, PlaybackMediaRequest) -> Void)?
     public var onRateChanged: ((Float, PlaybackMediaRequest) -> Void)?
@@ -106,6 +107,8 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     private var didRegisterRemoteCommands = false
     private var didApplyIntroSkip = false
     private var didApplyOutroSkip = false
+    private var didAttemptBiliMP4Fallback = false
+    private var previousRequestId: String?
     private var lastHistoryCheckpointAt: Date = .distantPast
 
     #if canImport(KSPlayer)
@@ -149,6 +152,10 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         isPlaying = false
         didApplyIntroSkip = false
         didApplyOutroSkip = false
+        if request.id != previousRequestId {
+            didAttemptBiliMP4Fallback = false
+        }
+        previousRequestId = request.id
         lastHistoryCheckpointAt = .distantPast
         audioTracks = []
         subtitleTracks = []
@@ -311,7 +318,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
 
         episodeResolveTask = Task { [weak self] in
             do {
-                let (url, headers, updatedCtx) = try await resolver(biliCtx, qn, audioId)
+                let (url, headers, updatedCtx, recEngine) = try await resolver(biliCtx, qn, audioId)
                 guard !Task.isCancelled else { return }
                 let nextReq = PlaybackMediaRequest(
                     id: req.id,
@@ -324,7 +331,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
                     introSkipSeconds: req.introSkipSeconds,
                     outroSkipSeconds: req.outroSkipSeconds,
                     initialPlaybackRate: preservedRate,
-                    preferredEngine: updatedCtx.isDASH ? .ffmpeg : .auto,
+                    preferredEngine: recEngine,
                     episodes: req.episodes,
                     currentEpisodeIndex: req.currentEpisodeIndex,
                     vodContext: req.vodContext,
@@ -332,6 +339,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
                     bilibiliContext: updatedCtx
                 )
                 await MainActor.run {
+                    self?.didAttemptBiliMP4Fallback = false
                     self?.showToast("已切换：\(updatedCtx.activeQualityLabel)")
                     self?.load(request: nextReq)
                 }
@@ -340,6 +348,54 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
                 await MainActor.run {
                     self?.isBuffering = false
                     self?.showToast("切换画质失败：\(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    public func retryWithBilibiliMP4Fallback() {
+        guard let req = currentRequest,
+              let biliCtx = req.bilibiliContext,
+              let fallbackResolver = bilibiliFallbackResolver else { return }
+        didAttemptBiliMP4Fallback = true
+        episodeResolveTask?.cancel()
+        errorMessage = nil
+        isBuffering = true
+        showToast("正在切换兼容 MP4 流…")
+
+        let resumeAt = currentTime
+        let preservedRate = playbackRate
+        episodeResolveTask = Task { [weak self] in
+            do {
+                let (url, headers) = try await fallbackResolver(biliCtx)
+                guard !Task.isCancelled else { return }
+                let nextReq = PlaybackMediaRequest(
+                    id: req.id,
+                    title: req.title,
+                    subtitle: req.subtitle,
+                    url: url,
+                    headers: headers,
+                    isLive: false,
+                    startTime: resumeAt,
+                    introSkipSeconds: req.introSkipSeconds,
+                    outroSkipSeconds: req.outroSkipSeconds,
+                    initialPlaybackRate: preservedRate,
+                    preferredEngine: .auto,
+                    episodes: req.episodes,
+                    currentEpisodeIndex: req.currentEpisodeIndex,
+                    vodContext: req.vodContext,
+                    liveContext: req.liveContext,
+                    bilibiliContext: biliCtx
+                )
+                await MainActor.run {
+                    self?.showToast("已切换至兼容 MP4 流")
+                    self?.load(request: nextReq)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    self?.isBuffering = false
+                    self?.errorMessage = "兼容流解析失败：\(error.localizedDescription)"
                 }
             }
         }
@@ -571,22 +627,45 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
 
     public func setAspectMode(_ mode: VideoAspectMode) {
         aspectMode = mode
-        #if canImport(KSPlayer)
-        switch mode {
-        case .fit, .ratio16x9, .ratio21x9:
-            ksLayer?.player.contentMode = .scaleAspectFit
-        case .fill, .autoCrop:
-            ksLayer?.player.contentMode = .scaleAspectFill
+        applyAspectModeToBackend()
+        showToast("画面比例：\(mode.rawValue)")
+    }
+
+    public func cycleAspectMode() {
+        let all = VideoAspectMode.allCases
+        guard let idx = all.firstIndex(of: aspectMode) else {
+            setAspectMode(.fit)
+            return
         }
-        #else
-        switch mode {
-        case .fit, .ratio16x9, .ratio21x9:
-            avPlayerLayer?.videoGravity = .resizeAspect
+        let next = all[(idx + 1) % all.count]
+        setAspectMode(next)
+    }
+
+    private func applyAspectModeToBackend() {
+        #if canImport(KSPlayer)
+        guard let player = ksLayer?.player else { return }
+        switch aspectMode {
+        case .fit:
+            player.contentMode = .scaleAspectFit
+            player.view.contentMode = .scaleAspectFit
         case .fill, .autoCrop:
+            player.contentMode = .scaleAspectFill
+            player.view.contentMode = .scaleAspectFill
+        case .ratio16x9, .ratio21x9:
+            // Container frame in FullScreenPlayerView is locked to exact 16:9 / 21:9;
+            // filling that frame corrects stretched/anamorphic streams and removes bars cleanly.
+            player.contentMode = .scaleAspectFill
+            player.view.contentMode = .scaleAspectFill
+        }
+        player.view.setNeedsLayout()
+        #else
+        switch aspectMode {
+        case .fit:
+            avPlayerLayer?.videoGravity = .resizeAspect
+        case .fill, .autoCrop, .ratio16x9, .ratio21x9:
             avPlayerLayer?.videoGravity = .resizeAspectFill
         }
         #endif
-        showToast("画面比例：\(mode.rawValue)")
     }
 
     public func togglePiP() {
@@ -721,24 +800,34 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         options.isAccurateSeek = true
         options.nobuffer = request.isLive
 
-        if !request.headers.isEmpty {
-            options.appendHeader(request.headers)
+        let isLocalLoopbackProxy = request.url.host == "127.0.0.1" || request.url.host == "localhost"
+        if !isLocalLoopbackProxy && !request.headers.isEmpty {
+            var extraHeaders: [String: String] = [:]
+            for (k, v) in request.headers {
+                let lower = k.lowercased()
+                if lower == "user-agent" {
+                    options.userAgent = v
+                } else if lower == "referer" {
+                    options.referer = v
+                } else {
+                    extraHeaders[k] = v
+                }
+            }
+            if !extraHeaders.isEmpty {
+                options.appendHeader(extraHeaders)
+            }
         }
         if request.url.isFileURL && request.url.pathExtension.lowercased() == "mpd" {
             // Required by FFmpeg dash demuxer when opening a local `.mpd` manifest referencing remote `https://` `.m4s` segments
             options.formatContextOptions["protocol_whitelist"] = "file,http,https,tcp,tls,crypto,async,cache,data,httpproxy"
-        }
-        if let ua = request.headers["User-Agent"] ?? request.headers["user-agent"] {
-            options.userAgent = ua
-        }
-        if let referer = request.headers["Referer"] ?? request.headers["referer"] {
-            options.referer = referer
+            options.formatContextOptions["allowed_extensions"] = "ALL"
         }
 
         let layer = KSPlayerLayer(url: request.url, isAutoPlay: true, options: options, delegate: self)
         layer.player.allowsExternalPlayback = true
         layer.player.usesExternalPlaybackWhileExternalScreenIsActive = true
         self.ksLayer = layer
+        self.applyAspectModeToBackend()
         self.isPiPPossible = AVPictureInPictureController.isPictureInPictureSupported()
     }
 
@@ -750,7 +839,8 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     // MARK: - Native AVPlayer Fallback Implementation
 
     private func loadWithNativeAVPlayer(request: PlaybackMediaRequest) {
-        let assetOptions: [String: Any] = request.headers.isEmpty
+        let isLocalLoopbackProxy = request.url.host == "127.0.0.1" || request.url.host == "localhost"
+        let assetOptions: [String: Any] = (isLocalLoopbackProxy || request.headers.isEmpty)
             ? [:]
             : ["AVURLAssetHTTPHeaderFieldsKey": request.headers]
         let thermalPolicy = PlaybackThermalPolicy.resolve(isLive: request.isLive)
@@ -782,6 +872,12 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
                     }
                     self.refreshTracks()
                 case .failed:
+                    if self.currentRequest?.bilibiliContext != nil,
+                       !self.didAttemptBiliMP4Fallback,
+                       self.bilibiliFallbackResolver != nil {
+                        self.retryWithBilibiliMP4Fallback()
+                        return
+                    }
                     self.isBuffering = false
                     self.errorMessage = observed.error?.localizedDescription ?? "无法加载该视频流"
                 default:
@@ -1095,6 +1191,7 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
         case .readyToPlay:
             isBuffering = false
             duration = layer.player.duration
+            applyAspectModeToBackend()
             refreshTracks()
             surfaceRevision &+= 1
             if let req = currentRequest,
@@ -1110,6 +1207,7 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
         case .bufferFinished:
             isBuffering = false
             isPlaying = true
+            applyAspectModeToBackend()
             updateNowPlayingInfo()
         case .paused:
             isPlaying = false
@@ -1153,6 +1251,13 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
 
     public func player(layer: KSPlayerLayer, finish error: Error?) {
         if let error {
+            // Auto-fallback to proxied direct MP4 once if a Bilibili DASH/HLS session encounters a playback error
+            if currentRequest?.bilibiliContext != nil,
+               !didAttemptBiliMP4Fallback,
+               bilibiliFallbackResolver != nil {
+                retryWithBilibiliMP4Fallback()
+                return
+            }
             errorMessage = error.localizedDescription
             isBuffering = false
             isPlaying = false

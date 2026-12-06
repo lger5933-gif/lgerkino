@@ -139,8 +139,8 @@ public enum KinoTheme {
         public static let md: CGFloat = 16
         public static let lg: CGFloat = 22
         public static let xl: CGFloat = 32
-        /// Bottom clearance for the floating Obsidian Glass TabBar on iPhone
-        public static let floatingDockClearance: CGFloat = 104
+        /// Bottom clearance for the slim floating Obsidian Glass TabBar on iPhone / iPad compact
+        public static let floatingDockClearance: CGFloat = 82
     }
 
     // MARK: Motion Physics

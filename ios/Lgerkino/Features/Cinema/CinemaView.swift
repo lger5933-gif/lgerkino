@@ -32,6 +32,7 @@ struct CinemaView: View {
     @State private var showingSourceManager: Bool = false
     @State private var showingSyncCenter: Bool = false
     @State private var showingPlayerLab: Bool = false
+    @State private var showingCatVodFix: Bool = false
     @State private var selectedVodForDetail: VodItem?
     @State private var viewportWidth: CGFloat = 393
 
@@ -65,6 +66,13 @@ struct CinemaView: View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
                 topBar
+
+                if !container.store.localLoopbackCatVodSubscriptions.isEmpty,
+                   let active = container.activeSite,
+                   active.subscriptionType == .catvod,
+                   LocalStore.isLoopbackAddress(active.baseUrl) {
+                    loopbackCatVodAlertStrip
+                }
 
                 if container.activeSite == nil {
                     onboardingHeroCard
@@ -119,7 +127,13 @@ struct CinemaView: View {
             PlayerLabSheet()
                 .environmentObject(container)
         }
-        .task(id: container.activeSite?.id) {
+        .sheet(isPresented: $showingCatVodFix) {
+            CatVodLANFixSheet(targetSubscriptionId: container.activeSite?.subscriptionId) {
+                Task { await reloadActiveSite(forceRefresh: true) }
+            }
+            .environmentObject(container)
+        }
+        .task(id: "\(container.activeSite?.id ?? "")|\(container.activeSite?.baseUrl ?? "")") {
             await reloadActiveSite(forceRefresh: false)
         }
     }
@@ -678,8 +692,44 @@ struct CinemaView: View {
         }
     }
 
+    private var loopbackCatVodAlertStrip: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "network.badge.shield.half.filled")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(KinoTheme.Palette.amberBright)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("当前 CatVod 站点仍指向电脑本机 (127.0.0.1)")
+                    .font(KinoTheme.Typography.metaMedium)
+                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                Text("扫描或替换为电脑/NAS 局域网 IP 后即可正常加载影院片库")
+                    .font(KinoTheme.Typography.micro)
+                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+            }
+
+            Spacer(minLength: 6)
+
+            Button {
+                KinoHaptics.shared.tap()
+                showingCatVodFix = true
+            } label: {
+                Text("一键修复")
+                    .font(KinoTheme.Typography.metaMedium)
+                    .foregroundStyle(Color(hex: 0x0B0C10))
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(KinoTheme.Palette.amberButtonGradient, in: Capsule(style: .continuous))
+            }
+            .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 10)
+        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.84, highlighted: true)
+    }
+
     private func errorStateCard(message: String) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let isLoopbackError = message.contains("127.0.0.1") || message.contains("CatVod")
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(KinoTheme.Palette.amber)
@@ -692,11 +742,20 @@ struct CinemaView: View {
                 .foregroundStyle(KinoTheme.Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
-                KinoAmberButton("强制重试", icon: "arrow.clockwise") {
-                    Task { await reloadActiveSite(forceRefresh: true) }
-                }
-                KinoGlassButton("切换站点", icon: "arrow.left.arrow.right") {
-                    showingSitePicker = true
+                if isLoopbackError {
+                    KinoAmberButton("修复局域网 IP", icon: "wand.and.stars") {
+                        showingCatVodFix = true
+                    }
+                    KinoGlassButton("切换站点", icon: "arrow.left.arrow.right") {
+                        showingSitePicker = true
+                    }
+                } else {
+                    KinoAmberButton("强制重试", icon: "arrow.clockwise") {
+                        Task { await reloadActiveSite(forceRefresh: true) }
+                    }
+                    KinoGlassButton("切换站点", icon: "arrow.left.arrow.right") {
+                        showingSitePicker = true
+                    }
                 }
             }
         }

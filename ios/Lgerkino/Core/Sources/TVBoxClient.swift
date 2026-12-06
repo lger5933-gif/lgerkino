@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import JavaScriptCore
 
@@ -395,11 +396,19 @@ public actor TVBoxClient {
             rawSites = []
         }
 
+        let baseSubURL = URL(string: subscription.url)
         var sites: [SiteConfig] = []
         for (idx, item) in rawSites.enumerated() {
             if let enabled = item["enable"] as? Bool, !enabled { continue }
-            let api = (item["api"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            var api = (item["api"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !api.isEmpty else { continue }
+
+            // Resolve relative `./` or `../` TVBox site endpoints against subscription URL
+            if (api.hasPrefix("./") || api.hasPrefix("../")),
+               let baseSubURL,
+               let resolved = URL(string: api, relativeTo: baseSubURL)?.absoluteURL.absoluteString {
+                api = resolved
+            }
 
             let rawType = Self.intValue(item["type"]) ?? 1
             let isHTTP = api.lowercased().hasPrefix("http://") || api.lowercased().hasPrefix("https://")
@@ -407,13 +416,13 @@ public actor TVBoxClient {
 
             // Accept:
             // - Type 0 (MacCMS XML), Type 1 (MacCMS JSON), Type 4 (T4 HTTP)
-            // - Type 3 lightweight JS when `api` is an HTTP `.js` URL
+            // - Type 3 HTTP endpoints (lightweight JS `.js` or remote HTTP spider APIs; skips non-HTTP `csp_*` Android JAR classes)
             // - Remote CatVod spider routes (`/spider/...`)
             let supported: Bool
             if isCatVodRelative {
                 supported = true
             } else if isHTTP {
-                supported = (rawType == 0 || rawType == 1 || rawType == 4 || (rawType == 3 && api.lowercased().contains(".js")))
+                supported = (rawType == 0 || rawType == 1 || rawType == 3 || rawType == 4)
             } else {
                 supported = false
             }
@@ -818,11 +827,15 @@ public actor TVBoxClient {
         let categories = Self.parseCategories(classJSON["class"])
         let filters = Self.parseFilters(classJSON["filters"])
 
-        let rawList: [[String: Any]]
+        var rawList: [[String: Any]]
         if let dList = detailJSON["list"] as? [[String: Any]], !dList.isEmpty {
             rawList = dList
-        } else if let cList = classJSON["list"] as? [[String: Any]] {
+        } else if let cList = classJSON["list"] as? [[String: Any]], !cList.isEmpty {
             rawList = cList
+        } else if let fallbackTuple = try? await queryTVBoxRaw(site: site, params: ["ac": "videolist", "pg": "1"], timeout: 8),
+                  let fbJSON = Self.parseJSONObject(fallbackTuple.0),
+                  let fbList = fbJSON["list"] as? [[String: Any]], !fbList.isEmpty {
+            rawList = fbList
         } else {
             rawList = []
         }
@@ -902,11 +915,28 @@ public actor TVBoxClient {
         var base = Self.mapVodItem(site: site, raw: raw, fallbackVodId: vodId)
         base = Self.mergeFallback(base: base, fallback: fallback)
 
-        let routes = VodRouteParser.parse(
+        var routes = VodRouteParser.parse(
             playFrom: Self.stringValue(raw["vod_play_from"]),
             playUrl: Self.stringValue(raw["vod_play_url"])
         )
-        let danmu = Self.stringValue(raw["danmu"]) ?? Self.stringValue(raw["danmaku"])
+        var danmu = Self.stringValue(raw["danmu"]) ?? Self.stringValue(raw["danmaku"])
+
+        // Some MacCMS/T4 endpoints require `ac=videolist` instead of `ac=detail` to include play URLs
+        if routes.isEmpty && site.apiType != 0,
+           let (fbData, _) = try? await queryTVBoxRaw(site: site, params: ["ac": "videolist", "ids": vodId], timeout: 9),
+           let fbJSON = Self.parseJSONObject(fbData),
+           let fbRaw = (fbJSON["list"] as? [[String: Any]])?.first {
+            let fbRoutes = VodRouteParser.parse(
+                playFrom: Self.stringValue(fbRaw["vod_play_from"]),
+                playUrl: Self.stringValue(fbRaw["vod_play_url"])
+            )
+            if !fbRoutes.isEmpty {
+                routes = fbRoutes
+                base = Self.mergeFallback(base: Self.mapVodItem(site: site, raw: fbRaw, fallbackVodId: vodId), fallback: base)
+                danmu = danmu ?? Self.stringValue(fbRaw["danmu"]) ?? Self.stringValue(fbRaw["danmaku"])
+            }
+        }
+
         return VodDetail(base: base, routes: routes, danmuUrl: danmu)
     }
 
@@ -1413,5 +1443,176 @@ private enum LightweightJSBridge {
             return val?.toString()
         }
         return nil
+    }
+}
+
+// MARK: - LAN CatVodNode Discovery & Single-Host Probe
+
+public struct CatVodDiscoveredHost: Identifiable, Hashable, Sendable {
+    public let url: String
+    public let siteCount: Int
+    public let latencyMs: Int
+
+    public var id: String { url }
+}
+
+public enum CatVodLANScanner {
+    /// Returns the device's active Wi-Fi IPv4 address (e.g. `192.168.1.42`) when available.
+    public static func localWiFiIPv4() -> String? {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return nil }
+        defer { freeifaddrs(ifaddr) }
+
+        var fallbackIP: String?
+        var cursor: UnsafeMutablePointer<ifaddrs>? = firstAddr
+        while let ptr = cursor {
+            let flags = Int32(ptr.pointee.ifa_flags)
+            let isUp = (flags & IFF_UP) != 0
+            let isRunning = (flags & IFF_RUNNING) != 0
+            let isLoopback = (flags & IFF_LOOPBACK) != 0
+            if isUp && isRunning && !isLoopback,
+               let addr = ptr.pointee.ifa_addr,
+               addr.pointee.sa_family == UInt8(AF_INET) {
+                var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                let saLen = socklen_t(addr.pointee.sa_len)
+                if getnameinfo(addr, saLen, &hostname, socklen_t(hostname.count), nil, 0, NI_NUMERICHOST) == 0 {
+                    let ip = String(cString: hostname)
+                    let name = String(cString: ptr.pointee.ifa_name)
+                    if name == "en0" || name == "en1" {
+                        return ip
+                    }
+                    if fallbackIP == nil && !ip.hasPrefix("169.254.") {
+                        fallbackIP = ip
+                    }
+                }
+            }
+            cursor = ptr.pointee.ifa_next
+        }
+        return fallbackIP
+    }
+
+    /// Returns the `/24` subnet prefix (e.g. `192.168.1`) of the active Wi-Fi IPv4.
+    public static func subnetPrefix() -> String? {
+        guard let ip = localWiFiIPv4() else { return nil }
+        let parts = ip.split(separator: ".")
+        guard parts.count == 4 else { return nil }
+        return parts.prefix(3).joined(separator: ".")
+    }
+
+    /// Probes a single host/URL for a responsive CatVodNode `/config` endpoint.
+    public static func probe(rawAddress: String, timeout: TimeInterval = 2.0) async -> CatVodDiscoveredHost? {
+        let normalized = LocalStore.normalizeCatVodRuntimeURL(rawAddress)
+        guard !normalized.isEmpty else { return nil }
+        return await probeNormalized(baseURL: normalized, timeout: timeout)
+    }
+
+    private static func probeNormalized(baseURL: String, timeout: TimeInterval) async -> CatVodDiscoveredHost? {
+        guard let configURL = URL(string: "\(baseURL)/config") else { return nil }
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = timeout
+        cfg.timeoutIntervalForResource = timeout + 0.3
+        cfg.waitsForConnectivity = false
+        let session = URLSession(configuration: cfg)
+        defer { session.invalidateAndCancel() }
+
+        var req = URLRequest(url: configURL, timeoutInterval: timeout)
+        req.setValue(TVBoxClient.defaultUserAgent, forHTTPHeaderField: "User-Agent")
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+
+        let start = Date()
+        do {
+            let (data, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                return nil
+            }
+            let siteCount: Int
+            if let video = obj["video"] as? [String: Any], let sites = video["sites"] as? [[String: Any]] {
+                siteCount = sites.count
+            } else if let sites = obj["sites"] as? [[String: Any]] {
+                siteCount = sites.count
+            } else {
+                return nil
+            }
+            let latencyMs = max(1, Int(Date().timeIntervalSince(start) * 1000))
+            return CatVodDiscoveredHost(url: baseURL, siteCount: siteCount, latencyMs: latencyMs)
+        } catch {
+            return nil
+        }
+    }
+
+    /// Concurrently scans the active `/24` Wi-Fi subnet on `port` (default `19988`) for CatVodNode servers.
+    public static func scanLocalSubnet(port: Int = 19988) async -> [CatVodDiscoveredHost] {
+        guard let localIP = localWiFiIPv4(),
+              let prefix = subnetPrefix() else {
+            return []
+        }
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 0.75
+        cfg.timeoutIntervalForResource = 0.95
+        cfg.waitsForConnectivity = false
+        cfg.httpMaximumConnectionsPerHost = 2
+        let session = URLSession(configuration: cfg)
+        defer { session.invalidateAndCancel() }
+
+        let candidates = (1...254)
+            .map { "\(prefix).\($0)" }
+            .filter { $0 != localIP }
+
+        var found: [CatVodDiscoveredHost] = []
+        let batchSize = 36
+
+        var index = 0
+        while index < candidates.count {
+            if Task.isCancelled { break }
+            let end = min(candidates.count, index + batchSize)
+            let batch = Array(candidates[index..<end])
+            index = end
+
+            let batchHits: [CatVodDiscoveredHost] = await withTaskGroup(of: CatVodDiscoveredHost?.self) { group in
+                for ip in batch {
+                    group.addTask {
+                        let base = "http://\(ip):\(port)"
+                        guard let url = URL(string: "\(base)/config") else { return nil }
+                        var req = URLRequest(url: url, timeoutInterval: 0.75)
+                        req.setValue(TVBoxClient.defaultUserAgent, forHTTPHeaderField: "User-Agent")
+                        req.cachePolicy = .reloadIgnoringLocalCacheData
+                        let start = Date()
+                        do {
+                            let (data, resp) = try await session.data(for: req)
+                            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                                return nil
+                            }
+                            let count: Int
+                            if let video = obj["video"] as? [String: Any], let sites = video["sites"] as? [[String: Any]] {
+                                count = sites.count
+                            } else if let sites = obj["sites"] as? [[String: Any]] {
+                                count = sites.count
+                            } else {
+                                return nil
+                            }
+                            return CatVodDiscoveredHost(
+                                url: base,
+                                siteCount: count,
+                                latencyMs: max(1, Int(Date().timeIntervalSince(start) * 1000))
+                            )
+                        } catch {
+                            return nil
+                        }
+                    }
+                }
+                var hits: [CatVodDiscoveredHost] = []
+                for await hit in group {
+                    if let hit { hits.append(hit) }
+                }
+                return hits
+            }
+            found.append(contentsOf: batchHits)
+        }
+
+        return found.sorted { $0.latencyMs < $1.latencyMs }
     }
 }

@@ -27,6 +27,7 @@ struct SyncAndBackupSheet: View {
     @State private var showingFileImporter: Bool = false
     @State private var showingFileExporter: Bool = false
     @State private var showingPasteSheet: Bool = false
+    @State private var showingCatVodFix: Bool = false
     @State private var exportDocument: CinemaBackupFileDocument = CinemaBackupFileDocument()
     @State private var mergeOnImport: Bool = true
 
@@ -51,6 +52,10 @@ struct SyncAndBackupSheet: View {
                     VStack(alignment: .leading, spacing: 20) {
                         if let statusBanner {
                             bannerCard(text: statusBanner, isError: statusIsError)
+                        }
+
+                        if !container.store.localLoopbackCatVodSubscriptions.isEmpty {
+                            catVodLoopbackFixCard
                         }
 
                         desktopBackupSection
@@ -95,6 +100,12 @@ struct SyncAndBackupSheet: View {
                 }
                 .environmentObject(container)
             }
+            .sheet(isPresented: $showingCatVodFix) {
+                CatVodLANFixSheet {
+                    showStatus("局域网 CatVod 地址已更新，返回影院即可立即加载片库", isError: false)
+                }
+                .environmentObject(container)
+            }
         }
         .preferredColorScheme(.dark)
         .onAppear {
@@ -121,14 +132,37 @@ struct SyncAndBackupSheet: View {
         .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.86, highlighted: isError)
     }
 
+    private var catVodLoopbackFixCard: some View {
+        let count = container.store.localLoopbackCatVodSubscriptions.count
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "network.badge.shield.half.filled")
+                    .foregroundStyle(KinoTheme.Palette.amberBright)
+                Text("检测到 \(count) 个桌面端 127.0.0.1 CatVod 订阅")
+                    .font(KinoTheme.Typography.cardTitle)
+                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+            }
+            Text("桌面备份里的 CatVod 服务地址为电脑本机 127.0.0.1，手机/iPad 需替换为局域网 IP（如 192.168.x.x:19988）才能加载影院片库。")
+                .font(KinoTheme.Typography.meta)
+                .foregroundStyle(KinoTheme.Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            KinoAmberButton("一键扫描并修复局域网 IP", icon: "wand.and.stars") {
+                showingCatVodFix = true
+            }
+        }
+        .padding(15)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.84, highlighted: true)
+    }
+
     // MARK: - Section 1: Desktop cinema-store.json Lossless Import/Export
 
     private var desktopBackupSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            KinoSectionHeader("桌面端「映胶」无损互通", badge: "cinema-store.json")
+            KinoSectionHeader("桌面端「映胶」无损互通", badge: "JSON 自动识别")
 
             VStack(alignment: .leading, spacing: 14) {
-                Text("与 Windows 桌面端 `data/cinema-store.json` 完全双向兼容。导出时会无损保留桌面端专属配置，换设备或掉签重装 30 秒恢复全部记录。")
+                Text("支持导入桌面端 `cinema-store.json` 完整备份，也支持直接导入标准 TVBox / CatVod 配置 JSON（含注释亦可自动识别转换）。")
                     .font(KinoTheme.Typography.meta)
                     .foregroundStyle(KinoTheme.Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)

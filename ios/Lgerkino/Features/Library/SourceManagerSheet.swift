@@ -7,6 +7,8 @@ struct SourceManagerSheet: View {
 
     @State private var showingAddForm: Bool = false
     @State private var editingSubscription: SubscriptionItem?
+    @State private var showingCatVodFix: Bool = false
+    @State private var fixTargetSubId: String?
     @State private var refreshingSubIds: Set<String> = []
     @State private var bannerMessage: String?
     @State private var bannerIsError: Bool = false
@@ -57,7 +59,21 @@ struct SourceManagerSheet: View {
             .sheet(isPresented: $showingAddForm) {
                 SubscriptionEditorSheet(existing: editingSubscription) { saved in
                     container.store.upsertSubscription(saved)
+                    if saved.type == .catvod,
+                       let rt = saved.runtimeUrl,
+                       !LocalStore.isLoopbackAddress(rt) {
+                        container.store.updateCatVodRuntimeHost(subscriptionId: saved.id, newRuntimeURL: rt)
+                    }
                     Task { await refreshOne(saved) }
+                }
+                .environmentObject(container)
+            }
+            .sheet(isPresented: $showingCatVodFix) {
+                CatVodLANFixSheet(targetSubscriptionId: fixTargetSubId) {
+                    withAnimation {
+                        bannerIsError = false
+                        bannerMessage = "已成功更新局域网 CatVod 地址并同步所有站点"
+                    }
                 }
                 .environmentObject(container)
             }
@@ -105,7 +121,12 @@ struct SourceManagerSheet: View {
                     editingSubscription = nil
                     showingAddForm = true
                 }
-                if !container.store.subscriptions.isEmpty {
+                if !container.store.localLoopbackCatVodSubscriptions.isEmpty {
+                    KinoGlassButton("修复 127.0.0.1", icon: "wand.and.stars") {
+                        fixTargetSubId = nil
+                        showingCatVodFix = true
+                    }
+                } else if !container.store.subscriptions.isEmpty {
                     KinoGlassButton("全部刷新", icon: "arrow.clockwise") {
                         Task { await refreshAll() }
                     }
@@ -213,6 +234,21 @@ struct SourceManagerSheet: View {
                         .padding(.horizontal, 11)
                         .padding(.vertical, 6)
                         .background(KinoTheme.Palette.surfaceElevated, in: Capsule(style: .continuous))
+                }
+
+                if sub.type == .catvod && LocalStore.isLoopbackAddress(sub.runtimeUrl ?? sub.url) {
+                    Button {
+                        KinoHaptics.shared.tap()
+                        fixTargetSubId = sub.id
+                        showingCatVodFix = true
+                    } label: {
+                        Text("改局域网 IP")
+                            .font(KinoTheme.Typography.metaMedium)
+                            .foregroundStyle(Color(hex: 0x0B0C10))
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(KinoTheme.Palette.amberButtonGradient, in: Capsule(style: .continuous))
+                    }
                 }
 
                 if !sites.isEmpty {

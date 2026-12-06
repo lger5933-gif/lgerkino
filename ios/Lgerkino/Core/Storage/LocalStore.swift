@@ -93,6 +93,66 @@ public final class LocalStore: ObservableObject {
             .flatMap { $0.plugins ?? [] }
     }
 
+    /// Returns true if the URL string is empty or points to a desktop loopback address (`127.0.0.1` / `localhost`).
+    nonisolated public static func isLoopbackAddress(_ raw: String?) -> Bool {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !trimmed.isEmpty else {
+            return true
+        }
+        return trimmed.contains("127.0.0.1")
+            || trimmed.contains("localhost")
+            || trimmed.contains("0.0.0.0")
+            || trimmed.contains("[::1]")
+    }
+
+    /// Normalizes a user-supplied LAN IP / host / URL into a clean CatVod runtime base URL.
+    nonisolated public static func normalizeCatVodRuntimeURL(_ raw: String) -> String {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return "" }
+        if !cleaned.lowercased().hasPrefix("http://") && !cleaned.lowercased().hasPrefix("https://") {
+            cleaned = "http://\(cleaned)"
+        }
+        while cleaned.hasSuffix("/") {
+            cleaned.removeLast()
+        }
+        if cleaned.lowercased().hasSuffix("/config") {
+            cleaned = String(cleaned.dropLast("/config".count))
+        }
+        if let comps = URLComponents(string: cleaned),
+           let host = comps.host,
+           comps.port == nil,
+           comps.path.isEmpty {
+            let octets = host.split(separator: ".")
+            if octets.count == 4 && octets.allSatisfy({ Int($0) != nil }) {
+                cleaned += ":19988"
+            }
+        }
+        return cleaned
+    }
+
+    /// Returns true when a site is not bound to an unreachable desktop loopback address.
+    nonisolated public static func isSiteLikelyReachable(_ site: SiteConfig) -> Bool {
+        if site.subscriptionType == .catvod {
+            let apiLower = site.api.lowercased()
+            if apiLower.hasPrefix("http://") || apiLower.hasPrefix("https://") {
+                return !isLoopbackAddress(site.api)
+            }
+            return !isLoopbackAddress(site.baseUrl)
+        }
+        return !isLoopbackAddress(site.api)
+    }
+
+    /// Enabled CatVod subscriptions that still point to desktop loopback (`127.0.0.1` / `localhost`) or have no host.
+    public var localLoopbackCatVodSubscriptions: [SubscriptionItem] {
+        document.subscriptions.filter { sub in
+            guard sub.enabled, sub.type == .catvod else { return false }
+            let eff = (sub.runtimeUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? sub.runtimeUrl
+                : sub.url
+            return Self.isLoopbackAddress(eff)
+        }
+    }
+
     /// Returns all sites across enabled subscriptions with user `sitePreferences` (hidden/order) applied.
     public func mergedSites(includeHidden: Bool = false) -> [SiteConfig] {
         let enabledSubIds = Set(document.subscriptions.filter(\.enabled).map(\.id))
@@ -100,14 +160,17 @@ public final class LocalStore: ObservableObject {
 
         for sub in document.subscriptions where enabledSubIds.contains(sub.id) {
             let sites = document.cachedSites[sub.id] ?? []
+            let subRuntime = sub.runtimeUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             for site in sites {
                 var resolved = site
                 if let pref = document.sitePreferences[site.id] {
                     resolved.hidden = pref.hidden
                     resolved.order = pref.order
                 }
-                if (resolved.baseUrl ?? "").isEmpty, let rt = sub.runtimeUrl, !rt.isEmpty {
-                    resolved.baseUrl = rt
+                if sub.type == .catvod, !subRuntime.isEmpty {
+                    resolved.baseUrl = subRuntime
+                } else if (resolved.baseUrl ?? "").isEmpty, !subRuntime.isEmpty {
+                    resolved.baseUrl = subRuntime
                 }
                 if includeHidden || !resolved.hidden {
                     all.append(resolved)
@@ -128,8 +191,11 @@ public final class LocalStore: ObservableObject {
                     matched.hidden = pref.hidden
                     matched.order = pref.order
                 }
-                if (matched.baseUrl ?? "").isEmpty, let rt = sub.runtimeUrl, !rt.isEmpty {
-                    matched.baseUrl = rt
+                let subRuntime = sub.runtimeUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if sub.type == .catvod, !subRuntime.isEmpty {
+                    matched.baseUrl = subRuntime
+                } else if (matched.baseUrl ?? "").isEmpty, !subRuntime.isEmpty {
+                    matched.baseUrl = subRuntime
                 }
                 return matched
             }
@@ -139,12 +205,62 @@ public final class LocalStore: ObservableObject {
 
     public func preferredActiveSite() -> SiteConfig? {
         let visible = mergedSites(includeHidden: false)
+        let reachable = visible.filter { Self.isSiteLikelyReachable($0) }
         if let lastId = document.lastSiteId,
            let matched = visible.first(where: { $0.id == lastId }) {
-            return matched
+            if Self.isSiteLikelyReachable(matched) || reachable.isEmpty {
+                return matched
+            }
         }
-        // Prefer non-utility real VOD sites first
+        // Prefer reachable non-utility real VOD sites first (skipping unreachable desktop 127.0.0.1 CatVod sites when alternatives exist)
+        if let bestReachable = reachable.first(where: { !$0.isUtilityStub }) ?? reachable.first {
+            return bestReachable
+        }
         return visible.first(where: { !$0.isUtilityStub }) ?? visible.first
+    }
+
+    /// Updates matching CatVod subscription(s) and rewrites `baseUrl` on all their cached sites immediately.
+    @discardableResult
+    public func updateCatVodRuntimeHost(subscriptionId: String? = nil, newRuntimeURL: String) -> Int {
+        let normalized = Self.normalizeCatVodRuntimeURL(newRuntimeURL)
+        guard !normalized.isEmpty else { return 0 }
+
+        var next = document
+        var updatedCount = 0
+
+        for idx in next.subscriptions.indices {
+            let sub = next.subscriptions[idx]
+            guard sub.type == .catvod else { continue }
+            let shouldUpdate: Bool
+            if let subscriptionId {
+                shouldUpdate = sub.id == subscriptionId
+            } else {
+                let eff = (sub.runtimeUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                    ? sub.runtimeUrl
+                    : sub.url
+                shouldUpdate = Self.isLoopbackAddress(eff)
+            }
+            guard shouldUpdate else { continue }
+
+            next.subscriptions[idx].runtimeUrl = normalized
+            next.subscriptions[idx].lastError = nil
+            if Self.isLoopbackAddress(next.subscriptions[idx].url) {
+                next.subscriptions[idx].url = normalized
+            }
+            if var sites = next.cachedSites[sub.id] {
+                for sIdx in sites.indices {
+                    sites[sIdx].baseUrl = normalized
+                }
+                next.cachedSites[sub.id] = sites
+            }
+            updatedCount += 1
+        }
+
+        if updatedCount > 0 {
+            document = next
+            persist(immediate: true)
+        }
+        return updatedCount
     }
 
     // MARK: - Subscriptions & Sites Mutations
@@ -471,11 +587,34 @@ public final class LocalStore: ObservableObject {
 
     @discardableResult
     public func importBackupData(_ data: Data, mergeWithExisting: Bool = true) throws -> BackupImportSummary {
-        let incoming = try CinemaBackupCodec.decode(data: data)
+        let incoming: CinemaStoreDocument
+        if let convertedTVBox = Self.tryConvertRawTVBoxConfig(data: data) {
+            incoming = convertedTVBox
+        } else {
+            incoming = try CinemaBackupCodec.decode(data: data)
+        }
+
         if mergeWithExisting {
             document = CinemaBackupCodec.merge(local: document, incoming: incoming, preferIncomingScalarSettings: true)
         } else {
             document = incoming
+        }
+
+        // Sync CatVod cachedSites baseUrl with subscription runtimeUrl when runtimeUrl is a valid non-loopback LAN host
+        var synced = document
+        var didRewriteSiteBase = false
+        for sub in synced.subscriptions where sub.type == .catvod {
+            let rt = sub.runtimeUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !Self.isLoopbackAddress(rt), var sites = synced.cachedSites[sub.id] {
+                for idx in sites.indices where sites[idx].baseUrl != rt {
+                    sites[idx].baseUrl = rt
+                    didRewriteSiteBase = true
+                }
+                synced.cachedSites[sub.id] = sites
+            }
+        }
+        if didRewriteSiteBase {
+            document = synced
         }
         persist(immediate: true)
 
@@ -488,6 +627,58 @@ public final class LocalStore: ObservableObject {
             liveSourcesCount: document.liveSources.count,
             angelLiveSourcesCount: document.angelLiveSources.count,
             danmuServersCount: document.settings?.danmu?.servers.count ?? 0
+        )
+    }
+
+    /// Detects raw TVBox / CatVod config JSON (`{ "sites": [...] }` or `{ "video": { "sites": [...] } }` or `{ "lives": [...] }`)
+    /// pasted or imported via the Backup sheet and converts it into a ready-to-use `CinemaStoreDocument`.
+    private static func tryConvertRawTVBoxConfig(data: Data) -> CinemaStoreDocument? {
+        guard !data.isEmpty,
+              let rawText = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
+            return nil
+        }
+        let cleaned = VodRouteParser.stripJSONComments(rawText)
+        guard let cleanData = cleaned.data(using: .utf8),
+              let jsonObj = try? JSONSerialization.jsonObject(with: cleanData) as? [String: Any] else {
+            return nil
+        }
+
+        // If it already contains cinema-store backup keys, decode through CinemaBackupCodec normally
+        let backupKeys = ["format", "subscriptions", "cachedSites", "history", "favorites", "liveSources", "angelLiveSources"]
+        if backupKeys.contains(where: { jsonObj[$0] != nil }) {
+            return nil
+        }
+
+        let hasDirectSites = (jsonObj["sites"] as? [[String: Any]]) != nil
+        let hasCatVodVideoSites = ((jsonObj["video"] as? [String: Any])?["sites"] as? [[String: Any]]) != nil
+        let hasLives = (jsonObj["lives"] as? [[String: Any]]) != nil
+        guard hasDirectSites || hasCatVodVideoSites || hasLives else {
+            return nil
+        }
+
+        let subId = "sub-import-\(Int(Date().timeIntervalSince1970 * 1000))"
+        let subType: SubscriptionType = hasCatVodVideoSites ? .catvod : .tvbox
+        var sub = SubscriptionItem(
+            id: subId,
+            name: hasCatVodVideoSites ? "导入的 CatVod 配置" : "导入的 TVBox 配置",
+            url: hasCatVodVideoSites ? "http://127.0.0.1:19988" : "local://imported-tvbox.json",
+            type: subType,
+            enabled: true,
+            lastUpdatedAt: Date().timeIntervalSince1970 * 1000,
+            runtimeUrl: hasCatVodVideoSites ? "http://127.0.0.1:19988" : nil
+        )
+
+        guard let parsed = try? TVBoxClient.parseTVBoxSubscriptionJSON(rawText: rawText, subscription: sub),
+              (!parsed.sites.isEmpty || !parsed.liveSources.isEmpty) else {
+            return nil
+        }
+        sub.siteCount = parsed.sites.count
+        sub.lastError = parsed.warning
+
+        return CinemaStoreDocument(
+            subscriptions: [sub],
+            cachedSites: parsed.sites.isEmpty ? [:] : [sub.id: parsed.sites],
+            liveSources: parsed.liveSources
         )
     }
 

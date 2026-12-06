@@ -60,6 +60,11 @@ public final class AppContainer: ObservableObject {
     @Published public var activePlaybackRequest: PlaybackMediaRequest?
     @Published public var activeSite: SiteConfig?
     @Published public var storeRevision: Int = 0
+    @Published public private(set) var detailPushDepth: Int = 0
+
+    public var isRootTabBarVisible: Bool {
+        detailPushDepth == 0
+    }
 
     @Published public var hapticsEnabled: Bool {
         didSet {
@@ -186,7 +191,16 @@ public final class AppContainer: ObservableObject {
     public func selectTab(_ tab: AppTab) {
         guard selectedTab != tab else { return }
         KinoHaptics.shared.selection()
+        detailPushDepth = 0
         selectedTab = tab
+    }
+
+    public func pushDetailView() {
+        detailPushDepth += 1
+    }
+
+    public func popDetailView() {
+        detailPushDepth = max(0, detailPushDepth - 1)
     }
 
     public func selectSite(_ site: SiteConfig) {

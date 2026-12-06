@@ -34,14 +34,25 @@ struct LibraryView: View {
             VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
                 header
                 quickLibraryCards
-                ecosystemModulesCard
-                tactileAndPlaybackPreferences
+                if viewportWidth >= 760 {
+                    HStack(alignment: .top, spacing: 16) {
+                        ecosystemModulesCard
+                            .frame(maxWidth: .infinity, alignment: .top)
+                        tactileAndPlaybackPreferences
+                            .frame(maxWidth: .infinity, alignment: .top)
+                    }
+                } else {
+                    ecosystemModulesCard
+                    tactileAndPlaybackPreferences
+                }
                 deviceTelemetryConsole
                 roadmapSection
             }
+            .frame(maxWidth: 1120, alignment: .leading)
             .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
             .padding(.top, 12)
             .padding(.bottom, horizontalSizeClass == .regular ? 36 : KinoTheme.Spacing.floatingDockClearance)
+            .frame(maxWidth: .infinity)
         }
         .readViewportWidth($viewportWidth)
         .onAppear {

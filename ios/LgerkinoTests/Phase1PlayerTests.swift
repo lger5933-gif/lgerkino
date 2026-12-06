@@ -80,6 +80,59 @@ final class Phase1PlayerTests: XCTestCase {
         XCTAssertEqual(bottomQuarter.minY, 292, accuracy: 0.01)
     }
 
+    func testDanmuSettingsDecodesLegacyJSONWithProDefaultsAndFiltersBulletTypes() throws {
+        // Legacy desktop JSON without the newer pro fields should decode cleanly with sensible defaults
+        let legacyJSON = """
+        {
+          "enabled": true,
+          "fontSize": 22,
+          "opacity": 0.75,
+          "speed": 1.2,
+          "areaLimit": 0.5,
+          "displayPosition": "top",
+          "timeOffset": -1.5,
+          "blockWords": ["剧透"],
+          "servers": []
+        }
+        """
+        let decoded = try JSONDecoder().decode(DanmuSettings.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.fontSize, 22)
+        XCTAssertEqual(decoded.opacity, 0.75, accuracy: 0.001)
+        XCTAssertEqual(decoded.lineSpacing, 8, accuracy: 0.001)
+        XCTAssertEqual(decoded.density, 0.85, accuracy: 0.001)
+        XCTAssertEqual(decoded.strokeWidth, 1.5, accuracy: 0.001)
+        XCTAssertTrue(decoded.fontWeightBold)
+        XCTAssertTrue(decoded.allowScroll)
+        XCTAssertTrue(decoded.allowTop)
+        XCTAssertTrue(decoded.allowBottom)
+        XCTAssertTrue(decoded.allowColorful)
+        XCTAssertTrue(decoded.antiOverlap)
+
+        var custom = decoded
+        custom.allowTop = false
+        custom.allowBottom = false
+        custom.density = 0.55
+        custom.strokeWidth = 2.4
+        let encoded = try JSONEncoder().encode(custom)
+        let roundTrip = try JSONDecoder().decode(DanmuSettings.self, from: encoded)
+        XCTAssertFalse(roundTrip.allowTop)
+        XCTAssertFalse(roundTrip.allowBottom)
+        XCTAssertEqual(roundTrip.density, 0.55, accuracy: 0.001)
+        XCTAssertEqual(roundTrip.strokeWidth, 2.4, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testDanmuEngineAllowsBulletTypeRespectsSettings() {
+        let engine = DanmuEngine()
+        engine.settings.allowScroll = true
+        engine.settings.allowTop = false
+        engine.settings.allowBottom = true
+
+        XCTAssertTrue(engine.allowsBulletType(.scroll))
+        XCTAssertFalse(engine.allowsBulletType(.top))
+        XCTAssertTrue(engine.allowsBulletType(.bottom))
+    }
+
     // MARK: - DLNA SSDP & UPnP XML Helpers
 
     func testDLNASSDPLocationExtraction() {

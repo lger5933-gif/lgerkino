@@ -23,6 +23,8 @@ struct VodDetailView: View {
     @State private var isResolvingPlayURL: Bool = false
     @State private var playError: String?
     @State private var showingMemorySheet: Bool = false
+    @State private var showingCatVodFix: Bool = false
+    @State private var didTrackDetailPush: Bool = false
 
     private let rangeChunkSize = 50
 
@@ -69,9 +71,11 @@ struct VodDetailView: View {
                     synopsisCard
                     routesAndEpisodesSection
                 }
+                .frame(maxWidth: 1080, alignment: .leading)
                 .padding(.horizontal, horizontalSizeClass == .regular ? 28 : 16)
                 .padding(.top, 12)
                 .padding(.bottom, 48)
+                .frame(maxWidth: .infinity)
             }
 
             if isResolvingPlayURL {
@@ -95,6 +99,12 @@ struct VodDetailView: View {
             ShowMemoryEditorSheet(showId: showId, showTitle: detail?.vodName ?? item.vodName)
                 .environmentObject(container)
         }
+        .sheet(isPresented: $showingCatVodFix) {
+            CatVodLANFixSheet(targetSubscriptionId: activeSite?.subscriptionId) {
+                Task { await loadDetail(forceRefresh: true) }
+            }
+            .environmentObject(container)
+        }
         .alert("无法起播该剧集", isPresented: Binding(
             get: { playError != nil },
             set: { if !$0 { playError = nil } }
@@ -105,6 +115,18 @@ struct VodDetailView: View {
         }
         .task(id: item.id) {
             await loadDetail(forceRefresh: false)
+        }
+        .onAppear {
+            if !didTrackDetailPush {
+                didTrackDetailPush = true
+                container.pushDetailView()
+            }
+        }
+        .onDisappear {
+            if didTrackDetailPush {
+                didTrackDetailPush = false
+                container.popDetailView()
+            }
         }
     }
 
@@ -350,6 +372,9 @@ struct VodDetailView: View {
                 .frame(maxWidth: .infinity)
                 .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.7)
             } else if let detailError, routes.isEmpty {
+                let isCatVodLoopbackError = detailError.contains("127.0.0.1")
+                    || detailError.contains("CatVod")
+                    || (activeSite?.subscriptionType == .catvod && LocalStore.isLoopbackAddress(activeSite?.baseUrl))
                 VStack(alignment: .leading, spacing: 10) {
                     Text("详情加载失败")
                         .font(KinoTheme.Typography.cardTitle)
@@ -357,8 +382,20 @@ struct VodDetailView: View {
                     Text(detailError)
                         .font(KinoTheme.Typography.meta)
                         .foregroundStyle(KinoTheme.Palette.textSecondary)
-                    KinoAmberButton("重新加载", icon: "arrow.clockwise") {
-                        Task { await loadDetail(forceRefresh: true) }
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 10) {
+                        if isCatVodLoopbackError {
+                            KinoAmberButton("修复局域网 IP", icon: "wand.and.stars") {
+                                showingCatVodFix = true
+                            }
+                            KinoGlassButton("重新加载", icon: "arrow.clockwise") {
+                                Task { await loadDetail(forceRefresh: true) }
+                            }
+                        } else {
+                            KinoAmberButton("重新加载", icon: "arrow.clockwise") {
+                                Task { await loadDetail(forceRefresh: true) }
+                            }
+                        }
                     }
                 }
                 .padding(16)

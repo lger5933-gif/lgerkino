@@ -1111,6 +1111,24 @@ public enum DanmuDisplayPosition: String, Codable, CaseIterable, Sendable {
     case middle
     case bottom
     case full
+
+    public var displayName: String {
+        switch self {
+        case .top: return "顶部区域"
+        case .middle: return "中部区域"
+        case .bottom: return "底部区域"
+        case .full: return "全屏覆盖"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .top: return "顶部"
+        case .middle: return "中部"
+        case .bottom: return "底部"
+        case .full: return "全屏"
+        }
+    }
 }
 
 public struct DanmuServerConfig: Codable, Identifiable, Hashable, Sendable {
@@ -1138,6 +1156,85 @@ public struct DanmuSettings: Codable, Hashable, Sendable {
     public var blockWords: [String]
     public var servers: [DanmuServerConfig]
 
+    // Pro visual & filtering extensions (optional in legacy JSON; backward compatible)
+    public var lineSpacing: Double
+    public var density: Double
+    public var fontWeightBold: Bool
+    public var strokeWidth: Double
+    public var allowScroll: Bool
+    public var allowTop: Bool
+    public var allowBottom: Bool
+    public var allowColorful: Bool
+    public var antiOverlap: Bool
+
+    public init(
+        enabled: Bool,
+        fontSize: Double,
+        opacity: Double,
+        speed: Double,
+        areaLimit: Double,
+        displayPosition: DanmuDisplayPosition,
+        timeOffset: Double,
+        blockWords: [String],
+        servers: [DanmuServerConfig],
+        lineSpacing: Double = 8,
+        density: Double = 0.85,
+        fontWeightBold: Bool = true,
+        strokeWidth: Double = 1.5,
+        allowScroll: Bool = true,
+        allowTop: Bool = true,
+        allowBottom: Bool = true,
+        allowColorful: Bool = true,
+        antiOverlap: Bool = true
+    ) {
+        self.enabled = enabled
+        self.fontSize = fontSize
+        self.opacity = opacity
+        self.speed = speed
+        self.areaLimit = areaLimit
+        self.displayPosition = displayPosition
+        self.timeOffset = timeOffset
+        self.blockWords = blockWords
+        self.servers = servers
+        self.lineSpacing = lineSpacing
+        self.density = density
+        self.fontWeightBold = fontWeightBold
+        self.strokeWidth = strokeWidth
+        self.allowScroll = allowScroll
+        self.allowTop = allowTop
+        self.allowBottom = allowBottom
+        self.allowColorful = allowColorful
+        self.antiOverlap = antiOverlap
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled, fontSize, opacity, speed, areaLimit, displayPosition, timeOffset, blockWords, servers
+        case lineSpacing, density, fontWeightBold, strokeWidth
+        case allowScroll, allowTop, allowBottom, allowColorful, antiOverlap
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? true
+        self.fontSize = (try? c.decodeIfPresent(Double.self, forKey: .fontSize)) ?? 20
+        self.opacity = (try? c.decodeIfPresent(Double.self, forKey: .opacity)) ?? 0.85
+        self.speed = (try? c.decodeIfPresent(Double.self, forKey: .speed)) ?? 1.0
+        self.areaLimit = (try? c.decodeIfPresent(Double.self, forKey: .areaLimit)) ?? 0.5
+        self.displayPosition = (try? c.decodeIfPresent(DanmuDisplayPosition.self, forKey: .displayPosition)) ?? .top
+        self.timeOffset = (try? c.decodeIfPresent(Double.self, forKey: .timeOffset)) ?? 0
+        self.blockWords = (try? c.decodeIfPresent([String].self, forKey: .blockWords)) ?? []
+        self.servers = (try? c.decodeIfPresent([DanmuServerConfig].self, forKey: .servers)) ?? DanmuSettings.default.servers
+        self.lineSpacing = (try? c.decodeIfPresent(Double.self, forKey: .lineSpacing)) ?? 8
+        self.density = (try? c.decodeIfPresent(Double.self, forKey: .density)) ?? 0.85
+        self.fontWeightBold = (try? c.decodeIfPresent(Bool.self, forKey: .fontWeightBold)) ?? true
+        self.strokeWidth = (try? c.decodeIfPresent(Double.self, forKey: .strokeWidth)) ?? 1.5
+        self.allowScroll = (try? c.decodeIfPresent(Bool.self, forKey: .allowScroll)) ?? true
+        self.allowTop = (try? c.decodeIfPresent(Bool.self, forKey: .allowTop)) ?? true
+        self.allowBottom = (try? c.decodeIfPresent(Bool.self, forKey: .allowBottom)) ?? true
+        self.allowColorful = (try? c.decodeIfPresent(Bool.self, forKey: .allowColorful)) ?? true
+        self.antiOverlap = (try? c.decodeIfPresent(Bool.self, forKey: .antiOverlap)) ?? true
+    }
+
     public static let `default` = DanmuSettings(
         enabled: true,
         fontSize: 20,
@@ -1154,7 +1251,16 @@ public struct DanmuSettings: Codable, Hashable, Sendable {
                 url: "https://api.dandanplay.net",
                 enabled: true
             )
-        ]
+        ],
+        lineSpacing: 8,
+        density: 0.85,
+        fontWeightBold: true,
+        strokeWidth: 1.5,
+        allowScroll: true,
+        allowTop: true,
+        allowBottom: true,
+        allowColorful: true,
+        antiOverlap: true
     )
 }
 

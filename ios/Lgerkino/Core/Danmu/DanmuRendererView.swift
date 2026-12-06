@@ -174,10 +174,14 @@ public final class DanmuCanvasUIView: UIView {
     private var isAppInBackground: Bool = false
     private var maxActiveBullets: Int {
         let thermal = ProcessInfo.processInfo.thermalState
+        let baseCap: Double
         if ProcessInfo.processInfo.isLowPowerModeEnabled || thermal == .serious || thermal == .critical {
-            return 48
+            baseCap = 48
+        } else {
+            baseCap = 90
         }
-        return 85
+        let densityFactor = min(max(currentSettings.density, 0.2), 1.0)
+        return max(12, Int((baseCap * densityFactor).rounded()))
     }
     private var droppedCount = 0
     private var lastStatReportTime: CFTimeInterval = 0
@@ -244,17 +248,55 @@ public final class DanmuCanvasUIView: UIView {
     }
 
     public func updateState(settings: DanmuSettings, playbackTime: TimeInterval, isPlaying: Bool) {
-        let wasEnabled = currentSettings.enabled
+        let previous = currentSettings
         currentSettings = settings
         self.isPlaying = isPlaying
 
         if !settings.enabled {
-            if wasEnabled { clearActiveBullets() }
+            if previous.enabled { clearActiveBullets() }
             syncDisplayLinkPauseState()
             return
         }
 
-        // Detect seek jumps (> 1.8s backward or > 2.5s forward) and realign timeline cursor cleanly
+        // Apply live visual changes immediately without waiting for new bullets
+        if abs(previous.opacity - settings.opacity) > 0.005 {
+            let nextOpacity = Float(min(max(settings.opacity, 0.1), 1.0))
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for bullet in activeBullets {
+                bullet.layer.opacity = nextOpacity
+            }
+            CATransaction.commit()
+        }
+
+        // Purge any active bullets whose type was just disabled
+        if (previous.allowScroll && !settings.allowScroll)
+            || (previous.allowTop && !settings.allowTop)
+            || (previous.allowBottom && !settings.allowBottom) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            activeBullets.removeAll { bullet in
+                let keep: Bool
+                switch bullet.type {
+                case .scroll: keep = settings.allowScroll
+                case .top: keep = settings.allowTop
+                case .bottom: keep = settings.allowBottom
+                }
+                if !keep { recycle(bullet.layer) }
+                return !keep
+            }
+            CATransaction.commit()
+        }
+
+        // Rebuild lane geometry whenever font size, spacing, display area, or region changes
+        if abs(previous.fontSize - settings.fontSize) > 0.5
+            || abs(previous.lineSpacing - settings.lineSpacing) > 0.5
+            || abs(previous.areaLimit - settings.areaLimit) > 0.01
+            || previous.displayPosition != settings.displayPosition {
+            rebuildLaneCapacities()
+        }
+
+        // Detect seek jumps (> 1.5s backward or > 2.5s forward) and realign timeline cursor cleanly
         let delta = playbackTime - lastPlaybackTime
         if delta < -1.5 || delta > 2.5 {
             resetForSeek(to: playbackTime)
@@ -275,6 +317,16 @@ public final class DanmuCanvasUIView: UIView {
     public override func layoutSubviews() {
         super.layoutSubviews()
         rebuildLaneCapacities()
+        // Re-center pinned bullets cleanly on rotation without implicit animation
+        guard !activeBullets.isEmpty, bounds.width > 40 else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for bullet in activeBullets where bullet.type == .top || bullet.type == .bottom {
+            let centeredX = max(8, (bounds.width - bullet.width) * 0.5)
+            bullet.x = centeredX
+            bullet.layer.frame.origin.x = centeredX
+        }
+        CATransaction.commit()
     }
 
     // MARK: - 120Hz iPhone / 60Hz iPad Adaptive CADisplayLink
@@ -405,7 +457,18 @@ public final class DanmuCanvasUIView: UIView {
 
     @discardableResult
     private func spawn(item: DanmuItem) -> Bool {
-        guard bounds.width > 40, bounds.height > 40 else { return false }
+        guard currentSettings.enabled, bounds.width > 40, bounds.height > 40 else { return false }
+
+        // Respect bullet type filters
+        switch item.type {
+        case .scroll:
+            guard currentSettings.allowScroll else { return false }
+        case .top:
+            guard currentSettings.allowTop else { return false }
+        case .bottom:
+            guard currentSettings.allowBottom else { return false }
+        }
+
         if activeBullets.count >= maxActiveBullets {
             droppedCount += 1
             return false
@@ -415,12 +478,29 @@ public final class DanmuCanvasUIView: UIView {
             rebuildLaneCapacities()
         }
 
-        let fontSize = CGFloat(min(max(item.fontSize ?? currentSettings.fontSize, 13), 40))
-        let font = UIFont.systemFont(ofSize: fontSize, weight: .semibold)
-        let textSize = (item.text as NSString).size(withAttributes: [.font: font])
-        let bulletWidth = ceil(textSize.width) + 10
+        let fontSize = CGFloat(min(max(currentSettings.fontSize, 12), 40))
+        let font = UIFont.systemFont(ofSize: fontSize, weight: currentSettings.fontWeightBold ? .bold : .medium)
+        let strokePt = CGFloat(min(max(currentSettings.strokeWidth, 0), 3.0))
+        let fillColor = currentSettings.allowColorful
+            ? uiColor(fromHex: item.color)
+            : UIColor(red: 0.96, green: 0.96, blue: 0.97, alpha: 1.0)
+
+        var textAttrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: fillColor
+        ]
+        if strokePt > 0.05 {
+            // Negative strokeWidth draws both fill + outer crisp black outline for high legibility on bright frames.
+            textAttrs[.strokeColor] = UIColor.black.withAlphaComponent(0.92)
+            textAttrs[.strokeWidth] = NSNumber(value: Float(-strokePt * 2.0))
+        }
+        let attributedText = NSAttributedString(string: item.text, attributes: textAttrs)
+
+        let textSize = attributedText.size()
+        let bulletWidth = ceil(textSize.width) + 12
         let bulletHeight = ceil(textSize.height) + 4
-        let laneHeight = max(bulletHeight + 6, 26)
+        let spacing = CGFloat(min(max(currentSettings.lineSpacing, 2), 28))
+        let laneHeight = max(bulletHeight + spacing, 24)
         let region = DanmuTrackScheduler.verticalRegion(
             canvasHeight: bounds.height,
             areaLimit: currentSettings.areaLimit,
@@ -428,9 +508,14 @@ public final class DanmuCanvasUIView: UIView {
         )
 
         let now = CACurrentMediaTime()
-        let speedMultiplier = CGFloat(min(max(currentSettings.speed, 0.5), 2.0))
+        let speedMultiplier = CGFloat(min(max(currentSettings.speed, 0.4), 2.2))
         // Longer comments move slightly faster so travel duration feels visually uniform
         let baseSpeed = (bounds.width * 0.145 + bulletWidth * 0.18) * speedMultiplier
+
+        // Density dynamically modulates horizontal gap between consecutive bullets in the same lane
+        let densityFactor = CGFloat(min(max(currentSettings.density, 0.2), 1.0))
+        let dynamicGap = max(18, 76 - densityFactor * 52)
+        let activeScheduler = DanmuTrackScheduler(minHorizontalGap: dynamicGap)
 
         let laneIndex: Int
         let startX: CGFloat
@@ -438,23 +523,31 @@ public final class DanmuCanvasUIView: UIView {
 
         switch item.type {
         case .scroll:
-            guard let found = scheduler.findAvailableScrollLane(
+            let chosenLane: Int
+            if let found = activeScheduler.findAvailableScrollLane(
                 slots: scrollSlots,
                 canvasWidth: bounds.width,
                 newBulletWidth: bulletWidth,
                 newSpeedPxPerSec: baseSpeed
-            ) else {
+            ) {
+                chosenLane = found
+            } else if !currentSettings.antiOverlap && !scrollSlots.isEmpty {
+                // When anti-overlap is disabled by user, pick the lane with the leftmost trailing edge
+                chosenLane = scrollSlots.enumerated().min(by: { $0.element.trailingRightEdge < $1.element.trailingRightEdge })?.offset ?? 0
+            } else {
                 droppedCount += 1
                 return false
             }
-            laneIndex = found
-            startX = bounds.width + 8
+            laneIndex = min(chosenLane, max(0, scrollSlots.count - 1))
+            startX = bounds.width + 12
             yPos = region.minY + CGFloat(laneIndex) * laneHeight
-            scrollSlots[laneIndex].trailingRightEdge = startX + bulletWidth
-            scrollSlots[laneIndex].speedPxPerSec = baseSpeed
+            if scrollSlots.indices.contains(laneIndex) {
+                scrollSlots[laneIndex].trailingRightEdge = startX + bulletWidth
+                scrollSlots[laneIndex].speedPxPerSec = baseSpeed
+            }
 
         case .top:
-            guard let found = scheduler.findAvailablePinnedLane(slots: topSlots, now: now) else {
+            guard let found = activeScheduler.findAvailablePinnedLane(slots: topSlots, now: now) else {
                 droppedCount += 1
                 return false
             }
@@ -464,7 +557,7 @@ public final class DanmuCanvasUIView: UIView {
             topSlots[laneIndex].occupiedUntil = now + 4.2
 
         case .bottom:
-            guard let found = scheduler.findAvailablePinnedLane(slots: bottomSlots, now: now) else {
+            guard let found = activeScheduler.findAvailablePinnedLane(slots: bottomSlots, now: now) else {
                 droppedCount += 1
                 return false
             }
@@ -475,16 +568,17 @@ public final class DanmuCanvasUIView: UIView {
         }
 
         let textLayer = dequeueTextLayer()
-        textLayer.string = item.text
-        textLayer.font = font
-        textLayer.fontSize = fontSize
-        textLayer.foregroundColor = uiColor(fromHex: item.color).cgColor
-        textLayer.opacity = Float(min(max(currentSettings.opacity, 0.1), 1.0))
-        textLayer.contentsScale = UIScreen.main.scale
-        textLayer.frame = CGRect(x: startX, y: yPos, width: bulletWidth, height: bulletHeight)
 
+        // CRITICAL: Wrap ALL layer property & geometry mutations inside a disabled-actions transaction
+        // so recycled/new CATextLayers NEVER animate implicitly from their old left-edge or (0,0) frame to startX!
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        textLayer.removeAllAnimations()
+        textLayer.string = attributedText
+        textLayer.opacity = Float(min(max(currentSettings.opacity, 0.1), 1.0))
+        textLayer.contentsScale = UIScreen.main.scale
+        textLayer.shadowOpacity = strokePt > 0.05 ? 0.55 : 0.85
+        textLayer.frame = CGRect(x: startX, y: yPos, width: bulletWidth, height: bulletHeight)
         layer.addSublayer(textLayer)
         CATransaction.commit()
 
@@ -503,7 +597,8 @@ public final class DanmuCanvasUIView: UIView {
     }
 
     private func rebuildLaneCapacities() {
-        let laneHeight = max(CGFloat(currentSettings.fontSize) + 12, 28)
+        let spacing = CGFloat(min(max(currentSettings.lineSpacing, 2), 28))
+        let laneHeight = max(CGFloat(currentSettings.fontSize) + spacing + 6, 24)
         let region = DanmuTrackScheduler.verticalRegion(
             canvasHeight: max(bounds.height, 200),
             areaLimit: currentSettings.areaLimit,
@@ -556,23 +651,45 @@ public final class DanmuCanvasUIView: UIView {
         CATransaction.commit()
     }
 
+    private static let disabledLayerActions: [String: CAAction] = [
+        "position": NSNull(),
+        "bounds": NSNull(),
+        "frame": NSNull(),
+        "opacity": NSNull(),
+        "contents": NSNull(),
+        "string": NSNull(),
+        "foregroundColor": NSNull(),
+        "fontSize": NSNull(),
+        "shadowOpacity": NSNull(),
+        "hidden": NSNull(),
+        "sublayers": NSNull(),
+        "onOrderIn": NSNull(),
+        "onOrderOut": NSNull()
+    ]
+
     private func dequeueTextLayer() -> CATextLayer {
         if let reused = layerPool.popLast() {
+            reused.actions = Self.disabledLayerActions
             return reused
         }
         let tl = CATextLayer()
+        tl.actions = Self.disabledLayerActions
         tl.alignmentMode = .left
         tl.truncationMode = .none
         tl.isWrapped = false
         tl.shadowColor = UIColor.black.cgColor
-        tl.shadowOpacity = 0.85
+        tl.shadowOpacity = 0.75
         tl.shadowRadius = 1.6
         tl.shadowOffset = CGSize(width: 0.8, height: 1.0)
         return tl
     }
 
     private func recycle(_ textLayer: CATextLayer) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        textLayer.removeAllAnimations()
         textLayer.removeFromSuperlayer()
+        CATransaction.commit()
         if layerPool.count < 90 {
             layerPool.append(textLayer)
         }

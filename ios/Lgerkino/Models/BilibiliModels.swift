@@ -529,9 +529,48 @@ public struct BiliPlayableBundle: Hashable, Sendable {
     public let qualityOptions: [BiliQualityOption]
     public let activeQn: Int
     public let activeAudioId: Int
+    public let activeVideoCodecId: Int
     public let durlFallbackURL: String?
     public let stagedMPDURL: URL?
+    public let hlsProxyURL: URL?
+    public let durlProxyURL: URL?
     public let headers: [String: String]
+
+    public init(
+        aid: Int64,
+        bvid: String,
+        cid: Int64,
+        epId: Int64?,
+        durationSeconds: TimeInterval,
+        videoStreams: [BiliDashStream],
+        audioStreams: [BiliDashStream],
+        qualityOptions: [BiliQualityOption],
+        activeQn: Int,
+        activeAudioId: Int,
+        activeVideoCodecId: Int = 7,
+        durlFallbackURL: String?,
+        stagedMPDURL: URL?,
+        hlsProxyURL: URL? = nil,
+        durlProxyURL: URL? = nil,
+        headers: [String: String]
+    ) {
+        self.aid = aid
+        self.bvid = bvid
+        self.cid = cid
+        self.epId = epId
+        self.durationSeconds = durationSeconds
+        self.videoStreams = videoStreams
+        self.audioStreams = audioStreams
+        self.qualityOptions = qualityOptions
+        self.activeQn = activeQn
+        self.activeAudioId = activeAudioId
+        self.activeVideoCodecId = activeVideoCodecId
+        self.durlFallbackURL = durlFallbackURL
+        self.stagedMPDURL = stagedMPDURL
+        self.hlsProxyURL = hlsProxyURL
+        self.durlProxyURL = durlProxyURL
+        self.headers = headers
+    }
 
     public var activeQualityTitle: String {
         qualityOptions.first(where: { $0.qn == activeQn })?.description
@@ -542,9 +581,23 @@ public struct BiliPlayableBundle: Hashable, Sendable {
         audioStreams.first(where: { $0.qn == activeAudioId })?.audioQualityLabel ?? "默认音质"
     }
 
+    /// Preferred engine: AV1 (`codecid == 13`) benefits from FFmpeg fallback on older iPhones/iPads,
+    /// while HEVC/AVC fMP4 HLS & MP4 play natively with hardware VideoToolbox HDR via `.auto`.
+    public var recommendedEngine: PlayerEnginePreference {
+        if hlsProxyURL != nil {
+            return activeVideoCodecId == 13 ? .ffmpeg : .auto
+        }
+        if durlProxyURL != nil || durlFallbackURL != nil {
+            return .auto
+        }
+        return .ffmpeg
+    }
+
     public var playbackURL: URL? {
-        if let stagedMPDURL { return stagedMPDURL }
+        if let hlsProxyURL { return hlsProxyURL }
+        if let durlProxyURL { return durlProxyURL }
         if let durl = durlFallbackURL, let url = URL(string: durl) { return url }
+        if let stagedMPDURL { return stagedMPDURL }
         if let v = videoStreams.first, let url = URL(string: v.baseUrl) { return url }
         return nil
     }

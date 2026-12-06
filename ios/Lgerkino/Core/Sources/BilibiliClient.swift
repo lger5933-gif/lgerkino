@@ -1280,21 +1280,76 @@ public final class BilibiliClient: ObservableObject {
         if let preferredAudioId, let matched = audioStreams.first(where: { $0.qn == preferredAudioId }) {
             selectedAudio = matched
         } else {
-            // Prefer AAC 192K/Dolby/FLAC highest bandwidth
-            selectedAudio = audioStreams.first
+            // Prefer highest-bitrate standard AAC (mp4a) for universal VideoToolbox + AVPlayer/FFmpeg compatibility;
+            // Dolby/FLAC remain selectable in the audio picker.
+            selectedAudio = audioStreams.first(where: { $0.codecs.lowercased().contains("mp4a") }) ?? audioStreams.first
+        }
+
+        // Build headers for CDN fetches (include Cookie when available for VIP / 4K streams)
+        var cdnHeaders = Self.playbackHeaders
+        let cookieStr = rawCookieString
+        if !cookieStr.isEmpty {
+            cdnHeaders["Cookie"] = cookieStr
         }
 
         var stagedMPDURL: URL?
+        var hlsProxyURL: URL?
+        var durlProxyURL: URL?
+
         if let selectedVideo {
+            // Fetch tiny `sidx` boxes in parallel to transmux Bilibili DASH `.m4s` into RFC 8216 fMP4 HLS
+            // playable by BOTH Apple native AVPlayer (VideoToolbox 4K/HDR) and FFmpeg (KSMEPlayer).
+            async let videoSidx = fetchSidxSegments(for: selectedVideo, headers: cdnHeaders)
+            async let audioSidx: [BiliSidxSegment] = {
+                guard let selectedAudio else { return [] }
+                return await fetchSidxSegments(for: selectedAudio, headers: cdnHeaders)
+            }()
+            let (vSegs, aSegs) = await (videoSidx, audioSidx)
+
+            let proxyURLs = await BiliLocalMediaServer.shared.registerDashSession(
+                video: selectedVideo,
+                audio: selectedAudio,
+                videoSegments: vSegs,
+                audioSegments: aSegs,
+                durlFallbackURL: durlFallback,
+                durationSeconds: durationSeconds,
+                headers: cdnHeaders
+            )
+            hlsProxyURL = proxyURLs.hlsMasterURL
+            durlProxyURL = proxyURLs.durlProxyURL
+
             let mpdContent = BiliMPDGenerator.generateMPD(
                 video: selectedVideo,
                 audio: selectedAudio,
                 durationSeconds: durationSeconds
             )
-            stagedMPDURL = try writeTemporaryMPD(content: mpdContent, bvid: bvid, cid: cid, qn: selectedVideo.qn)
+            stagedMPDURL = try? writeTemporaryMPD(content: mpdContent, bvid: bvid, cid: cid, qn: selectedVideo.qn)
         }
 
-        guard stagedMPDURL != nil || durlFallback != nil else {
+        // If DASH sidx transmuxing couldn't produce an HLS URL, automatically fetch a direct muxed MP4 (`durl`) fallback
+        if hlsProxyURL == nil {
+            if let existingDurl = durlFallback, !existingDurl.isEmpty {
+                durlProxyURL = await BiliLocalMediaServer.shared.registerDirectStream(
+                    primaryURL: existingDurl,
+                    headers: cdnHeaders
+                )
+            } else if let fetchedDurl = await fetchDirectMP4Fallback(
+                bvid: bvid,
+                cid: cid,
+                epId: epId,
+                isBangumi: isBangumi,
+                preferredQn: min(preferredQn, 80)
+            ) {
+                durlFallback = fetchedDurl.primary
+                durlProxyURL = await BiliLocalMediaServer.shared.registerDirectStream(
+                    primaryURL: fetchedDurl.primary,
+                    backupURLs: fetchedDurl.backups,
+                    headers: cdnHeaders
+                )
+            }
+        }
+
+        guard hlsProxyURL != nil || durlProxyURL != nil || stagedMPDURL != nil || durlFallback != nil else {
             throw BilibiliError.emptyPlayStream
         }
 
@@ -1309,10 +1364,151 @@ public final class BilibiliClient: ObservableObject {
             qualityOptions: qualityOptions,
             activeQn: selectedVideo?.qn ?? Self.int(payload["quality"]),
             activeAudioId: selectedAudio?.qn ?? 0,
+            activeVideoCodecId: selectedVideo?.codecid ?? 7,
             durlFallbackURL: durlFallback,
             stagedMPDURL: stagedMPDURL,
-            headers: Self.playbackHeaders
+            hlsProxyURL: hlsProxyURL,
+            durlProxyURL: durlProxyURL,
+            headers: cdnHeaders
         )
+    }
+
+    /// Resolves a single-file muxed MP4 stream (`fnval=1`) behind the local proxy as a guaranteed compatibility fallback.
+    public func resolveDirectMP4Playback(
+        bvid: String,
+        cid: Int64,
+        epId: Int64? = nil,
+        isBangumi: Bool = false,
+        preferredQn: Int = 80
+    ) async throws -> (url: URL, headers: [String: String]) {
+        await ensureDeviceFingerprints()
+        var cdnHeaders = Self.playbackHeaders
+        let cookieStr = rawCookieString
+        if !cookieStr.isEmpty {
+            cdnHeaders["Cookie"] = cookieStr
+        }
+
+        guard let direct = await fetchDirectMP4Fallback(
+            bvid: bvid,
+            cid: cid,
+            epId: epId,
+            isBangumi: isBangumi,
+            preferredQn: preferredQn
+        ) else {
+            throw BilibiliError.emptyPlayStream
+        }
+
+        if let proxied = await BiliLocalMediaServer.shared.registerDirectStream(
+            primaryURL: direct.primary,
+            backupURLs: direct.backups,
+            headers: cdnHeaders
+        ) {
+            return (proxied, cdnHeaders)
+        }
+        guard let directURL = URL(string: direct.primary) else {
+            throw BilibiliError.emptyPlayStream
+        }
+        return (directURL, cdnHeaders)
+    }
+
+    private func fetchDirectMP4Fallback(
+        bvid: String,
+        cid: Int64,
+        epId: Int64?,
+        isBangumi: Bool,
+        preferredQn: Int
+    ) async -> (primary: String, backups: [String])? {
+        // Try standard `fnval=1` (MP4) first, then `platform=html5&high_quality=1` (works even without login)
+        let candidateURLs: [URL] = await {
+            var urls: [URL] = []
+            if isBangumi, let epId, epId > 0 {
+                var c = URLComponents(string: "https://api.bilibili.com/pgc/player/web/playurl")
+                c?.queryItems = [
+                    URLQueryItem(name: "ep_id", value: "\(epId)"),
+                    URLQueryItem(name: "cid", value: "\(cid)"),
+                    URLQueryItem(name: "qn", value: "\(preferredQn)"),
+                    URLQueryItem(name: "fnver", value: "0"),
+                    URLQueryItem(name: "fnval", value: "1")
+                ]
+                if let u = c?.url { urls.append(u) }
+            } else {
+                if let u = try? await buildWbiSignedURL(
+                    base: "https://api.bilibili.com/x/player/wbi/playurl",
+                    params: [
+                        "bvid": bvid,
+                        "cid": "\(cid)",
+                        "qn": "\(preferredQn)",
+                        "fnver": "0",
+                        "fnval": "1",
+                        "platform": "html5",
+                        "high_quality": "1"
+                    ]
+                ) {
+                    urls.append(u)
+                }
+                var c2 = URLComponents(string: "https://api.bilibili.com/x/player/playurl")
+                c2?.queryItems = [
+                    URLQueryItem(name: "bvid", value: bvid),
+                    URLQueryItem(name: "cid", value: "\(cid)"),
+                    URLQueryItem(name: "qn", value: "\(preferredQn)"),
+                    URLQueryItem(name: "fnval", value: "1"),
+                    URLQueryItem(name: "platform", value: "html5"),
+                    URLQueryItem(name: "high_quality", value: "1")
+                ]
+                if let u = c2?.url { urls.append(u) }
+            }
+            return urls
+        }()
+
+        for url in candidateURLs {
+            guard let (data, _) = try? await performGET(url: url, useCookie: true),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  Self.int(root["code"]) == 0,
+                  let payload = (root["data"] as? [String: Any]) ?? (root["result"] as? [String: Any]),
+                  let durls = payload["durl"] as? [[String: Any]],
+                  let first = durls.first else {
+                continue
+            }
+            let primary = Self.string(first["url"])
+            let backups = (first["backup_url"] as? [String]) ?? []
+            if !primary.isEmpty {
+                return (primary, backups)
+            }
+        }
+        return nil
+    }
+
+    private func fetchSidxSegments(for stream: BiliDashStream, headers: [String: String]) async -> [BiliSidxSegment] {
+        guard let indexParsed = BiliHLSManifestBuilder.parseByteRange(stream.indexRange),
+              BiliHLSManifestBuilder.parseByteRange(stream.initRange) != nil else {
+            return []
+        }
+
+        var candidates: [String] = []
+        if !stream.baseUrl.isEmpty { candidates.append(stream.baseUrl) }
+        for b in stream.backupUrls where !b.isEmpty && !candidates.contains(b) {
+            candidates.append(b)
+        }
+
+        for rawURL in candidates {
+            guard let url = URL(string: rawURL) else { continue }
+            var req = URLRequest(url: url, timeoutInterval: 8)
+            req.httpMethod = "GET"
+            for (k, v) in headers {
+                req.setValue(v, forHTTPHeaderField: k)
+            }
+            req.setValue("bytes=\(indexParsed.start)-\(indexParsed.end)", forHTTPHeaderField: "Range")
+
+            if let (data, resp) = try? await session.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               (200..<300).contains(http.statusCode) {
+                let segs = BiliHLSManifestBuilder.parseSidxBox(data: data, indexRangeStart: indexParsed.start)
+                if !segs.isEmpty {
+                    return segs
+                }
+            }
+        }
+        return []
     }
 
     private func writeTemporaryMPD(content: String, bvid: String, cid: Int64, qn: Int) throws -> URL {

@@ -166,4 +166,111 @@ final class Phase2VodAndSyncTests: XCTestCase {
         XCTAssertTrue(recoveredStore.isFavorited(showId: vod.id))
         XCTAssertEqual(recoveredStore.showMemory(for: vod.id).introSkipSeconds, 75)
     }
+
+    @MainActor
+    func testCatVodLANHostRewriteOverridesStaleLoopbackAndPreferredSiteSkipsLoopback() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lgerkino-catvod-fix-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        XCTAssertEqual(LocalStore.normalizeCatVodRuntimeURL("192.168.1.88"), "http://192.168.1.88:19988")
+        XCTAssertEqual(LocalStore.normalizeCatVodRuntimeURL("http://192.168.1.88:20000/config/"), "http://192.168.1.88:20000")
+        XCTAssertTrue(LocalStore.isLoopbackAddress("http://127.0.0.1:19988"))
+        XCTAssertFalse(LocalStore.isLoopbackAddress("http://192.168.1.88:19988"))
+
+        let store = LocalStore(storageDirectory: tempDir)
+        let catSub = SubscriptionItem(
+            id: "sub-cat",
+            name: "CatVodNode 默认订阅",
+            url: "http://127.0.0.1:19988",
+            type: .catvod,
+            enabled: true,
+            runtimeUrl: "http://127.0.0.1:19988"
+        )
+        let catSite = SiteConfig(
+            id: "sub-cat::wogg",
+            subscriptionId: "sub-cat",
+            subscriptionName: "CatVodNode 默认订阅",
+            subscriptionType: .catvod,
+            key: "wogg",
+            name: "玩偶4K",
+            api: "/spider/wogg/1",
+            baseUrl: "http://127.0.0.1:19988"
+        )
+        let tvSub = SubscriptionItem(
+            id: "sub-tv",
+            name: "公网 TVBox",
+            url: "https://example.com/tv.json",
+            type: .tvbox,
+            enabled: true
+        )
+        let tvSite = SiteConfig(
+            id: "sub-tv::cms",
+            subscriptionId: "sub-tv",
+            subscriptionName: "公网 TVBox",
+            subscriptionType: .tvbox,
+            key: "cms",
+            name: "公网极速站",
+            api: "https://cms.example.com/api.php/provide/vod/",
+            order: 5
+        )
+        store.upsertSubscription(catSub)
+        store.setCachedSites(for: "sub-cat", sites: [catSite])
+        store.upsertSubscription(tvSub)
+        store.setCachedSites(for: "sub-tv", sites: [tvSite])
+
+        // Even though catSite has lower order (0), preferredActiveSite should skip 127.0.0.1 when a reachable site exists
+        XCTAssertEqual(store.localLoopbackCatVodSubscriptions.count, 1)
+        XCTAssertEqual(store.preferredActiveSite()?.id, "sub-tv::cms")
+
+        // Rewriting CatVod host should update BOTH subscription runtimeUrl and cachedSites.baseUrl immediately
+        let updated = store.updateCatVodRuntimeHost(newRuntimeURL: "192.168.1.66")
+        XCTAssertEqual(updated, 1)
+        XCTAssertTrue(store.localLoopbackCatVodSubscriptions.isEmpty)
+        XCTAssertEqual(store.site(for: "sub-cat::wogg")?.baseUrl, "http://192.168.1.66:19988")
+
+        // Merging a newer desktop backup with 127.0.0.1 must NOT clobber the user's configured LAN runtimeUrl
+        let desktopIncoming = CinemaStoreDocument(
+            subscriptions: [
+                SubscriptionItem(
+                    id: "sub-cat",
+                    name: "CatVodNode 默认订阅",
+                    url: "http://127.0.0.1:19988",
+                    type: .catvod,
+                    enabled: true,
+                    lastUpdatedAt: Date().timeIntervalSince1970 * 1000 + 60_000,
+                    runtimeUrl: "http://127.0.0.1:19988"
+                )
+            ],
+            cachedSites: ["sub-cat": [catSite]]
+        )
+        let merged = CinemaBackupCodec.merge(local: store.document, incoming: desktopIncoming)
+        XCTAssertEqual(merged.subscriptions.first(where: { $0.id == "sub-cat" })?.runtimeUrl, "http://192.168.1.66:19988")
+    }
+
+    @MainActor
+    func testImportBackupDataAutoConvertsRawTVBoxConfigJSON() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lgerkino-raw-tvbox-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let rawTVBox = """
+        // Commented TVBox config imported directly via backup sheet
+        {
+          "sites": [
+            { "key": "s1", "name": "直连极速", "type": 1, "api": "https://api.example.com/provide/vod/" }
+          ],
+          "lives": [
+            { "name": "央视高清", "url": "https://live.example.com/cctv.m3u" }
+          ]
+        }
+        """
+
+        let store = LocalStore(storageDirectory: tempDir)
+        let summary = try store.importBackupData(Data(rawTVBox.utf8), mergeWithExisting: true)
+        XCTAssertEqual(summary.subscriptionsCount, 1)
+        XCTAssertEqual(summary.cachedSitesCount, 1)
+        XCTAssertEqual(summary.liveSourcesCount, 1)
+        XCTAssertEqual(store.mergedSites(includeHidden: false).first?.name, "直连极速")
+    }
 }

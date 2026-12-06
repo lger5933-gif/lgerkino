@@ -186,6 +186,101 @@ final class BiliWbiAndProtobufTests: XCTestCase {
         XCTAssertTrue(mpd.contains(#"codecs="mp4a.40.2""#))
     }
 
+    // MARK: - ISO-BMFF `sidx` Parser & Local fMP4 HLS Playlist Builder
+
+    func testSidxBoxParserAndHLSManifestBuilderProduceValidPlaylists() throws {
+        // Synthesize a valid ISO-BMFF v0 `sidx` box with 2 subsegments (size = 32 header + 2*12 refs = 56 bytes)
+        var sidx: [UInt8] = []
+        func appendBE32(_ v: UInt32) {
+            sidx.append(UInt8((v >> 24) & 0xFF))
+            sidx.append(UInt8((v >> 16) & 0xFF))
+            sidx.append(UInt8((v >> 8) & 0xFF))
+            sidx.append(UInt8(v & 0xFF))
+        }
+        func appendBE16(_ v: UInt16) {
+            sidx.append(UInt8((v >> 8) & 0xFF))
+            sidx.append(UInt8(v & 0xFF))
+        }
+
+        appendBE32(56) // box size
+        sidx.append(contentsOf: [0x73, 0x69, 0x64, 0x78]) // "sidx"
+        appendBE32(0) // version 0 + flags 0
+        appendBE32(1) // reference_ID
+        appendBE32(90_000) // timescale (90kHz)
+        appendBE32(0) // earliest_presentation_time
+        appendBE32(0) // first_offset
+        appendBE16(0) // reserved
+        appendBE16(2) // reference_count = 2
+
+        // Reference 1: 400_000 bytes, 4.0s (360_000 ticks)
+        appendBE32(400_000)
+        appendBE32(360_000)
+        appendBE32(0x8000_0000)
+        // Reference 2: 520_000 bytes, 5.5s (495_000 ticks)
+        appendBE32(520_000)
+        appendBE32(495_000)
+        appendBE32(0x8000_0000)
+
+        let indexStart: UInt64 = 1000
+        let segments = BiliHLSManifestBuilder.parseSidxBox(data: Data(sidx), indexRangeStart: indexStart)
+        XCTAssertEqual(segments.count, 2)
+        XCTAssertEqual(segments[0].byteOffset, 1056)
+        XCTAssertEqual(segments[0].byteLength, 400_000)
+        XCTAssertEqual(segments[0].durationSeconds, 4.0, accuracy: 0.001)
+        XCTAssertEqual(segments[1].byteOffset, 401_056)
+        XCTAssertEqual(segments[1].byteLength, 520_000)
+        XCTAssertEqual(segments[1].durationSeconds, 5.5, accuracy: 0.001)
+
+        let mediaM3U8 = try XCTUnwrap(
+            BiliHLSManifestBuilder.buildMediaPlaylist(
+                streamURL: "http://127.0.0.1:42000/s/abc/video.m4s",
+                initRange: "0-999",
+                segments: segments
+            )
+        )
+        XCTAssertTrue(mediaM3U8.contains("#EXT-X-VERSION:7"))
+        XCTAssertTrue(mediaM3U8.contains("#EXT-X-TARGETDURATION:6"))
+        XCTAssertTrue(mediaM3U8.contains(#"#EXT-X-MAP:URI="http://127.0.0.1:42000/s/abc/video.m4s",BYTERANGE="1000@0""#))
+        XCTAssertTrue(mediaM3U8.contains("#EXT-X-BYTERANGE:400000@1056"))
+        XCTAssertTrue(mediaM3U8.contains("#EXT-X-BYTERANGE:520000@401056"))
+        XCTAssertTrue(mediaM3U8.contains("#EXT-X-ENDLIST"))
+
+        let video = BiliDashStream(
+            qn: 120,
+            baseUrl: "https://cdn.bilivideo.com/v.m4s",
+            bandwidth: 8_000_000,
+            mimeType: "video/mp4",
+            codecs: "hev1.1.6.L150.90",
+            width: 3840,
+            height: 2160,
+            frameRate: "60000/1001",
+            initRange: "0-999",
+            indexRange: "1000-1055",
+            codecid: 12
+        )
+        let audio = BiliDashStream(
+            qn: 30280,
+            baseUrl: "https://cdn.bilivideo.com/a.m4s",
+            bandwidth: 192_000,
+            mimeType: "audio/mp4",
+            codecs: "mp4a.40.2",
+            initRange: "0-800",
+            indexRange: "801-900",
+            codecid: 0
+        )
+        let masterM3U8 = BiliHLSManifestBuilder.buildMasterPlaylist(
+            video: video,
+            audio: audio,
+            videoPlaylistURL: "http://127.0.0.1:42000/s/abc/video.m3u8",
+            audioPlaylistURL: "http://127.0.0.1:42000/s/abc/audio.m3u8"
+        )
+        XCTAssertTrue(masterM3U8.contains(#"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="bili-audio""#))
+        XCTAssertTrue(masterM3U8.contains("RESOLUTION=3840x2160"))
+        XCTAssertTrue(masterM3U8.contains("FRAME-RATE=59.940"))
+        XCTAssertTrue(masterM3U8.contains(#"CODECS="hev1.1.6.L150.90,mp4a.40.2""#))
+        XCTAssertTrue(masterM3U8.contains("http://127.0.0.1:42000/s/abc/video.m3u8"))
+    }
+
     func testCookieHelperParsesAndExtractsPassportRedirectTokens() {
         let redirect = "https://www.bilibili.com/?DedeUserID=12345&DedeUserID__ckMd5=abcd&SESSDATA=sess_tok_99&bili_jct=csrf_777"
         let extracted = BiliCookieHelper.extractAuthCookies(redirectURLString: redirect, response: nil)

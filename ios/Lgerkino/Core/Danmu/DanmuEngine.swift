@@ -223,9 +223,18 @@ public final class DanmuEngine: ObservableObject {
         resetCursorSubject.send(0)
     }
 
+    public func allowsBulletType(_ type: DanmuType) -> Bool {
+        switch type {
+        case .scroll: return settings.allowScroll
+        case .top: return settings.allowTop
+        case .bottom: return settings.allowBottom
+        }
+    }
+
     @discardableResult
     public func emitRealtimeBullet(_ item: DanmuItem, at timestamp: TimeInterval = Date().timeIntervalSinceReferenceDate) -> Bool {
         guard settings.enabled else { return false }
+        guard allowsBulletType(item.type) else { return false }
         guard !DanmuParser.isBlocked(item.text, blockWords: settings.blockWords) else { return false }
         realtimeRateLimiter.maxBulletsPerSecond = min(
             realtimeRateLimiter.maxBulletsPerSecond,

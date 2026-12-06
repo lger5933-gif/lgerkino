@@ -29,59 +29,76 @@ public struct FullScreenPlayerView: View {
     }
 
     public var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                Color.black.ignoresSafeArea()
+        ZStack {
+            Color.black.ignoresSafeArea()
 
-                // 1. Video Surface with Aspect / Cinema Auto-Crop Geometry
-                #if canImport(UIKit)
-                PlayerVideoSurfaceView(coordinator: coordinator)
-                    .frame(
-                        width: videoFrameSize(in: geo.size).width,
-                        height: videoFrameSize(in: geo.size).height
+            // 1. Edge-to-Edge Full-Bleed Video Surface + Danmu + Gestures (Ignores Safe Area so 16:9 / Fill is centered & uncropped!)
+            GeometryReader { screenGeo in
+                let targetSize = videoFrameSize(in: screenGeo.size)
+                ZStack {
+                    #if canImport(UIKit)
+                    PlayerVideoSurfaceView(coordinator: coordinator)
+                        .frame(width: targetSize.width, height: targetSize.height)
+                        .scaleEffect(coordinator.aspectMode == .autoCrop ? 1.12 : 1.0)
+                        .clipped()
+                        .animation(KinoTheme.Motion.standard, value: coordinator.aspectMode)
+                    #endif
+
+                    // 2. Hardware-Adaptive 120Hz/60Hz Danmu Canvas
+                    #if canImport(UIKit)
+                    DanmuRendererView(
+                        engine: danmuEngine,
+                        currentTime: coordinator.currentTime,
+                        isPlaying: coordinator.isPlaying
                     )
-                    .scaleEffect(coordinator.aspectMode == .autoCrop ? 1.14 : 1.0)
-                    .clipped()
-                    .animation(KinoTheme.Motion.standard, value: coordinator.aspectMode)
-                #endif
+                    .frame(width: screenGeo.size.width, height: screenGeo.size.height)
+                    #endif
 
-                // 2. Hardware-Adaptive 120Hz/60Hz Danmu Canvas
-                #if canImport(UIKit)
-                DanmuRendererView(
-                    engine: danmuEngine,
-                    currentTime: coordinator.currentTime,
-                    isPlaying: coordinator.isPlaying
-                )
-                .ignoresSafeArea()
-                #endif
-
-                // 3. Zero-Conflict Gesture Overlay
-                PlayerGestureOverlayView(
-                    coordinator: coordinator,
-                    isHUDVisible: $isHUDVisible,
-                    isScreenLocked: $isScreenLocked,
-                    onUserInteraction: { scheduleAutoHide() }
-                )
-                .ignoresSafeArea()
-
-                // 4. Minimalist Obsidian + Warm Amber Glass HUD
-                PlayerHUDView(
-                    coordinator: coordinator,
-                    danmuEngine: danmuEngine,
-                    castManager: castManager,
-                    liveDanmuService: container.liveDanmuService,
-                    isHUDVisible: $isHUDVisible,
-                    isScreenLocked: $isScreenLocked,
-                    showTelemetryOverlay: $showTelemetryOverlay,
-                    onClose: {
-                        container.liveDanmuService.disconnect()
-                        coordinator.shutdown()
-                        OrientationManager.shared.exitPlayerOrientation()
-                        dismiss()
-                    },
-                    onInteraction: { scheduleAutoHide() }
-                )
+                    // 3. Zero-Conflict Gesture Overlay + Pinch-to-Fill
+                    PlayerGestureOverlayView(
+                        coordinator: coordinator,
+                        isHUDVisible: $isHUDVisible,
+                        isScreenLocked: $isScreenLocked,
+                        onUserInteraction: { scheduleAutoHide() }
+                    )
+                    .frame(width: screenGeo.size.width, height: screenGeo.size.height)
+                    .simultaneousGesture(
+                        MagnificationGesture()
+                            .onEnded { scale in
+                                guard !isScreenLocked else { return }
+                                if scale > 1.15 && coordinator.aspectMode != .fill {
+                                    KinoHaptics.shared.selection()
+                                    coordinator.setAspectMode(.fill)
+                                    scheduleAutoHide()
+                                } else if scale < 0.88 && coordinator.aspectMode != .fit {
+                                    KinoHaptics.shared.selection()
+                                    coordinator.setAspectMode(.fit)
+                                    scheduleAutoHide()
+                                }
+                            }
+                    )
+                }
+                .frame(width: screenGeo.size.width, height: screenGeo.size.height)
             }
+            .ignoresSafeArea()
+
+            // 4. Safe-Area-Aware Ultra-Slim Obsidian + Warm Amber Glass HUD
+            PlayerHUDView(
+                coordinator: coordinator,
+                danmuEngine: danmuEngine,
+                castManager: castManager,
+                liveDanmuService: container.liveDanmuService,
+                isHUDVisible: $isHUDVisible,
+                isScreenLocked: $isScreenLocked,
+                showTelemetryOverlay: $showTelemetryOverlay,
+                onClose: {
+                    container.liveDanmuService.disconnect()
+                    coordinator.shutdown()
+                    OrientationManager.shared.exitPlayerOrientation()
+                    dismiss()
+                },
+                onInteraction: { scheduleAutoHide() }
+            )
         }
         .statusBarHidden(!isHUDVisible)
         .persistentSystemOverlays(isHUDVisible ? .automatic : .hidden)
@@ -92,6 +109,11 @@ public struct FullScreenPlayerView: View {
             coordinator.load(request: request)
             triggerDanmuForRequest(request)
             scheduleAutoHide()
+        }
+        .onChange(of: danmuEngine.settings) { updatedSettings in
+            if updatedSettings != container.store.danmuSettings {
+                container.store.updateDanmuSettings(updatedSettings)
+            }
         }
         .onDisappear {
             autoHideTask?.cancel()
@@ -138,7 +160,7 @@ public struct FullScreenPlayerView: View {
             )
         }
 
-        // Bilibili DASH quality/audio switcher (re-generates local .mpd manifest and resumes cleanly)
+        // Bilibili DASH/HLS quality/audio switcher (re-registers local fMP4 HLS proxy session and resumes cleanly)
         coordinator.bilibiliQualityResolver = { [weak container] biliCtx, qn, audioId in
             guard let container else { throw BilibiliError.emptyPlayStream }
             let bundle = try await container.bilibiliClient.resolvePlayback(
@@ -164,9 +186,21 @@ public struct FullScreenPlayerView: View {
                 activeQn: bundle.activeQn,
                 audioOptions: bundle.audioStreams,
                 activeAudioId: bundle.activeAudioId,
-                isDASH: bundle.stagedMPDURL != nil
+                isDASH: bundle.hlsProxyURL != nil || bundle.stagedMPDURL != nil
             )
-            return (url, bundle.headers, updatedCtx)
+            return (url, bundle.headers, updatedCtx, bundle.recommendedEngine)
+        }
+
+        // Bilibili compatibility direct MP4 fallback when DASH/HLS fails on edge-case streams
+        coordinator.bilibiliFallbackResolver = { [weak container] biliCtx in
+            guard let container else { throw BilibiliError.emptyPlayStream }
+            return try await container.bilibiliClient.resolveDirectMP4Playback(
+                bvid: biliCtx.bvid,
+                cid: biliCtx.cid,
+                epId: biliCtx.epId,
+                isBangumi: biliCtx.isBangumi,
+                preferredQn: min(biliCtx.activeQn, 80)
+            )
         }
 
         // Bilibili in-player HUD interactions (like / coin / fav / triple)

@@ -35,6 +35,16 @@ public enum VideoAspectMode: String, CaseIterable, Identifiable, Codable, Sendab
         default: return nil
         }
     }
+
+    public var shortLabel: String {
+        switch self {
+        case .fit: return "原始"
+        case .fill: return "铺满"
+        case .ratio16x9: return "16:9"
+        case .ratio21x9: return "21:9"
+        case .autoCrop: return "去黑边"
+        }
+    }
 }
 
 // MARK: - VOD Metadata Attached to a Playback Session
