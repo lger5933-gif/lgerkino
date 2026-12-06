@@ -9,19 +9,22 @@ public struct DeletedRecordsSnapshot: Codable, Equatable, Sendable {
     public var favorites: [String: Double]
     public var liveSources: [String: Double]
     public var angelLiveSources: [String: Double]
+    public var mountedDrives: [String: Double]
 
     public init(
         subscriptions: [String: Double] = [:],
         history: [String: Double] = [:],
         favorites: [String: Double] = [:],
         liveSources: [String: Double] = [:],
-        angelLiveSources: [String: Double] = [:]
+        angelLiveSources: [String: Double] = [:],
+        mountedDrives: [String: Double] = [:]
     ) {
         self.subscriptions = subscriptions
         self.history = history
         self.favorites = favorites
         self.liveSources = liveSources
         self.angelLiveSources = angelLiveSources
+        self.mountedDrives = mountedDrives
     }
 
     public var isEmpty: Bool {
@@ -30,10 +33,11 @@ public struct DeletedRecordsSnapshot: Codable, Equatable, Sendable {
             && favorites.isEmpty
             && liveSources.isEmpty
             && angelLiveSources.isEmpty
+            && mountedDrives.isEmpty
     }
 
     private enum CodingKeys: String, CodingKey {
-        case subscriptions, history, favorites, liveSources, angelLiveSources
+        case subscriptions, history, favorites, liveSources, angelLiveSources, mountedDrives
     }
 
     public init(from decoder: Decoder) throws {
@@ -43,6 +47,7 @@ public struct DeletedRecordsSnapshot: Codable, Equatable, Sendable {
         self.favorites = (try? c.decodeIfPresent([String: Double].self, forKey: .favorites)) ?? [:]
         self.liveSources = (try? c.decodeIfPresent([String: Double].self, forKey: .liveSources)) ?? [:]
         self.angelLiveSources = (try? c.decodeIfPresent([String: Double].self, forKey: .angelLiveSources)) ?? [:]
+        self.mountedDrives = (try? c.decodeIfPresent([String: Double].self, forKey: .mountedDrives)) ?? [:]
     }
 
     public func merged(with other: DeletedRecordsSnapshot?) -> DeletedRecordsSnapshot {
@@ -63,7 +68,8 @@ public struct DeletedRecordsSnapshot: Codable, Equatable, Sendable {
             history: mergeMap(history, other.history),
             favorites: mergeMap(favorites, other.favorites),
             liveSources: mergeMap(liveSources, other.liveSources),
-            angelLiveSources: mergeMap(angelLiveSources, other.angelLiveSources)
+            angelLiveSources: mergeMap(angelLiveSources, other.angelLiveSources),
+            mountedDrives: mergeMap(mountedDrives, other.mountedDrives)
         )
     }
 }
@@ -99,6 +105,7 @@ public struct CinemaStoreDocument: Codable, Equatable, Sendable {
     // Lgerkino iOS/iPadOS extensions
     public var showMemories: [String: ShowPlaybackMemory]
     public var deletedRecords: DeletedRecordsSnapshot?
+    public var cloudDriveConfig: CloudDriveMountConfig?
 
     public init(
         format: String? = "kino-film-backup-v1",
@@ -121,7 +128,8 @@ public struct CinemaStoreDocument: Codable, Equatable, Sendable {
         searchPrefs: SearchPreferences = SearchPreferences(),
         windowBounds: [String: AnyCodableValue]? = nil,
         showMemories: [String: ShowPlaybackMemory] = [:],
-        deletedRecords: DeletedRecordsSnapshot? = nil
+        deletedRecords: DeletedRecordsSnapshot? = nil,
+        cloudDriveConfig: CloudDriveMountConfig? = nil
     ) {
         self.format = format
         self.exportedAt = exportedAt
@@ -144,13 +152,14 @@ public struct CinemaStoreDocument: Codable, Equatable, Sendable {
         self.windowBounds = windowBounds
         self.showMemories = showMemories
         self.deletedRecords = deletedRecords
+        self.cloudDriveConfig = cloudDriveConfig
     }
 
     private enum CodingKeys: String, CodingKey {
         case format, exportedAt, settings, subscriptions, sitePreferences, cachedSites
         case history, favorites, lastSiteId, recentSiteIds
         case liveSources, liveFavorites, lastLiveSourceId, lastLiveChannelId, livePrefs
-        case angelLiveSources, angelLiveCookies, searchPrefs, windowBounds, showMemories, deletedRecords
+        case angelLiveSources, angelLiveCookies, searchPrefs, windowBounds, showMemories, deletedRecords, cloudDriveConfig
     }
 
     public init(from decoder: Decoder) throws {
@@ -176,6 +185,7 @@ public struct CinemaStoreDocument: Codable, Equatable, Sendable {
         self.windowBounds = try c.decodeIfPresent([String: AnyCodableValue].self, forKey: .windowBounds)
         self.showMemories = (try? c.decodeIfPresent([String: ShowPlaybackMemory].self, forKey: .showMemories)) ?? [:]
         self.deletedRecords = try? c.decodeIfPresent(DeletedRecordsSnapshot.self, forKey: .deletedRecords)
+        self.cloudDriveConfig = try? c.decodeIfPresent(CloudDriveMountConfig.self, forKey: .cloudDriveConfig)
     }
 }
 
@@ -533,6 +543,12 @@ public enum CinemaBackupCodec {
             return candidate
         }()
 
+        let mergedCloudDrive = mergeCloudDriveConfig(
+            local: local.cloudDriveConfig,
+            incoming: incoming.cloudDriveConfig,
+            deletedMountedDrives: mergedDeleted.mountedDrives
+        )
+
         return CinemaStoreDocument(
             format: "kino-film-backup-v1",
             exportedAt: Date().timeIntervalSince1970 * 1000,
@@ -557,7 +573,83 @@ public enum CinemaBackupCodec {
             ),
             windowBounds: incoming.windowBounds ?? local.windowBounds,
             showMemories: memoryMap,
-            deletedRecords: mergedDeleted.isEmpty ? nil : mergedDeleted
+            deletedRecords: mergedDeleted.isEmpty ? nil : mergedDeleted,
+            cloudDriveConfig: mergedCloudDrive
+        )
+    }
+
+    private static func mergeCloudDriveConfig(
+        local: CloudDriveMountConfig?,
+        incoming: CloudDriveMountConfig?,
+        deletedMountedDrives: [String: Double]
+    ) -> CloudDriveMountConfig? {
+        guard local != nil || incoming != nil else { return nil }
+        let loc = local ?? CloudDriveMountConfig()
+        let inc = incoming ?? CloudDriveMountConfig()
+
+        // 1. Merge per-provider credentials (newer updatedAt wins; non-empty secret preserved when peer stripped secrets)
+        var mergedCreds = loc.credentials
+        for (key, incCred) in inc.credentials {
+            if let locCred = mergedCreds[key] {
+                let incHasSecret = !incCred.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || !incCred.password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let locHasSecret = !locCred.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || !locCred.password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+                if incCred.updatedAt >= locCred.updatedAt {
+                    var chosen = incCred
+                    if !incHasSecret && locHasSecret {
+                        chosen.cookieOrToken = locCred.cookieOrToken
+                        chosen.password = locCred.password
+                    }
+                    mergedCreds[key] = chosen
+                } else if !locHasSecret && incHasSecret {
+                    mergedCreds[key] = incCred
+                }
+            } else {
+                mergedCreds[key] = incCred
+            }
+        }
+
+        // 2. Merge mounted Alist/WebDAV drives (newer updatedAt wins, respecting deletion tombstones)
+        var driveMap: [String: MountedDriveSource] = [:]
+        var driveOrder: [String] = []
+        for d in loc.mountedDrives {
+            driveMap[d.id] = d
+            driveOrder.append(d.id)
+        }
+        for d in inc.mountedDrives {
+            if let existing = driveMap[d.id] {
+                if d.updatedAt >= existing.updatedAt {
+                    var chosen = d
+                    if chosen.password.isEmpty && !existing.password.isEmpty {
+                        chosen.password = existing.password
+                    }
+                    if chosen.token.isEmpty && !existing.token.isEmpty {
+                        chosen.token = existing.token
+                    }
+                    driveMap[d.id] = chosen
+                }
+            } else {
+                driveMap[d.id] = d
+                driveOrder.append(d.id)
+            }
+        }
+        let survivingDrives = driveOrder.compactMap { id -> MountedDriveSource? in
+            guard let drive = driveMap[id] else { return nil }
+            if let deletedAt = deletedMountedDrives[id], deletedAt > drive.updatedAt {
+                return nil
+            }
+            return drive
+        }
+
+        let useIncomingMeta = inc.updatedAt >= loc.updatedAt
+        return CloudDriveMountConfig(
+            credentials: mergedCreds,
+            mountedDrives: survivingDrives,
+            preferredPlayOrder: useIncomingMeta ? inc.preferredPlayOrder : loc.preferredPlayOrder,
+            syncConfigAcrossDevices: loc.syncConfigAcrossDevices,
+            updatedAt: max(loc.updatedAt, inc.updatedAt)
         )
     }
 

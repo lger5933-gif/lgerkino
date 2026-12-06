@@ -8,7 +8,6 @@ struct LibraryView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var keychainCheckState: KeychainCheckState = .idle
-    @State private var showRoadmapExpanded: Bool = false
     @State private var cacheSizeLabel: String = KinoImageCache.shared.formattedDiskCacheSize()
     @State private var cacheCleanupToast: String?
     @State private var viewportWidth: CGFloat = 393
@@ -20,6 +19,9 @@ struct LibraryView: View {
     @State private var showingDanmuConfig: Bool = false
     @State private var showingAngelLiveConfig: Bool = false
     @State private var showingIPTVManager: Bool = false
+    @State private var showingConfigCenter: Bool = false
+    @State private var configCenterTab: ConfigCenterSheet.ConfigTab = .cloudDrives
+    @State private var configCenterProvider: CloudDriveProvider? = nil
 
     private enum KeychainCheckState: Equatable {
         case idle
@@ -45,8 +47,8 @@ struct LibraryView: View {
                     ecosystemModulesCard
                     tactileAndPlaybackPreferences
                 }
+                configCenterSection
                 deviceTelemetryConsole
-                roadmapSection
             }
             .frame(maxWidth: 1120, alignment: .leading)
             .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
@@ -87,6 +89,16 @@ struct LibraryView: View {
         .sheet(isPresented: $showingIPTVManager) {
             IPTVSourceManagerSheet()
                 .environmentObject(container)
+        }
+        .sheet(isPresented: $showingConfigCenter) {
+            ConfigCenterSheet(
+                initialTab: configCenterTab,
+                initialProvider: configCenterProvider,
+                onOpenSyncCenter: {
+                    showingSyncCenter = true
+                }
+            )
+            .environmentObject(container)
         }
     }
 
@@ -540,54 +552,140 @@ struct LibraryView: View {
             .frame(height: 0.5)
     }
 
-    // MARK: - Build Roadmap
+    // MARK: - Local Cloud Drive Config Center (配置中心)
 
-    private var roadmapSection: some View {
-        let readyCount = MilestoneStatus.roadmap.filter(\.isReady).count
-        let totalCount = MilestoneStatus.roadmap.count
+    private var configCenterSection: some View {
+        let cfg = container.store.cloudDriveConfig
+        let mountedCount = cfg.totalMountedCount
+        let mountedDrives = cfg.mountedDrives.filter(\.isConfigured)
+        let columnsCount = viewportWidth >= 760 ? 8 : 4
+
         return VStack(alignment: .leading, spacing: 12) {
-            KinoSectionHeader("分批打磨进度", badge: "\(readyCount) / \(totalCount) 完成", actionTitle: showRoadmapExpanded ? "收起" : "展开") {
-                withAnimation(KinoTheme.Motion.standard) {
-                    showRoadmapExpanded.toggle()
-                }
+            KinoSectionHeader(
+                "配置中心",
+                subtitle: "本地网盘挂载 · 脱离电脑 · 配置好可同步到平板",
+                badge: mountedCount > 0 ? "已挂载 \(mountedCount) 项" : "去配置",
+                actionTitle: "完整配置"
+            ) {
+                KinoHaptics.shared.tap()
+                configCenterTab = .cloudDrives
+                configCenterProvider = nil
+                showingConfigCenter = true
             }
 
-            if showRoadmapExpanded {
-                VStack(spacing: 10) {
-                    ForEach(MilestoneStatus.roadmap) { item in
-                        HStack(alignment: .top, spacing: 12) {
-                            Circle()
-                                .fill(item.isReady ? KinoTheme.Palette.amber : KinoTheme.Palette.textTertiary.opacity(0.5))
-                                .frame(width: 8, height: 8)
-                                .shadow(color: item.isReady ? KinoTheme.Palette.amber.opacity(0.8) : .clear, radius: 4)
-                                .padding(.top, 5)
-
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 8) {
-                                    Text(item.phase)
-                                        .font(KinoTheme.Typography.micro)
-                                        .tracking(0.8)
-                                        .foregroundStyle(item.isReady ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textTertiary)
-                                    Text(item.title)
-                                        .font(KinoTheme.Typography.cardTitle)
-                                        .foregroundStyle(item.isReady ? KinoTheme.Palette.textPrimary : KinoTheme.Palette.textSecondary)
+            VStack(alignment: .leading, spacing: 14) {
+                // 1. 8 Cloud Drive Credentials quick-config grid
+                LazyVGrid(
+                    columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columnsCount),
+                    spacing: 8
+                ) {
+                    ForEach(CloudDriveProvider.allCases) { provider in
+                        let isReady = cfg.isConfigured(provider)
+                        Button {
+                            KinoHaptics.shared.tap()
+                            configCenterTab = .cloudDrives
+                            configCenterProvider = provider
+                            showingConfigCenter = true
+                        } label: {
+                            VStack(spacing: 6) {
+                                ZStack(alignment: .topTrailing) {
+                                    Image(systemName: provider.iconName)
+                                        .font(.system(size: 18, weight: .semibold))
+                                        .foregroundStyle(isReady ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary)
+                                    Circle()
+                                        .fill(isReady ? KinoTheme.Palette.onlineGreen : Color.white.opacity(0.16))
+                                        .frame(width: 7, height: 7)
+                                        .offset(x: 7, y: -3)
                                 }
-                                Text(item.detail)
-                                    .font(KinoTheme.Typography.meta)
-                                    .foregroundStyle(KinoTheme.Palette.textSecondary)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                Text(provider.shortName)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(isReady ? KinoTheme.Palette.textPrimary : KinoTheme.Palette.textSecondary)
+                                    .lineLimit(1)
+                                Text(isReady ? "已挂载" : "未配置")
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .foregroundStyle(isReady ? KinoTheme.Palette.onlineGreen : KinoTheme.Palette.textTertiary)
+                                    .lineLimit(1)
                             }
-                            Spacer(minLength: 0)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .kinoGlassCard(
+                                cornerRadius: KinoTheme.Radius.small,
+                                tintOpacity: isReady ? 0.84 : 0.62,
+                                highlighted: isReady
+                            )
                         }
-                        .padding(14)
-                        .kinoGlassCard(
-                            cornerRadius: KinoTheme.Radius.medium,
-                            tintOpacity: item.isReady ? 0.78 : 0.56,
-                            highlighted: item.isReady
-                        )
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+                    }
+                }
+
+                telemetryDivider
+
+                // 2. Mounted Alist / OpenList / WebDAV Media Libraries
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("本地挂载网盘片库（Alist / WebDAV）")
+                            .font(KinoTheme.Typography.metaMedium)
+                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        Spacer()
+                        Button {
+                            KinoHaptics.shared.tap()
+                            configCenterTab = .mountedLibs
+                            showingConfigCenter = true
+                        } label: {
+                            Label("添加挂载", systemImage: "plus.circle.fill")
+                                .font(KinoTheme.Typography.micro)
+                                .foregroundStyle(KinoTheme.Palette.amberBright)
+                        }
+                    }
+
+                    if mountedDrives.isEmpty {
+                        Text("可挂载个人 Alist / OpenList 或 WebDAV 网盘，直接显示在「影院」片源中原生播放。")
+                            .font(KinoTheme.Typography.meta)
+                            .foregroundStyle(KinoTheme.Palette.textTertiary)
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(mountedDrives) { drive in
+                                    Button {
+                                        let site = drive.toSiteConfig(order: -100)
+                                        container.selectSite(site)
+                                        container.selectTab(.cinema)
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Circle()
+                                                .fill(drive.enabled ? KinoTheme.Palette.onlineGreen : KinoTheme.Palette.textTertiary)
+                                                .frame(width: 6, height: 6)
+                                            Text(drive.name)
+                                                .font(KinoTheme.Typography.metaMedium)
+                                                .foregroundStyle(KinoTheme.Palette.textPrimary)
+                                            KinoTelemetryBadge(drive.kind.badgeTitle, tone: .amber)
+                                        }
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 7)
+                                        .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.8, highlighted: drive.enabled)
+                                    }
+                                    .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3. Quick actions: Open Config Center / Sync to iPad
+                HStack(spacing: 10) {
+                    KinoAmberButton("管理网盘与导入 JSON", icon: "slider.horizontal.3") {
+                        configCenterTab = .cloudDrives
+                        configCenterProvider = nil
+                        showingConfigCenter = true
+                    }
+
+                    KinoGlassButton("同步到平板", icon: "iphone.and.arrow.forward") {
+                        showingSyncCenter = true
                     }
                 }
             }
+            .padding(16)
+            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.76, highlighted: mountedCount > 0)
         }
     }
 

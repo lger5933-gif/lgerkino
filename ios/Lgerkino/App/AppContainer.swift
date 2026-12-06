@@ -97,6 +97,7 @@ public final class AppContainer: ObservableObject {
     public let keychain: KeychainStore
     public let store: LocalStore
     public let tvboxClient: TVBoxClient
+    public var cloudDriveService: CloudDriveService { tvboxClient.cloudDriveService }
     public let webdavService: WebDAVSyncService
     public let gistSyncService: GitHubGistSyncService
     public let iptvService: IPTVService
@@ -105,7 +106,29 @@ public final class AppContainer: ObservableObject {
     public let bilibiliClient: BilibiliClient
     public let searchAggregator: SearchAggregator
     private let userDefaults: UserDefaults
+    private let cloudConfigBox: CloudDriveConfigBox
     private var cancellables: Set<AnyCancellable> = []
+
+    private final class CloudDriveConfigBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current: CloudDriveMountConfig
+
+        init(_ initial: CloudDriveMountConfig) {
+            self.current = initial
+        }
+
+        func read() -> CloudDriveMountConfig {
+            lock.lock()
+            defer { lock.unlock() }
+            return current
+        }
+
+        func write(_ value: CloudDriveMountConfig) {
+            lock.lock()
+            defer { lock.unlock() }
+            current = value
+        }
+    }
 
     private enum DefaultsKey {
         static let hapticsEnabled = "lgerkino.pref.hapticsEnabled"
@@ -119,13 +142,18 @@ public final class AppContainer: ObservableObject {
         userDefaults: UserDefaults = .standard,
         keychain: KeychainStore = KeychainStore(),
         store: LocalStore? = nil,
-        tvboxClient: TVBoxClient = TVBoxClient()
+        tvboxClient: TVBoxClient? = nil
     ) {
         self.userDefaults = userDefaults
         self.keychain = keychain
         let resolvedStore = store ?? LocalStore()
         self.store = resolvedStore
-        self.tvboxClient = tvboxClient
+        let configBox = CloudDriveConfigBox(resolvedStore.cloudDriveConfig)
+        self.cloudConfigBox = configBox
+        let resolvedTVBox = tvboxClient ?? TVBoxClient(
+            cloudDriveConfigProvider: { configBox.read() }
+        )
+        self.tvboxClient = resolvedTVBox
         self.webdavService = WebDAVSyncService(keychain: keychain)
         self.gistSyncService = GitHubGistSyncService(keychain: keychain)
         self.iptvService = IPTVService(store: resolvedStore)
@@ -136,7 +164,7 @@ public final class AppContainer: ObservableObject {
         self.bilibiliClient = biliClient
         let aggregator = SearchAggregator(
             store: resolvedStore,
-            tvboxClient: tvboxClient,
+            tvboxClient: resolvedTVBox,
             angelLiveManager: angelMgr,
             bilibiliClient: biliClient,
             userDefaults: userDefaults
@@ -162,8 +190,9 @@ public final class AppContainer: ObservableObject {
 
         // Forward LocalStore & BilibiliClient updates cleanly so views observing AppContainer refresh reactively
         resolvedStore.$document
-            .sink { [weak self] _ in
+            .sink { [weak self] doc in
                 guard let self else { return }
+                self.cloudConfigBox.write(doc.cloudDriveConfig ?? CloudDriveMountConfig())
                 self.storeRevision &+= 1
                 self.reconcileActiveSite()
             }

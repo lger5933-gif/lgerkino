@@ -286,12 +286,12 @@ public final class GitHubGistSyncService: @unchecked Sendable {
                 finalDoc = store.document
             }
             store.replaceDocumentAfterSync(finalDoc)
-            resolvedGistId = try await pushDocument(finalDoc, gistId: resolvedGistId, filename: filename, token: token)
+            resolvedGistId = try await pushDocument(store.documentForExternalSync, gistId: resolvedGistId, filename: filename, token: token)
             pushedMerged = true
 
         case .pushOverwriteRemote:
             finalDoc = store.document
-            resolvedGistId = try await pushDocument(finalDoc, gistId: resolvedGistId, filename: filename, token: token)
+            resolvedGistId = try await pushDocument(store.documentForExternalSync, gistId: resolvedGistId, filename: filename, token: token)
             pushedMerged = true
 
         case .pullOverwriteLocal:

@@ -218,7 +218,7 @@ struct SyncAndBackupSheet: View {
                     KinoSectionHeader("第一步：在其中一台设备开启共享", badge: lanHost.isHosting ? "共享中" : "免账号")
                 }
 
-                Text("iPhone 与 iPad 连在同一 Wi-Fi 时，在一台设备开启共享，另一台设备会自动发现并一键同步全部订阅源、观看历史、收藏与直播源。")
+                Text("iPhone 与 iPad 连在同一 Wi-Fi 时，在一台设备开启共享，另一台设备会自动发现并一键同步全部订阅源、配置中心网盘挂载、观看历史、收藏与直播源。")
                     .font(KinoTheme.Typography.meta)
                     .foregroundStyle(KinoTheme.Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)

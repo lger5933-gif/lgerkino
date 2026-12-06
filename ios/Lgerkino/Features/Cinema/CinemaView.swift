@@ -32,7 +32,7 @@ struct CinemaView: View {
     @State private var showingSourceManager: Bool = false
     @State private var showingSyncCenter: Bool = false
     @State private var showingPlayerLab: Bool = false
-    @State private var showingCatVodFix: Bool = false
+    @State private var showingConfigCenter: Bool = false
     @State private var selectedVodForDetail: VodItem?
     @State private var viewportWidth: CGFloat = 393
 
@@ -127,10 +127,10 @@ struct CinemaView: View {
             PlayerLabSheet()
                 .environmentObject(container)
         }
-        .sheet(isPresented: $showingCatVodFix) {
-            CatVodLANFixSheet(targetSubscriptionId: container.activeSite?.subscriptionId) {
-                Task { await reloadActiveSite(forceRefresh: true) }
-            }
+        .sheet(isPresented: $showingConfigCenter) {
+            ConfigCenterSheet(onOpenSyncCenter: {
+                showingSyncCenter = true
+            })
             .environmentObject(container)
         }
         .task(id: "\(container.activeSite?.id ?? "")|\(container.activeSite?.baseUrl ?? "")") {
@@ -788,14 +788,14 @@ struct CinemaView: View {
             KinoSectionHeader("快速上手纯移动端影院", badge: "脱离电脑")
 
             VStack(spacing: 10) {
-                guideStepRow(num: "01", title: "添加移动端直连点播源", detail: "支持 TVBox 单仓/多仓/加密源、MoonTV JSON、苹果CMS 或批量粘贴片源") {
+                guideStepRow(num: "01", title: "添加本地直连 / 网盘点播源", detail: "支持 TVBox 单仓/多仓/加密源、玩偶等网盘站、苹果CMS、T4 与 JS 源") {
                     showingSourceManager = true
                 }
-                guideStepRow(num: "02", title: "手机 ↔ 平板一键双向同步", detail: "同 Wi-Fi 免账号局域网直连，或通过 GitHub 私有云 / WebDAV 跨网同步") {
-                    showingSyncCenter = true
+                guideStepRow(num: "02", title: "在配置中心挂载本地网盘", detail: "填入夸克 / UC / 阿里云盘 / 115 凭证，或挂载 Alist / WebDAV 片库") {
+                    showingConfigCenter = true
                 }
-                guideStepRow(num: "03", title: "使用播放器实验室试播 4K / HDR", detail: "无需片源即可实测 KSPlayer 双核、120Hz 弹幕、PiP 与投屏") {
-                    showingPlayerLab = true
+                guideStepRow(num: "03", title: "手机 ↔ 平板一键同步", detail: "同 Wi-Fi 免账号局域网直连或云端同步，网盘挂载与订阅一并同步到平板") {
+                    showingSyncCenter = true
                 }
             }
         }

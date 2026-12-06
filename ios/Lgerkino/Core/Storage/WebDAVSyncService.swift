@@ -418,12 +418,12 @@ public final class WebDAVSyncService: @unchecked Sendable {
                 finalDoc = store.document
             }
             store.replaceDocumentAfterSync(finalDoc)
-            try await pushDocument(finalDoc, config: config, passwordOverride: passwordOverride)
+            try await pushDocument(store.documentForExternalSync, config: config, passwordOverride: passwordOverride)
             pushedMerged = true
 
         case .pushOverwriteRemote:
             finalDoc = store.document
-            try await pushDocument(finalDoc, config: config, passwordOverride: passwordOverride)
+            try await pushDocument(store.documentForExternalSync, config: config, passwordOverride: passwordOverride)
             pushedMerged = true
 
         case .pullOverwriteLocal:

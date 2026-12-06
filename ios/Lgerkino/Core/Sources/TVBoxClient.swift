@@ -352,6 +352,8 @@ public actor TVBoxClient {
 
     private let session: URLSession
     private let cacheFileURL: URL
+    public let cloudDriveService: CloudDriveService
+    private let cloudDriveConfigProvider: @Sendable () -> CloudDriveMountConfig
 
     private var memoryHomeCache: [String: (result: HomeResult, expiresAt: Date)] = [:]
     private var diskHomes: [String: DiskSiteHomeEntry] = [:]
@@ -365,8 +367,15 @@ public actor TVBoxClient {
     private let diskSWRTTLMs: Double = 24 * 60 * 60 * 1000
     private let circuitCooldownSeconds: TimeInterval = 90
 
-    public init(session: URLSession = .shared, cacheDirectory: URL? = nil) {
+    public init(
+        session: URLSession = .shared,
+        cacheDirectory: URL? = nil,
+        cloudDriveService: CloudDriveService? = nil,
+        cloudDriveConfigProvider: @escaping @Sendable () -> CloudDriveMountConfig = { CloudDriveMountConfig() }
+    ) {
         self.session = session
+        self.cloudDriveService = cloudDriveService ?? CloudDriveService(session: session)
+        self.cloudDriveConfigProvider = cloudDriveConfigProvider
         let dir = cacheDirectory
             ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
@@ -420,7 +429,7 @@ public actor TVBoxClient {
             return SubscriptionRefreshResult(sites: [directSite], liveSources: [])
         }
 
-        let cleaned = VodRouteParser.stripJSONComments(trimmed).trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleaned = TVBoxConfigDecoder.sanitizeRelaxedJSON(trimmed)
 
         // 2. Top-level JSON array of sites (`[{ "name": "...", "api": "..." }]`)
         if cleaned.hasPrefix("["),
@@ -522,32 +531,63 @@ public actor TVBoxClient {
             var api = (item["api"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !api.isEmpty else { continue }
 
-            let rawType = Self.intValue(item["type"]) ?? 1
-            let isAndroidJarClass = api.hasPrefix("csp_")
+            var effectiveApiType = Self.intValue(item["type"]) ?? 1
+            let apiLower = api.lowercased()
+            let isAndroidJarClass = apiLower.hasPrefix("csp_")
 
-            // Resolve relative paths (`./`, `../`, or relative `.js` paths like `drpy_libs/drpy2.min.js`)
+            // Resolve relative `ext` URL string against subscription base URL
+            var extVal: AnyCodableValue? = item["ext"].map { AnyCodableValue.fromFoundationObject($0) }
+            if case .string(let extStr) = extVal {
+                let trimmedExt = extStr.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedExt.lowercased().hasPrefix("http://"),
+                   !trimmedExt.lowercased().hasPrefix("https://"),
+                   (trimmedExt.hasPrefix("./") || trimmedExt.hasPrefix("../") || trimmedExt.hasPrefix("/") || trimmedExt.lowercased().hasSuffix(".js") || trimmedExt.lowercased().hasSuffix(".json")),
+                   let baseSubURL,
+                   let resolvedExt = URL(string: trimmedExt, relativeTo: baseSubURL)?.absoluteURL.absoluteString {
+                    extVal = .string(resolvedExt)
+                }
+            }
+
+            // Resolve relative `api` paths (`./`, `../`, or relative `.js` paths like `drpy_libs/drpy2.min.js`)
             if !isAndroidJarClass,
-               !api.lowercased().hasPrefix("http://"),
-               !api.lowercased().hasPrefix("https://"),
+               !apiLower.hasPrefix("http://"),
+               !apiLower.hasPrefix("https://"),
                !api.hasPrefix("/"),
                let baseSubURL,
-               (api.hasPrefix("./") || api.hasPrefix("../") || api.lowercased().contains(".js") || api.contains("/")),
+               (api.hasPrefix("./") || api.hasPrefix("../") || apiLower.contains(".js") || api.contains("/")),
                let resolved = URL(string: api, relativeTo: baseSubURL)?.absoluteURL.absoluteString {
                 api = resolved
             }
 
-            let isHTTP = api.lowercased().hasPrefix("http://") || api.lowercased().hasPrefix("https://")
+            // Native iOS handling for popular `csp_*` adapters (Alist / WebDAV / AppYsV2 / Cloud-Drive Pan HTML sites)
+            if isAndroidJarClass {
+                if let extHTTP = TVBoxConfigDecoder.extractHTTPURL(from: extVal, baseURL: baseSubURL) {
+                    if apiLower.contains("alist") {
+                        api = extHTTP
+                        effectiveApiType = 10
+                    } else if apiLower.contains("webdav") {
+                        api = extHTTP
+                        effectiveApiType = 11
+                    } else if apiLower.contains("appys") || apiLower.contains("appsk") || apiLower.contains("appqi") || apiLower.contains("appget") || apiLower.contains("appmr") {
+                        api = extHTTP
+                        effectiveApiType = 12
+                    } else if !extHTTP.lowercased().hasSuffix(".json") && !extHTTP.lowercased().hasSuffix(".txt") && !extHTTP.lowercased().hasSuffix(".js") {
+                        // Cloud-drive pan VOD website (`csp_Wogg`, `csp_Mogg`, `csp_Labi`, `csp_Ouge`, `csp_ZhiZhen`, `csp_ErXiao`, etc.)
+                        api = extHTTP
+                        effectiveApiType = 13
+                    }
+                }
+            }
+
+            let resolvedApiLower = api.lowercased()
+            let isHTTP = resolvedApiLower.hasPrefix("http://") || resolvedApiLower.hasPrefix("https://")
             let isCatVodRelative = (subscription.type == .catvod || isCatVodPayload) && api.hasPrefix("/")
 
-            // Accept:
-            // - Type 0 (MacCMS XML), Type 1 (MacCMS JSON), Type 4 (T4 HTTP)
-            // - Type 3 HTTP endpoints (on-device JavaScriptCore `.js` or remote HTTP spider APIs; skips Android-only `csp_*` JAR classes)
-            // - Remote CatVod spider routes (`/spider/...`)
             let supported: Bool
             if isCatVodRelative {
                 supported = true
             } else if isHTTP {
-                supported = (rawType == 0 || rawType == 1 || rawType == 3 || rawType == 4)
+                supported = (effectiveApiType == 0 || effectiveApiType == 1 || effectiveApiType == 3 || effectiveApiType == 4 || effectiveApiType == 10 || effectiveApiType == 11 || effectiveApiType == 12 || effectiveApiType == 13)
             } else {
                 if isAndroidJarClass {
                     skippedJarCount += 1
@@ -559,23 +599,12 @@ public actor TVBoxClient {
             let key = (item["key"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "site_\(idx)"
             let name = (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? key
 
-            // Resolve relative `ext` URL string against subscription base URL (e.g., `./js/site.js` or `./json/rule.json`)
-            var extVal: AnyCodableValue? = item["ext"].map { AnyCodableValue.fromFoundationObject($0) }
-            if case .string(let extStr) = extVal {
-                let trimmedExt = extStr.trimmingCharacters(in: .whitespacesAndNewlines)
-                if (trimmedExt.hasPrefix("./") || trimmedExt.hasPrefix("../")),
-                   let baseSubURL,
-                   let resolvedExt = URL(string: trimmedExt, relativeTo: baseSubURL)?.absoluteURL.absoluteString {
-                    extVal = .string(resolvedExt)
-                }
-            }
-
             let isUtility = key.lowercased().contains("baseset")
                 || key.lowercased().contains("gengxin")
                 || key.lowercased().contains("push")
                 || key.lowercased().hasSuffix("config")
 
-            let effectiveSubType: SubscriptionType = isCatVodRelative ? .catvod : subscription.type
+            let effectiveSubType: SubscriptionType = isCatVodRelative ? .catvod : .tvbox
             let effectiveBaseUrl: String?
             if effectiveSubType == .catvod {
                 if let rt = subscription.runtimeUrl, !rt.isEmpty {
@@ -606,7 +635,7 @@ public actor TVBoxClient {
                     hidden: isUtility,
                     order: idx,
                     baseUrl: effectiveBaseUrl,
-                    apiType: rawType
+                    apiType: effectiveApiType
                 )
             )
         }
@@ -679,9 +708,9 @@ public actor TVBoxClient {
         let warningText: String?
         if sites.isEmpty {
             if skippedJarCount > 0 {
-                warningText = "该源包含 \(skippedJarCount) 个仅限 Android JAR（csp_*）的站点，iOS 无法直接运行 JAR；请更换含 JSON / XML / T4 / JS 或苹果CMS 采集站的源。"
+                warningText = "该源包含 \(skippedJarCount) 个仅限 Android JAR 且不含直连/网页地址的站点；建议更换含直连、网盘网页站、Alist、T4 或 JS 的订阅源，或在「我的 → 配置中心」直接挂载网盘。"
             } else {
-                warningText = "该订阅中未解析到 iOS 可直连的 JSON / XML / T4 / JS 站点。"
+                warningText = "该订阅中未解析到可用的点播站点。"
             }
         } else {
             warningText = nil
@@ -697,7 +726,7 @@ public actor TVBoxClient {
         )
     }
 
-    // MARK: - 2. Live Subscription Refresh
+    // MARK: - 2. Live Subscription Refresh (With Mirror & Multi-UA & .md5 Auto-Resolution)
 
     public func refreshSubscription(_ subscription: SubscriptionItem) async throws -> SubscriptionRefreshResult {
         if subscription.type == .catvod {
@@ -709,14 +738,37 @@ public actor TVBoxClient {
             throw TVBoxClientError.invalidURL(subscription.url)
         }
 
-        var req = URLRequest(url: url, timeoutInterval: 15)
-        req.setValue(Self.tvBoxConfigUserAgent, forHTTPHeaderField: "User-Agent")
-        req.cachePolicy = .reloadIgnoringLocalCacheData
+        // Auto-resolve `.js.md5` / `.md5` CatVod subscription URLs by probing sibling config files
+        if trimmedURL.lowercased().hasSuffix(".md5") {
+            let withoutMd5 = String(trimmedURL.dropLast(4))
+            var siblingCandidates: [String] = []
+            if let baseDir = URL(string: withoutMd5)?.deletingLastPathComponent() {
+                siblingCandidates.append(baseDir.appendingPathComponent("config.json").absoluteString)
+                siblingCandidates.append(baseDir.appendingPathComponent("tvbox.json").absoluteString)
+                siblingCandidates.append(baseDir.appendingPathComponent("index.config.js").absoluteString)
+            }
+            siblingCandidates.append(withoutMd5)
 
-        let (data, resp) = try await session.data(for: req)
-        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
-            throw TVBoxClientError.httpError(siteName: subscription.name, statusCode: code, detail: "拉取订阅失败")
+            for candStr in siblingCandidates {
+                guard let candURL = URL(string: candStr) else { continue }
+                if let data = try? await fetchSubscriptionPayload(url: candURL),
+                   let decoded = TVBoxConfigDecoder.decodeRawConfig(data: data),
+                   !TVBoxConfigDecoder.isHexMD5Digest(decoded) {
+                    var adjustedSub = subscription
+                    adjustedSub.url = candStr
+                    if let parsed = try? Self.parseTVBoxSubscriptionJSON(rawText: decoded, subscription: adjustedSub),
+                       (!parsed.sites.isEmpty || !parsed.liveSources.isEmpty || !parsed.multiRepoEntries.isEmpty) {
+                        return parsed
+                    }
+                }
+            }
+            throw TVBoxClientError.decodeFailed("检测到 CatVodNode 编译包（.js.md5）。该格式依赖电脑端 Node.js 运行环境，iPhone/iPad 脱离电脑请改用 TVBox JSON/多仓源、苹果CMS/T4/JS 源，或在「我的 → 配置中心」直接挂载网盘。")
+        }
+
+        let data = try await fetchSubscriptionPayload(url: url)
+
+        if let rawStr = String(data: data, encoding: .utf8), TVBoxConfigDecoder.isHexMD5Digest(rawStr) {
+            throw TVBoxClientError.decodeFailed("该链接仅返回 MD5 校验摘要，请填写实际的 JSON / 多仓配置链接或直接粘贴配置内容。")
         }
 
         if let decoded = TVBoxConfigDecoder.decodeRawConfig(data: data),
@@ -732,18 +784,12 @@ public actor TVBoxClient {
                 items.append(URLQueryItem(name: "ac", value: "list"))
                 items.append(URLQueryItem(name: "pg", value: "1"))
                 comps.queryItems = items
-                if let probeURL = comps.url {
-                    var probeReq = URLRequest(url: probeURL, timeoutInterval: 12)
-                    probeReq.setValue(Self.defaultUserAgent, forHTTPHeaderField: "User-Agent")
-                    probeReq.cachePolicy = .reloadIgnoringLocalCacheData
-                    if let (probeData, probeResp) = try? await session.data(for: probeReq),
-                       let probeHttp = probeResp as? HTTPURLResponse,
-                       (200..<300).contains(probeHttp.statusCode),
-                       let probeText = TVBoxConfigDecoder.decodeRawConfig(data: probeData),
-                       let parsedProbe = try? Self.parseTVBoxSubscriptionJSON(rawText: probeText, subscription: subscription),
-                       !parsedProbe.sites.isEmpty {
-                        return parsedProbe
-                    }
+                if let probeURL = comps.url,
+                   let probeData = try? await fetchSubscriptionPayload(url: probeURL),
+                   let probeText = TVBoxConfigDecoder.decodeRawConfig(data: probeData),
+                   let parsedProbe = try? Self.parseTVBoxSubscriptionJSON(rawText: probeText, subscription: subscription),
+                   !parsedProbe.sites.isEmpty {
+                    return parsedProbe
                 }
             }
         }
@@ -755,6 +801,48 @@ public actor TVBoxClient {
         }
 
         return try Self.parseTVBoxSubscriptionJSON(rawText: rawText, subscription: subscription)
+    }
+
+    /// Fetches a subscription URL with automatic China-accessible GitHub mirror fallback and multi-UA retry (`okhttp/4.12.0`, `okhttp/3.15`, Safari).
+    private func fetchSubscriptionPayload(url: URL) async throws -> Data {
+        let candidates = TVBoxConfigDecoder.mirrorCandidateURLs(for: url)
+        let userAgents = [Self.tvBoxConfigUserAgent, "okhttp/3.15", Self.defaultUserAgent]
+        var lastError: Error?
+
+        for candidate in candidates {
+            for (uaIdx, ua) in userAgents.enumerated() {
+                var req = URLRequest(url: candidate, timeoutInterval: uaIdx == 0 ? 12 : 10)
+                req.setValue(ua, forHTTPHeaderField: "User-Agent")
+                req.setValue("application/json, text/plain, text/xml, */*", forHTTPHeaderField: "Accept")
+                req.cachePolicy = .reloadIgnoringLocalCacheData
+
+                do {
+                    let (data, resp) = try await session.data(for: req)
+                    guard let http = resp as? HTTPURLResponse else {
+                        lastError = TVBoxClientError.httpError(siteName: url.host ?? "订阅", statusCode: -1, detail: "无效响应")
+                        continue
+                    }
+                    if (200..<300).contains(http.statusCode), !data.isEmpty {
+                        // Avoid accepting an HTML error/challenge page if another UA might return JSON
+                        let head = String(data: data.prefix(200), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+                        let looksLikeHTML = head.hasPrefix("<!doctype html") || head.hasPrefix("<html")
+                        if looksLikeHTML && uaIdx + 1 < userAgents.count {
+                            continue
+                        }
+                        return data
+                    }
+                    lastError = TVBoxClientError.httpError(siteName: url.host ?? "订阅", statusCode: http.statusCode, detail: "拉取订阅失败")
+                    if http.statusCode != 403 && http.statusCode != 404 && http.statusCode != 406 {
+                        break
+                    }
+                } catch {
+                    lastError = error
+                    // Network timeout/reset on this host: jump to next mirror immediately
+                    break
+                }
+            }
+        }
+        throw lastError ?? TVBoxClientError.httpError(siteName: url.host ?? "订阅", statusCode: -1, detail: "拉取订阅失败")
     }
 
     private func refreshRemoteCatVodSubscription(_ subscription: SubscriptionItem) async throws -> SubscriptionRefreshResult {
@@ -860,6 +948,30 @@ public actor TVBoxClient {
         }
         let start = Date()
         do {
+            if site.apiType == 10 {
+                let home = try await cloudDriveService.alistFetchHome(site: site)
+                let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+                let ok = !home.list.isEmpty || !home.categories.isEmpty
+                return SiteHealthCheckResult(siteId: site.id, ok: ok, latencyMs: ms, itemCount: home.list.count, detail: ok ? nil : "Alist 无数据")
+            }
+            if site.apiType == 11 {
+                let home = try await cloudDriveService.webdavFetchHome(site: site)
+                let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+                let ok = !home.list.isEmpty || !home.categories.isEmpty
+                return SiteHealthCheckResult(siteId: site.id, ok: ok, latencyMs: ms, itemCount: home.list.count, detail: ok ? nil : "WebDAV 无数据")
+            }
+            if site.apiType == 12 {
+                let home = try await fetchAppYsV2Home(site: site, timeout: timeout)
+                let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+                let ok = !home.list.isEmpty || !home.categories.isEmpty
+                return SiteHealthCheckResult(siteId: site.id, ok: ok, latencyMs: ms, itemCount: home.list.count, detail: ok ? nil : "AppYS 无数据")
+            }
+            if site.apiType == 13 {
+                let home = try await fetchPanHTMLHome(site: site, timeout: timeout)
+                let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+                let ok = !home.list.isEmpty || !home.categories.isEmpty
+                return SiteHealthCheckResult(siteId: site.id, ok: ok, latencyMs: ms, itemCount: home.list.count, detail: ok ? nil : "网页解析无片源")
+            }
             if site.subscriptionType == .catvod {
                 let home = try await fetchCatVodHome(site: site)
                 let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
@@ -980,8 +1092,24 @@ public actor TVBoxClient {
         let start = Date()
         do {
             let result: HomeResult
-            if site.subscriptionType == .catvod {
-                result = try await fetchCatVodHome(site: site)
+            if site.apiType == 10 {
+                result = try await cloudDriveService.alistFetchHome(site: site)
+            } else if site.apiType == 11 {
+                result = try await cloudDriveService.webdavFetchHome(site: site)
+            } else if site.apiType == 12 {
+                result = try await fetchAppYsV2Home(site: site)
+            } else if site.apiType == 13 {
+                result = try await fetchPanHTMLHome(site: site)
+            } else if site.subscriptionType == .catvod {
+                if LocalStore.isLoopbackAddress(site.baseUrl),
+                   let extHTTP = TVBoxConfigDecoder.extractHTTPURL(from: site.ext) {
+                    var panSite = site
+                    panSite.api = extHTTP
+                    panSite.apiType = 13
+                    result = try await fetchPanHTMLHome(site: panSite)
+                } else {
+                    result = try await fetchCatVodHome(site: site)
+                }
             } else if isLightweightJSSite(site) {
                 result = try await fetchLightweightJSHome(site: site)
             } else {
@@ -1006,8 +1134,24 @@ public actor TVBoxClient {
         let start = Date()
         do {
             let result: CategoryListResult
-            if site.subscriptionType == .catvod {
-                result = try await fetchCatVodCategory(site: site, typeId: typeId, page: page, filters: filters)
+            if site.apiType == 10 {
+                result = try await cloudDriveService.alistFetchCategory(site: site, typeId: typeId, page: page)
+            } else if site.apiType == 11 {
+                result = try await cloudDriveService.webdavFetchCategory(site: site, typeId: typeId)
+            } else if site.apiType == 12 {
+                result = try await fetchAppYsV2Category(site: site, typeId: typeId, page: page)
+            } else if site.apiType == 13 {
+                result = try await fetchPanHTMLCategory(site: site, typeId: typeId, page: page)
+            } else if site.subscriptionType == .catvod {
+                if LocalStore.isLoopbackAddress(site.baseUrl),
+                   let extHTTP = TVBoxConfigDecoder.extractHTTPURL(from: site.ext) {
+                    var panSite = site
+                    panSite.api = extHTTP
+                    panSite.apiType = 13
+                    result = try await fetchPanHTMLCategory(site: panSite, typeId: typeId, page: page)
+                } else {
+                    result = try await fetchCatVodCategory(site: site, typeId: typeId, page: page, filters: filters)
+                }
             } else if isLightweightJSSite(site) {
                 result = try await fetchLightweightJSCategory(site: site, typeId: typeId, page: page, filters: filters)
             } else {
@@ -1032,30 +1176,101 @@ public actor TVBoxClient {
             return cached.detail
         }
 
-        let detail: VodDetail
-        if site.subscriptionType == .catvod {
-            detail = try await fetchCatVodDetail(site: site, vodId: vodId, fallback: fallbackItem)
+        var detail: VodDetail
+        if site.apiType == 10 {
+            detail = try await cloudDriveService.alistFetchDetail(site: site, vodId: vodId, fallback: fallbackItem)
+        } else if site.apiType == 11 {
+            detail = try await cloudDriveService.webdavFetchDetail(site: site, vodId: vodId, fallback: fallbackItem)
+        } else if site.apiType == 12 {
+            detail = try await fetchAppYsV2Detail(site: site, vodId: vodId, fallback: fallbackItem)
+        } else if site.apiType == 13 {
+            detail = try await fetchPanHTMLDetail(site: site, vodId: vodId, fallback: fallbackItem)
+        } else if site.subscriptionType == .catvod {
+            if LocalStore.isLoopbackAddress(site.baseUrl),
+               let extHTTP = TVBoxConfigDecoder.extractHTTPURL(from: site.ext) {
+                var panSite = site
+                panSite.api = extHTTP
+                panSite.apiType = 13
+                detail = try await fetchPanHTMLDetail(site: panSite, vodId: vodId, fallback: fallbackItem)
+            } else {
+                detail = try await fetchCatVodDetail(site: site, vodId: vodId, fallback: fallbackItem)
+            }
         } else if isLightweightJSSite(site) {
             detail = try await fetchLightweightJSDetail(site: site, vodId: vodId, fallback: fallbackItem)
         } else {
             detail = try await fetchTVBoxDetail(site: site, vodId: vodId, fallback: fallbackItem)
         }
 
+        // Expand any cloud-drive share link routes (Quark / UC / Alipan / 123Pan / Tianyi) into actual playable episodes
+        detail = await expandCloudShareRoutesIfNeeded(detail)
+
         detailCache[cacheKey] = (detail, Date().addingTimeInterval(detailTTL))
         return detail
+    }
+
+    /// Expands routes whose episodes are raw cloud drive share links into real video file episodes,
+    /// falling back gracefully to the original route if any share fails so the detail page ALWAYS opens.
+    private func expandCloudShareRoutesIfNeeded(_ detail: VodDetail) async -> VodDetail {
+        guard !detail.routes.isEmpty else { return detail }
+        let cloudConfig = cloudDriveConfigProvider()
+        var updatedRoutes: [PlayRoute] = []
+        var expandedCount = 0
+
+        for route in detail.routes {
+            if expandedCount < 4,
+               route.episodes.count == 1,
+               let onlyEp = route.episodes.first,
+               let shareLink = CloudShareLink.parse(urlString: onlyEp.url) {
+                expandedCount += 1
+                let cred = cloudConfig.credential(for: shareLink.provider)
+                if let expanded = try? await cloudDriveService.expandShareLink(shareLink, credential: cred),
+                   !expanded.isEmpty {
+                    updatedRoutes.append(PlayRoute(name: route.name, episodes: expanded))
+                    continue
+                }
+            }
+            updatedRoutes.append(route)
+        }
+
+        var copy = detail
+        copy.routes = updatedRoutes
+        return copy
     }
 
     public func resolvePlayURL(site: SiteConfig, flag: String, rawEpisodeURL: String) async throws -> PlayUrlResult {
         let trimmed = rawEpisodeURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw TVBoxClientError.playURLNotFound }
 
-        if site.subscriptionType == .catvod {
-            return try await fetchCatVodPlayURL(site: site, flag: flag, id: trimmed)
+        // 1. Locally mounted Alist / OpenList drive (`apiType == 10`)
+        if site.apiType == 10 || trimmed.lowercased().hasPrefix("alist://") {
+            return try await cloudDriveService.alistResolvePlayURL(site: site, rawEpisodeURL: trimmed)
+        }
+
+        // 2. Locally mounted WebDAV drive (`apiType == 11`)
+        if site.apiType == 11 {
+            return await cloudDriveService.webdavResolvePlayURL(site: site, rawEpisodeURL: trimmed)
+        }
+
+        // 3. On-device Cloud Drive token or share URL (`cloudpan://` / `pan.quark.cn` / `drive.uc.cn` / `alipan.com` / etc.)
+        if CloudPanPlayToken.parse(trimmed) != nil || CloudShareLink.parse(urlString: trimmed) != nil {
+            let config = cloudDriveConfigProvider()
+            return try await cloudDriveService.resolvePlayURL(rawURL: trimmed, config: config)
+        }
+
+        if site.subscriptionType == .catvod && !LocalStore.isLoopbackAddress(site.baseUrl) {
+            let res = try await fetchCatVodPlayURL(site: site, flag: flag, id: trimmed)
+            if CloudShareLink.parse(urlString: res.url) != nil {
+                return try await cloudDriveService.resolvePlayURL(rawURL: res.url, config: cloudDriveConfigProvider())
+            }
+            return res
         }
 
         if isLightweightJSSite(site) && !Self.isDirectMediaURL(trimmed) {
             if let jsResult = try? await fetchLightweightJSPlayURL(site: site, flag: flag, id: trimmed),
                !jsResult.url.isEmpty {
+                if CloudShareLink.parse(urlString: jsResult.url) != nil {
+                    return try await cloudDriveService.resolvePlayURL(rawURL: jsResult.url, config: cloudDriveConfigProvider())
+                }
                 return jsResult
             }
         }
@@ -1064,6 +1279,9 @@ public actor TVBoxClient {
         if site.apiType == 4 && !Self.isDirectMediaURL(trimmed) {
             if let t4Result = try? await fetchT4PlayURL(site: site, flag: flag, id: trimmed),
                !t4Result.url.isEmpty {
+                if CloudShareLink.parse(urlString: t4Result.url) != nil {
+                    return try await cloudDriveService.resolvePlayURL(rawURL: t4Result.url, config: cloudDriveConfigProvider())
+                }
                 return t4Result
             }
         }
@@ -1077,7 +1295,26 @@ public actor TVBoxClient {
     public func search(site: SiteConfig, keyword: String, page: Int = 1) async throws -> [VodItem] {
         let kw = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !kw.isEmpty else { return [] }
+        if site.apiType == 10 {
+            return try await cloudDriveService.alistSearch(site: site, keyword: kw, page: page)
+        }
+        if site.apiType == 11 {
+            return []
+        }
+        if site.apiType == 12 {
+            return try await searchAppYsV2(site: site, keyword: kw, page: page)
+        }
+        if site.apiType == 13 {
+            return try await searchPanHTML(site: site, keyword: kw, page: page)
+        }
         if site.subscriptionType == .catvod {
+            if LocalStore.isLoopbackAddress(site.baseUrl),
+               let extHTTP = TVBoxConfigDecoder.extractHTTPURL(from: site.ext) {
+                var panSite = site
+                panSite.api = extHTTP
+                panSite.apiType = 13
+                return try await searchPanHTML(site: panSite, keyword: kw, page: page)
+            }
             return try await searchCatVod(site: site, keyword: kw, page: page)
         }
         if isLightweightJSSite(site) {
@@ -1086,15 +1323,31 @@ public actor TVBoxClient {
         return try await searchTVBox(site: site, keyword: kw, page: page)
     }
 
-    // MARK: - TVBox / MacCMS / T4 Implementation (JSON + XML Auto-Detect)
+    // MARK: - TVBox / MacCMS / T4 Implementation (JSON + XML Auto-Detect + Resilient Fallbacks)
 
     private func fetchTVBoxHome(site: SiteConfig) async throws -> HomeResult {
-        // Fetch class/list + detail concurrently (mirrors desktop `tvbox-adapter.ts`)
+        // Fetch class/list + detail concurrently; tolerate either failing so homepage always opens when possible
         async let listFetch = queryTVBoxRaw(site: site, params: ["ac": "list", "pg": "1"], timeout: 10)
         async let detailFetch = queryTVBoxRaw(site: site, params: ["ac": "detail", "pg": "1"], timeout: 10)
 
-        let (listData, _) = try await listFetch
+        let listTuple: (Data, HTTPURLResponse)? = try? await listFetch
         let detailTuple: (Data, HTTPURLResponse)? = try? await detailFetch
+
+        var primaryData = listTuple?.0
+        if primaryData == nil {
+            primaryData = detailTuple?.0
+        }
+        if primaryData == nil {
+            if let vl = try? await queryTVBoxRaw(site: site, params: ["ac": "videolist", "pg": "1"], timeout: 9) {
+                primaryData = vl.0
+            } else {
+                let bare = try await queryTVBoxRaw(site: site, params: [:], timeout: 9)
+                primaryData = bare.0
+            }
+        }
+        guard let listData = primaryData else {
+            throw TVBoxClientError.decodeFailed("站点未返回首页数据")
+        }
 
         if Self.looksLikeXML(listData) {
             if let feed = MacCMSXMLParser.parse(data: listData) {
@@ -1110,8 +1363,8 @@ public actor TVBoxClient {
         let classJSON = Self.parseJSONObject(listData) ?? [:]
         let detailJSON = detailTuple.flatMap { Self.parseJSONObject($0.0) } ?? [:]
 
-        let categories = Self.parseCategories(classJSON["class"])
-        let filters = Self.parseFilters(classJSON["filters"])
+        let categories = Self.parseCategories(classJSON["class"] ?? detailJSON["class"])
+        let filters = Self.parseFilters(classJSON["filters"] ?? detailJSON["filters"])
 
         var rawList: [[String: Any]]
         if let dList = detailJSON["list"] as? [[String: Any]], !dList.isEmpty {
@@ -1453,6 +1706,221 @@ public actor TVBoxClient {
         return rawList.map { Self.mapVodItem(site: site, raw: $0) }
     }
 
+    // MARK: - Native AppYsV2 JSON API Adapter (`apiType == 12`)
+
+    private func fetchAppYsV2Home(site: SiteConfig, timeout: TimeInterval = 10) async throws -> HomeResult {
+        let base = site.api.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let navURL = URL(string: "\(base)/nav"),
+              let idxURL = URL(string: "\(base)/index_video") else {
+            throw TVBoxClientError.invalidURL(site.api)
+        }
+
+        async let navTask = fetchSimpleData(url: navURL, timeout: timeout)
+        async let idxTask = fetchSimpleData(url: idxURL, timeout: timeout)
+
+        let navData: Data? = try? await navTask
+        let idxData: Data? = try? await idxTask
+
+        var categories: [CategoryItem] = []
+        if let navData, let json = Self.parseJSONObject(navData),
+           let list = json["list"] as? [[String: Any]] {
+            for item in list {
+                if let id = Self.stringValue(item["type_id"]),
+                   let name = Self.stringValue(item["type_name"]), !name.isEmpty {
+                    categories.append(CategoryItem(typeId: id, typeName: name))
+                }
+            }
+        }
+
+        var vodItems: [VodItem] = []
+        if let idxData, let json = Self.parseJSONObject(idxData),
+           let groups = json["list"] as? [[String: Any]] {
+            for group in groups {
+                if let vlist = group["vlist"] as? [[String: Any]] {
+                    for v in vlist {
+                        vodItems.append(Self.mapVodItem(site: site, raw: v))
+                    }
+                }
+            }
+        }
+
+        if categories.isEmpty && vodItems.isEmpty {
+            throw TVBoxClientError.decodeFailed("AppYS 站点未返回有效片源")
+        }
+        return HomeResult(categories: categories, filters: [:], list: vodItems)
+    }
+
+    private func fetchAppYsV2Category(site: SiteConfig, typeId: String, page: Int) async throws -> CategoryListResult {
+        let base = site.api.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: "\(base)/video?tid=\(typeId)&pg=\(page)") else {
+            throw TVBoxClientError.invalidURL(site.api)
+        }
+        let data = try await fetchSimpleData(url: url, timeout: 10)
+        guard let json = Self.parseJSONObject(data) else {
+            throw TVBoxClientError.decodeFailed("AppYS 分类列表解析失败")
+        }
+        let rawList = json["list"] as? [[String: Any]] ?? []
+        return CategoryListResult(
+            list: rawList.map { Self.mapVodItem(site: site, raw: $0) },
+            page: page,
+            pagecount: rawList.isEmpty ? page : page + 1
+        )
+    }
+
+    private func fetchAppYsV2Detail(site: SiteConfig, vodId: String, fallback: VodItem?) async throws -> VodDetail {
+        let base = site.api.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: "\(base)/video_detail?id=\(vodId)") else {
+            throw TVBoxClientError.invalidURL(site.api)
+        }
+        let data = try await fetchSimpleData(url: url, timeout: 11)
+        guard let json = Self.parseJSONObject(data),
+              let raw = (json["data"] as? [String: Any]) ?? (json["list"] as? [[String: Any]])?.first else {
+            throw TVBoxClientError.decodeFailed("AppYS 详情解析失败")
+        }
+        var baseItem = Self.mapVodItem(site: site, raw: raw, fallbackVodId: vodId)
+        baseItem = Self.mergeFallback(base: baseItem, fallback: fallback)
+
+        var routes: [PlayRoute] = []
+        if let vodURLWithPlayer = raw["vod_url_with_player"] as? [[String: Any]] {
+            for p in vodURLWithPlayer {
+                let name = Self.stringValue(p["name"]) ?? Self.stringValue(p["code"]) ?? "线路"
+                let urlStr = Self.stringValue(p["url"]) ?? ""
+                let parsed = VodRouteParser.parse(playFrom: name, playUrl: urlStr)
+                routes.append(contentsOf: parsed)
+            }
+        }
+        if routes.isEmpty {
+            routes = VodRouteParser.parse(
+                playFrom: Self.stringValue(raw["vod_play_from"]),
+                playUrl: Self.stringValue(raw["vod_play_url"])
+            )
+        }
+        return VodDetail(base: baseItem, routes: routes)
+    }
+
+    private func searchAppYsV2(site: SiteConfig, keyword: String, page: Int) async throws -> [VodItem] {
+        let base = site.api.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let encoded = keyword.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? keyword
+        guard let url = URL(string: "\(base)/search?text=\(encoded)&pg=\(page)") else { return [] }
+        let data = try await fetchSimpleData(url: url, timeout: 7)
+        guard let json = Self.parseJSONObject(data),
+              let rawList = json["list"] as? [[String: Any]] else {
+            return []
+        }
+        return rawList.map { Self.mapVodItem(site: site, raw: $0) }
+    }
+
+    // MARK: - Native Cloud-Drive Pan HTML Site Adapter (`apiType == 13`: 玩偶/木偶/蜡笔/欧歌/至臻/二小/闪电)
+
+    private func fetchPanHTMLHome(site: SiteConfig, timeout: TimeInterval = 10) async throws -> HomeResult {
+        guard let baseURL = URL(string: site.api) else {
+            throw TVBoxClientError.invalidURL(site.api)
+        }
+        let html = try await fetchHTMLString(url: baseURL, timeout: timeout)
+        let parsed = PanVodHTMLParser.parseHomeAndCategories(html: html, baseURL: baseURL, site: site)
+        if parsed.categories.isEmpty && parsed.list.isEmpty {
+            throw TVBoxClientError.decodeFailed("该网页站返回空内容或需要验证，建议切换其他站点")
+        }
+        return parsed
+    }
+
+    private func fetchPanHTMLCategory(site: SiteConfig, typeId: String, page: Int) async throws -> CategoryListResult {
+        let baseTrimmed = site.api.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let baseURL = URL(string: baseTrimmed) else {
+            throw TVBoxClientError.invalidURL(site.api)
+        }
+        let candidates = [
+            "\(baseTrimmed)/vodshow/\(typeId)--------\(page)---.html",
+            "\(baseTrimmed)/index.php/vod/show/id/\(typeId)/page/\(page).html",
+            "\(baseTrimmed)/vodtype/\(typeId)-\(page).html"
+        ]
+        for urlStr in candidates {
+            guard let url = URL(string: urlStr) else { continue }
+            if let html = try? await fetchHTMLString(url: url, timeout: 10) {
+                let items = PanVodHTMLParser.parseVodList(html: html, baseURL: baseURL, site: site)
+                if !items.isEmpty {
+                    return CategoryListResult(list: items, page: page, pagecount: items.count >= 12 ? page + 1 : page)
+                }
+            }
+        }
+        return CategoryListResult(list: [], page: page, pagecount: page)
+    }
+
+    private func fetchPanHTMLDetail(site: SiteConfig, vodId: String, fallback: VodItem?) async throws -> VodDetail {
+        let baseTrimmed = site.api.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let baseURL = URL(string: baseTrimmed) else {
+            throw TVBoxClientError.invalidURL(site.api)
+        }
+        let detailURL: URL
+        if vodId.lowercased().hasPrefix("http://") || vodId.lowercased().hasPrefix("https://"),
+           let u = URL(string: vodId) {
+            detailURL = u
+        } else if vodId.hasPrefix("/"), let u = URL(string: vodId, relativeTo: baseURL)?.absoluteURL {
+            detailURL = u
+        } else if let u = URL(string: "\(baseTrimmed)/voddetail/\(vodId).html") {
+            detailURL = u
+        } else {
+            throw TVBoxClientError.invalidURL(vodId)
+        }
+
+        let html = try await fetchHTMLString(url: detailURL, timeout: 11)
+        let (detail, _) = PanVodHTMLParser.parseDetail(
+            html: html,
+            baseURL: baseURL,
+            site: site,
+            vodId: vodId,
+            fallback: fallback
+        )
+        return detail
+    }
+
+    private func searchPanHTML(site: SiteConfig, keyword: String, page: Int) async throws -> [VodItem] {
+        let baseTrimmed = site.api.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let baseURL = URL(string: baseTrimmed) else { return [] }
+        let encoded = keyword.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? keyword
+        let candidates = [
+            "\(baseTrimmed)/vodsearch/\(encoded)----------\(page)---.html",
+            "\(baseTrimmed)/index.php/vod/search/page/\(page)/wd/\(encoded).html",
+            "\(baseTrimmed)/vodsearch/-------------.html?wd=\(keyword.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? keyword)"
+        ]
+        for urlStr in candidates {
+            guard let url = URL(string: urlStr) else { continue }
+            if let html = try? await fetchHTMLString(url: url, timeout: 7) {
+                let items = PanVodHTMLParser.parseVodList(html: html, baseURL: baseURL, site: site)
+                if !items.isEmpty { return items }
+            }
+        }
+        return []
+    }
+
+    private func fetchSimpleData(url: URL, timeout: TimeInterval) async throws -> Data {
+        var req = URLRequest(url: url, timeoutInterval: timeout)
+        req.setValue(Self.defaultUserAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("application/json, */*", forHTTPHeaderField: "Accept")
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+            throw TVBoxClientError.httpError(siteName: url.host ?? "站点", statusCode: code, detail: "")
+        }
+        return data
+    }
+
+    private func fetchHTMLString(url: URL, timeout: TimeInterval) async throws -> String {
+        var req = URLRequest(url: url, timeoutInterval: timeout)
+        req.setValue(Self.defaultUserAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("text/html,application/xhtml+xml,*/*", forHTTPHeaderField: "Accept")
+        req.setValue("zh-CN,zh;q=0.9", forHTTPHeaderField: "Accept-Language")
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+            throw TVBoxClientError.httpError(siteName: url.host ?? "网页站", statusCode: code, detail: "")
+        }
+        guard let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1), !html.isEmpty else {
+            throw TVBoxClientError.decodeFailed("网页内容解码失败")
+        }
+        return html
+    }
+
     // MARK: - Lightweight Zero-JIT JavaScriptCore Source Support
 
     private func loadJSScript(for site: SiteConfig) async throws -> String {
@@ -1462,9 +1930,7 @@ public actor TVBoxClient {
         guard let scriptURL = URL(string: site.api) else {
             throw TVBoxClientError.invalidURL(site.api)
         }
-        var req = URLRequest(url: scriptURL, timeoutInterval: 10)
-        req.setValue(Self.defaultUserAgent, forHTTPHeaderField: "User-Agent")
-        let (data, _) = try await session.data(for: req)
+        let data = try await fetchSubscriptionPayload(url: scriptURL)
         guard let script = String(data: data, encoding: .utf8), !script.isEmpty else {
             throw TVBoxClientError.decodeFailed("JS 源脚本下载失败")
         }
@@ -1472,17 +1938,35 @@ public actor TVBoxClient {
         return script
     }
 
+    private func resolvedJSExt(for site: SiteConfig) async -> String {
+        let raw = site.ext?.stringValue ?? ""
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://"),
+           (trimmed.lowercased().hasSuffix(".js") || trimmed.lowercased().hasSuffix(".json")),
+           let extURL = URL(string: trimmed) {
+            let cacheKey = "ext::\(trimmed)"
+            if let cached = jsScriptCache[cacheKey] { return cached }
+            if let data = try? await fetchSubscriptionPayload(url: extURL),
+               let text = String(data: data, encoding: .utf8), !text.isEmpty {
+                jsScriptCache[cacheKey] = text
+                return text
+            }
+        }
+        return raw
+    }
+
     private func fetchLightweightJSHome(site: SiteConfig) async throws -> HomeResult {
         let script = try await loadJSScript(for: site)
-        let ext = site.ext?.stringValue ?? ""
-        guard let rawJSON = LightweightJSBridge.evaluate(script: script, ext: ext, method: "home", arguments: [true]),
+        let ext = await resolvedJSExt(for: site)
+        let cloudConfig = cloudDriveConfigProvider()
+        guard let rawJSON = LightweightJSBridge.evaluate(script: script, ext: ext, method: "home", arguments: [true], cloudConfig: cloudConfig),
               let jsonData = rawJSON.data(using: .utf8),
               let json = Self.parseJSONObject(jsonData) else {
             throw TVBoxClientError.decodeFailed("JS 源未返回标准 home JSON")
         }
         var rawList = json["list"] as? [[String: Any]] ?? []
         if rawList.isEmpty,
-           let recStr = LightweightJSBridge.evaluate(script: script, ext: ext, method: "homeVod", arguments: []),
+           let recStr = LightweightJSBridge.evaluate(script: script, ext: ext, method: "homeVod", arguments: [], cloudConfig: cloudConfig),
            let recData = recStr.data(using: .utf8),
            let recJSON = Self.parseJSONObject(recData),
            let recList = recJSON["list"] as? [[String: Any]], !recList.isEmpty {
@@ -1502,12 +1986,14 @@ public actor TVBoxClient {
         filters: [String: String]
     ) async throws -> CategoryListResult {
         let script = try await loadJSScript(for: site)
-        let ext = site.ext?.stringValue ?? ""
+        let ext = await resolvedJSExt(for: site)
+        let cloudConfig = cloudDriveConfigProvider()
         guard let rawJSON = LightweightJSBridge.evaluate(
             script: script,
             ext: ext,
             method: "category",
-            arguments: [typeId, "\(page)", !filters.isEmpty, filters]
+            arguments: [typeId, "\(page)", !filters.isEmpty, filters],
+            cloudConfig: cloudConfig
         ),
               let jsonData = rawJSON.data(using: .utf8),
               let json = Self.parseJSONObject(jsonData) else {
@@ -1524,8 +2010,9 @@ public actor TVBoxClient {
 
     private func fetchLightweightJSDetail(site: SiteConfig, vodId: String, fallback: VodItem?) async throws -> VodDetail {
         let script = try await loadJSScript(for: site)
-        let ext = site.ext?.stringValue ?? ""
-        guard let rawJSON = LightweightJSBridge.evaluate(script: script, ext: ext, method: "detail", arguments: [vodId]),
+        let ext = await resolvedJSExt(for: site)
+        let cloudConfig = cloudDriveConfigProvider()
+        guard let rawJSON = LightweightJSBridge.evaluate(script: script, ext: ext, method: "detail", arguments: [vodId], cloudConfig: cloudConfig),
               let jsonData = rawJSON.data(using: .utf8),
               let json = Self.parseJSONObject(jsonData) else {
             throw TVBoxClientError.decodeFailed("JS 源未返回标准 detail JSON")
@@ -1544,8 +2031,9 @@ public actor TVBoxClient {
 
     private func fetchLightweightJSPlayURL(site: SiteConfig, flag: String, id: String) async throws -> PlayUrlResult {
         let script = try await loadJSScript(for: site)
-        let ext = site.ext?.stringValue ?? ""
-        guard let rawJSON = LightweightJSBridge.evaluate(script: script, ext: ext, method: "play", arguments: [flag, id, [flag]]),
+        let ext = await resolvedJSExt(for: site)
+        let cloudConfig = cloudDriveConfigProvider()
+        guard let rawJSON = LightweightJSBridge.evaluate(script: script, ext: ext, method: "play", arguments: [flag, id, [flag]], cloudConfig: cloudConfig),
               let jsonData = rawJSON.data(using: .utf8),
               let json = Self.parseJSONObject(jsonData) else {
             throw TVBoxClientError.playURLNotFound
@@ -1555,8 +2043,9 @@ public actor TVBoxClient {
 
     private func searchLightweightJS(site: SiteConfig, keyword: String, page: Int) async throws -> [VodItem] {
         let script = try await loadJSScript(for: site)
-        let ext = site.ext?.stringValue ?? ""
-        guard let rawJSON = LightweightJSBridge.evaluate(script: script, ext: ext, method: "search", arguments: [keyword, true, "\(page)"]),
+        let ext = await resolvedJSExt(for: site)
+        let cloudConfig = cloudDriveConfigProvider()
+        guard let rawJSON = LightweightJSBridge.evaluate(script: script, ext: ext, method: "search", arguments: [keyword, true, "\(page)"], cloudConfig: cloudConfig),
               let jsonData = rawJSON.data(using: .utf8),
               let json = Self.parseJSONObject(jsonData) else {
             return []
@@ -1772,38 +2261,57 @@ public enum LightweightJSBridge {
         script: String,
         ext: String,
         method: String,
-        arguments: [Any]
+        arguments: [Any],
+        cloudConfig: CloudDriveMountConfig = CloudDriveMountConfig()
     ) -> String? {
         guard let ctx = JSContext() else { return nil }
         ctx.exceptionHandler = { _, _ in }
 
         let reqBlock: @convention(block) (String, [String: Any]?) -> [String: Any] = { urlStr, opts in
-            guard let url = URL(string: urlStr) else { return ["content": ""] }
-            var request = URLRequest(url: url, timeoutInterval: 8)
+            guard let url = URL(string: urlStr) else {
+                return ["content": "", "headers": [String: String](), "code": 0]
+            }
+            var request = URLRequest(url: url, timeoutInterval: 9)
+            request.setValue(TVBoxClient.defaultUserAgent, forHTTPHeaderField: "User-Agent")
             if let method = opts?["method"] as? String { request.httpMethod = method }
             if let headers = opts?["headers"] as? [String: String] {
                 for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
             }
             if let body = opts?["data"] as? String {
                 request.httpBody = body.data(using: .utf8)
+            } else if let bodyDict = opts?["data"] as? [String: Any],
+                      let bodyData = try? JSONSerialization.data(withJSONObject: bodyDict) {
+                request.httpBody = bodyData
+                if request.value(forHTTPHeaderField: "Content-Type") == nil {
+                    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                }
             }
             let sem = DispatchSemaphore(value: 0)
             var resultContent = ""
-            URLSession.shared.dataTask(with: request) { data, _, _ in
-                if let data, let text = String(data: data, encoding: .utf8) {
+            var resultHeaders: [String: String] = [:]
+            var statusCode = 0
+            URLSession.shared.dataTask(with: request) { data, resp, _ in
+                if let http = resp as? HTTPURLResponse {
+                    statusCode = http.statusCode
+                    for (k, v) in http.allHeaderFields {
+                        resultHeaders[String(describing: k).lowercased()] = String(describing: v)
+                    }
+                }
+                if let data, let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) {
                     resultContent = text
                 }
                 sem.signal()
             }.resume()
-            _ = sem.wait(timeout: .now() + 8)
-            return ["content": resultContent]
+            _ = sem.wait(timeout: .now() + 9)
+            return ["content": resultContent, "headers": resultHeaders, "code": statusCode]
         }
 
         let b64Encode: @convention(block) (String) -> String = { input in
             Data(input.utf8).base64EncodedString()
         }
         let b64Decode: @convention(block) (String) -> String = { input in
-            guard let d = Data(base64Encoded: input), let s = String(data: d, encoding: .utf8) else { return "" }
+            guard let d = Data(base64Encoded: input, options: .ignoreUnknownCharacters),
+                  let s = String(data: d, encoding: .utf8) else { return "" }
             return s
         }
         let md5Block: @convention(block) (String) -> String = { input in
@@ -1811,21 +2319,62 @@ public enum LightweightJSBridge {
             return digest.map { String(format: "%02x", $0) }.joined()
         }
 
+        // Seed `local.get(box, key)` with user's local Config Center cloud drive credentials
+        var seededStorage: [String: String] = [:]
+        if let q = cloudConfig.credentials[CloudDriveProvider.quark.rawValue], q.isConfigured {
+            seededStorage["quark::cookie"] = q.cookieOrToken
+        }
+        if let u = cloudConfig.credentials[CloudDriveProvider.uc.rawValue], u.isConfigured {
+            seededStorage["uc::cookie"] = u.cookieOrToken
+        }
+        if let a = cloudConfig.credentials[CloudDriveProvider.alipan.rawValue], a.isConfigured {
+            seededStorage["ali::token"] = a.cookieOrToken
+            seededStorage["alipan::token"] = a.cookieOrToken
+        }
+        if let c115 = cloudConfig.credentials[CloudDriveProvider.cloud115.rawValue], c115.isConfigured {
+            seededStorage["115::cookie"] = c115.cookieOrToken
+            seededStorage["pan115::cookie"] = c115.cookieOrToken
+        }
+        let storageLock = NSLock()
+        var memoryLocalStore = seededStorage
+        let localGetBlock: @convention(block) (String, String) -> String = { box, key in
+            storageLock.lock()
+            defer { storageLock.unlock() }
+            return memoryLocalStore["\(box.lowercased())::\(key.lowercased())"] ?? ""
+        }
+        let localSetBlock: @convention(block) (String, String, String) -> Void = { box, key, value in
+            storageLock.lock()
+            defer { storageLock.unlock() }
+            memoryLocalStore["\(box.lowercased())::\(key.lowercased())"] = value
+        }
+
         ctx.setObject(reqBlock, forKeyedSubscript: "req" as NSString)
         ctx.setObject(b64Encode, forKeyedSubscript: "base64Encode" as NSString)
         ctx.setObject(b64Decode, forKeyedSubscript: "base64Decode" as NSString)
         ctx.setObject(md5Block, forKeyedSubscript: "md5" as NSString)
+        ctx.setObject(localGetBlock, forKeyedSubscript: "__lgerkinoLocalGet" as NSString)
+        ctx.setObject(localSetBlock, forKeyedSubscript: "__lgerkinoLocalSet" as NSString)
 
-        // Provide minimal CommonJS `module` / `exports` / `console` shims
+        // Provide CommonJS + ES module shim + Promise helper + `local` storage
         _ = ctx.evaluateScript("""
             var module = { exports: {} };
             var exports = module.exports;
             var console = { log: function() {}, warn: function() {}, error: function() {} };
+            var local = {
+                get: function(box, key) { return __lgerkinoLocalGet(String(box || ''), String(key || '')); },
+                set: function(box, key, val) { __lgerkinoLocalSet(String(box || ''), String(key || ''), String(val || '')); }
+            };
             function __lgerkinoResolveFn(name) {
                 if (typeof globalThis !== 'undefined' && typeof globalThis[name] === 'function') return globalThis[name];
                 if (module && module.exports) {
                     if (typeof module.exports[name] === 'function') return module.exports[name];
                     if (module.exports.default && typeof module.exports.default[name] === 'function') return module.exports.default[name];
+                    if (typeof module.exports.__jsEvalReturn === 'function') {
+                        try {
+                            var evaluated = module.exports.__jsEvalReturn();
+                            if (evaluated && typeof evaluated[name] === 'function') return evaluated[name];
+                        } catch (e) {}
+                    }
                 }
                 return null;
             }
@@ -1836,19 +2385,51 @@ public enum LightweightJSBridge {
             }
         """)
 
-        _ = ctx.evaluateScript(script)
+        // Lightweight ES module `export default` transform for modern TVBox/CatVod JS spiders
+        let transformedScript = script.replacingOccurrences(of: "export default", with: "module.exports =")
+        _ = ctx.evaluateScript(transformedScript)
 
         if let resolveFn = ctx.objectForKeyedSubscript("__lgerkinoResolveFn") {
             if let initFn = resolveFn.call(withArguments: ["init"]), !initFn.isNull, !initFn.isUndefined {
                 _ = initFn.call(withArguments: [ext])
             }
             if let targetFn = resolveFn.call(withArguments: [method]), !targetFn.isNull, !targetFn.isUndefined {
-                let rawVal = targetFn.call(withArguments: arguments)
-                if let normFn = ctx.objectForKeyedSubscript("__lgerkinoNormalizeOutput"), let rawVal {
+                guard let rawVal = targetFn.call(withArguments: arguments) else { return nil }
+
+                // Check if return value is a Promise / thenable
+                let isThenable = !rawVal.isNull && !rawVal.isUndefined
+                    && rawVal.isObject
+                    && (rawVal.forProperty("then")?.isUndefined == false)
+
+                if isThenable {
+                    let sem = DispatchSemaphore(value: 0)
+                    var resolvedText: String?
+                    let onResolve: @convention(block) (JSValue) -> Void = { val in
+                        if let normFn = ctx.objectForKeyedSubscript("__lgerkinoNormalizeOutput") {
+                            let s = normFn.call(withArguments: [val])?.toString() ?? ""
+                            resolvedText = s.isEmpty ? nil : s
+                        } else {
+                            resolvedText = val.toString()
+                        }
+                        sem.signal()
+                    }
+                    let onReject: @convention(block) (JSValue) -> Void = { _ in
+                        sem.signal()
+                    }
+                    if let resFn = JSValue(object: onResolve, in: ctx),
+                       let rejFn = JSValue(object: onReject, in: ctx) {
+                        _ = rawVal.invokeMethod("then", withArguments: [resFn, rejFn])
+                        _ = sem.wait(timeout: .now() + 9)
+                        return resolvedText
+                    }
+                    return nil
+                }
+
+                if let normFn = ctx.objectForKeyedSubscript("__lgerkinoNormalizeOutput") {
                     let text = normFn.call(withArguments: [rawVal])?.toString() ?? ""
                     return text.isEmpty ? nil : text
                 }
-                return rawVal?.toString()
+                return rawVal.toString()
             }
         }
         return nil

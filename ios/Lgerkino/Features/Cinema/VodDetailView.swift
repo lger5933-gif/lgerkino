@@ -22,8 +22,9 @@ struct VodDetailView: View {
 
     @State private var isResolvingPlayURL: Bool = false
     @State private var playError: String?
+    @State private var missingCloudProvider: CloudDriveProvider?
     @State private var showingMemorySheet: Bool = false
-    @State private var showingCatVodFix: Bool = false
+    @State private var showingConfigCenter: Bool = false
     @State private var didTrackDetailPush: Bool = false
 
     private let rangeChunkSize = 50
@@ -99,17 +100,27 @@ struct VodDetailView: View {
             ShowMemoryEditorSheet(showId: showId, showTitle: detail?.vodName ?? item.vodName)
                 .environmentObject(container)
         }
-        .sheet(isPresented: $showingCatVodFix) {
-            CatVodLANFixSheet(targetSubscriptionId: activeSite?.subscriptionId) {
-                Task { await loadDetail(forceRefresh: true) }
-            }
+        .sheet(isPresented: $showingConfigCenter) {
+            ConfigCenterSheet(
+                initialTab: .cloudDrives,
+                initialProvider: missingCloudProvider
+            )
             .environmentObject(container)
         }
-        .alert("无法起播该剧集", isPresented: Binding(
+        .alert(missingCloudProvider != nil ? "请先挂载本地网盘" : "无法起播该剧集", isPresented: Binding(
             get: { playError != nil },
             set: { if !$0 { playError = nil } }
         )) {
-            Button("好的", role: .cancel) { playError = nil }
+            if missingCloudProvider != nil {
+                Button("前往配置中心挂载") {
+                    playError = nil
+                    showingConfigCenter = true
+                }
+            }
+            Button("好的", role: .cancel) {
+                playError = nil
+                missingCloudProvider = nil
+            }
         } message: {
             Text(playError ?? "")
         }
@@ -372,9 +383,6 @@ struct VodDetailView: View {
                 .frame(maxWidth: .infinity)
                 .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.7)
             } else if let detailError, routes.isEmpty {
-                let isCatVodLoopbackError = detailError.contains("127.0.0.1")
-                    || detailError.contains("CatVod")
-                    || (activeSite?.subscriptionType == .catvod && LocalStore.isLoopbackAddress(activeSite?.baseUrl))
                 VStack(alignment: .leading, spacing: 10) {
                     Text("详情加载失败")
                         .font(KinoTheme.Typography.cardTitle)
@@ -384,17 +392,12 @@ struct VodDetailView: View {
                         .foregroundStyle(KinoTheme.Palette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 10) {
-                        if isCatVodLoopbackError {
-                            KinoAmberButton("修复局域网 IP", icon: "wand.and.stars") {
-                                showingCatVodFix = true
-                            }
-                            KinoGlassButton("重新加载", icon: "arrow.clockwise") {
-                                Task { await loadDetail(forceRefresh: true) }
-                            }
-                        } else {
-                            KinoAmberButton("重新加载", icon: "arrow.clockwise") {
-                                Task { await loadDetail(forceRefresh: true) }
-                            }
+                        KinoAmberButton("重新加载", icon: "arrow.clockwise") {
+                            Task { await loadDetail(forceRefresh: true) }
+                        }
+                        KinoGlassButton("配置中心", icon: "externaldrive.badge.checkmark") {
+                            missingCloudProvider = nil
+                            showingConfigCenter = true
                         }
                     }
                 }
@@ -410,6 +413,9 @@ struct VodDetailView: View {
                         HStack(spacing: 8) {
                             ForEach(Array(routes.enumerated()), id: \.offset) { idx, route in
                                 let selected = idx == selectedRouteIndex
+                                let cloudProvider = route.episodes.first.flatMap { CloudDriveProvider.detect(fromURL: $0.url) }
+                                    ?? CloudDriveProvider.detect(fromRouteName: route.name)
+                                let cloudMounted = cloudProvider.map { container.store.cloudDriveConfig.isConfigured($0) }
                                 Button {
                                     KinoHaptics.shared.selection()
                                     withAnimation(KinoTheme.Motion.standard) {
@@ -418,6 +424,11 @@ struct VodDetailView: View {
                                     }
                                 } label: {
                                     HStack(spacing: 5) {
+                                        if let cloudMounted {
+                                            Circle()
+                                                .fill(cloudMounted ? KinoTheme.Palette.onlineGreen : KinoTheme.Palette.amber)
+                                                .frame(width: 6, height: 6)
+                                        }
                                         Text(route.name)
                                             .font(.system(size: 13, weight: selected ? .semibold : .medium))
                                         Text("\(route.episodes.count)")
@@ -616,10 +627,17 @@ struct VodDetailView: View {
 
         let route = routes[routeIndex]
         let episode = route.episodes[episodeIndex]
-        let needsLazyToken = site.subscriptionType == .catvod || site.apiType == 4
+        let needsLazyToken = site.subscriptionType == .catvod
+            || site.apiType == 4
+            || site.apiType == 10
+            || site.apiType == 11
+            || site.apiType == 13
+            || CloudPanPlayToken.parse(episode.url) != nil
+            || CloudShareLink.parse(urlString: episode.url) != nil
 
         isResolvingPlayURL = true
         playError = nil
+        missingCloudProvider = nil
 
         Task {
             do {
@@ -701,9 +719,16 @@ struct VodDetailView: View {
                     isResolvingPlayURL = false
                     container.presentPlayer(request: request)
                 }
+            } catch let cloudErr as CloudDriveError {
+                await MainActor.run {
+                    isResolvingPlayURL = false
+                    missingCloudProvider = cloudErr.missingProvider
+                    playError = cloudErr.localizedDescription
+                }
             } catch {
                 await MainActor.run {
                     isResolvingPlayURL = false
+                    missingCloudProvider = nil
                     playError = error.localizedDescription
                 }
             }

@@ -1,21 +1,210 @@
 import CommonCrypto
 import Foundation
+import JavaScriptCore
 
 /// Universal decoder & parser for standalone iOS/iPadOS VOD subscriptions.
 /// Supports:
-/// 1. Plain JSON & JSONC (`//`, `/* */`, UTF-8 BOM)
+/// 1. Plain JSON, JSONC (`//`, `/* */`, UTF-8 BOM), and relaxed JSON with trailing commas
 /// 2. TVBox `**` Base64 obfuscated / image-embedded configs
 /// 3. TVBox `2423...2324` hex AES-128-CBC encrypted configs
 /// 4. Raw Base64 JSON configs
-/// 5. TVBox Multi-Repo (`urls` / `storeHouse`) index configs
-/// 6. MoonTV / LibreTV / OmniBox `api_site` JSON & JSON array site lists
-/// 7. Direct single-site MacCMS JSON/XML endpoints
-/// 8. Plain-text batch lines (`站点名,https://.../api.php/provide/vod`)
+/// 5. JavaScript config modules (`index.config.js` / `export default { ... }` / `module.exports = { ... }`)
+/// 6. TVBox Multi-Repo (`urls` / `storeHouse`) index configs
+/// 7. MoonTV / LibreTV / OmniBox `api_site` JSON & JSON array site lists
+/// 8. Direct single-site MacCMS JSON/XML endpoints
+/// 9. Plain-text batch lines (`站点名,https://.../api.php/provide/vod`)
 public enum TVBoxConfigDecoder {
 
     // MARK: - 1. Raw Config Decryption / Unwrapping
 
-    /// Decodes a raw subscription HTTP payload (plain JSON, JSONC, XML, `**` Base64, TVBox AES-CBC hex, raw Base64, or batch text)
+    /// Strips trailing commas before `}` or `]` outside double-quoted strings so malformed real-world TVBox JSON parses cleanly.
+    public static func stripTrailingCommas(_ input: String) -> String {
+        let chars = Array(input)
+        let n = chars.count
+        var out = ""
+        out.reserveCapacity(n)
+        var i = 0
+        var inString = false
+        var escaped = false
+
+        while i < n {
+            let c = chars[i]
+            if inString {
+                out.append(c)
+                if escaped {
+                    escaped = false
+                } else if c == "\\" {
+                    escaped = true
+                } else if c == "\"" {
+                    inString = false
+                }
+                i += 1
+                continue
+            }
+            if c == "\"" {
+                inString = true
+                out.append(c)
+                i += 1
+                continue
+            }
+            if c == "," {
+                var j = i + 1
+                while j < n && (chars[j] == " " || chars[j] == "\t" || chars[j] == "\n" || chars[j] == "\r") {
+                    j += 1
+                }
+                if j < n && (chars[j] == "}" || chars[j] == "]") {
+                    i += 1
+                    continue
+                }
+            }
+            out.append(c)
+            i += 1
+        }
+        return out
+    }
+
+    /// Combines BOM/comment stripping + trailing comma cleanup into valid strict JSON when possible.
+    public static func sanitizeRelaxedJSON(_ input: String) -> String {
+        let noComments = VodRouteParser.stripJSONComments(input)
+        return stripTrailingCommas(noComments).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// True if the trimmed response body is a 32-character hex MD5 digest (e.g., CatVod `index.js.md5`).
+    public static func isHexMD5Digest(_ rawText: String) -> Bool {
+        let t = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.count == 32 else { return false }
+        return t.allSatisfy { c in
+            (c >= "0" && c <= "9") || (c >= "a" && c <= "f") || (c >= "A" && c <= "F")
+        }
+    }
+
+    /// Returns direct URL plus China-accessible mirror URLs for GitHub raw links when direct connections stall.
+    public static func mirrorCandidateURLs(for url: URL) -> [URL] {
+        var candidates: [URL] = [url]
+        let abs = url.absoluteString
+        let host = url.host?.lowercased() ?? ""
+
+        if host == "raw.githubusercontent.com" || host == "github.com" {
+            if let proxy = URL(string: "https://gh-proxy.com/\(abs)") {
+                candidates.append(proxy)
+            }
+            if host == "raw.githubusercontent.com" {
+                // Convert `https://raw.githubusercontent.com/user/repo/branch/path` -> `https://fastly.jsdelivr.net/gh/user/repo@branch/path`
+                let parts = url.path.split(separator: "/").map(String.init)
+                if parts.count >= 4 {
+                    let user = parts[0]
+                    let repo = parts[1]
+                    let branch = parts[2]
+                    let rest = parts.dropFirst(3).joined(separator: "/")
+                    if let jsd = URL(string: "https://fastly.jsdelivr.net/gh/\(user)/\(repo)@\(branch)/\(rest)") {
+                        candidates.append(jsd)
+                    }
+                }
+            }
+        }
+        return candidates
+    }
+
+    /// Extracts an HTTP/HTTPS URL from a TVBox `ext` value (plain string, `$$$`/`$`-delimited, or JSON object).
+    public static func extractHTTPURL(from ext: AnyCodableValue?, baseURL: URL? = nil) -> String? {
+        func normalizeCandidate(_ raw: String) -> String? {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            let lower = trimmed.lowercased()
+            if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+                return trimmed
+            }
+            if (trimmed.hasPrefix("./") || trimmed.hasPrefix("../") || trimmed.hasPrefix("/")),
+               let baseURL,
+               let resolved = URL(string: trimmed, relativeTo: baseURL)?.absoluteURL.absoluteString {
+                return resolved
+            }
+            return nil
+        }
+
+        switch ext {
+        case .string(let s):
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Direct HTTP URL
+            if let direct = normalizeCandidate(trimmed) {
+                return direct.components(separatedBy: "$$$").first?.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            // `name$https://...` or `https://...$$$extra`
+            for sep in ["$$$", "#", "|", "$"] {
+                if trimmed.contains(sep) {
+                    for part in trimmed.components(separatedBy: sep) {
+                        if let found = normalizeCandidate(part) {
+                            return found
+                        }
+                    }
+                }
+            }
+            // Inline JSON string inside `ext`
+            if trimmed.hasPrefix("{"), let data = sanitizeRelaxedJSON(trimmed).data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                return extractHTTPURL(from: AnyCodableValue.fromFoundationObject(obj), baseURL: baseURL)
+            }
+            return nil
+
+        case .object(let dict):
+            let preferredKeys = ["site", "url", "host", "server", "serverURL", "api", "homepage", "baseUrl"]
+            for k in preferredKeys {
+                if let val = dict[k]?.stringValue, let found = normalizeCandidate(val) {
+                    return found
+                }
+            }
+            if case .array(let drives) = dict["drives"] {
+                for drive in drives {
+                    if let found = extractHTTPURL(from: drive, baseURL: baseURL) {
+                        return found
+                    }
+                }
+            }
+            return nil
+
+        case .array(let arr):
+            for item in arr {
+                if let found = extractHTTPURL(from: item, baseURL: baseURL) {
+                    return found
+                }
+            }
+            return nil
+
+        default:
+            return nil
+        }
+    }
+
+    /// Evaluates JS config files (`export default { ... }`, `module.exports = { ... }`) using JavaScriptCore.
+    public static func decodeJSConfigObject(_ rawText: String) -> String? {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.contains("export default") || trimmed.contains("module.exports") || trimmed.contains("sites:") || trimmed.contains("\"sites\"") else {
+            return nil
+        }
+        guard let ctx = JSContext() else { return nil }
+        ctx.exceptionHandler = { _, _ in }
+
+        var transformed = trimmed
+        transformed = transformed.replacingOccurrences(of: "export default", with: "module.exports =")
+        _ = ctx.evaluateScript("var module = { exports: {} }; var exports = module.exports;")
+        _ = ctx.evaluateScript(transformed)
+        let result = ctx.evaluateScript("""
+            (function() {
+                var target = module.exports;
+                if (target && typeof target === 'function') {
+                    try { target = target(); } catch(e) {}
+                }
+                if (target && target.default) target = target.default;
+                if (target && typeof target === 'object' && (target.sites || (target.video && target.video.sites) || target.urls || target.api_site)) {
+                    return JSON.stringify(target);
+                }
+                return '';
+            })()
+        """)?.toString() ?? ""
+        return result.hasPrefix("{") ? result : nil
+    }
+
+    /// Decodes a raw subscription HTTP payload (plain JSON, JSONC, relaxed JSON, JS config, XML, `**` Base64, TVBox AES-CBC hex, raw Base64, or batch text)
     /// into normalized UTF-8 text ready for parsing.
     public static func decodeRawConfig(data: Data) -> String? {
         guard !data.isEmpty else { return nil }
@@ -39,8 +228,8 @@ public enum TVBoxConfigDecoder {
             return trimmed
         }
 
-        // Already valid JSON / JSONC object or array
-        let stripped = VodRouteParser.stripJSONComments(trimmed).trimmingCharacters(in: .whitespacesAndNewlines)
+        // Already valid JSON / JSONC / trailing-comma JSON object or array
+        let stripped = sanitizeRelaxedJSON(trimmed)
         if (stripped.hasPrefix("{") || stripped.hasPrefix("[")),
            let sData = stripped.data(using: .utf8),
            (try? JSONSerialization.jsonObject(with: sData)) != nil {
@@ -49,12 +238,17 @@ public enum TVBoxConfigDecoder {
 
         // Standard TVBox AES-128-CBC hex (`2423`...`2324`...<26-hex-iv>)
         if let aesDecoded = decryptTVBoxHexCBC(trimmed) {
-            return aesDecoded
+            return sanitizeRelaxedJSON(aesDecoded)
         }
 
         // Plain Base64 encoded JSON
         if let b64Decoded = decodePlainBase64JSON(trimmed) {
-            return b64Decoded
+            return sanitizeRelaxedJSON(b64Decoded)
+        }
+
+        // JavaScript config module (`index.config.js` / `export default { ... }`)
+        if let jsDecoded = decodeJSConfigObject(trimmed) {
+            return jsDecoded
         }
 
         // Plain-text batch source list (`name,https://...` or raw URLs)
@@ -82,7 +276,7 @@ public enum TVBoxConfigDecoder {
               let text = String(data: decoded, encoding: .utf8) else {
             return nil
         }
-        let stripped = VodRouteParser.stripJSONComments(text).trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped = sanitizeRelaxedJSON(text)
         guard (stripped.hasPrefix("{") || stripped.hasPrefix("[")),
               let jsonData = stripped.data(using: .utf8),
               (try? JSONSerialization.jsonObject(with: jsonData)) != nil else {

@@ -99,6 +99,20 @@ public final class LocalStore: ObservableObject {
             .flatMap { $0.plugins ?? [] }
     }
 
+    /// Unified local Cloud Drive Mount & Config Center configuration (synced with iPad).
+    public var cloudDriveConfig: CloudDriveMountConfig {
+        document.cloudDriveConfig ?? CloudDriveMountConfig()
+    }
+
+    /// Document snapshot prepared for external sync / backup (respects `syncConfigAcrossDevices`).
+    public var documentForExternalSync: CinemaStoreDocument {
+        var copy = document
+        if let cfg = copy.cloudDriveConfig, !cfg.syncConfigAcrossDevices {
+            copy.cloudDriveConfig = cfg.strippingSecrets()
+        }
+        return copy
+    }
+
     /// Returns true if the URL string is empty, points to a desktop loopback address (`127.0.0.1` / `localhost`),
     /// or carries a malformed / half-typed IPv4 host such as `http://192.168.1.` (which iOS reports as
     /// "未能找到使用指定主机名的服务器").
@@ -180,11 +194,25 @@ public final class LocalStore: ObservableObject {
         }
     }
 
-    /// Returns all sites across enabled subscriptions with user `sitePreferences` (hidden/order) applied.
+    /// Returns all sites across enabled subscriptions + locally mounted Alist/WebDAV drives with user `sitePreferences` applied.
     public func mergedSites(includeHidden: Bool = false) -> [SiteConfig] {
         let enabledSubIds = Set(document.subscriptions.filter(\.enabled).map(\.id))
         var all: [SiteConfig] = []
 
+        // 1. Locally mounted Alist / OpenList / WebDAV cloud drives from Config Center (appear at top of Cinema)
+        let mounted = cloudDriveConfig.mountedDrives.filter { $0.isConfigured && (includeHidden || $0.enabled) }
+        for (idx, drive) in mounted.enumerated() {
+            var site = drive.toSiteConfig(order: -100 + idx)
+            if let pref = document.sitePreferences[site.id] {
+                site.hidden = pref.hidden || !drive.enabled
+                site.order = pref.order
+            }
+            if includeHidden || !site.hidden {
+                all.append(site)
+            }
+        }
+
+        // 2. Subscription-sourced sites
         for sub in document.subscriptions where enabledSubIds.contains(sub.id) {
             let sites = document.cachedSites[sub.id] ?? []
             let subRuntime = sub.runtimeUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -212,6 +240,17 @@ public final class LocalStore: ObservableObject {
     }
 
     public func site(for siteId: String) -> SiteConfig? {
+        if siteId.hasPrefix("mount::") {
+            let mountId = String(siteId.dropFirst("mount::".count))
+            if let idx = cloudDriveConfig.mountedDrives.firstIndex(where: { $0.id == mountId }) {
+                var site = cloudDriveConfig.mountedDrives[idx].toSiteConfig(order: -100 + idx)
+                if let pref = document.sitePreferences[site.id] {
+                    site.hidden = pref.hidden
+                    site.order = pref.order
+                }
+                return site
+            }
+        }
         for sub in document.subscriptions {
             if var matched = (document.cachedSites[sub.id] ?? []).first(where: { $0.id == siteId }) {
                 if let pref = document.sitePreferences[matched.id] {
@@ -667,10 +706,99 @@ public final class LocalStore: ObservableObject {
         persist(immediate: true)
     }
 
+    // MARK: - Local Cloud Drive Mount & Config Center (Synced Between iPhone & iPad)
+
+    public func updateCloudDriveCredential(_ credential: CloudDriveCredential) {
+        var copy = credential
+        copy.updatedAt = Date().timeIntervalSince1970 * 1000
+        var next = document
+        var cfg = next.cloudDriveConfig ?? CloudDriveMountConfig()
+        cfg.credentials[copy.provider.rawValue] = copy
+        cfg.updatedAt = copy.updatedAt
+        next.cloudDriveConfig = cfg
+        document = next
+        persist(immediate: true)
+    }
+
+    public func clearCloudDriveCredential(for provider: CloudDriveProvider) {
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        var next = document
+        var cfg = next.cloudDriveConfig ?? CloudDriveMountConfig()
+        cfg.credentials[provider.rawValue] = CloudDriveCredential(
+            provider: provider,
+            enabled: false,
+            cookieOrToken: "",
+            account: "",
+            password: "",
+            updatedAt: nowMs
+        )
+        cfg.updatedAt = nowMs
+        next.cloudDriveConfig = cfg
+        document = next
+        persist(immediate: true)
+    }
+
+    public func upsertMountedDrive(_ drive: MountedDriveSource) {
+        var copy = drive
+        copy.updatedAt = Date().timeIntervalSince1970 * 1000
+        var next = document
+        var cfg = next.cloudDriveConfig ?? CloudDriveMountConfig()
+        if let idx = cfg.mountedDrives.firstIndex(where: { $0.id == copy.id }) {
+            cfg.mountedDrives[idx] = copy
+        } else {
+            cfg.mountedDrives.append(copy)
+        }
+        cfg.updatedAt = copy.updatedAt
+        next.cloudDriveConfig = cfg
+        next.deletedRecords?.mountedDrives.removeValue(forKey: copy.id)
+        document = next
+        persist(immediate: true)
+    }
+
+    public func removeMountedDrive(id: String) {
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        var next = document
+        var cfg = next.cloudDriveConfig ?? CloudDriveMountConfig()
+        cfg.mountedDrives.removeAll { $0.id == id }
+        cfg.updatedAt = nowMs
+        next.cloudDriveConfig = cfg
+        let siteId = "mount::\(id)"
+        if next.lastSiteId == siteId { next.lastSiteId = nil }
+        next.recentSiteIds.removeAll { $0 == siteId }
+        var deleted = next.deletedRecords ?? DeletedRecordsSnapshot()
+        deleted.mountedDrives[id] = nowMs
+        next.deletedRecords = deleted
+        document = next
+        persist(immediate: true)
+    }
+
+    public func setSyncCloudDriveConfigAcrossDevices(_ enabled: Bool) {
+        var next = document
+        var cfg = next.cloudDriveConfig ?? CloudDriveMountConfig()
+        cfg.syncConfigAcrossDevices = enabled
+        cfg.updatedAt = Date().timeIntervalSince1970 * 1000
+        next.cloudDriveConfig = cfg
+        document = next
+        persist(immediate: true)
+    }
+
+    @discardableResult
+    public func importCatVodConfigCenterJSON(_ rawText: String) throws -> Int {
+        var next = document
+        var cfg = next.cloudDriveConfig ?? CloudDriveMountConfig()
+        let count = try cfg.importCatVodConfigJSON(rawText)
+        if count > 0 {
+            next.cloudDriveConfig = cfg
+            document = next
+            persist(immediate: true)
+        }
+        return count
+    }
+
     // MARK: - Desktop Backup Import / Export & Merge
 
     public func exportBackupData() throws -> Data {
-        try CinemaBackupCodec.encode(document)
+        try CinemaBackupCodec.encode(documentForExternalSync)
     }
 
     @discardableResult

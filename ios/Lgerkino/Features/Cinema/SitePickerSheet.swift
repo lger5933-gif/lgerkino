@@ -153,7 +153,7 @@ struct SitePickerSheet: View {
                         dismiss()
                     } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: site.subscriptionType == .catvod ? "externaldrive.connected.to.line.below" : "globe")
+                            Image(systemName: siteIconName(site))
                                 .font(.system(size: 14, weight: .medium))
                                 .foregroundStyle(isSelected ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary)
                                 .frame(width: 32, height: 32)
@@ -172,18 +172,10 @@ struct SitePickerSheet: View {
                                         .font(KinoTheme.Typography.meta)
                                         .foregroundStyle(KinoTheme.Palette.textSecondary)
                                         .lineLimit(1)
-                                    if site.subscriptionType == .catvod {
-                                        Text("· CatVod")
+                                    if let badge = siteTypeBadge(site) {
+                                        Text("· \(badge)")
                                             .font(KinoTheme.Typography.micro)
-                                            .foregroundStyle(KinoTheme.Palette.amber.opacity(0.85))
-                                    } else if site.apiType == 4 {
-                                        Text("· T4")
-                                            .font(KinoTheme.Typography.micro)
-                                            .foregroundStyle(KinoTheme.Palette.amber.opacity(0.85))
-                                    } else if site.apiType == 0 {
-                                        Text("· XML")
-                                            .font(KinoTheme.Typography.micro)
-                                            .foregroundStyle(KinoTheme.Palette.textTertiary)
+                                            .foregroundStyle(KinoTheme.Palette.amber.opacity(0.88))
                                     }
                                 }
                             }
@@ -233,6 +225,33 @@ struct SitePickerSheet: View {
             }
             .padding(.top, 4)
             Spacer()
+        }
+    }
+
+    private func siteIconName(_ site: SiteConfig) -> String {
+        if site.apiType == 10 || site.apiType == 11 {
+            return "externaldrive.fill.badge.checkmark"
+        }
+        if site.apiType == 13 {
+            return "icloud.and.arrow.down"
+        }
+        if site.apiType == 3 {
+            return "chevron.left.forwardslash.chevron.right"
+        }
+        return "globe"
+    }
+
+    private func siteTypeBadge(_ site: SiteConfig) -> String? {
+        switch site.apiType {
+        case 0: return "XML"
+        case 3: return "JS"
+        case 4: return "T4"
+        case 10: return "Alist"
+        case 11: return "WebDAV"
+        case 12: return "AppYS"
+        case 13: return "网盘站"
+        default:
+            return site.subscriptionType == .catvod ? "CatVod" : nil
         }
     }
 }

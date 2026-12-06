@@ -363,7 +363,7 @@ public final class LANPeerSyncHost: ObservableObject {
                     return
                 }
                 do {
-                    let encoded = try CinemaBackupCodec.encode(store.document)
+                    let encoded = try CinemaBackupCodec.encode(store.documentForExternalSync)
                     self.lastActivityMessage = "已向对方设备发送本机最新备份（\(store.subscriptions.count) 订阅）"
                     self.sendResponse(on: connection, status: "200 OK", body: encoded)
                 } catch {
@@ -394,7 +394,7 @@ public final class LANPeerSyncHost: ObservableObject {
                         self.lastActivityMessage = "已与「\(envelope.deviceName)」完成双向合并同步"
                     }
                     store.replaceDocumentAfterSync(resultDoc)
-                    let encoded = try CinemaBackupCodec.encode(resultDoc)
+                    let encoded = try CinemaBackupCodec.encode(store.documentForExternalSync)
                     self.sendResponse(on: connection, status: "200 OK", body: encoded)
                 } catch {
                     self.sendResponse(on: connection, status: "400 Bad Request", body: Data("{\"error\":\"decode failed\"}".utf8))
@@ -544,7 +544,7 @@ public final class LANPeerSyncClient: ObservableObject {
             let envelope = LANPeerSyncEnvelope(
                 mode: mode.rawValue,
                 deviceName: LANPeerSyncHost.currentDeviceName(),
-                document: store.document
+                document: store.documentForExternalSync
             )
             let payload = try JSONEncoder().encode(envelope)
             var req = URLRequest(url: url, timeoutInterval: 20)

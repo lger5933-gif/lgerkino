@@ -17,8 +17,7 @@ struct SourceManagerSheet: View {
 
     @State private var showingAddForm: Bool = false
     @State private var editingSubscription: SubscriptionItem?
-    @State private var showingCatVodFix: Bool = false
-    @State private var fixTargetSubId: String?
+    @State private var showingConfigCenter: Bool = false
     @State private var showingFileImporter: Bool = false
 
     @State private var pendingMultiRepo: PendingMultiRepoContext?
@@ -94,11 +93,6 @@ struct SourceManagerSheet: View {
                     existing: editingSubscription,
                     onSaveURL: { saved in
                         container.store.upsertSubscription(saved)
-                        if saved.type == .catvod,
-                           let rt = saved.runtimeUrl,
-                           !LocalStore.isLoopbackAddress(rt) {
-                            container.store.updateCatVodRuntimeHost(subscriptionId: saved.id, newRuntimeURL: rt)
-                        }
                         Task { await refreshOne(saved) }
                     },
                     onSaveBatchText: { title, rawText in
@@ -107,7 +101,7 @@ struct SourceManagerSheet: View {
                             KinoHaptics.shared.success()
                             withAnimation {
                                 bannerIsError = false
-                                bannerMessage = "已成功导入「\(title.isEmpty ? "自定义直连片源" : title)」：\(res.sites.count) 个直连站点\(res.liveSources.isEmpty ? "" : "、\(res.liveSources.count) 个直播源")"
+                                bannerMessage = "已成功导入「\(title.isEmpty ? "自定义直连片源" : title)」：\(res.sites.count) 个站点\(res.liveSources.isEmpty ? "" : "、\(res.liveSources.count) 个直播源")"
                             }
                         } catch {
                             KinoHaptics.shared.error()
@@ -134,14 +128,9 @@ struct SourceManagerSheet: View {
                     Task { await refreshOne(nextSub) }
                 }
             }
-            .sheet(isPresented: $showingCatVodFix) {
-                CatVodLANFixSheet(targetSubscriptionId: fixTargetSubId) {
-                    withAnimation {
-                        bannerIsError = false
-                        bannerMessage = "已更新远程 CatVod 地址并刷新站点"
-                    }
-                }
-                .environmentObject(container)
+            .sheet(isPresented: $showingConfigCenter) {
+                ConfigCenterSheet()
+                    .environmentObject(container)
             }
         }
         .preferredColorScheme(.dark)
@@ -181,7 +170,7 @@ struct SourceManagerSheet: View {
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
             }
 
-            Text("此类订阅依赖电脑本地运行的 CatVodNode 服务，手机与平板脱离电脑后无法使用。建议一键清理（同步后另一台设备也会自动移除），改用下方移动端直连订阅。")
+            Text("此类订阅依赖电脑本地运行的 127.0.0.1 服务。现已完全脱离电脑，建议一键清理并改用下方移动端直连订阅，或在「配置中心」直接挂载网盘。")
                 .font(KinoTheme.Typography.meta)
                 .foregroundStyle(KinoTheme.Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -196,9 +185,8 @@ struct SourceManagerSheet: View {
                     }
                 }
 
-                KinoGlassButton("改远程地址", icon: "network") {
-                    fixTargetSubId = nil
-                    showingCatVodFix = true
+                KinoGlassButton("去配置中心", icon: "externaldrive.badge.checkmark") {
+                    showingConfigCenter = true
                 }
             }
         }
@@ -211,12 +199,12 @@ struct SourceManagerSheet: View {
         let visibleSites = container.store.mergedSites(includeHidden: false)
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                KinoTelemetryBadge("移动端直连源", tone: .amber, showDot: true)
+                KinoTelemetryBadge("本地直连 · 脱离电脑", tone: .amber, showDot: true)
                 Spacer()
                 KinoTelemetryBadge("\(visibleSites.count) 站点可用", tone: visibleSites.isEmpty ? .neutral : .online)
             }
 
-            Text("完全脱离电脑运行：直接添加 TVBox 单仓/多仓/加密源、MoonTV/LibreTV JSON、苹果CMS 采集站链接（JSON/XML）、云端 T4 或批量文本片源，iPhone 与 iPad 均可在 Wi-Fi / 5G 下直连播放。")
+            Text("无需远程电脑服务：支持 TVBox 单仓/多仓/加密源、网盘影视站（玩偶/木偶/蜡笔等）、Alist/WebDAV、MoonTV JSON、苹果CMS、AppYS、T4 与 JS 源；搭配「我的 → 配置中心」本地挂载网盘即可原画直连。")
                 .font(KinoTheme.Typography.meta)
                 .foregroundStyle(KinoTheme.Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -711,8 +699,6 @@ private struct SubscriptionEditorSheet: View {
     @State private var name: String = ""
     @State private var url: String = ""
     @State private var batchPayload: String = ""
-    @State private var isAdvancedCatVod: Bool = false
-    @State private var runtimeUrl: String = ""
 
     var body: some View {
         NavigationStack {
@@ -739,7 +725,7 @@ private struct SubscriptionEditorSheet: View {
                     .padding(20)
                 }
             }
-            .navigationTitle(existing == nil ? "添加移动端直连片源" : "编辑点播订阅")
+            .navigationTitle(existing == nil ? "添加本地直连片源" : "编辑点播订阅")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -753,27 +739,25 @@ private struct SubscriptionEditorSheet: View {
             if let existing {
                 name = existing.name
                 url = existing.url
-                isAdvancedCatVod = existing.type == .catvod
-                runtimeUrl = existing.runtimeUrl ?? ""
             }
         }
     }
 
     private var urlEditorSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            fieldBlock(title: "订阅名称（可选）", placeholder: "如：自用直连源 / 极速采集", text: $name)
+            fieldBlock(title: "订阅名称（可选）", placeholder: "如：自用直连源 / 网盘聚合源", text: $name)
 
             fieldBlock(
-                title: "订阅链接或直连采集站地址",
+                title: "订阅链接或采集站地址",
                 placeholder: "https://.../tvbox.json 或 api.php/provide/vod/",
                 text: $url
             )
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("自动识别以下移动端直连格式（无需电脑）：")
+                Text("自动识别以下本地解析格式（完全脱离电脑）：")
                     .font(KinoTheme.Typography.metaMedium)
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
-                Text("• TVBox 单仓 JSON / 多仓索引（urls / storeHouse）\n• TVBox 加密配置（** Base64 / AES-CBC 密文）\n• MoonTV / LibreTV 的 api_site JSON\n• 单个苹果CMS JSON / XML 接口（api.php/provide/vod）\n• 云端 T4 HTTP 与本地 JS 轻爬虫")
+                Text("• TVBox 单仓 / 多仓（urls / storeHouse）/ 加密配置\n• 网盘影视网页站（玩偶 / 木偶 / 蜡笔 / 欧歌等）与 Alist / WebDAV\n• MoonTV / LibreTV 的 api_site JSON 与 AppYS 接口\n• 苹果CMS JSON / XML 接口（api.php/provide/vod）\n• 云端 T4 HTTP 与本机 JS 爬虫（自动读取配置中心网盘凭证）")
                     .font(KinoTheme.Typography.meta)
                     .foregroundStyle(KinoTheme.Palette.textSecondary)
                     .lineSpacing(3)
@@ -782,50 +766,31 @@ private struct SubscriptionEditorSheet: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-            DisclosureGroup("高级选项：连接自建远程 CatVod 服务", isExpanded: $isAdvancedCatVod) {
-                VStack(alignment: .leading, spacing: 10) {
-                    fieldBlock(
-                        title: "远程 CatVod 服务地址 (如公网反代或 NAS)",
-                        placeholder: "https://catvod.yourdomain.com",
-                        text: $runtimeUrl
-                    )
-                    Text("仅当你自己部署了远程/NAS CatVod 服务时填写；日常手机与平板使用无需开启此项。")
-                        .font(KinoTheme.Typography.micro)
-                        .foregroundStyle(KinoTheme.Palette.textTertiary)
-                }
-                .padding(.top, 8)
-            }
-            .font(KinoTheme.Typography.metaMedium)
-            .foregroundStyle(KinoTheme.Palette.textSecondary)
-            .tint(KinoTheme.Palette.amber)
-
             KinoAmberButton(existing == nil ? "保存并自动解析站点" : "更新并刷新", icon: "checkmark.circle.fill") {
                 let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
-                let trimmedRuntime = runtimeUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmedURL.isEmpty || !trimmedRuntime.isEmpty else { return }
+                guard !trimmedURL.isEmpty else { return }
 
-                let subType: SubscriptionType = isAdvancedCatVod ? .catvod : .tvbox
-                let fallbackName = URL(string: trimmedURL)?.host ?? (subType == .catvod ? "远程 CatVod" : "直连订阅")
+                let fallbackName = URL(string: trimmedURL)?.host ?? "直连订阅"
                 let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
 
                 let item = SubscriptionItem(
                     id: existing?.id ?? "sub-\(Int(Date().timeIntervalSince1970 * 1000))",
                     name: cleanName.isEmpty ? fallbackName : cleanName,
-                    url: trimmedURL.isEmpty ? trimmedRuntime : trimmedURL,
-                    type: subType,
+                    url: trimmedURL,
+                    type: .tvbox,
                     enabled: existing?.enabled ?? true,
                     lastMd5: existing?.lastMd5,
                     lastUpdatedAt: existing?.lastUpdatedAt,
                     lastError: nil,
                     siteCount: existing?.siteCount,
-                    runtimeUrl: subType == .catvod ? (trimmedRuntime.isEmpty ? trimmedURL : trimmedRuntime) : nil,
+                    runtimeUrl: nil,
                     configPagePath: existing?.configPagePath
                 )
                 onSaveURL(item)
                 dismiss()
             }
             .frame(maxWidth: .infinity)
-            .disabled(url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && runtimeUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
 
