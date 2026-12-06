@@ -18,6 +18,7 @@ struct SourceManagerSheet: View {
     @State private var showingAddForm: Bool = false
     @State private var editingSubscription: SubscriptionItem?
     @State private var showingConfigCenter: Bool = false
+    @State private var configCenterInitialTab: ConfigCenterSheet.ConfigTab = .cloudDrives
     @State private var showingFileImporter: Bool = false
 
     @State private var pendingMultiRepo: PendingMultiRepoContext?
@@ -129,7 +130,7 @@ struct SourceManagerSheet: View {
                 }
             }
             .sheet(isPresented: $showingConfigCenter) {
-                ConfigCenterSheet()
+                ConfigCenterSheet(initialTab: configCenterInitialTab)
                     .environmentObject(container)
             }
         }
@@ -186,6 +187,7 @@ struct SourceManagerSheet: View {
                 }
 
                 KinoGlassButton("去配置中心", icon: "externaldrive.badge.checkmark") {
+                    configCenterInitialTab = .cloudDrives
                     showingConfigCenter = true
                 }
             }
@@ -204,7 +206,7 @@ struct SourceManagerSheet: View {
                 KinoTelemetryBadge("\(visibleSites.count) 站点可用", tone: visibleSites.isEmpty ? .neutral : .online)
             }
 
-            Text("无需远程电脑服务：支持 TVBox 单仓/多仓/加密源、网盘影视站（玩偶/木偶/蜡笔等）、Alist/WebDAV、MoonTV JSON、苹果CMS、AppYS、T4 与 JS 源；搭配「我的 → 配置中心」本地挂载网盘即可原画直连。")
+            Text("支持 TVBox 单仓/多仓/加密源、网盘影视站（玩偶/木偶/蜡笔等）、Alist/WebDAV、MoonTV JSON、苹果CMS、AppYS、T4 与 JS 源；可直接在「配置中心」网页一键登录网盘或开启局域网网页推送。")
                 .font(KinoTheme.Typography.meta)
                 .foregroundStyle(KinoTheme.Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -221,6 +223,17 @@ struct SourceManagerSheet: View {
                     KinoGlassButton("刷新", icon: "arrow.clockwise") {
                         Task { await refreshAll() }
                     }
+                }
+            }
+
+            HStack(spacing: 10) {
+                KinoGlassButton("网盘配置中心", icon: "externaldrive.badge.checkmark") {
+                    configCenterInitialTab = .cloudDrives
+                    showingConfigCenter = true
+                }
+                KinoGlassButton("扫码网页推送", icon: "qrcode") {
+                    configCenterInitialTab = .lanWebConfig
+                    showingConfigCenter = true
                 }
             }
         }

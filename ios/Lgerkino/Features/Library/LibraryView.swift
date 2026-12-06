@@ -20,6 +20,7 @@ struct LibraryView: View {
     @State private var showingAngelLiveConfig: Bool = false
     @State private var showingIPTVManager: Bool = false
     @State private var showingConfigCenter: Bool = false
+    @State private var showingPlayerLab: Bool = false
     @State private var configCenterTab: ConfigCenterSheet.ConfigTab = .cloudDrives
     @State private var configCenterProvider: CloudDriveProvider? = nil
 
@@ -35,6 +36,7 @@ struct LibraryView: View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
                 header
+                configCenterSection
                 quickLibraryCards
                 if viewportWidth >= 760 {
                     HStack(alignment: .top, spacing: 16) {
@@ -47,7 +49,6 @@ struct LibraryView: View {
                     ecosystemModulesCard
                     tactileAndPlaybackPreferences
                 }
-                configCenterSection
                 deviceTelemetryConsole
             }
             .frame(maxWidth: 1120, alignment: .leading)
@@ -90,12 +91,19 @@ struct LibraryView: View {
             IPTVSourceManagerSheet()
                 .environmentObject(container)
         }
+        .sheet(isPresented: $showingPlayerLab) {
+            PlayerLabSheet()
+                .environmentObject(container)
+        }
         .sheet(isPresented: $showingConfigCenter) {
             ConfigCenterSheet(
                 initialTab: configCenterTab,
                 initialProvider: configCenterProvider,
                 onOpenSyncCenter: {
                     showingSyncCenter = true
+                },
+                onOpenSourceManager: {
+                    showingSourceManager = true
                 }
             )
             .environmentObject(container)
@@ -197,12 +205,32 @@ struct LibraryView: View {
         let syncDetail = container.store.gistSyncConfig.lastSyncSummary
             ?? container.store.webdavConfig.lastSyncSummary
             ?? "局域网免账号直连 · GitHub 私有云 · WebDAV"
+        let mountedCount = container.store.cloudDriveConfig.totalMountedCount
         let danmuServerCount = container.store.danmuSettings.servers.filter(\.enabled).count
 
         return VStack(alignment: .leading, spacing: 12) {
             KinoSectionHeader("片源配置与双端同步")
 
             VStack(spacing: 0) {
+                Button {
+                    KinoHaptics.shared.tap()
+                    configCenterTab = .cloudDrives
+                    configCenterProvider = nil
+                    showingConfigCenter = true
+                } label: {
+                    moduleRow(
+                        icon: "slider.horizontal.3",
+                        title: "配置中心（网盘登录 / 网页配置）",
+                        detail: mountedCount > 0 ? "已配置 \(mountedCount) 项网盘或挂载片库 · 支持局域网网页推送" : "网页一键登录夸克/UC/阿里/百度 · 局域网扫码配置",
+                        tag: mountedCount > 0 ? "\(mountedCount) 项" : "去配置",
+                        tagTone: mountedCount > 0 ? .online : .amber,
+                        showChevron: true
+                    )
+                }
+                .buttonStyle(KinoPressButtonStyle(scale: 0.99, triggerHaptic: false))
+
+                telemetryDivider.padding(.horizontal, 16)
+
                 Button {
                     KinoHaptics.shared.tap()
                     showingSyncCenter = true
@@ -498,13 +526,17 @@ struct LibraryView: View {
                         runKeychainSelfTest()
                     }
 
-                    KinoGlassButton("释放内存与缓存", icon: "sparkles") {
+                    KinoGlassButton("释放缓存", icon: "sparkles") {
                         container.performFullMemoryAndCacheCleanup()
                         cacheSizeLabel = KinoImageCache.shared.formattedDiskCacheSize()
                         KinoHaptics.shared.success()
                         withAnimation(KinoTheme.Motion.standard) {
                             cacheCleanupToast = "已释放缓存与空闲 JS 运行时"
                         }
+                    }
+
+                    KinoGlassButton("播放器实验", icon: "waveform.and.magnifyingglass") {
+                        showingPlayerLab = true
                     }
 
                     Spacer(minLength: 4)
@@ -552,19 +584,21 @@ struct LibraryView: View {
             .frame(height: 0.5)
     }
 
-    // MARK: - Local Cloud Drive Config Center (配置中心)
+    // MARK: - Yingxia-Style Sources & Local Config Center Hero (片源与配置中心)
 
     private var configCenterSection: some View {
         let cfg = container.store.cloudDriveConfig
+        let subCount = container.store.subscriptions.count
+        let siteCount = container.store.mergedSites(includeHidden: false).count
         let mountedCount = cfg.totalMountedCount
         let mountedDrives = cfg.mountedDrives.filter(\.isConfigured)
         let columnsCount = viewportWidth >= 760 ? 8 : 4
 
         return VStack(alignment: .leading, spacing: 12) {
             KinoSectionHeader(
-                "配置中心",
-                subtitle: "本地网盘挂载 · 脱离电脑 · 配置好可同步到平板",
-                badge: mountedCount > 0 ? "已挂载 \(mountedCount) 项" : "去配置",
+                "片源与配置中心",
+                subtitle: "网页一键登录网盘 · 局域网网页配置 · 手机↔平板同步",
+                badge: mountedCount > 0 ? "已配置 \(mountedCount) 项" : "立即配置",
                 actionTitle: "完整配置"
             ) {
                 KinoHaptics.shared.tap()
@@ -574,7 +608,45 @@ struct LibraryView: View {
             }
 
             VStack(alignment: .leading, spacing: 14) {
-                // 1. 8 Cloud Drive Credentials quick-config grid
+                // Live Sources & Accounts telemetry summary strip (inspired by Yingxia LibraryHero)
+                HStack(spacing: 8) {
+                    configSummaryPill(value: "\(subCount)", label: "订阅源") {
+                        showingSourceManager = true
+                    }
+                    configSummaryPill(value: "\(siteCount)", label: "可用站点") {
+                        showingSourceManager = true
+                    }
+                    configSummaryPill(value: "\(cfg.configuredProvidersCount)", label: "已登网盘") {
+                        configCenterTab = .cloudDrives
+                        configCenterProvider = nil
+                        showingConfigCenter = true
+                    }
+                    configSummaryPill(value: "\(mountedDrives.count)", label: "挂载片库") {
+                        configCenterTab = .mountedLibs
+                        configCenterProvider = nil
+                        showingConfigCenter = true
+                    }
+                }
+
+                // 1. Primary quick actions (Config Center / LAN Web Config Page / Add Source)
+                HStack(spacing: 8) {
+                    KinoAmberButton("网盘网页登录", icon: "person.crop.circle.badge.checkmark") {
+                        configCenterTab = .cloudDrives
+                        configCenterProvider = nil
+                        showingConfigCenter = true
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    KinoGlassButton("网页配置页面", icon: "qrcode") {
+                        configCenterTab = .lanWebConfig
+                        configCenterProvider = nil
+                        showingConfigCenter = true
+                    }
+                }
+
+                telemetryDivider
+
+                // 2. 8 Cloud Drive Credentials quick-config grid
                 LazyVGrid(
                     columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columnsCount),
                     spacing: 8
@@ -601,9 +673,9 @@ struct LibraryView: View {
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(isReady ? KinoTheme.Palette.textPrimary : KinoTheme.Palette.textSecondary)
                                     .lineLimit(1)
-                                Text(isReady ? "已挂载" : "未配置")
+                                Text(isReady ? "已登录" : "去登录")
                                     .font(.system(size: 9.5, weight: .medium))
-                                    .foregroundStyle(isReady ? KinoTheme.Palette.onlineGreen : KinoTheme.Palette.textTertiary)
+                                    .foregroundStyle(isReady ? KinoTheme.Palette.onlineGreen : KinoTheme.Palette.amber.opacity(0.88))
                                     .lineLimit(1)
                             }
                             .frame(maxWidth: .infinity)
@@ -620,7 +692,7 @@ struct LibraryView: View {
 
                 telemetryDivider
 
-                // 2. Mounted Alist / OpenList / WebDAV Media Libraries
+                // 3. Mounted Alist / OpenList / WebDAV Media Libraries
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text("本地挂载网盘片库（Alist / WebDAV）")
@@ -670,23 +742,31 @@ struct LibraryView: View {
                         }
                     }
                 }
-
-                // 3. Quick actions: Open Config Center / Sync to iPad
-                HStack(spacing: 10) {
-                    KinoAmberButton("管理网盘与导入 JSON", icon: "slider.horizontal.3") {
-                        configCenterTab = .cloudDrives
-                        configCenterProvider = nil
-                        showingConfigCenter = true
-                    }
-
-                    KinoGlassButton("同步到平板", icon: "iphone.and.arrow.forward") {
-                        showingSyncCenter = true
-                    }
-                }
             }
             .padding(16)
-            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.76, highlighted: mountedCount > 0)
+            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.78, highlighted: true)
         }
+    }
+
+    private func configSummaryPill(value: String, label: String, action: @escaping () -> Void) -> some View {
+        Button {
+            KinoHaptics.shared.tap()
+            action()
+        } label: {
+            VStack(spacing: 2) {
+                Text(value)
+                    .font(.system(size: 16, weight: .bold).monospacedDigit())
+                    .foregroundStyle(KinoTheme.Palette.amberBright)
+                Text(label)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 9)
+            .kinoGlassCard(cornerRadius: KinoTheme.Radius.small, tintOpacity: 0.68)
+        }
+        .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
     }
 
     // MARK: - Keychain Self-Test

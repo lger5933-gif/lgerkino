@@ -199,4 +199,78 @@ final class Phase8CloudDriveAndConfigCenterTests: XCTestCase {
         let afterDeleteMerge = CinemaBackupCodec.merge(local: phoneStore.document, incoming: ipadMerged)
         XCTAssertTrue(afterDeleteMerge.cloudDriveConfig?.mountedDrives.isEmpty == true)
     }
+
+    // MARK: - 5. In-App Web Sign-In Credential Extraction (Yingxia-style)
+
+    func testCloudDriveWebSignInExtractsCookiesAndLocalStorageAcrossProviders() throws {
+        // Quark requires __pus
+        let quarkCookies = [
+            CloudDriveWebSignInExtractor.CookieEntry(name: "__pus", value: "qk_session_123", domain: ".quark.cn"),
+            CloudDriveWebSignInExtractor.CookieEntry(name: "__puus", value: "qk_u_456", domain: "pan.quark.cn")
+        ]
+        let quarkResult = try XCTUnwrap(CloudDriveWebSignInExtractor.extractCredential(for: .quark, cookies: quarkCookies))
+        XCTAssertTrue(quarkResult.contains("__pus=qk_session_123"))
+        XCTAssertTrue(quarkResult.contains("__puus=qk_u_456"))
+
+        // Baidu triggers follow-up when BDUSS exists without STOKEN, then extracts both preferring pan.baidu.com
+        let baiduPartial = [
+            CloudDriveWebSignInExtractor.CookieEntry(name: "BDUSS", value: "bd_main_1", domain: ".baidu.com")
+        ]
+        XCTAssertNil(CloudDriveWebSignInExtractor.extractCredential(for: .baidu, cookies: baiduPartial))
+        XCTAssertTrue(CloudDriveWebSignInExtractor.needsFollowUpNavigation(for: .baidu, cookies: baiduPartial))
+
+        let baiduComplete = baiduPartial + [
+            CloudDriveWebSignInExtractor.CookieEntry(name: "STOKEN", value: "passport_tok", domain: ".baidu.com"),
+            CloudDriveWebSignInExtractor.CookieEntry(name: "STOKEN", value: "drive_tok", domain: "pan.baidu.com")
+        ]
+        let baiduResult = try XCTUnwrap(CloudDriveWebSignInExtractor.extractCredential(for: .baidu, cookies: baiduComplete))
+        XCTAssertEqual(baiduResult, "BDUSS=bd_main_1; STOKEN=drive_tok")
+
+        // Aliyun reads refresh_token from localStorage JSON
+        let aliJSON = #"{"access_token":"abc","refresh_token":"0123456789abcdef0123456789abcdef"}"#
+        let aliResult = try XCTUnwrap(CloudDriveWebSignInExtractor.extractCredential(for: .alipan, cookies: [], localStorageValue: aliJSON))
+        XCTAssertEqual(aliResult, "0123456789abcdef0123456789abcdef")
+
+        // 115 requires UID + CID + SEID
+        let pan115Cookies = [
+            CloudDriveWebSignInExtractor.CookieEntry(name: "UID", value: "u1", domain: ".115.com"),
+            CloudDriveWebSignInExtractor.CookieEntry(name: "CID", value: "c2", domain: ".115.com"),
+            CloudDriveWebSignInExtractor.CookieEntry(name: "SEID", value: "s3", domain: ".115.com")
+        ]
+        let pan115Result = try XCTUnwrap(CloudDriveWebSignInExtractor.extractCredential(for: .cloud115, cookies: pan115Cookies))
+        XCTAssertEqual(pan115Result, "CID=c2; SEID=s3; UID=u1")
+    }
+
+    // MARK: - 6. Built-In LAN Web Configuration Page Protocol
+
+    func testLANWebConfigProtocolParsesHTTPFormsAndBuildsSubmissions() throws {
+        XCTAssertTrue(LANWebConfigProtocol.matchesCode("123456", expected: "123456"))
+        XCTAssertFalse(LANWebConfigProtocol.matchesCode("123457", expected: "123456"))
+        XCTAssertFalse(LANWebConfigProtocol.matchesCode("", expected: "123456"))
+
+        let formBody = "kind=subscription&url=https%3A%2F%2Fexample.com%2Ftvbox.json&name=%E6%88%91%E7%9A%84%E6%B1%87%E6%80%BB"
+        let rawHTTP = "POST /123456/submit HTTP/1.1\r\nHost: 192.168.1.5:8080\r\nContent-Length: \(formBody.utf8.count)\r\n\r\n\(formBody)"
+        guard case .request(let req) = LANWebConfigProtocol.parseHTTPRequest(Data(rawHTTP.utf8)) else {
+            return XCTFail("Expected parsed HTTP request")
+        }
+        XCTAssertEqual(req.method, "POST")
+        XCTAssertEqual(req.path, "/123456/submit")
+
+        let form = LANWebConfigProtocol.decodeFormURLEncoded(String(decoding: req.body, as: UTF8.self))
+        let sub = try XCTUnwrap(LANWebConfigProtocol.buildSubmission(from: form))
+        XCTAssertEqual(sub, .subscription(url: "https://example.com/tvbox.json", name: "我的汇总"))
+
+        let cloudSub = try XCTUnwrap(LANWebConfigProtocol.buildSubmission(from: [
+            "kind": "cloud",
+            "provider": "quark",
+            "credential": "__pus=lan_cookie",
+            "folder": "MyMovies"
+        ]))
+        XCTAssertEqual(cloudSub, .cloudDrive(provider: .quark, credential: "__pus=lan_cookie", folder: "MyMovies"))
+
+        let html = LANWebConfigProtocol.renderConfigPageHTML(code: "123456", deviceName: "iPhone <Test>")
+        XCTAssertTrue(html.contains("Lgerkino 本地配置页面"))
+        XCTAssertTrue(html.contains("/123456/submit"))
+        XCTAssertTrue(html.contains("iPhone &lt;Test&gt;"))
+    }
 }

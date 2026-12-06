@@ -7,6 +7,7 @@ struct SitePickerSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let onOpenSourceManager: () -> Void
+    var onOpenConfigCenter: (() -> Void)? = nil
 
     @State private var searchText: String = ""
 
@@ -62,7 +63,19 @@ struct SitePickerSheet: View {
                     Button("关闭") { dismiss() }
                         .foregroundStyle(KinoTheme.Palette.textSecondary)
                 }
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if let onOpenConfigCenter {
+                        Button {
+                            dismiss()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                onOpenConfigCenter()
+                            }
+                        } label: {
+                            Text("配置")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        }
+                    }
                     Button {
                         dismiss()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {

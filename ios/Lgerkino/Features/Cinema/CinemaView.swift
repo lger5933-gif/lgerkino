@@ -110,9 +110,14 @@ struct CinemaView: View {
             }
         }
         .sheet(isPresented: $showingSitePicker) {
-            SitePickerSheet {
-                showingSourceManager = true
-            }
+            SitePickerSheet(
+                onOpenSourceManager: {
+                    showingSourceManager = true
+                },
+                onOpenConfigCenter: {
+                    showingConfigCenter = true
+                }
+            )
             .environmentObject(container)
         }
         .sheet(isPresented: $showingSourceManager) {
@@ -128,9 +133,14 @@ struct CinemaView: View {
                 .environmentObject(container)
         }
         .sheet(isPresented: $showingConfigCenter) {
-            ConfigCenterSheet(onOpenSyncCenter: {
-                showingSyncCenter = true
-            })
+            ConfigCenterSheet(
+                onOpenSyncCenter: {
+                    showingSyncCenter = true
+                },
+                onOpenSourceManager: {
+                    showingSourceManager = true
+                }
+            )
             .environmentObject(container)
         }
         .task(id: "\(container.activeSite?.id ?? "")|\(container.activeSite?.baseUrl ?? "")") {
@@ -146,7 +156,8 @@ struct CinemaView: View {
     // MARK: - Top Site Switcher Bar
 
     private var topBar: some View {
-        HStack(spacing: 12) {
+        let mountedCount = container.store.cloudDriveConfig.totalMountedCount
+        return HStack(spacing: 10) {
             if horizontalSizeClass != .regular {
                 KinoBrandMark(size: 32)
             }
@@ -161,21 +172,28 @@ struct CinemaView: View {
                     .lineLimit(1)
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
 
-            // Quick Player Lab button
+            // Prominent Config Center entry right on Cinema top bar (like Yingxia's quick sources/config access)
             Button {
                 KinoHaptics.shared.tap()
-                showingPlayerLab = true
+                showingConfigCenter = true
             } label: {
-                Image(systemName: "waveform.and.magnifyingglass")
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
-                    .frame(width: 34, height: 34)
-                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.72)
+                HStack(spacing: 5) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(KinoTheme.Palette.amberBright)
+                    Text(mountedCount > 0 ? "配置(\(mountedCount))" : "配置")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 8)
+                .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.78, highlighted: mountedCount == 0)
             }
             .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
-            .accessibilityLabel("播放器实验室")
+            .accessibilityLabel("打开配置中心")
 
             // Site selector capsule
             Button {
@@ -373,7 +391,10 @@ struct CinemaView: View {
                     KinoAmberButton("添加点播源", icon: "plus.circle") {
                         showingSourceManager = true
                     }
-                    KinoGlassButton("手机/平板同步", icon: "arrow.triangle.2.circlepath") {
+                    KinoGlassButton("配置中心", icon: "slider.horizontal.3") {
+                        showingConfigCenter = true
+                    }
+                    KinoGlassButton("双端同步", icon: "arrow.triangle.2.circlepath") {
                         showingSyncCenter = true
                     }
                 }

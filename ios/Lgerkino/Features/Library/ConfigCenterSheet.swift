@@ -1,36 +1,49 @@
+import CoreImage
+import CoreImage.CIFilterBuiltins
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
 #endif
 
-/// Local On-Device Config Center (配置中心 — 脱离电脑、本地网盘挂载 & 手机↔平板自动同步):
-/// 1. Cloud Drive Credentials (夸克 / UC / 阿里云盘 / 115 / 天翼 / 移动 / 123 / 百度) with live verification
+/// Unified Local On-Device Config Center (配置中心 — 借鉴映匣「片源与账号中心」设计，完全脱离电脑):
+/// 1. Cloud Drive Accounts (夸克 / UC / 阿里云盘 / 百度 / 移动 / 115 / 天翼 / 123) with one-tap in-app WKWebView sign-in + manual paste
 /// 2. Mounted Media Libraries (Alist / OpenList / WebDAV) that appear directly in Cinema's site switcher
-/// 3. One-tap desktop CatVod `config.json` import/export & direct jump to iPhone ↔ iPad Sync
+/// 3. Built-in LAN Web Config Page (局域网网页配置页面 — QR code + HTTP server to push subscriptions/cookies/mounts from any browser)
+/// 4. Batch CatVod `config.json` import/export & direct jump to Source Manager / iPhone ↔ iPad Sync
 struct ConfigCenterSheet: View {
     @EnvironmentObject private var container: AppContainer
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
 
     enum ConfigTab: String, CaseIterable, Identifiable {
-        case cloudDrives = "网盘凭证"
+        case cloudDrives = "网盘账号"
         case mountedLibs = "挂载片库"
-        case importSync = "导入与同步"
+        case lanWebConfig = "网页配置"
+        case importSync = "导入同步"
         var id: String { rawValue }
     }
 
     let initialTab: ConfigTab
     let initialProvider: CloudDriveProvider?
     let onOpenSyncCenter: (() -> Void)?
+    let onOpenSourceManager: (() -> Void)?
 
     @State private var selectedTab: ConfigTab
     @State private var selectedProvider: CloudDriveProvider
     @State private var editingCredential: CloudDriveCredential = CloudDriveCredential(provider: .quark)
     @State private var isVerifyingProvider: Bool = false
+    @State private var showManualEditor: Bool = false
+    @State private var webLoginProvider: CloudDriveProvider?
 
     // Mounted Alist / WebDAV editor state
     @State private var showingMountEditor: Bool = false
     @State private var editingMount: MountedDriveSource?
     @State private var testingMountId: String?
+
+    // Built-in LAN Web Config Page server
+    @StateObject private var lanWebServer = LANWebConfigServer()
+    @State private var isApplyingLANSubmission: Bool = false
 
     // JSON import state
     @State private var configJSONInput: String = ""
@@ -39,17 +52,21 @@ struct ConfigCenterSheet: View {
     @State private var bannerIsError: Bool = false
 
     private let qualityOptions = ["原画", "4K", "1080P", "720P"]
+    private static let ciContext = CIContext()
 
     init(
         initialTab: ConfigTab = .cloudDrives,
         initialProvider: CloudDriveProvider? = nil,
-        onOpenSyncCenter: (() -> Void)? = nil
+        onOpenSyncCenter: (() -> Void)? = nil,
+        onOpenSourceManager: (() -> Void)? = nil
     ) {
         self.initialTab = initialTab
         self.initialProvider = initialProvider
         self.onOpenSyncCenter = onOpenSyncCenter
+        self.onOpenSourceManager = onOpenSourceManager
         _selectedTab = State(initialValue: initialTab)
         _selectedProvider = State(initialValue: initialProvider ?? .quark)
+        _showManualEditor = State(initialValue: initialProvider != nil)
     }
 
     var body: some View {
@@ -75,6 +92,8 @@ struct ConfigCenterSheet: View {
                             cloudDrivesSection
                         case .mountedLibs:
                             mountedLibrariesSection
+                        case .lanWebConfig:
+                            lanWebConfigSection
                         case .importSync:
                             importAndSyncSection
                         }
@@ -86,8 +105,11 @@ struct ConfigCenterSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("完成") { dismiss() }
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                    Button("完成") {
+                        lanWebServer.stop()
+                        dismiss()
+                    }
+                    .foregroundStyle(KinoTheme.Palette.textSecondary)
                 }
                 if selectedTab == .mountedLibs {
                     ToolbarItem(placement: .primaryAction) {
@@ -100,6 +122,17 @@ struct ConfigCenterSheet: View {
                                 .foregroundStyle(KinoTheme.Palette.amberBright)
                         }
                     }
+                } else if selectedTab == .lanWebConfig {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            KinoHaptics.shared.tap()
+                            lanWebServer.start()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .foregroundStyle(KinoTheme.Palette.amberBright)
+                        }
+                        .accessibilityLabel("重新开启配置服务")
+                    }
                 }
             }
             .sheet(isPresented: $showingMountEditor) {
@@ -110,13 +143,40 @@ struct ConfigCenterSheet: View {
                 }
                 .environmentObject(container)
             }
+            #if canImport(WebKit) && canImport(UIKit)
+            .sheet(item: $webLoginProvider) { provider in
+                CloudDriveWebLoginSheet(provider: provider) { capturedCredential in
+                    handleWebLoginCaptured(provider: provider, credential: capturedCredential)
+                }
+            }
+            #endif
         }
         .preferredColorScheme(.dark)
         .onAppear {
             loadProviderIntoEditor(selectedProvider)
+            if selectedTab == .lanWebConfig && !lanWebServer.isListening {
+                lanWebServer.start()
+            }
+        }
+        .onDisappear {
+            lanWebServer.stop()
         }
         .onChange(of: selectedProvider) { next in
             loadProviderIntoEditor(next)
+        }
+        .onChange(of: selectedTab) { next in
+            if next == .lanWebConfig {
+                if !lanWebServer.isListening {
+                    lanWebServer.start()
+                }
+            } else if lanWebServer.isListening {
+                lanWebServer.stop()
+            }
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .background && lanWebServer.isListening {
+                lanWebServer.stop(reason: "应用退到后台时已自动关闭本地配置页面，回到前台点击下方可重新开启。")
+            }
         }
     }
 
@@ -143,21 +203,21 @@ struct ConfigCenterSheet: View {
         .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.86, highlighted: isError)
     }
 
-    // MARK: - Tab 1: Cloud Drive Credentials
+    // MARK: - Tab 1: Cloud Drive Accounts (In-App Web Sign-In + Manual Advanced)
 
     private var cloudDrivesSection: some View {
         let cfg = container.store.cloudDriveConfig
         return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    KinoTelemetryBadge("本地网盘直连", tone: .amber, showDot: true)
+                    KinoTelemetryBadge("网页一键登录 · 无需电脑", tone: .amber, showDot: true)
                     Spacer()
                     KinoTelemetryBadge(
-                        "\(cfg.configuredProvidersCount) / \(CloudDriveProvider.allCases.count) 已配置",
+                        "\(cfg.configuredProvidersCount) / \(CloudDriveProvider.allCases.count) 已登录",
                         tone: cfg.configuredProvidersCount > 0 ? .online : .neutral
                     )
                 }
-                Text("无需电脑与远程服务：直接在本机填入网盘 Cookie 或 Token，打开网盘影视站即可本地转存并原画播放；配置完成后可一键同步到 iPad。")
+                Text("直接点「网页登录」在官方页面登录夸克、UC、阿里云盘、百度、115 等网盘，登录完成后自动提取凭证并保存；也可在下方手动粘贴或用「网页配置」从其他设备推送。")
                     .font(KinoTheme.Typography.meta)
                     .foregroundStyle(KinoTheme.Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -165,49 +225,140 @@ struct ConfigCenterSheet: View {
             .padding(14)
             .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.74)
 
-            // Provider Selector Grid (4 columns on wide screens / 2 rows x 4 on iPhone)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
-                ForEach(CloudDriveProvider.allCases) { provider in
-                    let isSelected = selectedProvider == provider
-                    let isReady = cfg.isConfigured(provider)
-                    Button {
-                        KinoHaptics.shared.selection()
-                        withAnimation(KinoTheme.Motion.standard) {
-                            selectedProvider = provider
-                        }
-                    } label: {
-                        VStack(spacing: 5) {
-                            ZStack(alignment: .topTrailing) {
-                                Image(systemName: provider.iconName)
-                                    .font(.system(size: 18, weight: .semibold))
-                                    .foregroundStyle(isSelected ? KinoTheme.Palette.amberBright : (isReady ? KinoTheme.Palette.onlineGreen : KinoTheme.Palette.textSecondary))
-                                if isReady {
-                                    Circle()
-                                        .fill(KinoTheme.Palette.onlineGreen)
-                                        .frame(width: 7, height: 7)
-                                        .offset(x: 6, y: -3)
-                                }
-                            }
-                            Text(provider.shortName)
-                                .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                                .foregroundStyle(isSelected ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary)
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .kinoGlassCard(
-                            cornerRadius: KinoTheme.Radius.small,
-                            tintOpacity: isSelected ? 0.88 : 0.66,
-                            highlighted: isSelected
-                        )
+            // Yingxia-style Cloud Drive Accounts list with direct Web Sign-In button per provider
+            VStack(spacing: 0) {
+                ForEach(Array(CloudDriveProvider.allCases.enumerated()), id: \.element.id) { index, provider in
+                    cloudDriveAccountRow(provider)
+                    if index < CloudDriveProvider.allCases.count - 1 {
+                        Rectangle()
+                            .fill(KinoTheme.Palette.hairlineSubtle)
+                            .frame(height: 0.5)
+                            .padding(.horizontal, 14)
                     }
-                    .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+                }
+            }
+            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.76)
+
+            // Expandable Manual Cookie / Token & Transfer Folder settings
+            VStack(alignment: .leading, spacing: 10) {
+                Button {
+                    KinoHaptics.shared.selection()
+                    withAnimation(KinoTheme.Motion.standard) {
+                        showManualEditor.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "key.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(KinoTheme.Palette.amberBright)
+                            .frame(width: 30, height: 30)
+                            .background(KinoTheme.Palette.amberGlow, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("高级：手动粘贴 Cookie / Token 与转存设置")
+                                .font(KinoTheme.Typography.cardTitle)
+                                .foregroundStyle(KinoTheme.Palette.textPrimary)
+                            Text("当前编辑：\(selectedProvider.displayName)")
+                                .font(KinoTheme.Typography.micro)
+                                .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        }
+                        Spacer()
+                        Image(systemName: showManualEditor ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(KinoTheme.Palette.textTertiary)
+                    }
+                    .padding(14)
+                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.74, highlighted: showManualEditor)
+                }
+                .buttonStyle(.plain)
+
+                if showManualEditor {
+                    providerEditorCard
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            }
+        }
+    }
+
+    private func cloudDriveAccountRow(_ provider: CloudDriveProvider) -> some View {
+        let saved = container.store.cloudDriveConfig.credential(for: provider)
+        let isReady = saved.isConfigured
+        let isSelected = selectedProvider == provider
+
+        return HStack(spacing: 11) {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: provider.iconName)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(isReady ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary)
+                    .frame(width: 36, height: 36)
+                    .background(
+                        (isReady ? KinoTheme.Palette.amberGlow : KinoTheme.Palette.surfaceElevated),
+                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    )
+                if isReady {
+                    Circle()
+                        .fill(KinoTheme.Palette.onlineGreen)
+                        .frame(width: 8, height: 8)
+                        .offset(x: 2, y: -2)
                 }
             }
 
-            // Active Provider Editor Card
-            providerEditorCard
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(provider.displayName)
+                        .font(KinoTheme.Typography.cardTitle)
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    if isReady {
+                        KinoTelemetryBadge("已登录", tone: .online)
+                    }
+                }
+                Text(saved.statusMessage?.isEmpty == false ? (saved.statusMessage ?? "") : (isReady ? "已保存本地凭证 · 点击可调整画质或重新登录" : "未登录 · 点击右侧网页登录"))
+                    .font(KinoTheme.Typography.micro)
+                    .foregroundStyle(isReady ? KinoTheme.Palette.onlineGreen.opacity(0.9) : KinoTheme.Palette.textTertiary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 6)
+
+            #if canImport(WebKit) && canImport(UIKit)
+            Button {
+                KinoHaptics.shared.tap()
+                selectedProvider = provider
+                webLoginProvider = provider
+            } label: {
+                Text(isReady ? "重登" : "网页登录")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(isReady ? KinoTheme.Palette.textPrimary : Color(hex: 0x0B0C10))
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background {
+                        if isReady {
+                            Capsule(style: .continuous).fill(KinoTheme.Palette.surfaceElevated)
+                        } else {
+                            Capsule(style: .continuous).fill(KinoTheme.Palette.amberButtonGradient)
+                        }
+                    }
+            }
+            .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
+            #endif
+
+            Button {
+                KinoHaptics.shared.selection()
+                withAnimation(KinoTheme.Motion.standard) {
+                    selectedProvider = provider
+                    showManualEditor = true
+                }
+            } label: {
+                Image(systemName: isSelected && showManualEditor ? "slider.horizontal.3" : "ellipsis.circle")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(isSelected && showManualEditor ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary)
+                    .padding(5)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("手动编辑 \(provider.displayName)")
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
     }
 
     private var providerEditorCard: some View {
@@ -215,6 +366,30 @@ struct ConfigCenterSheet: View {
         let saved = container.store.cloudDriveConfig.credential(for: provider)
 
         return VStack(alignment: .leading, spacing: 14) {
+            // Provider quick-switch strip inside manual editor
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(CloudDriveProvider.allCases) { item in
+                        let sel = item == selectedProvider
+                        Button {
+                            KinoHaptics.shared.selection()
+                            selectedProvider = item
+                        } label: {
+                            Text(item.shortName)
+                                .font(.system(size: 12, weight: sel ? .semibold : .medium))
+                                .foregroundStyle(sel ? Color(hex: 0x0B0C10) : KinoTheme.Palette.textSecondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background {
+                                    Capsule(style: .continuous)
+                                        .fill(sel ? AnyShapeStyle(KinoTheme.Palette.amberButtonGradient) : AnyShapeStyle(KinoTheme.Palette.surfaceElevated))
+                                }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
             HStack {
                 HStack(spacing: 8) {
                     Image(systemName: provider.iconName)
@@ -348,7 +523,7 @@ struct ConfigCenterSheet: View {
                     loadProviderIntoEditor(provider)
                     showBanner("已清除「\(provider.displayName)」本地凭证", isError: false)
                 } label: {
-                    Text("清除当前网盘凭证")
+                    Text("退出并清除当前网盘凭证")
                         .font(KinoTheme.Typography.metaMedium)
                         .foregroundStyle(KinoTheme.Palette.liveRed.opacity(0.9))
                 }
@@ -369,7 +544,7 @@ struct ConfigCenterSheet: View {
                     Spacer()
                     KinoTelemetryBadge("\(drives.filter(\.enabled).count) 个挂载", tone: drives.isEmpty ? .neutral : .online)
                 }
-                Text("直接挂载你的 Alist / OpenList 或 WebDAV 网盘（支持坚果云、115/夸克 WebDAV、NAS 等）。挂载后自动作为独立片库出现在「影院」顶部站点切换，点开即可 4K 原画直播。")
+                Text("直接挂载你的 Alist / OpenList 或 WebDAV 网盘（支持坚果云、115/夸克 WebDAV、NAS 等）。挂载后自动作为独立片库出现在「影院」顶部站点切换，点开即可 4K 原画播放。")
                     .font(KinoTheme.Typography.meta)
                     .foregroundStyle(KinoTheme.Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -499,14 +674,152 @@ struct ConfigCenterSheet: View {
         .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.76)
     }
 
-    // MARK: - Tab 3: Import / Export & iPhone <-> iPad Sync
+    // MARK: - Tab 3: Built-in LAN Web Config Page (局域网网页配置页面)
+
+    private var lanWebConfigSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // Pending incoming submission confirmation card
+            if let pending = lanWebServer.pendingSubmission {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "tray.and.arrow.down.fill")
+                            .foregroundStyle(KinoTheme.Palette.amberBright)
+                        Text("收到网页配置推送")
+                            .font(KinoTheme.Typography.sectionTitle)
+                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        Spacer()
+                        KinoTelemetryBadge("待确认", tone: .amber, showDot: true)
+                    }
+
+                    Text(pending.summaryTitle)
+                        .font(KinoTheme.Typography.cardTitle)
+                        .foregroundStyle(KinoTheme.Palette.amberBright)
+
+                    Text(pending.summaryDetail)
+                        .font(.system(size: 12.5, design: .monospaced))
+                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 10) {
+                        KinoAmberButton(isApplyingLANSubmission ? "应用中..." : "确认应用", icon: "checkmark.circle.fill") {
+                            Task { await applyLANSubmission(pending) }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .disabled(isApplyingLANSubmission)
+
+                        KinoGlassButton("忽略", icon: "xmark") {
+                            lanWebServer.pendingSubmission = nil
+                            KinoHaptics.shared.selection()
+                        }
+                        .disabled(isApplyingLANSubmission)
+                    }
+                }
+                .padding(16)
+                .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.88, highlighted: true)
+            }
+
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    KinoTelemetryBadge("本地 HTTP 配置页面", tone: .amber, showDot: true)
+                    Spacer()
+                    switch lanWebServer.state {
+                    case .listening:
+                        KinoTelemetryBadge("运行中", tone: .online, showDot: true)
+                    case .starting:
+                        KinoTelemetryBadge("启动中", tone: .amber)
+                    default:
+                        KinoTelemetryBadge("已停止", tone: .neutral)
+                    }
+                }
+
+                Text("用另一台手机扫码，或在电脑 / 本机 Safari 打开下方地址，即可在浏览器配置页面中一键推送订阅链接、网盘 Cookie、Alist/WebDAV 或 config.json。")
+                    .font(KinoTheme.Typography.meta)
+                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                switch lanWebServer.state {
+                case .starting:
+                    HStack(spacing: 10) {
+                        ProgressView().tint(KinoTheme.Palette.amber)
+                        Text("正在启动本地配置页面服务...")
+                            .font(KinoTheme.Typography.meta)
+                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
+
+                case .listening(let url, let code, let expiresAt):
+                    VStack(spacing: 14) {
+                        #if canImport(UIKit)
+                        if let qrImage = generateQRCodeImage(from: url.absoluteString) {
+                            Image(uiImage: qrImage)
+                                .interpolation(.none)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 190, height: 190)
+                                .padding(14)
+                                .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
+                        #endif
+
+                        VStack(spacing: 4) {
+                            Text(url.absoluteString)
+                                .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(KinoTheme.Palette.amberBright)
+                                .multilineTextAlignment(.center)
+                                .textSelection(.enabled)
+
+                            Text("安全访问码：\(code) · 自动停止时间：\(expiresAt.formatted(date: .omitted, time: .shortened))")
+                                .font(KinoTheme.Typography.micro)
+                                .foregroundStyle(KinoTheme.Palette.textTertiary)
+                        }
+
+                        HStack(spacing: 10) {
+                            #if canImport(UIKit)
+                            KinoGlassButton("复制网址", icon: "doc.on.doc") {
+                                UIPasteboard.general.string = url.absoluteString
+                                KinoHaptics.shared.success()
+                                showBanner("已复制本地配置页面网址到剪贴板", isError: false)
+                            }
+                            #endif
+
+                            KinoAmberButton("在 Safari 打开", icon: "safari") {
+                                openURL(url)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+
+                case .idle, .stopped:
+                    VStack(spacing: 12) {
+                        if case .stopped(let reason) = lanWebServer.state, !reason.isEmpty {
+                            Text(reason)
+                                .font(KinoTheme.Typography.meta)
+                                .foregroundStyle(KinoTheme.Palette.amber)
+                                .multilineTextAlignment(.center)
+                        }
+                        KinoAmberButton("启动局域网网页配置页面", icon: "network") {
+                            lanWebServer.start()
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                }
+            }
+            .padding(16)
+            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.78)
+        }
+    }
+
+    // MARK: - Tab 4: Import / Export & iPhone <-> iPad Sync
 
     private var importAndSyncSection: some View {
         let syncEnabled = container.store.cloudDriveConfig.syncConfigAcrossDevices
         return VStack(alignment: .leading, spacing: 14) {
-            // Sync toggle & direct jump to iPhone <-> iPad Sync
+            // Quick navigation shortcuts to Source Manager & Sync Center
             VStack(alignment: .leading, spacing: 12) {
-                KinoSectionHeader("手机 ↔ 平板同步挂载配置", badge: syncEnabled ? "已开启" : "仅本机")
+                KinoSectionHeader("手机 ↔ 平板同步与片源管理", badge: syncEnabled ? "同步已开启" : "仅本机")
 
                 Toggle(isOn: Binding(
                     get: { container.store.cloudDriveConfig.syncConfigAcrossDevices },
@@ -524,14 +837,26 @@ struct ConfigCenterSheet: View {
                 }
                 .tint(KinoTheme.Palette.amber)
 
-                if let onOpenSyncCenter {
-                    KinoAmberButton("立即同步到我的平板", icon: "iphone.and.arrow.forward") {
-                        dismiss()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                            onOpenSyncCenter()
+                HStack(spacing: 10) {
+                    if let onOpenSourceManager {
+                        KinoGlassButton("管理订阅源", icon: "server.rack") {
+                            lanWebServer.stop()
+                            dismiss()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                onOpenSourceManager()
+                            }
                         }
                     }
-                    .frame(maxWidth: .infinity)
+                    if let onOpenSyncCenter {
+                        KinoAmberButton("同步到平板", icon: "iphone.and.arrow.forward") {
+                            lanWebServer.stop()
+                            dismiss()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                onOpenSyncCenter()
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
                 }
             }
             .padding(16)
@@ -624,6 +949,119 @@ struct ConfigCenterSheet: View {
         editingCredential = container.store.cloudDriveConfig.credential(for: provider)
     }
 
+    private func handleWebLoginCaptured(provider: CloudDriveProvider, credential: String) {
+        var existing = container.store.cloudDriveConfig.credential(for: provider)
+        existing.provider = provider
+        existing.cookieOrToken = credential
+        existing.enabled = true
+        if existing.transferFolderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            existing.transferFolderName = "Lgerkino"
+        }
+        existing.statusMessage = "网页登录成功"
+        container.store.updateCloudDriveCredential(existing)
+        selectedProvider = provider
+        editingCredential = existing
+        showBanner("已通过网页登录保存「\(provider.displayName)」凭证，正在校验账号状态...", isError: false)
+
+        Task {
+            do {
+                let verified = try await container.cloudDriveService.verifyCredential(existing)
+                var updated = container.store.cloudDriveConfig.credential(for: provider)
+                updated.statusMessage = verified
+                container.store.updateCloudDriveCredential(updated)
+                if selectedProvider == provider {
+                    editingCredential = updated
+                }
+                showBanner(verified, isError: false)
+            } catch {
+                // Keep saved credential even if live verification endpoint fluctuates
+                showBanner("已保存「\(provider.displayName)」网页登录凭证（\(error.localizedDescription)）", isError: false)
+            }
+        }
+    }
+
+    private func applyLANSubmission(_ submission: LANWebConfigSubmission) async {
+        isApplyingLANSubmission = true
+        defer { isApplyingLANSubmission = false }
+
+        switch submission {
+        case .subscription(let url, let name):
+            let fallbackName = URL(string: url)?.host ?? "网页推送订阅"
+            let item = SubscriptionItem(
+                id: "sub-\(Int(Date().timeIntervalSince1970 * 1000))",
+                name: name.isEmpty ? fallbackName : name,
+                url: url,
+                type: .tvbox,
+                enabled: true
+            )
+            container.store.upsertSubscription(item)
+            do {
+                let res = try await container.refreshSubscription(item)
+                if !res.multiRepoEntries.isEmpty && res.sites.isEmpty, let first = res.multiRepoEntries.first {
+                    var subCopy = item
+                    subCopy.name = first.name
+                    subCopy.url = first.url
+                    subCopy.lastError = nil
+                    container.store.upsertSubscription(subCopy)
+                    let nested = try await container.refreshSubscription(subCopy)
+                    KinoHaptics.shared.success()
+                    showBanner("已自动展开多仓首条「\(subCopy.name)」：\(nested.sites.count) 个站点\(nested.liveSources.isEmpty ? "" : "、\(nested.liveSources.count) 个直播源")", isError: false)
+                } else {
+                    KinoHaptics.shared.success()
+                    showBanner(
+                        res.warning ?? "已导入订阅「\(item.name)」：\(res.sites.count) 个点播站点\(res.liveSources.isEmpty ? "" : "、\(res.liveSources.count) 个直播源")",
+                        isError: res.sites.isEmpty && res.liveSources.isEmpty
+                    )
+                }
+            } catch {
+                KinoHaptics.shared.error()
+                showBanner("订阅已保存但刷新失败：\(error.localizedDescription)", isError: true)
+            }
+
+        case .cloudDrive(let provider, let cred, let folder):
+            var entry = container.store.cloudDriveConfig.credential(for: provider)
+            entry.provider = provider
+            entry.cookieOrToken = cred
+            entry.transferFolderName = folder
+            entry.enabled = true
+            entry.statusMessage = "已通过局域网网页推送"
+            container.store.updateCloudDriveCredential(entry)
+            selectedProvider = provider
+            editingCredential = entry
+            KinoHaptics.shared.success()
+            showBanner("已保存网页推送的「\(provider.displayName)」凭证", isError: false)
+
+        case .mountedDrive(let name, let kind, let serverURL, let rootPath, let username, let password, let token):
+            let mount = MountedDriveSource(
+                id: "mount-\(Int(Date().timeIntervalSince1970 * 1000))",
+                name: name,
+                kind: kind,
+                serverURL: serverURL,
+                rootPath: rootPath,
+                username: username,
+                password: password,
+                token: token,
+                enabled: true
+            )
+            container.store.upsertMountedDrive(mount)
+            KinoHaptics.shared.success()
+            showBanner("已挂载「\(mount.name)」，现已显示在影院片源列表中", isError: false)
+
+        case .configJSON(let rawJSON):
+            do {
+                let count = try container.store.importCatVodConfigCenterJSON(rawJSON)
+                loadProviderIntoEditor(selectedProvider)
+                KinoHaptics.shared.success()
+                showBanner(count > 0 ? "已导入 \(count) 项网盘/挂载配置" : "未在 JSON 中识别到有效字段", isError: count == 0)
+            } catch {
+                KinoHaptics.shared.error()
+                showBanner(error.localizedDescription, isError: true)
+            }
+        }
+
+        lanWebServer.pendingSubmission = nil
+    }
+
     private func saveCurrentProvider() {
         var copy = editingCredential
         copy.provider = selectedProvider
@@ -677,6 +1115,18 @@ struct ConfigCenterSheet: View {
             bannerMessage = text
         }
     }
+
+    #if canImport(UIKit)
+    private func generateQRCodeImage(from text: String) -> UIImage? {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(text.utf8)
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+        guard let cgImage = Self.ciContext.createCGImage(scaled, from: scaled.extent) else { return nil }
+        return UIImage(cgImage: cgImage)
+    }
+    #endif
 }
 
 // MARK: - Add / Edit Mounted Alist / OpenList / WebDAV Drive Sheet
