@@ -1477,7 +1477,7 @@ public enum CatVodLANScanner {
                 let saLen = socklen_t(addr.pointee.sa_len)
                 if getnameinfo(addr, saLen, &hostname, socklen_t(hostname.count), nil, 0, NI_NUMERICHOST) == 0 {
                     let ip = String(cString: hostname)
-                    let name = String(cString: ptr.pointee.ifa_name)
+                    let name = ptr.pointee.ifa_name.map { String(cString: $0) } ?? ""
                     if name == "en0" || name == "en1" {
                         return ip
                     }

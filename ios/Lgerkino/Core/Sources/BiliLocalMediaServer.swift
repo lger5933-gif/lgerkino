@@ -319,10 +319,16 @@ public final class BiliLocalMediaServer: @unchecked Sendable {
                     return
                 }
 
+                let resumeGuard = NSLock()
                 var resumed = false
                 let resumeOnce: (UInt16?) -> Void = { port in
-                    guard !resumed else { return }
+                    resumeGuard.lock()
+                    if resumed {
+                        resumeGuard.unlock()
+                        return
+                    }
                     resumed = true
+                    resumeGuard.unlock()
                     continuation.resume(returning: port)
                 }
 
@@ -770,7 +776,7 @@ public final class BiliLocalMediaServer: @unchecked Sendable {
                         return
                     }
                 } catch {
-                    if connection.state == .cancelled { return }
+                    if case .cancelled = connection.state { return }
                     continue
                 }
             }
@@ -933,7 +939,7 @@ private final class StreamingProxyBridge: NSObject, URLSessionDataDelegate, @unc
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         guard !data.isEmpty else { return }
-        if connection.state == .cancelled {
+        if case .cancelled = connection.state {
             dataTask.cancel()
             completeOnce(didSend: true)
             return

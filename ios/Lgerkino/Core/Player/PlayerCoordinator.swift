@@ -647,17 +647,17 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         switch aspectMode {
         case .fit:
             player.contentMode = .scaleAspectFit
-            player.view.contentMode = .scaleAspectFit
+            player.view?.contentMode = .scaleAspectFit
         case .fill, .autoCrop:
             player.contentMode = .scaleAspectFill
-            player.view.contentMode = .scaleAspectFill
+            player.view?.contentMode = .scaleAspectFill
         case .ratio16x9, .ratio21x9:
             // Container frame in FullScreenPlayerView is locked to exact 16:9 / 21:9;
             // filling that frame corrects stretched/anamorphic streams and removes bars cleanly.
             player.contentMode = .scaleAspectFill
-            player.view.contentMode = .scaleAspectFill
+            player.view?.contentMode = .scaleAspectFill
         }
-        player.view.setNeedsLayout()
+        player.view?.setNeedsLayout()
         #else
         switch aspectMode {
         case .fit:

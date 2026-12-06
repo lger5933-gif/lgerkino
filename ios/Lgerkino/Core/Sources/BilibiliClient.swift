@@ -1300,10 +1300,7 @@ public final class BilibiliClient: ObservableObject {
             // Fetch tiny `sidx` boxes in parallel to transmux Bilibili DASH `.m4s` into RFC 8216 fMP4 HLS
             // playable by BOTH Apple native AVPlayer (VideoToolbox 4K/HDR) and FFmpeg (KSMEPlayer).
             async let videoSidx = fetchSidxSegments(for: selectedVideo, headers: cdnHeaders)
-            async let audioSidx: [BiliSidxSegment] = {
-                guard let selectedAudio else { return [] }
-                return await fetchSidxSegments(for: selectedAudio, headers: cdnHeaders)
-            }()
+            async let audioSidx = fetchOptionalSidxSegments(for: selectedAudio, headers: cdnHeaders)
             let (vSegs, aSegs) = await (videoSidx, audioSidx)
 
             let proxyURLs = await BiliLocalMediaServer.shared.registerDashSession(
@@ -1419,46 +1416,43 @@ public final class BilibiliClient: ObservableObject {
         preferredQn: Int
     ) async -> (primary: String, backups: [String])? {
         // Try standard `fnval=1` (MP4) first, then `platform=html5&high_quality=1` (works even without login)
-        let candidateURLs: [URL] = await {
-            var urls: [URL] = []
-            if isBangumi, let epId, epId > 0 {
-                var c = URLComponents(string: "https://api.bilibili.com/pgc/player/web/playurl")
-                c?.queryItems = [
-                    URLQueryItem(name: "ep_id", value: "\(epId)"),
-                    URLQueryItem(name: "cid", value: "\(cid)"),
-                    URLQueryItem(name: "qn", value: "\(preferredQn)"),
-                    URLQueryItem(name: "fnver", value: "0"),
-                    URLQueryItem(name: "fnval", value: "1")
+        var candidateURLs: [URL] = []
+        if isBangumi, let epId, epId > 0 {
+            var c = URLComponents(string: "https://api.bilibili.com/pgc/player/web/playurl")
+            c?.queryItems = [
+                URLQueryItem(name: "ep_id", value: "\(epId)"),
+                URLQueryItem(name: "cid", value: "\(cid)"),
+                URLQueryItem(name: "qn", value: "\(preferredQn)"),
+                URLQueryItem(name: "fnver", value: "0"),
+                URLQueryItem(name: "fnval", value: "1")
+            ]
+            if let u = c?.url { candidateURLs.append(u) }
+        } else {
+            if let u = try? await buildWbiSignedURL(
+                base: "https://api.bilibili.com/x/player/wbi/playurl",
+                params: [
+                    "bvid": bvid,
+                    "cid": "\(cid)",
+                    "qn": "\(preferredQn)",
+                    "fnver": "0",
+                    "fnval": "1",
+                    "platform": "html5",
+                    "high_quality": "1"
                 ]
-                if let u = c?.url { urls.append(u) }
-            } else {
-                if let u = try? await buildWbiSignedURL(
-                    base: "https://api.bilibili.com/x/player/wbi/playurl",
-                    params: [
-                        "bvid": bvid,
-                        "cid": "\(cid)",
-                        "qn": "\(preferredQn)",
-                        "fnver": "0",
-                        "fnval": "1",
-                        "platform": "html5",
-                        "high_quality": "1"
-                    ]
-                ) {
-                    urls.append(u)
-                }
-                var c2 = URLComponents(string: "https://api.bilibili.com/x/player/playurl")
-                c2?.queryItems = [
-                    URLQueryItem(name: "bvid", value: bvid),
-                    URLQueryItem(name: "cid", value: "\(cid)"),
-                    URLQueryItem(name: "qn", value: "\(preferredQn)"),
-                    URLQueryItem(name: "fnval", value: "1"),
-                    URLQueryItem(name: "platform", value: "html5"),
-                    URLQueryItem(name: "high_quality", value: "1")
-                ]
-                if let u = c2?.url { urls.append(u) }
+            ) {
+                candidateURLs.append(u)
             }
-            return urls
-        }()
+            var c2 = URLComponents(string: "https://api.bilibili.com/x/player/playurl")
+            c2?.queryItems = [
+                URLQueryItem(name: "bvid", value: bvid),
+                URLQueryItem(name: "cid", value: "\(cid)"),
+                URLQueryItem(name: "qn", value: "\(preferredQn)"),
+                URLQueryItem(name: "fnval", value: "1"),
+                URLQueryItem(name: "platform", value: "html5"),
+                URLQueryItem(name: "high_quality", value: "1")
+            ]
+            if let u = c2?.url { candidateURLs.append(u) }
+        }
 
         for url in candidateURLs {
             guard let (data, _) = try? await performGET(url: url, useCookie: true),
@@ -1476,6 +1470,11 @@ public final class BilibiliClient: ObservableObject {
             }
         }
         return nil
+    }
+
+    private func fetchOptionalSidxSegments(for stream: BiliDashStream?, headers: [String: String]) async -> [BiliSidxSegment] {
+        guard let stream else { return [] }
+        return await fetchSidxSegments(for: stream, headers: headers)
     }
 
     private func fetchSidxSegments(for stream: BiliDashStream, headers: [String: String]) async -> [BiliSidxSegment] {
