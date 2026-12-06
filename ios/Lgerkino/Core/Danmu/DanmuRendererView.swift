@@ -171,7 +171,14 @@ public final class DanmuCanvasUIView: UIView {
     private var bottomSlots: [DanmuTrackSlot] = []
     private let scheduler = DanmuTrackScheduler(minHorizontalGap: 30)
 
-    private let maxActiveBullets = 85
+    private var isAppInBackground: Bool = false
+    private var maxActiveBullets: Int {
+        let thermal = ProcessInfo.processInfo.thermalState
+        if ProcessInfo.processInfo.isLowPowerModeEnabled || thermal == .serious || thermal == .critical {
+            return 48
+        }
+        return 85
+    }
     private var droppedCount = 0
     private var lastStatReportTime: CFTimeInterval = 0
 
@@ -193,7 +200,47 @@ public final class DanmuCanvasUIView: UIView {
             }
             .store(in: &cancellables)
 
+        NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+            .sink { [weak self] _ in
+                self?.handleDidEnterBackground()
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)
+            .sink { [weak self] _ in
+                self?.handleWillEnterForeground()
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
+            .sink { [weak self] _ in
+                self?.layerPool.removeAll(keepingCapacity: false)
+            }
+            .store(in: &cancellables)
+
         startDisplayLink()
+    }
+
+    private func handleDidEnterBackground() {
+        isAppInBackground = true
+        displayLink?.isPaused = true
+        lastFrameTimestamp = 0
+        clearActiveBullets()
+        layerPool.removeAll(keepingCapacity: false)
+    }
+
+    private func handleWillEnterForeground() {
+        isAppInBackground = false
+        lastFrameTimestamp = 0
+        syncDisplayLinkPauseState()
+    }
+
+    private func syncDisplayLinkPauseState() {
+        let shouldRun = !isAppInBackground && currentSettings.enabled && (isPlaying || !activeBullets.isEmpty)
+        displayLink?.isPaused = !shouldRun
+        if !shouldRun {
+            lastFrameTimestamp = 0
+        }
     }
 
     public func updateState(settings: DanmuSettings, playbackTime: TimeInterval, isPlaying: Bool) {
@@ -203,6 +250,7 @@ public final class DanmuCanvasUIView: UIView {
 
         if !settings.enabled {
             if wasEnabled { clearActiveBullets() }
+            syncDisplayLinkPauseState()
             return
         }
 
@@ -213,6 +261,7 @@ public final class DanmuCanvasUIView: UIView {
         }
         self.playbackTime = playbackTime
         self.lastPlaybackTime = playbackTime
+        syncDisplayLinkPauseState()
     }
 
     public func teardown() {
@@ -273,6 +322,8 @@ public final class DanmuCanvasUIView: UIView {
         if isPlaying {
             drainTimelineBullets()
             advanceActiveBullets(dt: dt, now: now)
+        } else if activeBullets.isEmpty {
+            syncDisplayLinkPauseState()
         }
     }
 
@@ -447,6 +498,7 @@ public final class DanmuCanvasUIView: UIView {
                 x: startX
             )
         )
+        syncDisplayLinkPauseState()
         return true
     }
 

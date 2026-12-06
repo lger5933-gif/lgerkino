@@ -42,17 +42,20 @@ struct BilibiliView: View {
     @State private var isLoadingMore: Bool = false
     @State private var errorMessage: String?
     @State private var didInitialBootstrap: Bool = false
+    @State private var viewportWidth: CGFloat = 393
 
     private var bili: BilibiliClient { container.bilibiliClient }
 
     private var videoGridColumns: [GridItem] {
-        let count = horizontalSizeClass == .regular ? 3 : 2
-        return Array(repeating: GridItem(.flexible(), spacing: 12), count: count)
+        let hPad = KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular)
+        let count = KinoLayoutMetrics.wideCardColumnCount(forWidth: max(280, viewportWidth - hPad * 2))
+        return KinoLayoutMetrics.gridColumns(count: count, spacing: 12)
     }
 
     private var bangumiGridColumns: [GridItem] {
-        let count = horizontalSizeClass == .regular ? 5 : 3
-        return Array(repeating: GridItem(.flexible(), spacing: 12), count: count)
+        let hPad = KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular)
+        let count = KinoLayoutMetrics.posterColumnCount(forWidth: max(280, viewportWidth - hPad * 2))
+        return KinoLayoutMetrics.gridColumns(count: count, spacing: 12)
     }
 
     var body: some View {
@@ -67,10 +70,11 @@ struct BilibiliView: View {
 
                 activeFeedContent
             }
-            .padding(.horizontal, horizontalSizeClass == .regular ? 28 : 16)
+            .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
             .padding(.top, 12)
             .padding(.bottom, horizontalSizeClass == .regular ? 36 : KinoTheme.Spacing.floatingDockClearance)
         }
+        .readViewportWidth($viewportWidth)
         .refreshable {
             await loadFeed(activeFeed, reset: true)
         }

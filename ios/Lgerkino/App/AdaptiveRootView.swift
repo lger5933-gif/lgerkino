@@ -12,14 +12,43 @@ struct AdaptiveRootView: View {
     @Namespace private var sidebarNamespace
 
     var body: some View {
-        Group {
-            if horizontalSizeClass == .regular {
-                iPadSplitShell
-            } else {
-                iPhoneFloatingDockShell
+        GeometryReader { geo in
+            let useSidebar = KinoLayoutMetrics.shouldUseSidebarShell(
+                isRegular: horizontalSizeClass == .regular,
+                windowWidth: geo.size.width
+            )
+
+            Group {
+                if useSidebar {
+                    iPadSplitShell(windowWidth: geo.size.width)
+                } else {
+                    iPhoneFloatingDockShell
+                }
+            }
+            .onChange(of: geo.size.width) { newWidth in
+                if horizontalSizeClass == .regular {
+                    let target: NavigationSplitViewVisibility = newWidth >= 940 ? .all : .automatic
+                    if columnVisibility != target {
+                        columnVisibility = target
+                    }
+                }
             }
         }
         .background(ObsidianBackdrop())
+        .background {
+            // Hardware keyboard shortcuts for iPad Magic Keyboard (⌘1~⌘5 tabs, ⌘F global search)
+            Group {
+                Button("") { container.selectTab(.cinema) }.keyboardShortcut("1", modifiers: .command)
+                Button("") { container.selectTab(.live) }.keyboardShortcut("2", modifiers: .command)
+                Button("") { container.selectTab(.bilibili) }.keyboardShortcut("3", modifiers: .command)
+                Button("") { container.selectTab(.search) }.keyboardShortcut("4", modifiers: .command)
+                Button("") { container.selectTab(.library) }.keyboardShortcut("5", modifiers: .command)
+                Button("") { container.selectTab(.search) }.keyboardShortcut("f", modifiers: .command)
+            }
+            .opacity(0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
         .fullScreenCover(item: $container.activePlaybackRequest) { request in
             FullScreenPlayerView(request: request)
                 .environmentObject(container)
@@ -53,10 +82,11 @@ struct AdaptiveRootView: View {
 
     // MARK: - iPad Regular SplitView Shell
 
-    private var iPadSplitShell: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
+    private func iPadSplitShell(windowWidth: CGFloat) -> some View {
+        let idealSidebar: CGFloat = windowWidth >= 1100 ? 272 : 244
+        return NavigationSplitView(columnVisibility: $columnVisibility) {
             iPadSidebar
-                .navigationSplitViewColumnWidth(min: 242, ideal: 266, max: 296)
+                .navigationSplitViewColumnWidth(min: 224, ideal: idealSidebar, max: 296)
                 .toolbar(.hidden, for: .navigationBar)
         } detail: {
             NavigationStack {
@@ -97,6 +127,24 @@ struct AdaptiveRootView: View {
                             .foregroundStyle(KinoTheme.Palette.amber.opacity(0.88))
                     }
                     Spacer()
+
+                    Button {
+                        KinoHaptics.shared.selection()
+                        withAnimation(KinoTheme.Motion.pillGlide) {
+                            container.selectTab(.search)
+                        }
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(
+                                container.selectedTab == .search
+                                    ? KinoTheme.Palette.amberBright
+                                    : KinoTheme.Palette.textSecondary
+                            )
+                            .frame(width: 30, height: 30)
+                            .background(KinoTheme.Palette.surfaceElevated.opacity(0.85), in: Circle())
+                    }
+                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 22)
@@ -129,12 +177,25 @@ struct AdaptiveRootView: View {
                             showDot: true
                         )
                         Spacer()
-                        KinoTelemetryBadge("v\(container.telemetry.appVersion)", tone: .neutral)
+                        KinoTelemetryBadge("v\(container.telemetry.appVersion)", tone: .online)
                     }
-                    Text("点播生态 · Phase 2 就绪")
+                    Text("全能聚合影院 · V1 正式版")
                         .font(KinoTheme.Typography.meta)
                         .foregroundStyle(KinoTheme.Palette.textSecondary)
                         .lineLimit(1)
+
+                    HStack(spacing: 6) {
+                        Text(container.activeSite?.name ?? "未选点播站")
+                            .font(KinoTheme.Typography.micro)
+                            .foregroundStyle(KinoTheme.Palette.textTertiary)
+                            .lineLimit(1)
+                        Spacer()
+                        if container.bilibiliClient.isAuthenticated {
+                            Text("B站已登录")
+                                .font(KinoTheme.Typography.micro)
+                                .foregroundStyle(KinoTheme.Palette.onlineGreen)
+                        }
+                    }
                 }
                 .padding(14)
                 .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.72)

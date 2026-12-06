@@ -155,3 +155,81 @@ public enum KinoTheme {
         public static let cinemaFade = Animation.easeOut(duration: 0.38)
     }
 }
+
+// MARK: - Responsive iPhone & iPad Split View Layout Metrics
+
+/// Pure width-aware layout calculator supporting iPhone, iPad Slide Over, iPad 1/2 Split View, and full-screen iPadOS.
+public enum KinoLayoutMetrics {
+    /// Horizontal outer gutter adapted to available container width.
+    public static func horizontalPadding(forWidth width: CGFloat, isRegular: Bool) -> CGFloat {
+        if width >= 960 { return 30 }
+        if width >= 680 || isRegular { return 24 }
+        return 16
+    }
+
+    /// Optimal vertical poster (2:3 / 3:4) column count for VOD & Bangumi grids.
+    public static func posterColumnCount(forWidth width: CGFloat) -> Int {
+        switch width {
+        case ..<440: return 3
+        case 440..<640: return 4
+        case 640..<880: return 5
+        default: return 6
+        }
+    }
+
+    /// Optimal 16:9 wide-card column count for Angel Live rooms & Bilibili videos.
+    public static func wideCardColumnCount(forWidth width: CGFloat) -> Int {
+        switch width {
+        case ..<460: return 2
+        case 460..<760: return 2
+        case 760..<1040: return 3
+        default: return 4
+        }
+    }
+
+    /// Optimal compact row-card column count for IPTV channels & dense lists.
+    public static func listColumnCount(forWidth width: CGFloat) -> Int {
+        switch width {
+        case ..<640: return 1
+        case 640..<1020: return 2
+        default: return 3
+        }
+    }
+
+    public static func gridColumns(count: Int, spacing: CGFloat = 12) -> [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: spacing), count: max(1, count))
+    }
+
+    /// True when the available window width is wide enough for an expanded iPad sidebar + detail split view.
+    public static func shouldUseSidebarShell(isRegular: Bool, windowWidth: CGFloat) -> Bool {
+        isRegular && windowWidth >= 660
+    }
+}
+
+public struct KinoViewportWidthReader: ViewModifier {
+    @Binding var width: CGFloat
+
+    public func body(content: Content) -> some View {
+        content.background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear {
+                        if abs(width - geo.size.width) > 1 {
+                            width = geo.size.width
+                        }
+                    }
+                    .onChange(of: geo.size.width) { newWidth in
+                        if abs(width - newWidth) > 1 {
+                            width = newWidth
+                        }
+                    }
+            }
+        )
+    }
+}
+
+public extension View {
+    func readViewportWidth(_ width: Binding<CGFloat>) -> some View {
+        modifier(KinoViewportWidthReader(width: width))
+    }
+}

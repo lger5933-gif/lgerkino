@@ -15,6 +15,9 @@ public final class KinoImageCache: @unchecked Sendable {
     #endif
     private let diskDirectory: URL
     private let session: URLSession
+    #if canImport(UIKit)
+    private var lifecycleObservers: [NSObjectProtocol] = []
+    #endif
 
     private init() {
         #if canImport(UIKit)
@@ -32,6 +35,27 @@ public final class KinoImageCache: @unchecked Sendable {
         config.timeoutIntervalForRequest = 12
         config.urlCache = URLCache(memoryCapacity: 24 * 1024 * 1024, diskCapacity: 120 * 1024 * 1024)
         self.session = URLSession(configuration: config)
+
+        #if canImport(UIKit)
+        let memObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.purgeMemoryOnly()
+        }
+        let bgObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.purgeMemoryOnly()
+            DispatchQueue.global(qos: .utility).async {
+                self?.pruneDiskCache(maxBytes: 180 * 1024 * 1024)
+            }
+        }
+        lifecycleObservers = [memObserver, bgObserver]
+        #endif
     }
 
     private func cacheKey(for urlString: String) -> String {
@@ -90,10 +114,88 @@ public final class KinoImageCache: @unchecked Sendable {
     }
     #endif
 
-    public func clearCache() {
+    /// Immediately frees decoded in-memory bitmaps & URLCache RAM without touching disk posters.
+    public func purgeMemoryOnly() {
         #if canImport(UIKit)
         memoryCache.removeAllObjects()
         #endif
+        session.configuration.urlCache?.removeAllCachedResponses()
+    }
+
+    /// Computes total disk bytes occupied by cached posters in the cache directory.
+    public func diskCacheSizeBytes() -> Int64 {
+        Self.directorySizeBytes(at: diskDirectory)
+    }
+
+    public func formattedDiskCacheSize() -> String {
+        ByteCountFormatter.string(fromByteCount: diskCacheSizeBytes(), countStyle: .file)
+    }
+
+    /// Prunes oldest cached files (LRU by modification date) until disk usage falls under `maxBytes`.
+    @discardableResult
+    public func pruneDiskCache(maxBytes: Int64) -> Int {
+        Self.pruneDirectory(at: diskDirectory, maxBytes: maxBytes)
+    }
+
+    public static func directorySizeBytes(at directory: URL) -> Int64 {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return 0
+        }
+        return urls.reduce(into: Int64(0)) { total, url in
+            if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize {
+                total += Int64(size)
+            }
+        }
+    }
+
+    @discardableResult
+    public static func pruneDirectory(at directory: URL, maxBytes: Int64) -> Int {
+        let limit = max(0, maxBytes)
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return 0
+        }
+
+        struct Entry {
+            let url: URL
+            let size: Int64
+            let modified: Date
+        }
+
+        var entries: [Entry] = []
+        var totalBytes: Int64 = 0
+        for url in urls {
+            let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            let size = Int64(values?.fileSize ?? 0)
+            let modified = values?.contentModificationDate ?? .distantPast
+            totalBytes += size
+            entries.append(Entry(url: url, size: size, modified: modified))
+        }
+
+        guard totalBytes > limit else { return 0 }
+        entries.sort { $0.modified < $1.modified }
+
+        var removed = 0
+        for entry in entries where totalBytes > limit {
+            if (try? fm.removeItem(at: entry.url)) != nil {
+                totalBytes -= entry.size
+                removed += 1
+            }
+        }
+        return removed
+    }
+
+    public func clearCache() {
+        purgeMemoryOnly()
         try? FileManager.default.removeItem(at: diskDirectory)
         try? FileManager.default.createDirectory(at: diskDirectory, withIntermediateDirectories: true)
     }

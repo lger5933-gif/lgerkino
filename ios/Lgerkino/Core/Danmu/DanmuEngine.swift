@@ -123,6 +123,59 @@ public enum DanmuParser {
     }
 }
 
+// MARK: - High-Density Live Danmu Rate Limiter (>80/sec Smooth Backpressure)
+
+/// Sliding-window rate limiter preventing high-density live danmu storms (>80 bullets/sec)
+/// from saturating main-thread CoreAnimation layout or causing thermal throttling.
+public struct DanmuRateLimiter: Sendable {
+    public var maxBulletsPerSecond: Int
+    public let windowSeconds: TimeInterval
+    private var timestamps: [TimeInterval] = []
+    private var headIndex: Int = 0
+    public private(set) var droppedCount: Int = 0
+
+    public init(maxBulletsPerSecond: Int = 80, windowSeconds: TimeInterval = 1.0) {
+        self.maxBulletsPerSecond = max(1, maxBulletsPerSecond)
+        self.windowSeconds = max(0.1, windowSeconds)
+    }
+
+    public static func recommendedRateLimit(
+        thermalState: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState,
+        isLowPowerMode: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled
+    ) -> Int {
+        if isLowPowerMode || thermalState == .serious || thermalState == .critical {
+            return 45
+        }
+        return 80
+    }
+
+    /// Returns `true` if the bullet is admitted; returns `false` and increments `droppedCount` when congested.
+    public mutating func shouldAdmit(at timestamp: TimeInterval) -> Bool {
+        let cutoff = timestamp - windowSeconds
+        while headIndex < timestamps.count && timestamps[headIndex] < cutoff {
+            headIndex += 1
+        }
+        if headIndex > 64 && headIndex * 2 >= timestamps.count {
+            timestamps.removeFirst(headIndex)
+            headIndex = 0
+        }
+
+        let activeInWindow = timestamps.count - headIndex
+        if activeInWindow >= maxBulletsPerSecond {
+            droppedCount += 1
+            return false
+        }
+        timestamps.append(timestamp)
+        return true
+    }
+
+    public mutating func reset() {
+        timestamps.removeAll(keepingCapacity: false)
+        headIndex = 0
+        droppedCount = 0
+    }
+}
+
 // MARK: - Danmu Pipeline Coordinator
 
 @MainActor
@@ -140,10 +193,18 @@ public final class DanmuEngine: ObservableObject {
     public let resetCursorSubject = PassthroughSubject<TimeInterval, Never>()
 
     private let session: URLSession
+    private var realtimeRateLimiter: DanmuRateLimiter
+    private var rendererDroppedCount: Int = 0
 
-    public init(settings: DanmuSettings = .default, session: URLSession = .shared) {
+    public init(
+        settings: DanmuSettings = .default,
+        session: URLSession = .shared,
+        maxRealtimeBulletsPerSecond: Int? = nil
+    ) {
         self.settings = settings
         self.session = session
+        let cap = maxRealtimeBulletsPerSecond ?? DanmuRateLimiter.recommendedRateLimit()
+        self.realtimeRateLimiter = DanmuRateLimiter(maxBulletsPerSecond: cap)
     }
 
     public func loadTimeline(_ items: [DanmuItem], label: String) {
@@ -156,13 +217,29 @@ public final class DanmuEngine: ObservableObject {
         timelineItems = []
         sourceLabel = "未匹配弹幕"
         activeBulletCount = 0
+        rendererDroppedCount = 0
+        realtimeRateLimiter.reset()
+        droppedForBackpressureCount = 0
         resetCursorSubject.send(0)
     }
 
-    public func emitRealtimeBullet(_ item: DanmuItem) {
-        guard settings.enabled else { return }
-        guard !DanmuParser.isBlocked(item.text, blockWords: settings.blockWords) else { return }
+    @discardableResult
+    public func emitRealtimeBullet(_ item: DanmuItem, at timestamp: TimeInterval = Date().timeIntervalSinceReferenceDate) -> Bool {
+        guard settings.enabled else { return false }
+        guard !DanmuParser.isBlocked(item.text, blockWords: settings.blockWords) else { return false }
+        realtimeRateLimiter.maxBulletsPerSecond = min(
+            realtimeRateLimiter.maxBulletsPerSecond,
+            DanmuRateLimiter.recommendedRateLimit()
+        )
+        guard realtimeRateLimiter.shouldAdmit(at: timestamp) else {
+            let totalDropped = rendererDroppedCount + realtimeRateLimiter.droppedCount
+            if droppedForBackpressureCount != totalDropped {
+                droppedForBackpressureCount = totalDropped
+            }
+            return false
+        }
         realtimeBulletSubject.send(item)
+        return true
     }
 
     /// Generates a rich synthetic danmu timeline for testing 120Hz iPhone / 60Hz iPad anti-overlap scrolling.
@@ -261,6 +338,10 @@ public final class DanmuEngine: ObservableObject {
 
     internal func reportRenderStats(active: Int, dropped: Int) {
         if activeBulletCount != active { activeBulletCount = active }
-        if droppedForBackpressureCount != dropped { droppedForBackpressureCount = dropped }
+        rendererDroppedCount = dropped
+        let totalDropped = rendererDroppedCount + realtimeRateLimiter.droppedCount
+        if droppedForBackpressureCount != totalDropped {
+            droppedForBackpressureCount = totalDropped
+        }
     }
 }

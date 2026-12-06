@@ -9,6 +9,7 @@ import SwiftUI
 public struct FullScreenPlayerView: View {
     @EnvironmentObject private var container: AppContainer
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     public let request: PlaybackMediaRequest
 
@@ -21,6 +22,7 @@ public struct FullScreenPlayerView: View {
     @State private var showTelemetryOverlay: Bool = false
     @State private var autoHideTask: Task<Void, Never>?
     @State private var danmuMatchTask: Task<Void, Never>?
+    @State private var suspendedLiveDanmuInBackground: Bool = false
 
     public init(request: PlaybackMediaRequest) {
         self.request = request
@@ -98,6 +100,21 @@ public struct FullScreenPlayerView: View {
             castManager.stopDiscovery()
             coordinator.shutdown()
             OrientationManager.shared.exitPlayerOrientation()
+        }
+        .onChange(of: scenePhase) { newPhase in
+            guard let activeReq = coordinator.currentRequest ?? Optional(request),
+                  let liveCtx = activeReq.liveContext,
+                  case .angelLive = liveCtx else {
+                return
+            }
+            if newPhase == .background {
+                // Disconnect live WebSocket + JS danmu parser in background/PiP to eliminate battery & thermal drain
+                suspendedLiveDanmuInBackground = true
+                container.liveDanmuService.disconnect()
+            } else if newPhase == .active && suspendedLiveDanmuInBackground {
+                suspendedLiveDanmuInBackground = false
+                triggerDanmuForRequest(activeReq)
+            }
         }
     }
 

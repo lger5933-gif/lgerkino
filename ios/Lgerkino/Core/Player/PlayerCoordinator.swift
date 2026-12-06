@@ -11,6 +11,51 @@ import UIKit
 import KSPlayer
 #endif
 
+// MARK: - Thermal & Memory-Safe Playback Buffer Policy
+
+/// Pure policy resolving VideoToolbox hardware decode & dynamic buffer caps from live/VOD mode and thermal pressure.
+public struct PlaybackThermalPolicy: Equatable, Sendable {
+    public let preferredForwardBufferDuration: TimeInterval
+    public let maxBufferDuration: TimeInterval
+    public let preferHardwareDecode: Bool
+    public let allowProMotion120Hz: Bool
+    public let statusLabel: String
+
+    public static func resolve(
+        isLive: Bool,
+        thermalState: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState,
+        isLowPowerMode: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled
+    ) -> PlaybackThermalPolicy {
+        let underPressure = isLowPowerMode || thermalState == .serious || thermalState == .critical
+        if isLive {
+            return PlaybackThermalPolicy(
+                preferredForwardBufferDuration: underPressure ? 2.0 : 3.0,
+                maxBufferDuration: underPressure ? 6.0 : 10.0,
+                preferHardwareDecode: true,
+                allowProMotion120Hz: !underPressure,
+                statusLabel: underPressure ? "节能直播缓冲" : "低延迟直播"
+            )
+        }
+        return PlaybackThermalPolicy(
+            preferredForwardBufferDuration: underPressure ? 10.0 : 15.0,
+            maxBufferDuration: underPressure ? 18.0 : 30.0,
+            preferHardwareDecode: true,
+            allowProMotion120Hz: !underPressure,
+            statusLabel: underPressure ? "温控保护中" : "VideoToolbox 硬解"
+        )
+    }
+
+    public static func thermalStateDescription(_ state: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState) -> String {
+        switch state {
+        case .nominal: return "正常 (Nominal)"
+        case .fair: return "微温 (Fair)"
+        case .serious: return "偏热 · 已自动限流"
+        case .critical: return "高温 · 强制节能降载"
+        @unknown default: return "正常"
+        }
+    }
+}
+
 /// Dual-engine playback coordinator supporting:
 /// - KSPlayer (`KSAVPlayer` VideoToolbox HDR + `KSMEPlayer` FFmpeg fallback) when linked
 /// - Native `AVPlayer` + `AVPictureInPictureController` fallback with full header/track/NowPlaying support
@@ -646,10 +691,11 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
 
     #if canImport(KSPlayer)
     private func loadWithKSPlayer(request: PlaybackMediaRequest) {
-        // Apply Lgerkino thermal-safe buffer limits (15s forward, 30s max) & HW decode priority.
-        KSOptions.hardwareDecode = true
-        KSOptions.preferredForwardBufferDuration = request.isLive ? 3.0 : 15.0
-        KSOptions.maxBufferDuration = request.isLive ? 10.0 : 30.0
+        // Apply Lgerkino thermal-safe dynamic buffer limits (normal 15s/30s, thermal-throttled 10s/18s) & HW decode priority.
+        let thermalPolicy = PlaybackThermalPolicy.resolve(isLive: request.isLive)
+        KSOptions.hardwareDecode = thermalPolicy.preferHardwareDecode
+        KSOptions.preferredForwardBufferDuration = thermalPolicy.preferredForwardBufferDuration
+        KSOptions.maxBufferDuration = thermalPolicy.maxBufferDuration
         KSOptions.canStartPictureInPictureAutomaticallyFromInline = autoEnterPiP
 
         switch request.preferredEngine {
@@ -665,9 +711,9 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         }
 
         let options = KSOptions()
-        options.hardwareDecode = true
-        options.preferredForwardBufferDuration = request.isLive ? 3.0 : 15.0
-        options.maxBufferDuration = request.isLive ? 10.0 : 30.0
+        options.hardwareDecode = thermalPolicy.preferHardwareDecode
+        options.preferredForwardBufferDuration = thermalPolicy.preferredForwardBufferDuration
+        options.maxBufferDuration = thermalPolicy.maxBufferDuration
         options.canStartPictureInPictureAutomaticallyFromInline = autoEnterPiP
         options.startPlayTime = request.startTime
         options.startPlayRate = playbackRate
@@ -707,9 +753,10 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         let assetOptions: [String: Any] = request.headers.isEmpty
             ? [:]
             : ["AVURLAssetHTTPHeaderFieldsKey": request.headers]
+        let thermalPolicy = PlaybackThermalPolicy.resolve(isLive: request.isLive)
         let asset = AVURLAsset(url: request.url, options: assetOptions)
         let item = AVPlayerItem(asset: asset)
-        item.preferredForwardBufferDuration = request.isLive ? 3.0 : 18.0
+        item.preferredForwardBufferDuration = thermalPolicy.preferredForwardBufferDuration
 
         let player = AVPlayer(playerItem: item)
         player.allowsExternalPlayback = true

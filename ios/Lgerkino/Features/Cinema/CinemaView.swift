@@ -33,12 +33,14 @@ struct CinemaView: View {
     @State private var showingSyncCenter: Bool = false
     @State private var showingPlayerLab: Bool = false
     @State private var selectedVodForDetail: VodItem?
+    @State private var viewportWidth: CGFloat = 393
 
     @Namespace private var categoryNamespace
 
     private var gridColumns: [GridItem] {
-        let count = horizontalSizeClass == .regular ? 5 : 3
-        return Array(repeating: GridItem(.flexible(), spacing: 12), count: count)
+        let hPad = KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular)
+        let count = KinoLayoutMetrics.posterColumnCount(forWidth: max(280, viewportWidth - hPad * 2))
+        return KinoLayoutMetrics.gridColumns(count: count, spacing: 12)
     }
 
     private var displayedItems: [VodItem] {
@@ -81,10 +83,11 @@ struct CinemaView: View {
                     emptySiteGuidanceCard
                 }
             }
-            .padding(.horizontal, horizontalSizeClass == .regular ? 28 : 16)
+            .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
             .padding(.top, 10)
             .padding(.bottom, horizontalSizeClass == .regular ? 36 : KinoTheme.Spacing.floatingDockClearance)
         }
+        .readViewportWidth($viewportWidth)
         .refreshable {
             await reloadActiveSite(forceRefresh: true)
         }

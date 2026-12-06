@@ -1240,7 +1240,7 @@ public struct MilestoneStatus: Identifiable, Hashable, Sendable {
             phase: "PHASE 5",
             title: "全源聚合搜索 & 细节调优",
             detail: "影视/直播/B站并发流式聚合检索、iPad 分屏微调与长时发热内存压测",
-            isReady: false
+            isReady: true
         )
     ]
 }

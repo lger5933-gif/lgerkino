@@ -31,7 +31,7 @@ struct LgerkinoApp: App {
                 .tint(KinoTheme.Palette.amber)
                 .onChange(of: scenePhase) { newPhase in
                     if newPhase == .background {
-                        container.angelLiveManager.releaseIdleRuntimes(olderThan: 60)
+                        container.handleBackgroundTransition()
                     }
                 }
         }

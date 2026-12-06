@@ -42,6 +42,7 @@ struct LiveView: View {
     @State private var showingAngelConfig: Bool = false
     @State private var showingIPTVManager: Bool = false
     @State private var showingSyncBackup: Bool = false
+    @State private var viewportWidth: CGFloat = 393
 
     @Namespace private var modeNamespace
     @Namespace private var platformNamespace
@@ -64,13 +65,15 @@ struct LiveView: View {
     }
 
     private var roomGridColumns: [GridItem] {
-        let count = horizontalSizeClass == .regular ? 3 : 2
-        return Array(repeating: GridItem(.flexible(), spacing: 12), count: count)
+        let hPad = KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular)
+        let count = KinoLayoutMetrics.wideCardColumnCount(forWidth: max(280, viewportWidth - hPad * 2))
+        return KinoLayoutMetrics.gridColumns(count: count, spacing: 12)
     }
 
     private var iptvGridColumns: [GridItem] {
-        let count = horizontalSizeClass == .regular ? 2 : 1
-        return Array(repeating: GridItem(.flexible(), spacing: 10), count: count)
+        let hPad = KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular)
+        let count = KinoLayoutMetrics.listColumnCount(forWidth: max(280, viewportWidth - hPad * 2))
+        return KinoLayoutMetrics.gridColumns(count: count, spacing: 10)
     }
 
     var body: some View {
@@ -85,10 +88,11 @@ struct LiveView: View {
                         iptvSection
                     }
                 }
-                .padding(.horizontal, horizontalSizeClass == .regular ? 28 : 16)
+                .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
                 .padding(.top, 12)
                 .padding(.bottom, horizontalSizeClass == .regular ? 36 : KinoTheme.Spacing.floatingDockClearance)
             }
+            .readViewportWidth($viewportWidth)
             .refreshable {
                 if mode == .platforms {
                     await reloadCurrentAngelPlugin(forceSyncCategories: true)

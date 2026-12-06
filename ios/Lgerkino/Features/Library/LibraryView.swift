@@ -8,7 +8,10 @@ struct LibraryView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var keychainCheckState: KeychainCheckState = .idle
-    @State private var showRoadmapExpanded: Bool = true
+    @State private var showRoadmapExpanded: Bool = false
+    @State private var cacheSizeLabel: String = KinoImageCache.shared.formattedDiskCacheSize()
+    @State private var cacheCleanupToast: String?
+    @State private var viewportWidth: CGFloat = 393
 
     @State private var showingHistorySheet: Bool = false
     @State private var showingFavoritesSheet: Bool = false
@@ -36,9 +39,13 @@ struct LibraryView: View {
                 deviceTelemetryConsole
                 roadmapSection
             }
-            .padding(.horizontal, horizontalSizeClass == .regular ? 28 : 16)
+            .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
             .padding(.top, 12)
             .padding(.bottom, horizontalSizeClass == .regular ? 36 : KinoTheme.Spacing.floatingDockClearance)
+        }
+        .readViewportWidth($viewportWidth)
+        .onAppear {
+            cacheSizeLabel = KinoImageCache.shared.formattedDiskCacheSize()
         }
         .background(ObsidianBackdrop(accentIntensity: 0.85))
         .toolbar(.hidden, for: .navigationBar)
@@ -449,28 +456,49 @@ struct LibraryView: View {
                     telemetryDivider
                     telemetryRow(label: "显示刷新率上限", value: "\(container.telemetry.maxRefreshRate) FPS · \(container.telemetry.maxRefreshRate >= 120 ? "ProMotion 就绪" : "标准刷新")")
                     telemetryDivider
+                    telemetryRow(label: "温控与解码策略", value: "\(PlaybackThermalPolicy.thermalStateDescription()) · \(PlaybackThermalPolicy.resolve(isLive: false).statusLabel)")
+                    telemetryDivider
+                    telemetryRow(label: "图片与临时缓存", value: cacheSizeLabel)
+                    telemetryDivider
                     telemetryRow(label: "Bundle ID", value: container.telemetry.bundleIdentifier)
                     telemetryDivider
                     telemetryRow(label: "架构约束", value: "单 Target · 零付费权限 · 零 JIT")
                 }
 
                 HStack(spacing: 10) {
-                    KinoGlassButton("验证 Keychain 安全存储", icon: "key.fill") {
+                    KinoGlassButton("验证 Keychain", icon: "key.fill") {
                         runKeychainSelfTest()
                     }
 
-                    Spacer(minLength: 6)
-
-                    switch keychainCheckState {
-                    case .idle:
-                        KinoTelemetryBadge("待检测", tone: .neutral)
-                    case .verified(let msg):
-                        KinoTelemetryBadge(msg, tone: .online, showDot: true)
-                    case .failed(let msg):
-                        KinoTelemetryBadge(msg, tone: .live, showDot: true)
+                    KinoGlassButton("释放内存与缓存", icon: "sparkles") {
+                        container.performFullMemoryAndCacheCleanup()
+                        cacheSizeLabel = KinoImageCache.shared.formattedDiskCacheSize()
+                        KinoHaptics.shared.success()
+                        withAnimation(KinoTheme.Motion.standard) {
+                            cacheCleanupToast = "已释放缓存与空闲 JS 运行时"
+                        }
                     }
+
+                    Spacer(minLength: 4)
                 }
                 .padding(.top, 2)
+
+                if keychainCheckState != .idle || cacheCleanupToast != nil {
+                    HStack(spacing: 8) {
+                        switch keychainCheckState {
+                        case .idle:
+                            EmptyView()
+                        case .verified(let msg):
+                            KinoTelemetryBadge(msg, tone: .online, showDot: true)
+                        case .failed(let msg):
+                            KinoTelemetryBadge(msg, tone: .live, showDot: true)
+                        }
+                        if let toast = cacheCleanupToast {
+                            KinoTelemetryBadge(toast, tone: .amber, showDot: true)
+                        }
+                        Spacer()
+                    }
+                }
             }
             .padding(18)
         }
@@ -499,8 +527,10 @@ struct LibraryView: View {
     // MARK: - Build Roadmap
 
     private var roadmapSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            KinoSectionHeader("分批打磨进度", badge: "3 / 6 完成", actionTitle: showRoadmapExpanded ? "收起" : "展开") {
+        let readyCount = MilestoneStatus.roadmap.filter(\.isReady).count
+        let totalCount = MilestoneStatus.roadmap.count
+        return VStack(alignment: .leading, spacing: 12) {
+            KinoSectionHeader("分批打磨进度", badge: "\(readyCount) / \(totalCount) 完成", actionTitle: showRoadmapExpanded ? "收起" : "展开") {
                 withAnimation(KinoTheme.Motion.standard) {
                     showRoadmapExpanded.toggle()
                 }

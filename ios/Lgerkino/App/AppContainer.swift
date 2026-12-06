@@ -17,8 +17,8 @@ public struct DeviceTelemetry: Equatable, Sendable {
     @MainActor
     public static func current() -> DeviceTelemetry {
         let info = Bundle.main.infoDictionary ?? [:]
-        let appVersion = (info["CFBundleShortVersionString"] as? String) ?? "0.2.0"
-        let buildNumber = (info["CFBundleVersion"] as? String) ?? "2"
+        let appVersion = (info["CFBundleShortVersionString"] as? String) ?? "1.0.0"
+        let buildNumber = (info["CFBundleVersion"] as? String) ?? "5"
         let bundleId = Bundle.main.bundleIdentifier ?? "com.lgerkino.app"
 
         #if canImport(UIKit)
@@ -97,6 +97,7 @@ public final class AppContainer: ObservableObject {
     public let angelLiveManager: AngelLiveManager
     public let liveDanmuService: LiveDanmuService
     public let bilibiliClient: BilibiliClient
+    public let searchAggregator: SearchAggregator
     private let userDefaults: UserDefaults
     private var cancellables: Set<AnyCancellable> = []
 
@@ -126,6 +127,14 @@ public final class AppContainer: ObservableObject {
         self.liveDanmuService = LiveDanmuService(angelLive: angelMgr)
         let biliClient = BilibiliClient(keychain: keychain, angelLiveManager: angelMgr)
         self.bilibiliClient = biliClient
+        let aggregator = SearchAggregator(
+            store: resolvedStore,
+            tvboxClient: tvboxClient,
+            angelLiveManager: angelMgr,
+            bilibiliClient: biliClient,
+            userDefaults: userDefaults
+        )
+        self.searchAggregator = aggregator
 
         let storedHaptics = userDefaults.object(forKey: DefaultsKey.hapticsEnabled) as? Bool ?? true
         let storedHoldSpeed = userDefaults.object(forKey: DefaultsKey.holdSpeed) as? Double ?? 2.0
@@ -159,6 +168,12 @@ public final class AppContainer: ObservableObject {
             }
             .store(in: &cancellables)
 
+        aggregator.objectWillChange
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+
         // Optional background WebDAV sync on launch
         if resolvedStore.webdavConfig.autoSyncOnLaunch && resolvedStore.webdavConfig.isConfigured {
             Task { [weak self] in
@@ -183,6 +198,52 @@ public final class AppContainer: ObservableObject {
     public func presentPlayer(request: PlaybackMediaRequest) {
         KinoHaptics.shared.tap()
         activePlaybackRequest = request
+    }
+
+    /// Invoked when app transitions to `.background` to minimize memory footprint, thermal draw, and idle JS/socket wakeups.
+    public func handleBackgroundTransition() {
+        KinoImageCache.shared.purgeMemoryOnly()
+        let hasActivePlayback = activePlaybackRequest != nil
+        angelLiveManager.releaseIdleRuntimes(olderThan: hasActivePlayback ? 45 : 0)
+        if !hasActivePlayback {
+            liveDanmuService.disconnect()
+        }
+        Self.pruneTemporaryDashManifests(olderThan: 3600)
+    }
+
+    /// Explicit user-triggered cache & memory hygiene action from Library telemetry console.
+    public func performFullMemoryAndCacheCleanup() {
+        KinoImageCache.shared.clearCache()
+        angelLiveManager.releaseIdleRuntimes(olderThan: 0)
+        Self.pruneTemporaryDashManifests(olderThan: 0)
+        URLCache.shared.removeAllCachedResponses()
+    }
+
+    @discardableResult
+    public static func pruneTemporaryDashManifests(olderThan maxAgeSeconds: TimeInterval) -> Int {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lgerkino-bili-dash", isDirectory: true)
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return 0
+        }
+        let cutoff = Date().addingTimeInterval(-max(0, maxAgeSeconds))
+        var removed = 0
+        for file in files {
+            if maxAgeSeconds <= 0 {
+                if (try? fm.removeItem(at: file)) != nil { removed += 1 }
+            } else {
+                let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                if modified < cutoff, (try? fm.removeItem(at: file)) != nil {
+                    removed += 1
+                }
+            }
+        }
+        return removed
     }
 
     /// Refreshes a subscription via `TVBoxClient` and persists discovered sites & TVBox live sources.
