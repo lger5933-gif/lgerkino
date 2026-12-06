@@ -95,7 +95,15 @@ public struct EPGSchedule: Sendable {
             grouped[norm, default: []].append(item)
         }
         for (k, list) in grouped {
-            grouped[k] = list.sorted { $0.startTime < $1.startTime }
+            var seen: Set<String> = []
+            var deduped: [EPGProgram] = []
+            for item in list {
+                let sig = "\(Int64(item.startTime.timeIntervalSince1970))|\(Int64(item.endTime.timeIntervalSince1970))|\(item.title)"
+                if seen.insert(sig).inserted {
+                    deduped.append(item)
+                }
+            }
+            grouped[k] = deduped.sorted { $0.startTime < $1.startTime }
         }
         self.programsByChannel = grouped
     }
@@ -270,6 +278,7 @@ public enum IPTVParser {
                             inQuote.toggle()
                         } else if ch == "," && !inQuote {
                             commaIndex = idx
+                            break
                         }
                     }
 
@@ -668,7 +677,8 @@ private final class XMLTVParserDelegate: NSObject, XMLParserDelegate {
                         endTime: stop
                     )
                     programs.append(item)
-                    if let displayName = channelDisplayNames[ch], displayName != ch {
+                    if let displayName = channelDisplayNames[ch],
+                       EPGSchedule.normalizeChannelKey(displayName) != EPGSchedule.normalizeChannelKey(ch) {
                         programs.append(
                             EPGProgram(
                                 id: "xmltv-alias-\(programs.count)-\(start.timeIntervalSince1970)",

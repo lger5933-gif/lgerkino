@@ -131,6 +131,7 @@ final class Phase1PlayerTests: XCTestCase {
         let soap = DLNAProtocolHelper.buildSetAVTransportURIBody(streamURL: streamURL, title: "A & B <4K>")
         XCTAssertTrue(soap.contains("SetAVTransportURI"))
         XCTAssertTrue(soap.contains("https://cdn.example.com/live.m3u8?a=1&amp;b=2"))
-        XCTAssertTrue(soap.contains("A &amp; B &lt;4K&gt;"))
+        XCTAssertTrue(soap.contains("A &amp;amp; B &amp;lt;4K&amp;gt;"))
+        XCTAssertFalse(soap.contains("<4K>"))
     }
 }
