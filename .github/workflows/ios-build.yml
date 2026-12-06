@@ -39,6 +39,15 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Cache prebuilt NodeMobile runtime
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/lgerkino-nodejs-mobile
+          key: lgerkino-nodejs-mobile-v26.13.0-tvbox.2
+
+      - name: Fetch prebuilt NodeMobile.xcframework (CatPawOpen iOS runtime)
+        run: bash scripts/fetch_node_mobile.sh
+
       - name: Generate Xcode project from ios/project.yml
         working-directory: ios
         run: xcodegen generate --spec project.yml

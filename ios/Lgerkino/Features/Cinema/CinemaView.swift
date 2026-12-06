@@ -33,8 +33,16 @@ struct CinemaView: View {
     @State private var showingSyncCenter: Bool = false
     @State private var showingPlayerLab: Bool = false
     @State private var showingConfigCenter: Bool = false
+    @State private var catPawWebsiteTarget: CatPawWebsiteTarget?
     @State private var selectedVodForDetail: VodItem?
     @State private var viewportWidth: CGFloat = 393
+
+    private struct CatPawWebsiteTarget: Identifiable {
+        let id = UUID()
+        let title: String
+        let bundleURL: URL?
+        let directURL: URL?
+    }
 
     @Namespace private var categoryNamespace
 
@@ -62,10 +70,30 @@ struct CinemaView: View {
         container.activeSite?.name ?? "配置点播源"
     }
 
+    private var detectedCatPawWebsiteURL: URL? {
+        for cat in categories {
+            if let url = CatPawBundleHelper.extractLocalWebsiteURL(from: cat.typeName) {
+                return url
+            }
+        }
+        for item in displayedItems {
+            if let url = CatPawBundleHelper.extractLocalWebsiteURL(from: item.vodContent)
+                ?? CatPawBundleHelper.extractLocalWebsiteURL(from: item.vodRemarks) {
+                return url
+            }
+        }
+        return nil
+    }
+
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
                 topBar
+
+                if let active = container.activeSite,
+                   CatPawBundleHelper.isConfigCenterSite(active) || detectedCatPawWebsiteURL != nil {
+                    catPawConfigBannerCard(site: active, directURL: detectedCatPawWebsiteURL)
+                }
 
                 if !container.store.localLoopbackCatVodSubscriptions.isEmpty,
                    let active = container.activeSite,
@@ -143,6 +171,15 @@ struct CinemaView: View {
             )
             .environmentObject(container)
         }
+        #if canImport(WebKit) && canImport(UIKit)
+        .sheet(item: $catPawWebsiteTarget) { target in
+            CatPawConfigWebSheet(
+                title: target.title,
+                bundleURL: target.bundleURL,
+                initialDirectURL: target.directURL
+            )
+        }
+        #endif
         .task(id: "\(container.activeSite?.id ?? "")|\(container.activeSite?.baseUrl ?? "")") {
             await reloadActiveSite(forceRefresh: false)
         }
@@ -289,8 +326,15 @@ struct CinemaView: View {
                     }
 
                     HStack(spacing: 8) {
-                        KinoAmberButton("立即观看", icon: "play.fill") {
-                            selectedVodForDetail = item
+                        KinoAmberButton(
+                            (container.activeSite.map(CatPawBundleHelper.isConfigCenterSite) == true || item.vodId.lowercased().contains("config-center"))
+                                ? "打开配置页面"
+                                : "立即观看",
+                            icon: (container.activeSite.map(CatPawBundleHelper.isConfigCenterSite) == true || item.vodId.lowercased().contains("config-center"))
+                                ? "globe"
+                                : "play.fill"
+                        ) {
+                            openVodOrConfig(item)
                         }
 
                         if heroCandidates.count > 1 {
@@ -316,7 +360,7 @@ struct CinemaView: View {
         .shadow(color: Color.black.opacity(0.45), radius: 22, x: 0, y: 12)
         .onTapGesture {
             KinoHaptics.shared.tap()
-            selectedVodForDetail = item
+            openVodOrConfig(item)
         }
     }
 
@@ -657,10 +701,51 @@ struct CinemaView: View {
         }
     }
 
+    private func openVodOrConfig(_ vod: VodItem) {
+        if let active = container.activeSite,
+           (CatPawBundleHelper.isConfigCenterSite(active)
+            || vod.vodId.lowercased().contains("config-center")
+            || CatPawBundleHelper.extractLocalWebsiteURL(from: vod.vodContent) != nil) {
+            let direct = CatPawBundleHelper.extractLocalWebsiteURL(from: vod.vodContent) ?? detectedCatPawWebsiteURL
+            let bundle = active.baseUrl.flatMap(URL.init(string:))
+            catPawWebsiteTarget = CatPawWebsiteTarget(
+                title: active.name,
+                bundleURL: bundle,
+                directURL: direct
+            )
+            return
+        }
+        selectedVodForDetail = vod
+    }
+
+    private func catPawConfigBannerCard(site: SiteConfig, directURL: URL?) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                KinoTelemetryBadge("CATPAWOPEN 内置配置中心", tone: .amber, showDot: true)
+                Spacer()
+                KinoTelemetryBadge("/website", tone: .online)
+            }
+            Text("当前站点为猫源自带「配置中心」，点击下方按钮即可在本机直接打开完整网页配置界面（网盘扫码登录、Token、弹幕、优先线路），所有设置自动保存。")
+                .font(KinoTheme.Typography.meta)
+                .foregroundStyle(KinoTheme.Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            KinoAmberButton("立即打开猫源配置页面", icon: "globe") {
+                catPawWebsiteTarget = CatPawWebsiteTarget(
+                    title: site.name,
+                    bundleURL: site.baseUrl.flatMap(URL.init(string:)),
+                    directURL: directURL
+                )
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .padding(15)
+        .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.86, highlighted: true)
+    }
+
     private func posterCard(_ vod: VodItem) -> some View {
         Button {
             KinoHaptics.shared.tap()
-            selectedVodForDetail = vod
+            openVodOrConfig(vod)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 ZStack(alignment: .topTrailing) {

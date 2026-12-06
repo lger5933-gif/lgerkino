@@ -273,4 +273,64 @@ final class Phase8CloudDriveAndConfigCenterTests: XCTestCase {
         XCTAssertTrue(html.contains("/123456/submit"))
         XCTAssertTrue(html.contains("iPhone &lt;Test&gt;"))
     }
+
+    // MARK: - 7. CatPawOpen (.js.md5) Native Bundle Detection, Parsing & Minified JS Guard
+
+    func testMinifiedCatPawJSBundleIsNeverMisparsedAsPlainTextSites() {
+        let minifiedJS = """
+        var Lft=Object.create;var VV=Object.defineProperty;var exports={};repository:{type:"git",url:"git+https://github.com/pinojs/thread-stream.git"}
+        """
+        let sub = SubscriptionItem(id: "sub-cat", name: "猫源", url: "https://9280.kstore.vip/cat/index.js.md5", type: .tvbox)
+        XCTAssertTrue(CatPawBundleHelper.isCatPawSubscriptionURL(sub.url))
+        XCTAssertTrue(CatPawBundleHelper.isMinifiedJavaScriptBundle(minifiedJS))
+        let parsed = TVBoxConfigDecoder.parseBatchTextLines(rawText: minifiedJS, subscription: sub)
+        XCTAssertTrue(parsed.isEmpty, "Minified JS bundle must never be parsed as plain-text site lines")
+    }
+
+    func testCatPawConfigJSONAndWebsiteAndProxyPSTParsing() throws {
+        let bundleURL = try XCTUnwrap(URL(string: "https://9280.kstore.vip/cat/index.js.md5"))
+        let resolved = CatPawBundleHelper.resolveBundleURLs(from: bundleURL)
+        XCTAssertEqual(resolved.bundleJS.absoluteString, "https://9280.kstore.vip/cat/index.js")
+        XCTAssertEqual(resolved.md5URL?.absoluteString, "https://9280.kstore.vip/cat/index.js.md5")
+        XCTAssertEqual(resolved.configJSURL?.absoluteString, "https://9280.kstore.vip/cat/index.config.js")
+
+        let configJSON = """
+        {
+          "video": {
+            "sites": [
+              { "key": "nodejs_baseset", "name": "配置|中心", "type": 3, "api": "/spider/baseset/3", "searchable": 0 },
+              { "key": "nodejs_wogg", "name": "玩偶|4K", "type": 3, "api": "/spider/wogg/3", "searchable": 1 }
+            ]
+          }
+        }
+        """
+        let sub = SubscriptionItem(id: "sub-9280", name: "9280猫源", url: bundleURL.absoluteString, type: .tvbox)
+        let result = try CatPawBundleHelper.parseCatPawConfigJSON(
+            data: Data(configJSON.utf8),
+            bundleURL: bundleURL,
+            subscription: sub
+        )
+        XCTAssertEqual(result.sites.count, 2)
+        XCTAssertEqual(result.sites[0].apiType, 14)
+        XCTAssertTrue(CatPawBundleHelper.isConfigCenterSite(result.sites[0]))
+        XCTAssertFalse(CatPawBundleHelper.isConfigCenterSite(result.sites[1]))
+        XCTAssertEqual(result.sites[1].api, "/spider/wogg/3")
+
+        // Local /website URL extraction normalizes LAN IP to 127.0.0.1 for reliable WKWebView loading
+        let extractedWeb = try XCTUnwrap(CatPawBundleHelper.extractLocalWebsiteURL(
+            from: "手机扫码打开：http://192.168.0.2:44651/website"
+        ))
+        XCTAssertEqual(extractedWeb.absoluteString, "http://127.0.0.1:44651/website")
+
+        // Proxy `pst` base64url direct media extraction
+        let pstPayload = #"{"url":"https://cdn.example.com/4k.mkv","headers":{"Referer":"https://pan.quark.cn/"}}"#
+        let b64url = Data(pstPayload.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let proxyURL = "http://127.0.0.1:44651/proxy/quark/sess1?pst=\(b64url)"
+        let direct = try XCTUnwrap(CatPawBundleHelper.extractDirectMediaFromProxyURL(proxyURL))
+        XCTAssertEqual(direct.url, "https://cdn.example.com/4k.mkv")
+        XCTAssertEqual(direct.headers["Referer"], "https://pan.quark.cn/")
+    }
 }

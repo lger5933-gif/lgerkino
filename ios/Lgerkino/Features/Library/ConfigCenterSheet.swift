@@ -44,6 +44,8 @@ struct ConfigCenterSheet: View {
     // Built-in LAN Web Config Page server
     @StateObject private var lanWebServer = LANWebConfigServer()
     @State private var isApplyingLANSubmission: Bool = false
+    @State private var catPawWebsiteBundleURL: URL?
+    @State private var showingCatPawWebsite: Bool = false
 
     // JSON import state
     @State private var configJSONInput: String = ""
@@ -53,6 +55,23 @@ struct ConfigCenterSheet: View {
 
     private let qualityOptions = ["原画", "4K", "1080P", "720P"]
     private static let ciContext = CIContext()
+
+    private var activeCatPawBundleURL: URL? {
+        if let active = container.activeSite, active.apiType == 14, let raw = active.baseUrl, let u = URL(string: raw) {
+            return u
+        }
+        for site in container.store.mergedSites(includeHidden: true) where site.apiType == 14 {
+            if let raw = site.baseUrl, let u = URL(string: raw) {
+                return u
+            }
+        }
+        for sub in container.store.subscriptions where CatPawBundleHelper.isCatPawSubscriptionURL(sub.url) {
+            if let u = URL(string: sub.url) {
+                return u
+            }
+        }
+        return nil
+    }
 
     init(
         initialTab: ConfigTab = .cloudDrives,
@@ -78,6 +97,27 @@ struct ConfigCenterSheet: View {
                     VStack(alignment: .leading, spacing: 16) {
                         if let bannerMessage {
                             bannerCard(text: bannerMessage, isError: bannerIsError)
+                        }
+
+                        if let bundleURL = activeCatPawBundleURL {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 8) {
+                                    KinoTelemetryBadge("CATPAWOPEN 猫源内置配置页", tone: .amber, showDot: true)
+                                    Spacer()
+                                    KinoTelemetryBadge("/website", tone: .online)
+                                }
+                                Text("检测到已订阅猫源脚本（.js.md5），可直接在本机打开猫源自带的「配置中心」网页进行扫码登录、网盘设置与弹幕配置。")
+                                    .font(KinoTheme.Typography.meta)
+                                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                KinoAmberButton("打开猫源内置配置页面 (/website)", icon: "globe") {
+                                    catPawWebsiteBundleURL = bundleURL
+                                    showingCatPawWebsite = true
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                            .padding(14)
+                            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.84, highlighted: true)
                         }
 
                         Picker("配置分区", selection: $selectedTab) {
@@ -148,6 +188,12 @@ struct ConfigCenterSheet: View {
                 CloudDriveWebLoginSheet(provider: provider) { capturedCredential in
                     handleWebLoginCaptured(provider: provider, credential: capturedCredential)
                 }
+            }
+            .sheet(isPresented: $showingCatPawWebsite) {
+                CatPawConfigWebSheet(
+                    title: "猫源内置配置中心",
+                    bundleURL: catPawWebsiteBundleURL ?? activeCatPawBundleURL
+                )
             }
             #endif
         }

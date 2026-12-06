@@ -738,37 +738,59 @@ public actor TVBoxClient {
             throw TVBoxClientError.invalidURL(subscription.url)
         }
 
-        // Auto-resolve `.js.md5` / `.md5` CatVod subscription URLs by probing sibling config files
-        if trimmedURL.lowercased().hasSuffix(".md5") {
-            let withoutMd5 = String(trimmedURL.dropLast(4))
-            var siblingCandidates: [String] = []
-            if let baseDir = URL(string: withoutMd5)?.deletingLastPathComponent() {
-                siblingCandidates.append(baseDir.appendingPathComponent("config.json").absoluteString)
-                siblingCandidates.append(baseDir.appendingPathComponent("tvbox.json").absoluteString)
-                siblingCandidates.append(baseDir.appendingPathComponent("index.config.js").absoluteString)
+        // Native on-device CatPawOpen / CatVodNode bundle execution (`.js.md5` / `index.js`) via embedded NodeMobile
+        if CatPawBundleHelper.isCatPawSubscriptionURL(trimmedURL) {
+            if EmbeddedCatPawRuntime.isFrameworkPresent {
+                return try await EmbeddedCatPawRuntime.shared.loadSubscription(
+                    subscriptionURL: url,
+                    subscription: subscription,
+                    forceRedownload: true
+                )
             }
-            siblingCandidates.append(withoutMd5)
 
-            for candStr in siblingCandidates {
-                guard let candURL = URL(string: candStr) else { continue }
-                if let data = try? await fetchSubscriptionPayload(url: candURL),
-                   let decoded = TVBoxConfigDecoder.decodeRawConfig(data: data),
-                   !TVBoxConfigDecoder.isHexMD5Digest(decoded) {
-                    var adjustedSub = subscription
-                    adjustedSub.url = candStr
-                    if let parsed = try? Self.parseTVBoxSubscriptionJSON(rawText: decoded, subscription: adjustedSub),
-                       (!parsed.sites.isEmpty || !parsed.liveSources.isEmpty || !parsed.multiRepoEntries.isEmpty) {
-                        return parsed
+            // Fallback when running in a build without NodeMobile.framework: probe sibling static JSON configs only
+            let withoutMd5 = trimmedURL.lowercased().hasSuffix(".md5") ? String(trimmedURL.dropLast(4)) : trimmedURL
+            if let baseDir = URL(string: withoutMd5)?.deletingLastPathComponent() {
+                for fileName in ["config.json", "tvbox.json"] {
+                    let candURL = baseDir.appendingPathComponent(fileName)
+                    if let data = try? await fetchSubscriptionPayload(url: candURL),
+                       let decoded = TVBoxConfigDecoder.decodeRawConfig(data: data),
+                       !TVBoxConfigDecoder.isHexMD5Digest(decoded),
+                       !CatPawBundleHelper.isMinifiedJavaScriptBundle(decoded) {
+                        var adjustedSub = subscription
+                        adjustedSub.url = candURL.absoluteString
+                        if let parsed = try? Self.parseTVBoxSubscriptionJSON(rawText: decoded, subscription: adjustedSub),
+                           (!parsed.sites.isEmpty || !parsed.liveSources.isEmpty || !parsed.multiRepoEntries.isEmpty) {
+                            return parsed
+                        }
                     }
                 }
             }
-            throw TVBoxClientError.decodeFailed("检测到 CatVodNode 编译包（.js.md5）。该格式依赖电脑端 Node.js 运行环境，iPhone/iPad 脱离电脑请改用 TVBox JSON/多仓源、苹果CMS/T4/JS 源，或在「我的 → 配置中心」直接挂载网盘。")
+            throw TVBoxClientError.decodeFailed("当前安装包未包含内置猫源 Node 运行时，请更新至最新 v1.5.0+ SideStore 版本以直接运行 .js.md5 猫源。")
         }
 
         let data = try await fetchSubscriptionPayload(url: url)
 
         if let rawStr = String(data: data, encoding: .utf8), TVBoxConfigDecoder.isHexMD5Digest(rawStr) {
-            throw TVBoxClientError.decodeFailed("该链接仅返回 MD5 校验摘要，请填写实际的 JSON / 多仓配置链接或直接粘贴配置内容。")
+            if EmbeddedCatPawRuntime.isFrameworkPresent {
+                return try await EmbeddedCatPawRuntime.shared.loadSubscription(
+                    subscriptionURL: url,
+                    subscription: subscription,
+                    forceRedownload: true
+                )
+            }
+            throw TVBoxClientError.decodeFailed("该链接返回 MD5 校验摘要，需要内置猫源 Node 运行时（请更新至 v1.5.0+）。")
+        }
+
+        if let rawStr = String(data: data, encoding: .utf8), CatPawBundleHelper.isMinifiedJavaScriptBundle(rawStr) {
+            if EmbeddedCatPawRuntime.isFrameworkPresent {
+                return try await EmbeddedCatPawRuntime.shared.loadSubscription(
+                    subscriptionURL: url,
+                    subscription: subscription,
+                    forceRedownload: true
+                )
+            }
+            throw TVBoxClientError.decodeFailed("检测到 CatPawOpen 编译脚本包，需要内置猫源 Node 运行时（请更新至 v1.5.0+）。")
         }
 
         if let decoded = TVBoxConfigDecoder.decodeRawConfig(data: data),
@@ -1092,7 +1114,9 @@ public actor TVBoxClient {
         let start = Date()
         do {
             let result: HomeResult
-            if site.apiType == 10 {
+            if site.apiType == 14 {
+                result = try await fetchCatPawHome(site: site)
+            } else if site.apiType == 10 {
                 result = try await cloudDriveService.alistFetchHome(site: site)
             } else if site.apiType == 11 {
                 result = try await cloudDriveService.webdavFetchHome(site: site)
@@ -1134,7 +1158,9 @@ public actor TVBoxClient {
         let start = Date()
         do {
             let result: CategoryListResult
-            if site.apiType == 10 {
+            if site.apiType == 14 {
+                result = try await fetchCatPawCategory(site: site, typeId: typeId, page: page, filters: filters)
+            } else if site.apiType == 10 {
                 result = try await cloudDriveService.alistFetchCategory(site: site, typeId: typeId, page: page)
             } else if site.apiType == 11 {
                 result = try await cloudDriveService.webdavFetchCategory(site: site, typeId: typeId)
@@ -1177,7 +1203,9 @@ public actor TVBoxClient {
         }
 
         var detail: VodDetail
-        if site.apiType == 10 {
+        if site.apiType == 14 {
+            detail = try await fetchCatPawDetail(site: site, vodId: vodId, fallback: fallbackItem)
+        } else if site.apiType == 10 {
             detail = try await cloudDriveService.alistFetchDetail(site: site, vodId: vodId, fallback: fallbackItem)
         } else if site.apiType == 11 {
             detail = try await cloudDriveService.webdavFetchDetail(site: site, vodId: vodId, fallback: fallbackItem)
@@ -1202,7 +1230,9 @@ public actor TVBoxClient {
         }
 
         // Expand any cloud-drive share link routes (Quark / UC / Alipan / 123Pan / Tianyi) into actual playable episodes
-        detail = await expandCloudShareRoutesIfNeeded(detail)
+        if site.apiType != 14 {
+            detail = await expandCloudShareRoutesIfNeeded(detail)
+        }
 
         detailCache[cacheKey] = (detail, Date().addingTimeInterval(detailTTL))
         return detail
@@ -1240,6 +1270,11 @@ public actor TVBoxClient {
     public func resolvePlayURL(site: SiteConfig, flag: String, rawEpisodeURL: String) async throws -> PlayUrlResult {
         let trimmed = rawEpisodeURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw TVBoxClientError.playURLNotFound }
+
+        // 0. Native on-device CatPawOpen spider (`apiType == 14`)
+        if site.apiType == 14 {
+            return try await fetchCatPawPlayURL(site: site, flag: flag, id: trimmed)
+        }
 
         // 1. Locally mounted Alist / OpenList drive (`apiType == 10`)
         if site.apiType == 10 || trimmed.lowercased().hasPrefix("alist://") {
@@ -1295,6 +1330,9 @@ public actor TVBoxClient {
     public func search(site: SiteConfig, keyword: String, page: Int = 1) async throws -> [VodItem] {
         let kw = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !kw.isEmpty else { return [] }
+        if site.apiType == 14 {
+            return try await searchCatPaw(site: site, keyword: kw, page: page)
+        }
         if site.apiType == 10 {
             return try await cloudDriveService.alistSearch(site: site, keyword: kw, page: page)
         }
@@ -1702,6 +1740,168 @@ public actor TVBoxClient {
             timeout: 7,
             allowRetry: false
         )
+        let rawList = json["list"] as? [[String: Any]] ?? []
+        return rawList.map { Self.mapVodItem(site: site, raw: $0) }
+    }
+
+    // MARK: - On-Device CatPawOpen NodeMobile Spider (`apiType == 14`)
+
+    private func resolveCatPawCoordinates(site: SiteConfig) throws -> (bundleURL: URL, route: String) {
+        var bundleStr = site.baseUrl ?? ""
+        var routeStr = site.api
+        if case .object(let dict) = site.ext {
+            if let b = dict["catpaw_bundle"]?.stringValue, !b.isEmpty {
+                bundleStr = b
+            }
+            if let r = dict["catpaw_route"]?.stringValue, !r.isEmpty {
+                routeStr = r
+            }
+        }
+        guard let bundleURL = URL(string: bundleStr), !routeStr.isEmpty else {
+            throw TVBoxClientError.invalidURL(site.baseUrl ?? site.api)
+        }
+        return (bundleURL, routeStr)
+    }
+
+    private func fetchCatPawHome(site: SiteConfig) async throws -> HomeResult {
+        let coords = try resolveCatPawCoordinates(site: site)
+        let output = try await EmbeddedCatPawRuntime.shared.spiderCall(
+            bundleURL: coords.bundleURL,
+            route: coords.route,
+            method: "home",
+            body: [:]
+        )
+        let homeJSON = Self.parseJSONObject(output.data) ?? [:]
+        var rawList = homeJSON["list"] as? [[String: Any]] ?? []
+        if rawList.isEmpty {
+            if let recOut = try? await EmbeddedCatPawRuntime.shared.spiderCall(
+                bundleURL: coords.bundleURL,
+                route: coords.route,
+                method: "homeVod",
+                body: [:]
+            ),
+               let recJSON = Self.parseJSONObject(recOut.data),
+               let recList = recJSON["list"] as? [[String: Any]],
+               !recList.isEmpty {
+                rawList = recList
+            }
+        }
+        return HomeResult(
+            categories: Self.parseCategories(homeJSON["class"]),
+            filters: Self.parseFilters(homeJSON["filters"]),
+            list: rawList.map { Self.mapVodItem(site: site, raw: $0) }
+        )
+    }
+
+    private func fetchCatPawCategory(
+        site: SiteConfig,
+        typeId: String,
+        page: Int,
+        filters: [String: String]
+    ) async throws -> CategoryListResult {
+        let coords = try resolveCatPawCoordinates(site: site)
+        let output = try await EmbeddedCatPawRuntime.shared.spiderCall(
+            bundleURL: coords.bundleURL,
+            route: coords.route,
+            method: "category",
+            body: [
+                "id": typeId,
+                "page": "\(page)",
+                "filter": !filters.isEmpty,
+                "filters": filters
+            ]
+        )
+        let json = Self.parseJSONObject(output.data) ?? [:]
+        let rawList = json["list"] as? [[String: Any]] ?? []
+        return CategoryListResult(
+            list: rawList.map { Self.mapVodItem(site: site, raw: $0) },
+            page: Self.intValue(json["page"]) ?? page,
+            pagecount: Self.intValue(json["pagecount"]) ?? (rawList.isEmpty ? page : page + 1),
+            total: Self.intValue(json["total"])
+        )
+    }
+
+    private func fetchCatPawDetail(site: SiteConfig, vodId: String, fallback: VodItem?) async throws -> VodDetail {
+        let coords = try resolveCatPawCoordinates(site: site)
+        let output = try await EmbeddedCatPawRuntime.shared.spiderCall(
+            bundleURL: coords.bundleURL,
+            route: coords.route,
+            method: "detail",
+            body: ["id": vodId]
+        )
+        let json = Self.parseJSONObject(output.data) ?? [:]
+        let rawList = json["list"] as? [[String: Any]] ?? []
+        let raw = rawList.first ?? [:]
+        var base = Self.mapVodItem(site: site, raw: raw, fallbackVodId: vodId)
+        base = Self.mergeFallback(base: base, fallback: fallback)
+
+        // Attach captured local `/website` config URL if the bundle emitted openInternalWebview/openWeb
+        if let webURL = output.openedWebURL {
+            let existing = base.vodContent ?? ""
+            if !existing.contains(webURL.absoluteString) {
+                base.vodContent = existing.isEmpty ? webURL.absoluteString : "\(existing)\n\(webURL.absoluteString)"
+            }
+        }
+
+        let routes = VodRouteParser.parse(
+            playFrom: Self.stringValue(raw["vod_play_from"]),
+            playUrl: Self.stringValue(raw["vod_play_url"])
+        )
+        let danmu = Self.stringValue(raw["danmu"]) ?? Self.stringValue(raw["danmaku"])
+        return VodDetail(base: base, routes: routes, danmuUrl: danmu)
+    }
+
+    private func fetchCatPawPlayURL(site: SiteConfig, flag: String, id: String) async throws -> PlayUrlResult {
+        let coords = try resolveCatPawCoordinates(site: site)
+        let output = try await EmbeddedCatPawRuntime.shared.spiderCall(
+            bundleURL: coords.bundleURL,
+            route: coords.route,
+            method: "play",
+            body: ["flag": flag, "id": id, "flags": [flag]]
+        )
+        let json = Self.parseJSONObject(output.data) ?? [:]
+        var parsed = Self.parsePlayURLResponse(json: json, fallbackURL: id)
+
+        // Prefer direct cloud CDN URL embedded in `/proxy/...?pst=...` to avoid buffering 4K streams through mobile Node heap
+        if let direct = CatPawBundleHelper.extractDirectMediaFromProxyURL(parsed.url) {
+            var mergedHeaders = parsed.headers ?? [:]
+            for (k, v) in direct.headers {
+                mergedHeaders[k] = v
+            }
+            parsed = PlayUrlResult(
+                url: direct.url,
+                headers: mergedHeaders.isEmpty ? nil : mergedHeaders,
+                danmu: parsed.danmu,
+                subtitles: parsed.subtitles,
+                parse: parsed.parse,
+                jx: parsed.jx
+            )
+        } else if parsed.url.hasPrefix("http://127.0.0.1:") || parsed.url.hasPrefix("http://localhost:") {
+            let relocated = await EmbeddedCatPawRuntime.shared.relocateLoopbackURLIfNeeded(parsed.url)
+            if relocated != parsed.url {
+                parsed = PlayUrlResult(
+                    url: relocated,
+                    headers: parsed.headers,
+                    danmu: parsed.danmu,
+                    subtitles: parsed.subtitles,
+                    parse: parsed.parse,
+                    jx: parsed.jx
+                )
+            }
+        }
+
+        return parsed
+    }
+
+    private func searchCatPaw(site: SiteConfig, keyword: String, page: Int) async throws -> [VodItem] {
+        let coords = try resolveCatPawCoordinates(site: site)
+        let output = try await EmbeddedCatPawRuntime.shared.spiderCall(
+            bundleURL: coords.bundleURL,
+            route: coords.route,
+            method: "search",
+            body: ["wd": keyword, "quick": true, "pg": "\(page)"]
+        )
+        let json = Self.parseJSONObject(output.data) ?? [:]
         let rawList = json["list"] as? [[String: Any]] ?? []
         return rawList.map { Self.mapVodItem(site: site, raw: $0) }
     }

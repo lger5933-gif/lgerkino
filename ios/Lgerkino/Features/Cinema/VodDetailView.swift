@@ -25,7 +25,13 @@ struct VodDetailView: View {
     @State private var missingCloudProvider: CloudDriveProvider?
     @State private var showingMemorySheet: Bool = false
     @State private var showingConfigCenter: Bool = false
+    @State private var catPawWebsiteURL: IdentifiedURL?
     @State private var didTrackDetailPush: Bool = false
+
+    private struct IdentifiedURL: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
 
     private let rangeChunkSize = 50
 
@@ -107,6 +113,15 @@ struct VodDetailView: View {
             )
             .environmentObject(container)
         }
+        #if canImport(WebKit) && canImport(UIKit)
+        .sheet(item: $catPawWebsiteURL) { wrapper in
+            CatPawConfigWebSheet(
+                title: detail?.vodName ?? item.vodName,
+                bundleURL: container.activeSite.flatMap { $0.baseUrl.flatMap(URL.init(string:)) },
+                initialDirectURL: wrapper.url
+            )
+        }
+        #endif
         .alert(missingCloudProvider != nil ? "请先挂载本地网盘" : "无法起播该剧集", isPresented: Binding(
             get: { playError != nil },
             set: { if !$0 { playError = nil } }
@@ -382,6 +397,22 @@ struct VodDetailView: View {
                 .padding(22)
                 .frame(maxWidth: .infinity)
                 .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.7)
+            } else if let webURL = CatPawBundleHelper.extractLocalWebsiteURL(from: detail?.vodContent ?? item.vodContent),
+                      routes.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    KinoTelemetryBadge("CATPAWOPEN 内置配置页面", tone: .amber, showDot: true)
+                    Text("检测到猫源内置配置中心地址，点击下方即可在 App 内直接打开网页配置（网盘登录 / Token / 弹幕）。")
+                        .font(KinoTheme.Typography.meta)
+                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    KinoAmberButton("打开猫源内置配置页面", icon: "globe") {
+                        catPawWebsiteURL = IdentifiedURL(url: webURL)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.84, highlighted: true)
             } else if let detailError, routes.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("详情加载失败")

@@ -506,12 +506,21 @@ public enum TVBoxConfigDecoder {
         rawText: String,
         subscription: SubscriptionItem
     ) -> [SiteConfig] {
+        // Never misparse compiled/minified JS bundles (e.g., CatPawOpen index.js) as plain-text site lists
+        if CatPawBundleHelper.isMinifiedJavaScriptBundle(rawText) {
+            return []
+        }
+
         var sites: [SiteConfig] = []
         var seenURLs: Set<String> = []
 
         for line in rawText.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty || trimmed.hasPrefix("#") || trimmed.hasPrefix("//") { continue }
+            if trimmed.count > 600 { continue }
+            if trimmed.contains("function(") || trimmed.contains("module.exports") || trimmed.contains("Object.defineProperty") || trimmed.contains("git+http") {
+                continue
+            }
 
             var namePart = ""
             var urlPart = ""
@@ -525,6 +534,10 @@ public enum TVBoxConfigDecoder {
 
                 let prefix = String(trimmed[..<httpRange.lowerBound])
                     .trimmingCharacters(in: CharacterSet(charactersIn: " \t,|:-：\"'"))
+                // Reject lines whose prefix looks like source code rather than a site name
+                if prefix.count > 64 || prefix.contains("{") || prefix.contains("}") || prefix.contains(";") {
+                    continue
+                }
                 namePart = prefix
             }
 

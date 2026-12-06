@@ -15,9 +15,9 @@ from typing import Any
 
 APP_DESCRIPTION = (
     "Lgerkino 是一款专为 iPhone 与 iPad（iOS 16+）打造的纯原生聚合影院客户端：\n"
-    "• 映匣式「片源与配置中心」：影院顶栏与「我的」首屏一键直达，支持网页内置一键登录夸克/UC/阿里/百度/115/天翼/移动/123网盘\n"
-    "• 内置局域网网页配置页面：本机启动 HTTP 配置页与二维码，手机/电脑浏览器扫码即可推送订阅链接、网盘 Cookie、Alist/WebDAV 与 config.json\n"
-    "• 全格式点播兼容：支持 TVBox 单仓/多仓/加密源、玩偶等网盘影视站、MoonTV JSON、苹果CMS、AppYS、T4 与异步 JS 爬虫\n"
+    "• 手机本地直跑猫源（.js.md5）：内置 NodeMobile（无 JIT Node.js 26 运行时），直接解析运行 CatPawOpen 全站点及自带「配置|中心 (/website)」网页\n"
+    "• 映匣式「片源与配置中心」：影院顶栏与「我的」首屏一键直达，支持网页内置一键登录夸克/UC/阿里/百度/115/天翼/移动/123网盘及局域网扫码推送\n"
+    "• 全格式点播兼容：支持 CatPawOpen (.js.md5)、TVBox 单仓/多仓/加密源、玩偶等网盘影视站、MoonTV JSON、苹果CMS、AppYS、T4 与异步 JS 爬虫\n"
     "• 手机 ↔ 平板无缝同步：局域网直连、GitHub 私有 Gist 与 WebDAV 双向同步订阅源、网盘挂载配置、观看历史与收藏"
 )
 

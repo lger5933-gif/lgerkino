@@ -242,6 +242,12 @@ struct SitePickerSheet: View {
     }
 
     private func siteIconName(_ site: SiteConfig) -> String {
+        if CatPawBundleHelper.isConfigCenterSite(site) {
+            return "slider.horizontal.3"
+        }
+        if site.apiType == 14 {
+            return "cpu"
+        }
         if site.apiType == 10 || site.apiType == 11 {
             return "externaldrive.fill.badge.checkmark"
         }
@@ -263,6 +269,7 @@ struct SitePickerSheet: View {
         case 11: return "WebDAV"
         case 12: return "AppYS"
         case 13: return "网盘站"
+        case 14: return CatPawBundleHelper.isConfigCenterSite(site) ? "配置中心" : "猫源"
         default:
             return site.subscriptionType == .catvod ? "CatVod" : nil
         }

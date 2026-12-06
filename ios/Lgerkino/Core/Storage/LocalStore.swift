@@ -37,9 +37,32 @@ public final class LocalStore: ObservableObject {
         self.webdavConfigURL = baseDir.appendingPathComponent("webdav-config.json")
         self.gistSyncConfigURL = baseDir.appendingPathComponent("gist-sync-config.json")
 
-        self.document = Self.loadDocument(primary: storeFileURL, backup: backupFileURL)
+        var loadedDoc = Self.loadDocument(primary: storeFileURL, backup: backupFileURL)
+        var scrubbedAny = false
+        for (subId, sites) in loadedDoc.cachedSites {
+            let clean = sites.filter { site in
+                let badName = site.name.count > 160 || site.name.contains("Object.defineProperty") || site.name.contains("thread-stream")
+                let badApi = site.api.contains("git+http") || site.api.count > 1000
+                return !badName && !badApi
+            }
+            if clean.count != sites.count {
+                loadedDoc.cachedSites[subId] = clean
+                scrubbedAny = true
+            }
+        }
+        if scrubbedAny, let lastId = loadedDoc.lastSiteId {
+            let allIds = Set(loadedDoc.cachedSites.values.flatMap { $0.map(\.id) })
+            if !allIds.contains(lastId) {
+                loadedDoc.lastSiteId = nil
+            }
+        }
+
+        self.document = loadedDoc
         self.webdavConfig = Self.loadWebDAVConfig(url: webdavConfigURL)
         self.gistSyncConfig = Self.loadGistSyncConfig(url: gistSyncConfigURL)
+        if scrubbedAny {
+            persist(immediate: true)
+        }
     }
 
     // MARK: - Computed Views

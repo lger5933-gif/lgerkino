@@ -225,6 +225,23 @@ public final class AppContainer: ObservableObject {
                 _ = try? await self.gistSyncService.sync(store: self.store, mode: .bidirectionalMerge)
             }
         }
+
+        // Auto-migrate any existing enabled CatPawOpen (.js.md5) subscription that was added before v1.5.0
+        if EmbeddedCatPawRuntime.isFrameworkPresent {
+            let pendingCatPawSubs = resolvedStore.subscriptions.filter { sub in
+                guard sub.enabled && CatPawBundleHelper.isCatPawSubscriptionURL(sub.url) else { return false }
+                let cached = resolvedStore.document.cachedSites[sub.id] ?? []
+                return !cached.contains(where: { $0.apiType == 14 })
+            }
+            if !pendingCatPawSubs.isEmpty {
+                Task { [weak self] in
+                    guard let self else { return }
+                    for sub in pendingCatPawSubs {
+                        _ = try? await self.refreshSubscription(sub)
+                    }
+                }
+            }
+        }
     }
 
     public func selectTab(_ tab: AppTab) {

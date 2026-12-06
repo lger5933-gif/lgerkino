@@ -11,12 +11,12 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.10"
-    MARKETING_VERSION: "1.4.0"
-    CURRENT_PROJECT_VERSION: "15"
+    MARKETING_VERSION: "1.5.0"
+    CURRENT_PROJECT_VERSION: "16"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
     TARGETED_DEVICE_FAMILY: "1,2"
     SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: "NO"
-    ENABLE_USER_SCRIPT_SANDBOXING: "YES"
+    ENABLE_USER_SCRIPT_SANDBOXING: "NO"
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Manual
     GENERATE_INFOPLIST_FILE: "NO"
@@ -36,9 +36,14 @@ targets:
         excludes:
           - "**/*.md"
           - "Resources/Info.plist"
+          - "Resources/NodeHost/**"
     dependencies:
       - package: KSPlayer
         product: KSPlayer
+    postBuildScripts:
+      - name: Embed On-Device NodeMobile Runtime (CatPawOpen)
+        script: bash "$SRCROOT/../scripts/embed_node_mobile.sh"
+        basedOnDependencyAnalysis: false
     settings:
       base:
         PRODUCT_NAME: Lgerkino
@@ -48,6 +53,7 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: "NO"
+        ENABLE_USER_SCRIPT_SANDBOXING: "NO"
         LD_RUNPATH_SEARCH_PATHS:
           - "$(inherited)"
           - "@executable_path/Frameworks"
