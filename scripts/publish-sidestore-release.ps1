@@ -76,8 +76,8 @@ try {
 
     Copy-Item (Join-Path $repoRoot "ios\Lgerkino\Resources\Assets.xcassets\AppIcon.appiconset\AppIcon-Default.png") (Join-Path $cloneDir "icon.png") -Force
 
-    $downloadUrl = "https://github.com/$ReleasesRepo/releases/download/$tag/$assetName"
-    $iconUrl = "https://raw.githubusercontent.com/$ReleasesRepo/main/icon.png"
+    $downloadUrl = "https://gh-proxy.com/https://github.com/$ReleasesRepo/releases/download/$tag/$assetName"
+    $iconUrl = "https://fastly.jsdelivr.net/gh/$ReleasesRepo@main/icon.png"
 
     python (Join-Path $repoRoot "scripts\update_sidestore_source.py") `
         --ipa $assetPath `
@@ -101,7 +101,7 @@ try {
 
     Write-Host ""
     Write-Host "Published $tag successfully!" -ForegroundColor Green
-    Write-Host "SideStore Source URL: https://raw.githubusercontent.com/$ReleasesRepo/main/apps.json" -ForegroundColor Yellow
+    Write-Host "SideStore Source URL: https://gh-proxy.com/https://raw.githubusercontent.com/$ReleasesRepo/main/apps.json" -ForegroundColor Yellow
 } finally {
     if (Test-Path $tmpDir) {
         Remove-Item -Recurse -Force $tmpDir

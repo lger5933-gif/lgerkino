@@ -156,8 +156,8 @@ jobs:
               --notes "$RELEASE_NOTES"
           fi
 
-          DOWNLOAD_URL="https://github.com/${RELEASES_REPO}/releases/download/${TAG}/${ASSET_NAME}"
-          ICON_URL="https://raw.githubusercontent.com/${RELEASES_REPO}/main/icon.png"
+          DOWNLOAD_URL="https://gh-proxy.com/https://github.com/${RELEASES_REPO}/releases/download/${TAG}/${ASSET_NAME}"
+          ICON_URL="https://fastly.jsdelivr.net/gh/${RELEASES_REPO}@main/icon.png"
           WORK_REPO="$RUNNER_TEMP/lgerkino-releases"
 
           rm -rf "$WORK_REPO"
@@ -184,7 +184,7 @@ jobs:
 
           echo "published=true" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "source_url=https://raw.githubusercontent.com/${RELEASES_REPO}/main/apps.json" >> "$GITHUB_OUTPUT"
+          echo "source_url=https://gh-proxy.com/https://raw.githubusercontent.com/${RELEASES_REPO}/main/apps.json" >> "$GITHUB_OUTPUT"
 
       - name: Write Build Summary
         run: |

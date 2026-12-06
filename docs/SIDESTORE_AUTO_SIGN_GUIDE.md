@@ -7,7 +7,7 @@
 ## 0. 你的专属 SideStore 软件源地址（已上线）
 
 ```text
-https://raw.githubusercontent.com/lger5933-gif/lgerkino-releases/main/apps.json
+https://gh-proxy.com/https://raw.githubusercontent.com/lger5933-gif/lgerkino-releases/main/apps.json
 ```
 
 - 源码仓库 `lger5933-gif/lgerkino` 保持 **私有（Private）**。
@@ -51,7 +51,7 @@ https://raw.githubusercontent.com/lger5933-gif/lgerkino-releases/main/apps.json
 2. 打开 **SideStore → Browse（浏览）→ 右上角 Sources（源）→ 点 `+` 号**。
 3. 粘贴你的专属源地址：
    ```text
-   https://raw.githubusercontent.com/lger5933-gif/lgerkino-releases/main/apps.json
+   https://gh-proxy.com/https://raw.githubusercontent.com/lger5933-gif/lgerkino-releases/main/apps.json
    ```
 4. 订阅成功后进入 **Lgerkino 自用影院源**，点击 **Lgerkino → FREE（安装）** 即可自动下载并完成签名安装。
 5. 以后每次有新版本发布，只需在 SideStore 里点 **UPDATE（更新）**，会自动保留所有本地片源、历史记录、收藏和 B 站登录态，无损覆盖升级。
