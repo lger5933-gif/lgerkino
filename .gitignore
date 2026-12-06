@@ -28,3 +28,6 @@ desktop.ini
 .env.*
 cinema-store.json
 lgerkino-backup.json
+
+__pycache__/
+*.pyc
