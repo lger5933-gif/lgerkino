@@ -799,7 +799,7 @@ public actor TVBoxClient {
         async let detailFetch = queryTVBoxRaw(site: site, params: ["ac": "detail", "pg": "1"], timeout: 10)
 
         let (listData, _) = try await listFetch
-        let detailTuple: (Data, String)? = try? await detailFetch
+        let detailTuple: (Data, HTTPURLResponse)? = try? await detailFetch
 
         if Self.looksLikeXML(listData) {
             if let feed = MacCMSXMLParser.parse(data: listData) {
