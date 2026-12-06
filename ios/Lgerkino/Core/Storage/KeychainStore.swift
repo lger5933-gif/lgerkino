@@ -7,6 +7,7 @@ public enum KeychainKey: String, Sendable {
     case bilibiliCookies = "lgerkino.auth.bilibili.cookies"
     case bilibiliBuvid3 = "lgerkino.auth.bilibili.buvid3"
     case webdavPassword = "lgerkino.sync.webdav.password"
+    case githubGistToken = "lgerkino.sync.github.gist.token"
     case angelLiveCookiesPrefix = "lgerkino.auth.angellive."
 }
 

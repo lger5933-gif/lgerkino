@@ -52,11 +52,12 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Lgerkino 需要访问局域网以发现 DLNA 投屏设备，并连接局域网内的 CatVod / NAS / WebDAV 影音服务。</string>
+	<string>Lgerkino 需要访问局域网以支持 iPhone 与 iPad 局域网免账号直连同步，以及发现 DLNA 投屏设备。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Lgerkino 需要将 Bilibili 登录二维码保存到相册，便于单机 iPhone 在哔哩哔哩 App 中扫码登录。</string>
 	<key>NSBonjourServices</key>
 	<array>
+		<string>_lgerkino-sync._tcp</string>
 		<string>_http._tcp</string>
 		<string>_airplay._tcp</string>
 		<string>_raop._tcp</string>

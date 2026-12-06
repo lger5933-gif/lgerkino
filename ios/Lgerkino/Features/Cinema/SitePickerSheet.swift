@@ -219,7 +219,7 @@ struct SitePickerSheet: View {
             Text("尚未配置任何点播站点")
                 .font(KinoTheme.Typography.sectionTitle)
                 .foregroundStyle(KinoTheme.Palette.textPrimary)
-            Text("你可以直接添加 TVBox JSON / T4 / 远程 CatVod 订阅，或在「我的」中一键导入桌面端 cinema-store.json。")
+            Text("你可以直接添加 TVBox 单仓/多仓、苹果CMS 直连链接或批量文本片源，也支持从另一台 iPhone / iPad 一键同步。")
                 .font(KinoTheme.Typography.body)
                 .foregroundStyle(KinoTheme.Palette.textSecondary)
                 .multilineTextAlignment(.center)

@@ -1,6 +1,16 @@
 import SwiftUI
+import UniformTypeIdentifiers
+#if canImport(UIKit)
+import UIKit
+#endif
 
-/// Full VOD Subscription & Site Manager supporting TVBox JSON/XML, T4, and Remote CatVodNode LAN/NAS servers.
+/// Full standalone mobile VOD Subscription & Site Manager supporting:
+/// - TVBox single-repo / multi-repo (多仓) / encrypted (`**` Base64 & AES-CBC) configs
+/// - Direct MacCMS / 苹果CMS JSON & XML APIs
+/// - MoonTV / LibreTV `api_site` JSON & plain-text batch (`名称,URL`) lists
+/// - Cloud T4 HTTP & on-device JavaScriptCore JS spiders
+/// - Optional remote CatVod server + one-tap cleanup for legacy desktop `127.0.0.1` entries
+/// - Concurrent site health check (测活/测速) & one-tap hide dead sites
 struct SourceManagerSheet: View {
     @EnvironmentObject private var container: AppContainer
     @Environment(\.dismiss) private var dismiss
@@ -9,10 +19,22 @@ struct SourceManagerSheet: View {
     @State private var editingSubscription: SubscriptionItem?
     @State private var showingCatVodFix: Bool = false
     @State private var fixTargetSubId: String?
+    @State private var showingFileImporter: Bool = false
+
+    @State private var pendingMultiRepo: PendingMultiRepoContext?
     @State private var refreshingSubIds: Set<String> = []
+    @State private var probingSubIds: Set<String> = []
+    @State private var healthBySiteId: [String: SiteHealthCheckResult] = [:]
+
     @State private var bannerMessage: String?
     @State private var bannerIsError: Bool = false
     @State private var expandedSubId: String?
+
+    private struct PendingMultiRepoContext: Identifiable {
+        let id = UUID()
+        let parentSubscription: SubscriptionItem
+        let entries: [MultiRepoEntry]
+    }
 
     var body: some View {
         NavigationStack {
@@ -23,6 +45,10 @@ struct SourceManagerSheet: View {
                     VStack(alignment: .leading, spacing: 18) {
                         if let bannerMessage {
                             statusBanner(message: bannerMessage, isError: bannerIsError)
+                        }
+
+                        if !container.store.localLoopbackCatVodSubscriptions.isEmpty {
+                            legacyLoopbackCleanupCard
                         }
 
                         summaryHeaderCard
@@ -56,23 +82,63 @@ struct SourceManagerSheet: View {
                     }
                 }
             }
+            .fileImporter(
+                isPresented: $showingFileImporter,
+                allowedContentTypes: [.json, .plainText],
+                allowsMultipleSelection: false
+            ) { result in
+                handleImportedSourceFile(result)
+            }
             .sheet(isPresented: $showingAddForm) {
-                SubscriptionEditorSheet(existing: editingSubscription) { saved in
-                    container.store.upsertSubscription(saved)
-                    if saved.type == .catvod,
-                       let rt = saved.runtimeUrl,
-                       !LocalStore.isLoopbackAddress(rt) {
-                        container.store.updateCatVodRuntimeHost(subscriptionId: saved.id, newRuntimeURL: rt)
+                SubscriptionEditorSheet(
+                    existing: editingSubscription,
+                    onSaveURL: { saved in
+                        container.store.upsertSubscription(saved)
+                        if saved.type == .catvod,
+                           let rt = saved.runtimeUrl,
+                           !LocalStore.isLoopbackAddress(rt) {
+                            container.store.updateCatVodRuntimeHost(subscriptionId: saved.id, newRuntimeURL: rt)
+                        }
+                        Task { await refreshOne(saved) }
+                    },
+                    onSaveBatchText: { title, rawText in
+                        do {
+                            let res = try container.store.importInlineSubscription(name: title, rawText: rawText)
+                            KinoHaptics.shared.success()
+                            withAnimation {
+                                bannerIsError = false
+                                bannerMessage = "已成功导入「\(title.isEmpty ? "自定义直连片源" : title)」：\(res.sites.count) 个直连站点\(res.liveSources.isEmpty ? "" : "、\(res.liveSources.count) 个直播源")"
+                            }
+                        } catch {
+                            KinoHaptics.shared.error()
+                            withAnimation {
+                                bannerIsError = true
+                                bannerMessage = error.localizedDescription
+                            }
+                        }
                     }
-                    Task { await refreshOne(saved) }
-                }
+                )
                 .environmentObject(container)
+            }
+            .sheet(item: $pendingMultiRepo) { ctx in
+                MultiRepoPickerSheet(
+                    parentName: ctx.parentSubscription.name,
+                    entries: ctx.entries
+                ) { selectedEntry in
+                    var nextSub = ctx.parentSubscription
+                    nextSub.name = selectedEntry.name
+                    nextSub.url = selectedEntry.url
+                    nextSub.type = .tvbox
+                    nextSub.lastError = nil
+                    container.store.upsertSubscription(nextSub)
+                    Task { await refreshOne(nextSub) }
+                }
             }
             .sheet(isPresented: $showingCatVodFix) {
                 CatVodLANFixSheet(targetSubscriptionId: fixTargetSubId) {
                     withAnimation {
                         bannerIsError = false
-                        bannerMessage = "已成功更新局域网 CatVod 地址并同步所有站点"
+                        bannerMessage = "已更新远程 CatVod 地址并刷新站点"
                     }
                 }
                 .environmentObject(container)
@@ -80,6 +146,8 @@ struct SourceManagerSheet: View {
         }
         .preferredColorScheme(.dark)
     }
+
+    // MARK: - Cards
 
     private func statusBanner(message: String, isError: Bool) -> some View {
         HStack(spacing: 10) {
@@ -102,32 +170,67 @@ struct SourceManagerSheet: View {
         .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.85, highlighted: isError)
     }
 
-    private var summaryHeaderCard: some View {
-        let visibleSites = container.store.mergedSites(includeHidden: false)
+    private var legacyLoopbackCleanupCard: some View {
+        let count = container.store.localLoopbackCatVodSubscriptions.count
         return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                KinoTelemetryBadge("VOD SOURCES", tone: .amber, showDot: true)
-                Spacer()
-                KinoTelemetryBadge("\(visibleSites.count) 站点可用", tone: visibleSites.isEmpty ? .neutral : .online)
+            HStack(spacing: 8) {
+                Image(systemName: "trash.slash.circle.fill")
+                    .foregroundStyle(KinoTheme.Palette.amberBright)
+                Text("检测到 \(count) 个旧版电脑端 127.0.0.1 订阅")
+                    .font(KinoTheme.Typography.cardTitle)
+                    .foregroundStyle(KinoTheme.Palette.textPrimary)
             }
 
-            Text("兼容 TVBox JSON/XML、T4 HTTP 与桌面端/NAS 局域网 CatVodNode 服务。导入桌面端备份后，如 CatVod 指向 127.0.0.1，点击编辑改为局域网 IP 即可直连网盘源。")
+            Text("此类订阅依赖电脑本地运行的 CatVodNode 服务，手机与平板脱离电脑后无法使用。建议一键清理（同步后另一台设备也会自动移除），改用下方移动端直连订阅。")
                 .font(KinoTheme.Typography.meta)
                 .foregroundStyle(KinoTheme.Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 10) {
-                KinoAmberButton("添加订阅源", icon: "plus") {
+                KinoAmberButton("一键清理失效源", icon: "trash") {
+                    let removed = container.store.removeAllLoopbackCatVodSubscriptions()
+                    KinoHaptics.shared.success()
+                    withAnimation {
+                        bannerIsError = false
+                        bannerMessage = "已清理 \(removed) 个旧版电脑端 127.0.0.1 订阅，并记录同步删除标记"
+                    }
+                }
+
+                KinoGlassButton("改远程地址", icon: "network") {
+                    fixTargetSubId = nil
+                    showingCatVodFix = true
+                }
+            }
+        }
+        .padding(15)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.84, highlighted: true)
+    }
+
+    private var summaryHeaderCard: some View {
+        let visibleSites = container.store.mergedSites(includeHidden: false)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                KinoTelemetryBadge("移动端直连源", tone: .amber, showDot: true)
+                Spacer()
+                KinoTelemetryBadge("\(visibleSites.count) 站点可用", tone: visibleSites.isEmpty ? .neutral : .online)
+            }
+
+            Text("完全脱离电脑运行：直接添加 TVBox 单仓/多仓/加密源、MoonTV/LibreTV JSON、苹果CMS 采集站链接（JSON/XML）、云端 T4 或批量文本片源，iPhone 与 iPad 均可在 Wi-Fi / 5G 下直连播放。")
+                .font(KinoTheme.Typography.meta)
+                .foregroundStyle(KinoTheme.Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 10) {
+                KinoAmberButton("添加 / 粘贴片源", icon: "plus") {
                     editingSubscription = nil
                     showingAddForm = true
                 }
-                if !container.store.localLoopbackCatVodSubscriptions.isEmpty {
-                    KinoGlassButton("修复 127.0.0.1", icon: "wand.and.stars") {
-                        fixTargetSubId = nil
-                        showingCatVodFix = true
-                    }
-                } else if !container.store.subscriptions.isEmpty {
-                    KinoGlassButton("全部刷新", icon: "arrow.clockwise") {
+                KinoGlassButton("导入文件", icon: "doc.badge.plus") {
+                    showingFileImporter = true
+                }
+                if !container.store.subscriptions.isEmpty {
+                    KinoGlassButton("刷新", icon: "arrow.clockwise") {
                         Task { await refreshAll() }
                     }
                 }
@@ -149,8 +252,14 @@ struct SourceManagerSheet: View {
 
     private func subscriptionCard(_ sub: SubscriptionItem) -> some View {
         let isRefreshing = refreshingSubIds.contains(sub.id)
+        let isProbing = probingSubIds.contains(sub.id)
         let sites = container.store.document.cachedSites[sub.id] ?? []
         let isExpanded = expandedSubId == sub.id
+        let isInline = sub.url.lowercased().hasPrefix("local://")
+        let deadSitesCount = sites.filter { site in
+            if let h = healthBySiteId[site.id] { return !h.ok }
+            return false
+        }.count
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 10) {
@@ -159,10 +268,13 @@ struct SourceManagerSheet: View {
                         Text(sub.name)
                             .font(KinoTheme.Typography.cardTitle)
                             .foregroundStyle(KinoTheme.Palette.textPrimary)
-                        KinoTelemetryBadge(sub.type == .catvod ? "CATVOD" : "TVBOX", tone: sub.type == .catvod ? .amber : .neutral)
+                        KinoTelemetryBadge(
+                            isInline ? "本地批量" : (sub.type == .catvod ? "CATVOD" : "直连源"),
+                            tone: sub.type == .catvod ? .amber : .online
+                        )
                     }
 
-                    Text(sub.type == .catvod ? (sub.runtimeUrl ?? sub.url) : sub.url)
+                    Text(isInline ? "本机粘贴/文件导入的直连片源（支持手机/平板同步）" : (sub.type == .catvod ? (sub.runtimeUrl ?? sub.url) : sub.url))
                         .font(KinoTheme.Typography.meta)
                         .foregroundStyle(KinoTheme.Palette.textSecondary)
                         .lineLimit(1)
@@ -203,88 +315,109 @@ struct SourceManagerSheet: View {
                     .background(KinoTheme.Palette.amberGlow.opacity(0.6), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
 
-            HStack(spacing: 8) {
-                Button {
-                    Task { await refreshOne(sub) }
-                } label: {
-                    HStack(spacing: 5) {
-                        if isRefreshing {
-                            ProgressView().scaleEffect(0.7).tint(KinoTheme.Palette.amber)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 11.5, weight: .semibold))
-                        }
-                        Text(isRefreshing ? "刷新中" : "刷新")
-                            .font(KinoTheme.Typography.metaMedium)
-                    }
-                    .foregroundStyle(KinoTheme.Palette.amberBright)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .background(KinoTheme.Palette.amberGlow, in: Capsule(style: .continuous))
-                }
-                .disabled(isRefreshing)
-
-                Button {
-                    editingSubscription = sub
-                    showingAddForm = true
-                } label: {
-                    Text("编辑")
-                        .font(KinoTheme.Typography.metaMedium)
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
-                        .background(KinoTheme.Palette.surfaceElevated, in: Capsule(style: .continuous))
-                }
-
-                if sub.type == .catvod && LocalStore.isLoopbackAddress(sub.runtimeUrl ?? sub.url) {
-                    Button {
-                        KinoHaptics.shared.tap()
-                        fixTargetSubId = sub.id
-                        showingCatVodFix = true
-                    } label: {
-                        Text("改局域网 IP")
-                            .font(KinoTheme.Typography.metaMedium)
-                            .foregroundStyle(Color(hex: 0x0B0C10))
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    if !isInline {
+                        Button {
+                            Task { await refreshOne(sub) }
+                        } label: {
+                            HStack(spacing: 5) {
+                                if isRefreshing {
+                                    ProgressView().scaleEffect(0.7).tint(KinoTheme.Palette.amber)
+                                } else {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                }
+                                Text(isRefreshing ? "刷新中" : "刷新")
+                                    .font(KinoTheme.Typography.metaMedium)
+                            }
+                            .foregroundStyle(KinoTheme.Palette.amberBright)
                             .padding(.horizontal, 11)
                             .padding(.vertical, 6)
-                            .background(KinoTheme.Palette.amberButtonGradient, in: Capsule(style: .continuous))
-                    }
-                }
-
-                if !sites.isEmpty {
-                    Button {
-                        withAnimation(KinoTheme.Motion.standard) {
-                            expandedSubId = isExpanded ? nil : sub.id
+                            .background(KinoTheme.Palette.amberGlow, in: Capsule(style: .continuous))
                         }
-                    } label: {
-                        Text(isExpanded ? "收起站点" : "管理站点 (\(sites.count))")
-                            .font(KinoTheme.Typography.metaMedium)
-                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        .disabled(isRefreshing)
+
+                        Button {
+                            editingSubscription = sub
+                            showingAddForm = true
+                        } label: {
+                            Text("编辑")
+                                .font(KinoTheme.Typography.metaMedium)
+                                .foregroundStyle(KinoTheme.Palette.textPrimary)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(KinoTheme.Palette.surfaceElevated, in: Capsule(style: .continuous))
+                        }
+                    }
+
+                    if !sites.isEmpty {
+                        Button {
+                            Task { await probeSubscription(sub, sites: sites) }
+                        } label: {
+                            HStack(spacing: 5) {
+                                if isProbing {
+                                    ProgressView().scaleEffect(0.7).tint(KinoTheme.Palette.onlineGreen)
+                                } else {
+                                    Image(systemName: "bolt.heart")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                }
+                                Text(isProbing ? "测活中" : "一键测活")
+                                    .font(KinoTheme.Typography.metaMedium)
+                            }
+                            .foregroundStyle(KinoTheme.Palette.onlineGreen)
                             .padding(.horizontal, 11)
                             .padding(.vertical, 6)
-                            .background(KinoTheme.Palette.surfaceElevated, in: Capsule(style: .continuous))
+                            .background(KinoTheme.Palette.onlineGreen.opacity(0.14), in: Capsule(style: .continuous))
+                        }
+                        .disabled(isProbing)
+
+                        Button {
+                            withAnimation(KinoTheme.Motion.standard) {
+                                expandedSubId = isExpanded ? nil : sub.id
+                            }
+                        } label: {
+                            Text(isExpanded ? "收起站点" : "管理站点 (\(sites.count))")
+                                .font(KinoTheme.Typography.metaMedium)
+                                .foregroundStyle(KinoTheme.Palette.textSecondary)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(KinoTheme.Palette.surfaceElevated, in: Capsule(style: .continuous))
+                        }
                     }
-                }
 
-                Spacer()
+                    if deadSitesCount > 0 {
+                        Button {
+                            hideDeadSites(in: sites)
+                        } label: {
+                            Text("隐藏 \(deadSitesCount) 个失效站")
+                                .font(KinoTheme.Typography.metaMedium)
+                                .foregroundStyle(KinoTheme.Palette.amberBright)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(KinoTheme.Palette.amberGlow, in: Capsule(style: .continuous))
+                        }
+                    }
 
-                Button(role: .destructive) {
-                    KinoHaptics.shared.warning()
-                    container.store.removeSubscription(id: sub.id)
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 13))
-                        .foregroundStyle(KinoTheme.Palette.liveRed.opacity(0.85))
-                        .padding(6)
+                    Button(role: .destructive) {
+                        KinoHaptics.shared.warning()
+                        container.store.removeSubscription(id: sub.id)
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 13))
+                            .foregroundStyle(KinoTheme.Palette.liveRed.opacity(0.85))
+                            .padding(6)
+                    }
                 }
             }
 
-            // Expanded site visibility toggles
+            // Expanded site visibility toggles + live latency badges
             if isExpanded && !sites.isEmpty {
                 VStack(spacing: 6) {
                     ForEach(sites) { site in
                         let pref = container.store.document.sitePreferences[site.id]
                         let isHidden = pref?.hidden ?? site.hidden
+                        let health = healthBySiteId[site.id]
                         HStack(spacing: 10) {
                             Button {
                                 container.selectSite(site)
@@ -292,7 +425,7 @@ struct SourceManagerSheet: View {
                             } label: {
                                 HStack(spacing: 6) {
                                     Circle()
-                                        .fill(isHidden ? KinoTheme.Palette.textTertiary.opacity(0.4) : KinoTheme.Palette.onlineGreen)
+                                        .fill(siteIndicatorColor(isHidden: isHidden, health: health))
                                         .frame(width: 6, height: 6)
                                     Text(site.name)
                                         .font(KinoTheme.Typography.metaMedium)
@@ -301,6 +434,11 @@ struct SourceManagerSheet: View {
                                 }
                             }
                             Spacer()
+                            if let health {
+                                Text(health.ok ? "\(health.latencyMs)ms" : "不可用")
+                                    .font(KinoTheme.Typography.micro)
+                                    .foregroundStyle(health.ok ? KinoTheme.Palette.onlineGreen : KinoTheme.Palette.liveRed)
+                            }
                             Button {
                                 container.store.setSiteHidden(siteId: site.id, hidden: !isHidden)
                             } label: {
@@ -324,17 +462,26 @@ struct SourceManagerSheet: View {
         .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.74)
     }
 
+    private func siteIndicatorColor(isHidden: Bool, health: SiteHealthCheckResult?) -> Color {
+        if isHidden { return KinoTheme.Palette.textTertiary.opacity(0.4) }
+        if let health {
+            return health.ok ? KinoTheme.Palette.onlineGreen : KinoTheme.Palette.liveRed
+        }
+        return KinoTheme.Palette.onlineGreen
+    }
+
     private var emptySubscriptionsCard: some View {
         VStack(spacing: 10) {
-            Image(systemName: "tray")
+            Image(systemName: "sparkles.tv")
                 .font(.system(size: 30, weight: .light))
-                .foregroundStyle(KinoTheme.Palette.textTertiary)
+                .foregroundStyle(KinoTheme.Palette.amber.opacity(0.85))
             Text("暂无点播订阅源")
                 .font(KinoTheme.Typography.cardTitle)
                 .foregroundStyle(KinoTheme.Palette.textPrimary)
-            Text("点击右上角 + 添加 TVBox JSON / T4 链接或局域网 CatVod 地址。")
+            Text("点击上方「添加 / 粘贴片源」，填入任意 TVBox 单仓/多仓链接、苹果CMS 采集站或批量文本即可立即观影，无需电脑。")
                 .font(KinoTheme.Typography.meta)
                 .foregroundStyle(KinoTheme.Palette.textSecondary)
+                .multilineTextAlignment(.center)
         }
         .padding(24)
         .frame(maxWidth: .infinity)
@@ -375,10 +522,20 @@ struct SourceManagerSheet: View {
         defer { refreshingSubIds.remove(sub.id) }
         do {
             let res = try await container.refreshSubscription(sub)
+            if !res.multiRepoEntries.isEmpty && res.sites.isEmpty {
+                KinoHaptics.shared.selection()
+                pendingMultiRepo = PendingMultiRepoContext(parentSubscription: sub, entries: res.multiRepoEntries)
+                withAnimation {
+                    bannerIsError = false
+                    bannerMessage = "检测到多仓订阅（共 \(res.multiRepoEntries.count) 条线路），请在弹窗中选择一条线路导入"
+                }
+                return
+            }
             KinoHaptics.shared.success()
+            let jarNote = res.skippedJarCount > 0 ? "（已自动跳过 \(res.skippedJarCount) 个 Android JAR 站）" : ""
             withAnimation {
                 bannerIsError = res.sites.isEmpty
-                bannerMessage = res.warning ?? "已刷新「\(sub.name)」：解析到 \(res.sites.count) 个点播站点\(res.liveSources.isEmpty ? "" : "与 \(res.liveSources.count) 个直播源")"
+                bannerMessage = res.warning ?? "已刷新「\(sub.name)」：解析到 \(res.sites.count) 个直连站点\(res.liveSources.isEmpty ? "" : "、\(res.liveSources.count) 个直播源")\(jarNote)"
             }
         } catch {
             KinoHaptics.shared.error()
@@ -390,8 +547,69 @@ struct SourceManagerSheet: View {
     }
 
     private func refreshAll() async {
-        for sub in container.store.subscriptions where sub.enabled {
+        for sub in container.store.subscriptions where sub.enabled && !sub.url.lowercased().hasPrefix("local://") {
             await refreshOne(sub)
+        }
+    }
+
+    private func probeSubscription(_ sub: SubscriptionItem, sites: [SiteConfig]) async {
+        probingSubIds.insert(sub.id)
+        defer { probingSubIds.remove(sub.id) }
+        let results = await container.tvboxClient.probeSitesHealth(sites: sites, timeout: 5.0)
+        for (siteId, r) in results {
+            healthBySiteId[siteId] = r
+        }
+        let okCount = results.values.filter(\.ok).count
+        KinoHaptics.shared.success()
+        withAnimation {
+            expandedSubId = sub.id
+            bannerIsError = okCount == 0
+            bannerMessage = "「\(sub.name)」测活完成：\(okCount) / \(sites.count) 个站点可直接访问"
+        }
+    }
+
+    private func hideDeadSites(in sites: [SiteConfig]) {
+        var hiddenCount = 0
+        for site in sites {
+            if let h = healthBySiteId[site.id], !h.ok {
+                container.store.setSiteHidden(siteId: site.id, hidden: true)
+                hiddenCount += 1
+            }
+        }
+        KinoHaptics.shared.success()
+        withAnimation {
+            bannerIsError = false
+            bannerMessage = "已自动隐藏 \(hiddenCount) 个不可用站点"
+        }
+    }
+
+    private func handleImportedSourceFile(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let data = try Data(contentsOf: url)
+                let summary = try container.store.importBackupData(data, mergeWithExisting: true)
+                KinoHaptics.shared.success()
+                withAnimation {
+                    bannerIsError = false
+                    bannerMessage = "文件导入成功：共 \(summary.subscriptionsCount) 订阅 · \(summary.cachedSitesCount) 站点"
+                }
+            } catch {
+                KinoHaptics.shared.error()
+                withAnimation {
+                    bannerIsError = true
+                    bannerMessage = error.localizedDescription
+                }
+            }
+        case .failure(let error):
+            KinoHaptics.shared.error()
+            withAnimation {
+                bannerIsError = true
+                bannerMessage = "读取文件失败：\(error.localizedDescription)"
+            }
         }
     }
 
@@ -403,17 +621,97 @@ struct SourceManagerSheet: View {
     }
 }
 
-// MARK: - Add / Edit Subscription Sheet
+// MARK: - Multi-Repo Line Picker Sheet (多仓线路选择)
+
+private struct MultiRepoPickerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let parentName: String
+    let entries: [MultiRepoEntry]
+    let onSelect: (MultiRepoEntry) -> Void
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                ObsidianBackdrop(accentIntensity: 0.74)
+
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("「\(parentName)」是一个多仓索引，共包含 \(entries.count) 条独立线路。点击任意一条即可拉取其中的 iOS 直连片源：")
+                            .font(KinoTheme.Typography.meta)
+                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        ForEach(entries) { entry in
+                            Button {
+                                KinoHaptics.shared.selection()
+                                onSelect(entry)
+                                dismiss()
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "arrow.triangle.branch")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(KinoTheme.Palette.amberBright)
+                                        .frame(width: 32, height: 32)
+                                        .background(KinoTheme.Palette.amberGlow, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(entry.name)
+                                            .font(KinoTheme.Typography.cardTitle)
+                                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                                            .lineLimit(1)
+                                        Text(entry.url)
+                                            .font(KinoTheme.Typography.micro)
+                                            .foregroundStyle(KinoTheme.Palette.textTertiary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 6)
+                                    Text("导入")
+                                        .font(KinoTheme.Typography.metaMedium)
+                                        .foregroundStyle(KinoTheme.Palette.amberBright)
+                                }
+                                .padding(13)
+                                .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.78)
+                            }
+                            .buttonStyle(KinoPressButtonStyle(scale: 0.98, triggerHaptic: false))
+                        }
+                    }
+                    .padding(18)
+                }
+            }
+            .navigationTitle("选择多仓线路")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - Smart Add / Edit Subscription Sheet (URL + Batch Text / JSON)
 
 private struct SubscriptionEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
-    let existing: SubscriptionItem?
-    let onSave: (SubscriptionItem) -> Void
+    enum InputMode: String, CaseIterable, Identifiable {
+        case url = "订阅链接"
+        case batchText = "粘贴文本 / JSON"
+        var id: String { rawValue }
+    }
 
+    let existing: SubscriptionItem?
+    let onSaveURL: (SubscriptionItem) -> Void
+    let onSaveBatchText: (String, String) -> Void
+
+    @State private var inputMode: InputMode = .url
     @State private var name: String = ""
-    @State private var type: SubscriptionType = .tvbox
     @State private var url: String = ""
+    @State private var batchPayload: String = ""
+    @State private var isAdvancedCatVod: Bool = false
     @State private var runtimeUrl: String = ""
 
     var body: some View {
@@ -423,63 +721,25 @@ private struct SubscriptionEditorSheet: View {
 
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 16) {
-                        Picker("订阅类型", selection: $type) {
-                            ForEach(SubscriptionType.allCases, id: \.self) { t in
-                                Text(t.displayName).tag(t)
+                        if existing == nil {
+                            Picker("添加方式", selection: $inputMode) {
+                                ForEach(InputMode.allCases) { m in
+                                    Text(m.rawValue).tag(m)
+                                }
                             }
-                        }
-                        .pickerStyle(.segmented)
-
-                        fieldBlock(title: "订阅名称", placeholder: type == .catvod ? "如：家里 NAS CatVod" : "如：自用 TVBox 源", text: $name)
-
-                        fieldBlock(
-                            title: type == .catvod ? "远程 CatVod 服务地址 (或订阅链接)" : "TVBox JSON / T4 订阅地址",
-                            placeholder: type == .catvod ? "http://192.168.1.100:19988" : "https://example.com/tvbox.json",
-                            text: $url
-                        )
-
-                        if type == .catvod {
-                            fieldBlock(
-                                title: "局域网 / 远程运行时地址 (runtimeUrl，可选)",
-                                placeholder: "http://192.168.1.100:19988",
-                                text: $runtimeUrl
-                            )
-                            Text("提示：桌面端「映胶」在 Windows 上运行 CatVodNode 后，把 127.0.0.1 替换为你电脑的局域网 IP 填在这里，手机/iPad 即可无缝使用 115 / 夸克 / 阿里网盘站点。")
-                                .font(KinoTheme.Typography.meta)
-                                .foregroundStyle(KinoTheme.Palette.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
+                            .pickerStyle(.segmented)
                         }
 
-                        KinoAmberButton(existing == nil ? "保存并立即拉取站点" : "更新并刷新", icon: "checkmark.circle.fill") {
-                            let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let trimmedRuntime = runtimeUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !trimmedURL.isEmpty || !trimmedRuntime.isEmpty else { return }
-
-                            let item = SubscriptionItem(
-                                id: existing?.id ?? "sub-\(Int(Date().timeIntervalSince1970 * 1000))",
-                                name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                    ? (type == .catvod ? "远程 CatVod 源" : "TVBox 订阅")
-                                    : name.trimmingCharacters(in: .whitespacesAndNewlines),
-                                url: trimmedURL.isEmpty ? trimmedRuntime : trimmedURL,
-                                type: type,
-                                enabled: existing?.enabled ?? true,
-                                lastMd5: existing?.lastMd5,
-                                lastUpdatedAt: existing?.lastUpdatedAt,
-                                lastError: nil,
-                                siteCount: existing?.siteCount,
-                                runtimeUrl: trimmedRuntime.isEmpty ? (type == .catvod ? trimmedURL : nil) : trimmedRuntime,
-                                configPagePath: existing?.configPagePath
-                            )
-                            onSave(item)
-                            dismiss()
+                        if inputMode == .url || existing != nil {
+                            urlEditorSection
+                        } else {
+                            batchTextSection
                         }
-                        .frame(maxWidth: .infinity)
-                        .disabled(url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && runtimeUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                     .padding(20)
                 }
             }
-            .navigationTitle(existing == nil ? "添加点播订阅" : "编辑点播订阅")
+            .navigationTitle(existing == nil ? "添加移动端直连片源" : "编辑点播订阅")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -492,10 +752,127 @@ private struct SubscriptionEditorSheet: View {
         .onAppear {
             if let existing {
                 name = existing.name
-                type = existing.type
                 url = existing.url
+                isAdvancedCatVod = existing.type == .catvod
                 runtimeUrl = existing.runtimeUrl ?? ""
             }
+        }
+    }
+
+    private var urlEditorSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            fieldBlock(title: "订阅名称（可选）", placeholder: "如：自用直连源 / 极速采集", text: $name)
+
+            fieldBlock(
+                title: "订阅链接或直连采集站地址",
+                placeholder: "https://.../tvbox.json 或 api.php/provide/vod/",
+                text: $url
+            )
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("自动识别以下移动端直连格式（无需电脑）：")
+                    .font(KinoTheme.Typography.metaMedium)
+                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                Text("• TVBox 单仓 JSON / 多仓索引（urls / storeHouse）\n• TVBox 加密配置（** Base64 / AES-CBC 密文）\n• MoonTV / LibreTV 的 api_site JSON\n• 单个苹果CMS JSON / XML 接口（api.php/provide/vod）\n• 云端 T4 HTTP 与本地 JS 轻爬虫")
+                    .font(KinoTheme.Typography.meta)
+                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+                    .lineSpacing(3)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+            DisclosureGroup("高级选项：连接自建远程 CatVod 服务", isExpanded: $isAdvancedCatVod) {
+                VStack(alignment: .leading, spacing: 10) {
+                    fieldBlock(
+                        title: "远程 CatVod 服务地址 (如公网反代或 NAS)",
+                        placeholder: "https://catvod.yourdomain.com",
+                        text: $runtimeUrl
+                    )
+                    Text("仅当你自己部署了远程/NAS CatVod 服务时填写；日常手机与平板使用无需开启此项。")
+                        .font(KinoTheme.Typography.micro)
+                        .foregroundStyle(KinoTheme.Palette.textTertiary)
+                }
+                .padding(.top, 8)
+            }
+            .font(KinoTheme.Typography.metaMedium)
+            .foregroundStyle(KinoTheme.Palette.textSecondary)
+            .tint(KinoTheme.Palette.amber)
+
+            KinoAmberButton(existing == nil ? "保存并自动解析站点" : "更新并刷新", icon: "checkmark.circle.fill") {
+                let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmedRuntime = runtimeUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmedURL.isEmpty || !trimmedRuntime.isEmpty else { return }
+
+                let subType: SubscriptionType = isAdvancedCatVod ? .catvod : .tvbox
+                let fallbackName = URL(string: trimmedURL)?.host ?? (subType == .catvod ? "远程 CatVod" : "直连订阅")
+                let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+
+                let item = SubscriptionItem(
+                    id: existing?.id ?? "sub-\(Int(Date().timeIntervalSince1970 * 1000))",
+                    name: cleanName.isEmpty ? fallbackName : cleanName,
+                    url: trimmedURL.isEmpty ? trimmedRuntime : trimmedURL,
+                    type: subType,
+                    enabled: existing?.enabled ?? true,
+                    lastMd5: existing?.lastMd5,
+                    lastUpdatedAt: existing?.lastUpdatedAt,
+                    lastError: nil,
+                    siteCount: existing?.siteCount,
+                    runtimeUrl: subType == .catvod ? (trimmedRuntime.isEmpty ? trimmedURL : trimmedRuntime) : nil,
+                    configPagePath: existing?.configPagePath
+                )
+                onSaveURL(item)
+                dismiss()
+            }
+            .frame(maxWidth: .infinity)
+            .disabled(url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && runtimeUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
+
+    private var batchTextSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            fieldBlock(title: "片源组名称", placeholder: "如：我的直连采集站合集", text: $name)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("批量粘贴文本或 JSON 配置")
+                        .font(KinoTheme.Typography.metaMedium)
+                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                    Spacer()
+                    #if canImport(UIKit)
+                    Button {
+                        if let str = UIPasteboard.general.string {
+                            batchPayload = str
+                            KinoHaptics.shared.tap()
+                        }
+                    } label: {
+                        Label("粘贴剪贴板", systemImage: "doc.on.clipboard")
+                            .font(KinoTheme.Typography.micro)
+                            .foregroundStyle(KinoTheme.Palette.amberBright)
+                    }
+                    #endif
+                }
+
+                TextEditor(text: $batchPayload)
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 190)
+                    .padding(10)
+                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.small, tintOpacity: 0.8)
+
+                Text("支持每行一条「站点名,https://.../api.php/provide/vod/」，也支持直接粘贴 TVBox / MoonTV JSON 或加密密文。导入后可一键同步到 iPad / iPhone。")
+                    .font(KinoTheme.Typography.micro)
+                    .foregroundStyle(KinoTheme.Palette.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            KinoAmberButton("立即解析并保存片源", icon: "tray.and.arrow.down.fill") {
+                onSaveBatchText(name, batchPayload)
+                dismiss()
+            }
+            .frame(maxWidth: .infinity)
+            .disabled(batchPayload.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
 

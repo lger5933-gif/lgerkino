@@ -23,6 +23,20 @@ public enum WebDAVError: Error, LocalizedError, Equatable {
     }
 }
 
+public enum SyncDirectionMode: String, CaseIterable, Hashable, Sendable {
+    case bidirectionalMerge
+    case pushOverwriteRemote
+    case pullOverwriteLocal
+
+    public var displayTitle: String {
+        switch self {
+        case .bidirectionalMerge: return "双向智能合并"
+        case .pushOverwriteRemote: return "上传覆盖远端"
+        case .pullOverwriteLocal: return "拉取覆盖本机"
+        }
+    }
+}
+
 public struct WebDAVSyncReport: Equatable, Sendable {
     public let pulledRemote: Bool
     public let pushedMerged: Bool
@@ -30,9 +44,36 @@ public struct WebDAVSyncReport: Equatable, Sendable {
     public let favoritesCount: Int
     public let subscriptionsCount: Int
     public let syncedAt: Date
+    public let mode: SyncDirectionMode
+
+    public init(
+        pulledRemote: Bool,
+        pushedMerged: Bool,
+        historyCount: Int,
+        favoritesCount: Int,
+        subscriptionsCount: Int,
+        syncedAt: Date,
+        mode: SyncDirectionMode = .bidirectionalMerge
+    ) {
+        self.pulledRemote = pulledRemote
+        self.pushedMerged = pushedMerged
+        self.historyCount = historyCount
+        self.favoritesCount = favoritesCount
+        self.subscriptionsCount = subscriptionsCount
+        self.syncedAt = syncedAt
+        self.mode = mode
+    }
 
     public var summaryText: String {
-        let action = pulledRemote ? "双向合并同步" : "首次云端备份"
+        let action: String
+        switch mode {
+        case .bidirectionalMerge:
+            action = pulledRemote ? "双向合并同步" : "首次云端备份"
+        case .pushOverwriteRemote:
+            action = "以本机覆盖云端"
+        case .pullOverwriteLocal:
+            action = pulledRemote ? "从云端拉取覆盖" : "云端暂无备份"
+        }
         return "\(action)成功 · \(subscriptionsCount) 订阅 · \(historyCount) 历史 · \(favoritesCount) 收藏"
     }
 }
@@ -336,10 +377,19 @@ public final class WebDAVSyncService: @unchecked Sendable {
         }
     }
 
-    /// Full two-way merge sync: Pull remote -> conflict-free merge by `updatedAt` -> Save locally -> Push merged snapshot.
+    /// Full two-way merge sync: Pull remote -> conflict-free merge by `updatedAt` (with tombstones) -> Save locally -> Push merged snapshot.
     @MainActor
     public func syncBidirectional(
         store: LocalStore,
+        passwordOverride: String? = nil
+    ) async throws -> WebDAVSyncReport {
+        try await sync(store: store, mode: .bidirectionalMerge, passwordOverride: passwordOverride)
+    }
+
+    @MainActor
+    public func sync(
+        store: LocalStore,
+        mode: SyncDirectionMode,
         passwordOverride: String? = nil
     ) async throws -> WebDAVSyncReport {
         var config = store.webdavConfig
@@ -349,29 +399,51 @@ public final class WebDAVSyncService: @unchecked Sendable {
             config.remotePath = resolvedPath
             store.webdavConfig = config
         }
-        let remote = try await pullDocument(config: config, passwordOverride: passwordOverride)
-        let merged: CinemaStoreDocument
-        if let remote {
-            merged = CinemaBackupCodec.merge(
-                local: store.document,
-                incoming: remote,
-                preferIncomingScalarSettings: false
-            )
-        } else {
-            merged = store.document
-        }
 
-        store.replaceDocumentAfterSync(merged)
-        try await pushDocument(merged, config: config, passwordOverride: passwordOverride)
+        let finalDoc: CinemaStoreDocument
+        var pulledRemote = false
+        var pushedMerged = false
+
+        switch mode {
+        case .bidirectionalMerge:
+            let remote = try await pullDocument(config: config, passwordOverride: passwordOverride)
+            pulledRemote = remote != nil
+            if let remote {
+                finalDoc = CinemaBackupCodec.merge(
+                    local: store.document,
+                    incoming: remote,
+                    preferIncomingScalarSettings: false
+                )
+            } else {
+                finalDoc = store.document
+            }
+            store.replaceDocumentAfterSync(finalDoc)
+            try await pushDocument(finalDoc, config: config, passwordOverride: passwordOverride)
+            pushedMerged = true
+
+        case .pushOverwriteRemote:
+            finalDoc = store.document
+            try await pushDocument(finalDoc, config: config, passwordOverride: passwordOverride)
+            pushedMerged = true
+
+        case .pullOverwriteLocal:
+            guard let remote = try await pullDocument(config: config, passwordOverride: passwordOverride) else {
+                throw WebDAVError.serverError(404, "云端尚未找到备份文件，请先在另一台设备上传")
+            }
+            pulledRemote = true
+            finalDoc = remote
+            store.replaceDocumentAfterSync(finalDoc)
+        }
 
         let now = Date()
         let report = WebDAVSyncReport(
-            pulledRemote: remote != nil,
-            pushedMerged: true,
-            historyCount: merged.history.count,
-            favoritesCount: merged.favorites.count,
-            subscriptionsCount: merged.subscriptions.count,
-            syncedAt: now
+            pulledRemote: pulledRemote,
+            pushedMerged: pushedMerged,
+            historyCount: finalDoc.history.count,
+            favoritesCount: finalDoc.favorites.count,
+            subscriptionsCount: finalDoc.subscriptions.count,
+            syncedAt: now,
+            mode: mode
         )
 
         var updatedConfig = store.webdavConfig

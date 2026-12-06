@@ -354,7 +354,7 @@ struct CinemaView: View {
                 HStack(spacing: 8) {
                     KinoTelemetryBadge("OBSIDIAN CINEMA", tone: .amber, showDot: true)
                     KinoTelemetryBadge("\(container.telemetry.maxRefreshRate)Hz HDR", tone: .neutral)
-                    KinoTelemetryBadge("DESKTOP SYNC", tone: .online)
+                    KinoTelemetryBadge("iPHONE ↔ iPAD", tone: .online)
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
@@ -362,7 +362,7 @@ struct CinemaView: View {
                         .font(KinoTheme.Typography.heroTitle)
                         .foregroundStyle(KinoTheme.Palette.textPrimary)
 
-                    Text("一键导入桌面端「映胶」的 cinema-store.json，或添加 TVBox / T4 / 局域网 CatVod 订阅，即刻开启 120Hz 原生点播与跨端续播。")
+                    Text("完全脱离电脑：添加 TVBox 单仓/多仓、苹果CMS 直连或批量片源即刻观影，支持手机与平板局域网直连或云端自动同步。")
                         .font(KinoTheme.Typography.body)
                         .foregroundStyle(KinoTheme.Palette.textSecondary)
                         .lineSpacing(3)
@@ -370,11 +370,11 @@ struct CinemaView: View {
                 }
 
                 HStack(spacing: 10) {
-                    KinoAmberButton("导入桌面端配置", icon: "square.and.arrow.down") {
-                        showingSyncCenter = true
-                    }
-                    KinoGlassButton("添加订阅源", icon: "plus.circle") {
+                    KinoAmberButton("添加点播源", icon: "plus.circle") {
                         showingSourceManager = true
+                    }
+                    KinoGlassButton("手机/平板同步", icon: "arrow.triangle.2.circlepath") {
+                        showingSyncCenter = true
                     }
                 }
                 .padding(.top, 2)
@@ -694,15 +694,15 @@ struct CinemaView: View {
 
     private var loopbackCatVodAlertStrip: some View {
         HStack(spacing: 10) {
-            Image(systemName: "network.badge.shield.half.filled")
+            Image(systemName: "trash.slash.circle.fill")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(KinoTheme.Palette.amberBright)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("当前 CatVod 站点仍指向电脑本机 (127.0.0.1)")
+                Text("旧版电脑端 127.0.0.1 订阅已不可用")
                     .font(KinoTheme.Typography.metaMedium)
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
-                Text("扫描或替换为电脑/NAS 局域网 IP 后即可正常加载影院片库")
+                Text("手机与平板无需电脑端，建议一键移除后添加移动端直连片源")
                     .font(KinoTheme.Typography.micro)
                     .foregroundStyle(KinoTheme.Palette.textSecondary)
             }
@@ -710,10 +710,10 @@ struct CinemaView: View {
             Spacer(minLength: 6)
 
             Button {
-                KinoHaptics.shared.tap()
-                showingCatVodFix = true
+                KinoHaptics.shared.success()
+                _ = container.store.removeAllLoopbackCatVodSubscriptions()
             } label: {
-                Text("一键修复")
+                Text("一键移除")
                     .font(KinoTheme.Typography.metaMedium)
                     .foregroundStyle(Color(hex: 0x0B0C10))
                     .padding(.horizontal, 11)
@@ -743,8 +743,9 @@ struct CinemaView: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
                 if isLoopbackError {
-                    KinoAmberButton("修复局域网 IP", icon: "wand.and.stars") {
-                        showingCatVodFix = true
+                    KinoAmberButton("清理并添加直连源", icon: "plus.circle") {
+                        _ = container.store.removeAllLoopbackCatVodSubscriptions()
+                        showingSourceManager = true
                     }
                     KinoGlassButton("切换站点", icon: "arrow.left.arrow.right") {
                         showingSitePicker = true
@@ -784,14 +785,14 @@ struct CinemaView: View {
 
     private var emptySiteGuidanceCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            KinoSectionHeader("快速上手点播生态", badge: "3 步即看")
+            KinoSectionHeader("快速上手纯移动端影院", badge: "脱离电脑")
 
             VStack(spacing: 10) {
-                guideStepRow(num: "01", title: "一键导入桌面端 cinema-store.json", detail: "自动带入你的订阅源、站序偏好、观影历史、收藏与弹幕配置") {
-                    showingSyncCenter = true
-                }
-                guideStepRow(num: "02", title: "添加 TVBox / T4 / 局域网 CatVod 源", detail: "支持标准 JSON/XML 接口，也可直连电脑或 NAS 上的 CatVodNode") {
+                guideStepRow(num: "01", title: "添加移动端直连点播源", detail: "支持 TVBox 单仓/多仓/加密源、MoonTV JSON、苹果CMS 或批量粘贴片源") {
                     showingSourceManager = true
+                }
+                guideStepRow(num: "02", title: "手机 ↔ 平板一键双向同步", detail: "同 Wi-Fi 免账号局域网直连，或通过 GitHub 私有云 / WebDAV 跨网同步") {
+                    showingSyncCenter = true
                 }
                 guideStepRow(num: "03", title: "使用播放器实验室试播 4K / HDR", detail: "无需片源即可实测 KSPlayer 双核、120Hz 弹幕、PiP 与投屏") {
                     showingPlayerLab = true

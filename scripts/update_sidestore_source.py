@@ -15,11 +15,11 @@ from typing import Any
 
 APP_DESCRIPTION = (
     "Lgerkino 是一款专为 iPhone 与 iPad（iOS 16+）打造的纯原生聚合影院客户端：\n"
-    "• 支持 TVBox / CatVod / MacCMS / T4 点播源与 WebDAV 双向同步\n"
+    "• 脱离电脑独立使用：支持 TVBox 单仓/多仓/加密源、MoonTV JSON、苹果CMS 直连、T4 与批量文本片源及一键测活\n"
+    "• 手机 ↔ 平板无缝同步：支持同 Wi-Fi 免账号局域网直连配对同步、GitHub 私有 Gist 云同步与 WebDAV 双向同步\n"
     "• 内置 KSPlayer 硬解引擎、120Hz 高刷弹幕、画中画（PiP）与 AirPlay / DLNA 投屏\n"
     "• 支持 IPTV M3U/TXT 直播与 Angel Live 多平台直播插件及实时弹幕\n"
-    "• 原生纯净 Bilibili 体验（4K HDR DASH、扫码/Cookie 登录、Protobuf 弹幕）\n"
-    "• 全源并发流式聚合搜索、iPad 分屏适配与曜石黑暖琥珀原生毛玻璃视觉"
+    "• 原生纯净 Bilibili 体验（4K HDR DASH、扫码/Cookie 登录、Protobuf 弹幕）与全源并发流式聚合搜索"
 )
 
 

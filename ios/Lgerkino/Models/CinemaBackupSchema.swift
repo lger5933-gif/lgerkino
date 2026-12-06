@@ -2,8 +2,73 @@ import Foundation
 
 // MARK: - Desktop `cinema-store.json` Lossless Bidirectional Schema
 
-/// Complete portable backup & local store payload compatible with desktop `映胶 · KINO FILM` (`cinema-store.json` and `kino-film-backup-v1`).
-/// Preserves desktop-specific fields (`desktopSettings`, `livePrefs`, `windowBounds`, `angelLiveCookies`) losslessly on round-trip.
+/// Tracks deletion tombstones (`id -> deletedAt ms`) so items deleted on iPhone stay deleted on iPad during two-way sync.
+public struct DeletedRecordsSnapshot: Codable, Equatable, Sendable {
+    public var subscriptions: [String: Double]
+    public var history: [String: Double]
+    public var favorites: [String: Double]
+    public var liveSources: [String: Double]
+    public var angelLiveSources: [String: Double]
+
+    public init(
+        subscriptions: [String: Double] = [:],
+        history: [String: Double] = [:],
+        favorites: [String: Double] = [:],
+        liveSources: [String: Double] = [:],
+        angelLiveSources: [String: Double] = [:]
+    ) {
+        self.subscriptions = subscriptions
+        self.history = history
+        self.favorites = favorites
+        self.liveSources = liveSources
+        self.angelLiveSources = angelLiveSources
+    }
+
+    public var isEmpty: Bool {
+        subscriptions.isEmpty
+            && history.isEmpty
+            && favorites.isEmpty
+            && liveSources.isEmpty
+            && angelLiveSources.isEmpty
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case subscriptions, history, favorites, liveSources, angelLiveSources
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.subscriptions = (try? c.decodeIfPresent([String: Double].self, forKey: .subscriptions)) ?? [:]
+        self.history = (try? c.decodeIfPresent([String: Double].self, forKey: .history)) ?? [:]
+        self.favorites = (try? c.decodeIfPresent([String: Double].self, forKey: .favorites)) ?? [:]
+        self.liveSources = (try? c.decodeIfPresent([String: Double].self, forKey: .liveSources)) ?? [:]
+        self.angelLiveSources = (try? c.decodeIfPresent([String: Double].self, forKey: .angelLiveSources)) ?? [:]
+    }
+
+    public func merged(with other: DeletedRecordsSnapshot?) -> DeletedRecordsSnapshot {
+        guard let other else { return self }
+        func mergeMap(_ lhs: [String: Double], _ rhs: [String: Double]) -> [String: Double] {
+            var out = lhs
+            for (k, v) in rhs {
+                out[k] = max(out[k] ?? 0, v)
+            }
+            if out.count > 400 {
+                let keep = out.sorted { $0.value > $1.value }.prefix(300)
+                out = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
+            }
+            return out
+        }
+        return DeletedRecordsSnapshot(
+            subscriptions: mergeMap(subscriptions, other.subscriptions),
+            history: mergeMap(history, other.history),
+            favorites: mergeMap(favorites, other.favorites),
+            liveSources: mergeMap(liveSources, other.liveSources),
+            angelLiveSources: mergeMap(angelLiveSources, other.angelLiveSources)
+        )
+    }
+}
+
+/// Complete portable backup & local store payload for iPhone / iPad sync (and compatible with `kino-film-backup-v1`).
 public struct CinemaStoreDocument: Codable, Equatable, Sendable {
     public var format: String?
     public var exportedAt: Double?
@@ -27,12 +92,13 @@ public struct CinemaStoreDocument: Codable, Equatable, Sendable {
     public var angelLiveSources: [AngelLiveSourceItem]
     public var angelLiveCookies: [String: String]
 
-    // Search & Desktop Window Metadata (preserved losslessly)
+    // Search & Metadata (preserved losslessly)
     public var searchPrefs: SearchPreferences
     public var windowBounds: [String: AnyCodableValue]?
 
-    // Lgerkino iOS/iPadOS extensions (ignored gracefully by desktop)
+    // Lgerkino iOS/iPadOS extensions
     public var showMemories: [String: ShowPlaybackMemory]
+    public var deletedRecords: DeletedRecordsSnapshot?
 
     public init(
         format: String? = "kino-film-backup-v1",
@@ -54,7 +120,8 @@ public struct CinemaStoreDocument: Codable, Equatable, Sendable {
         angelLiveCookies: [String: String] = [:],
         searchPrefs: SearchPreferences = SearchPreferences(),
         windowBounds: [String: AnyCodableValue]? = nil,
-        showMemories: [String: ShowPlaybackMemory] = [:]
+        showMemories: [String: ShowPlaybackMemory] = [:],
+        deletedRecords: DeletedRecordsSnapshot? = nil
     ) {
         self.format = format
         self.exportedAt = exportedAt
@@ -76,13 +143,14 @@ public struct CinemaStoreDocument: Codable, Equatable, Sendable {
         self.searchPrefs = searchPrefs
         self.windowBounds = windowBounds
         self.showMemories = showMemories
+        self.deletedRecords = deletedRecords
     }
 
     private enum CodingKeys: String, CodingKey {
         case format, exportedAt, settings, subscriptions, sitePreferences, cachedSites
         case history, favorites, lastSiteId, recentSiteIds
         case liveSources, liveFavorites, lastLiveSourceId, lastLiveChannelId, livePrefs
-        case angelLiveSources, angelLiveCookies, searchPrefs, windowBounds, showMemories
+        case angelLiveSources, angelLiveCookies, searchPrefs, windowBounds, showMemories, deletedRecords
     }
 
     public init(from decoder: Decoder) throws {
@@ -107,6 +175,7 @@ public struct CinemaStoreDocument: Codable, Equatable, Sendable {
         self.searchPrefs = (try? c.decodeIfPresent(SearchPreferences.self, forKey: .searchPrefs)) ?? SearchPreferences()
         self.windowBounds = try c.decodeIfPresent([String: AnyCodableValue].self, forKey: .windowBounds)
         self.showMemories = (try? c.decodeIfPresent([String: ShowPlaybackMemory].self, forKey: .showMemories)) ?? [:]
+        self.deletedRecords = try? c.decodeIfPresent(DeletedRecordsSnapshot.self, forKey: .deletedRecords)
     }
 }
 
@@ -262,6 +331,9 @@ public enum CinemaBackupCodec {
         incoming: CinemaStoreDocument,
         preferIncomingScalarSettings: Bool = true
     ) -> CinemaStoreDocument {
+        // 0. Merge deletion tombstones so deletions on iPhone don't resurrect when syncing with iPad
+        let mergedDeleted = (local.deletedRecords ?? DeletedRecordsSnapshot()).merged(with: incoming.deletedRecords)
+
         // 1. Merge subscriptions
         var subByID: [String: SubscriptionItem] = [:]
         var subOrder: [String] = []
@@ -274,7 +346,7 @@ public enum CinemaBackupCodec {
                 let incTs = inc.lastUpdatedAt ?? 0
                 let locTs = existing.lastUpdatedAt ?? 0
                 var chosen = incTs >= locTs ? inc : existing
-                // Preserve non-empty, non-loopback runtimeUrl across LAN/desktop setups
+                // Preserve non-empty, non-loopback runtimeUrl across setups
                 let chosenRT = chosen.runtimeUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let existingRT = existing.runtimeUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let incRT = inc.runtimeUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -294,12 +366,24 @@ public enum CinemaBackupCodec {
                 subOrder.append(inc.id)
             }
         }
-        let mergedSubs = subOrder.compactMap { subByID[$0] }
+        let mergedSubs = subOrder.compactMap { subId -> SubscriptionItem? in
+            guard let sub = subByID[subId] else { return nil }
+            if let deletedAt = mergedDeleted.subscriptions[subId], deletedAt > (sub.lastUpdatedAt ?? 0) {
+                return nil
+            }
+            return sub
+        }
+        let survivingSubIds = Set(mergedSubs.map(\.id))
 
-        // 2. Merge cachedSites
+        // 2. Merge cachedSites (drop sites belonging to tombstoned subscriptions)
         var mergedCachedSites = local.cachedSites
         for (subId, sites) in incoming.cachedSites where !sites.isEmpty {
             mergedCachedSites[subId] = sites
+        }
+        for subId in Array(mergedCachedSites.keys) {
+            if !survivingSubIds.contains(subId), mergedDeleted.subscriptions[subId] != nil {
+                mergedCachedSites.removeValue(forKey: subId)
+            }
         }
 
         // 3. Merge sitePreferences
@@ -308,7 +392,7 @@ public enum CinemaBackupCodec {
             mergedSitePrefs[k] = v
         }
 
-        // 4. Merge history (newer `updatedAt` wins)
+        // 4. Merge history (newer `updatedAt` wins, respecting tombstones)
         var historyMap: [String: WatchHistoryItem] = [:]
         for item in local.history {
             historyMap[item.id] = item
@@ -323,11 +407,17 @@ public enum CinemaBackupCodec {
             }
         }
         let mergedHistory = historyMap.values
+            .filter { item in
+                if let deletedAt = mergedDeleted.history[item.id], deletedAt > item.updatedAt {
+                    return false
+                }
+                return true
+            }
             .sorted { $0.updatedAt > $1.updatedAt }
             .prefix(250)
             .map { $0 }
 
-        // 5. Merge favorites (newer `addedAt` wins)
+        // 5. Merge favorites (newer `addedAt` wins, respecting tombstones)
         var favMap: [String: FavoriteItem] = [:]
         for item in local.favorites {
             favMap[item.id] = item
@@ -341,7 +431,14 @@ public enum CinemaBackupCodec {
                 favMap[item.id] = item
             }
         }
-        let mergedFavorites = favMap.values.sorted { $0.addedAt > $1.addedAt }
+        let mergedFavorites = favMap.values
+            .filter { item in
+                if let deletedAt = mergedDeleted.favorites[item.id], deletedAt > item.addedAt {
+                    return false
+                }
+                return true
+            }
+            .sorted { $0.addedAt > $1.addedAt }
 
         // 6. Merge show memories (newer `updatedAt` wins)
         var memoryMap = local.showMemories
@@ -355,7 +452,7 @@ public enum CinemaBackupCodec {
             }
         }
 
-        // 7. Merge live sources & Angel Live sources
+        // 7. Merge live sources & Angel Live sources (respecting tombstones)
         var liveSrcMap: [String: LiveSourceItem] = [:]
         var liveSrcOrder: [String] = []
         for s in local.liveSources {
@@ -366,7 +463,16 @@ public enum CinemaBackupCodec {
             if liveSrcMap[s.id] == nil { liveSrcOrder.append(s.id) }
             liveSrcMap[s.id] = s
         }
-        let mergedLiveSources = liveSrcOrder.compactMap { liveSrcMap[$0] }
+        let mergedLiveSources = liveSrcOrder.compactMap { id -> LiveSourceItem? in
+            guard let item = liveSrcMap[id] else { return nil }
+            if let deletedAt = mergedDeleted.liveSources[id], deletedAt > (item.lastUpdatedAt ?? 0) {
+                return nil
+            }
+            if let subId = item.subscriptionId, !survivingSubIds.contains(subId), mergedDeleted.subscriptions[subId] != nil {
+                return nil
+            }
+            return item
+        }
 
         var liveFavMap: [String: LiveFavoriteItem] = [:]
         for f in local.liveFavorites { liveFavMap[f.id] = f }
@@ -386,7 +492,13 @@ public enum CinemaBackupCodec {
             if angelSrcMap[s.id] == nil { angelSrcOrder.append(s.id) }
             angelSrcMap[s.id] = s
         }
-        let mergedAngelSources = angelSrcOrder.compactMap { angelSrcMap[$0] }
+        let mergedAngelSources = angelSrcOrder.compactMap { id -> AngelLiveSourceItem? in
+            guard let item = angelSrcMap[id] else { return nil }
+            if let deletedAt = mergedDeleted.angelLiveSources[id], deletedAt > (item.lastUpdatedAt ?? 0) {
+                return nil
+            }
+            return item
+        }
 
         var mergedAngelCookies = local.angelLiveCookies
         for (k, v) in incoming.angelLiveCookies where !v.isEmpty {
@@ -412,6 +524,15 @@ public enum CinemaBackupCodec {
         }
         let excludedSites = Array(Set(local.searchPrefs.excludedSiteIds).union(incoming.searchPrefs.excludedSiteIds)).sorted()
 
+        let resolvedLastSiteId: String? = {
+            let candidate = incoming.lastSiteId ?? local.lastSiteId
+            if let candidate, let prefix = candidate.components(separatedBy: "::").first,
+               mergedDeleted.subscriptions[prefix] != nil, !survivingSubIds.contains(prefix) {
+                return nil
+            }
+            return candidate
+        }()
+
         return CinemaStoreDocument(
             format: "kino-film-backup-v1",
             exportedAt: Date().timeIntervalSince1970 * 1000,
@@ -421,7 +542,7 @@ public enum CinemaBackupCodec {
             cachedSites: mergedCachedSites,
             history: mergedHistory,
             favorites: mergedFavorites,
-            lastSiteId: incoming.lastSiteId ?? local.lastSiteId,
+            lastSiteId: resolvedLastSiteId,
             recentSiteIds: Array(recentSites.prefix(8)),
             liveSources: mergedLiveSources,
             liveFavorites: mergedLiveFavs,
@@ -435,7 +556,8 @@ public enum CinemaBackupCodec {
                 excludedSiteIds: excludedSites
             ),
             windowBounds: incoming.windowBounds ?? local.windowBounds,
-            showMemories: memoryMap
+            showMemories: memoryMap,
+            deletedRecords: mergedDeleted.isEmpty ? nil : mergedDeleted
         )
     }
 

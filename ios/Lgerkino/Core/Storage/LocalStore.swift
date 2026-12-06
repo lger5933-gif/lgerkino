@@ -9,11 +9,15 @@ public final class LocalStore: ObservableObject {
     @Published public var webdavConfig: WebDAVConfig {
         didSet { persistWebDAVConfig() }
     }
+    @Published public var gistSyncConfig: GitHubGistSyncConfig {
+        didSet { persistGistSyncConfig() }
+    }
 
     public let storageDirectory: URL
     private let storeFileURL: URL
     private let backupFileURL: URL
     private let webdavConfigURL: URL
+    private let gistSyncConfigURL: URL
     private var flushWorkItem: DispatchWorkItem?
 
     public init(storageDirectory: URL? = nil) {
@@ -31,9 +35,11 @@ public final class LocalStore: ObservableObject {
         self.storeFileURL = baseDir.appendingPathComponent("cinema-store.json")
         self.backupFileURL = baseDir.appendingPathComponent("cinema-store.json.bak")
         self.webdavConfigURL = baseDir.appendingPathComponent("webdav-config.json")
+        self.gistSyncConfigURL = baseDir.appendingPathComponent("gist-sync-config.json")
 
         self.document = Self.loadDocument(primary: storeFileURL, backup: backupFileURL)
         self.webdavConfig = Self.loadWebDAVConfig(url: webdavConfigURL)
+        self.gistSyncConfig = Self.loadGistSyncConfig(url: gistSyncConfigURL)
     }
 
     // MARK: - Computed Views
@@ -284,6 +290,31 @@ public final class LocalStore: ObservableObject {
         return updatedCount
     }
 
+    /// Removes all unreachable desktop `127.0.0.1` / `localhost` CatVod subscriptions and records deletion tombstones
+    /// so they stay removed across iPhone ↔ iPad WebDAV/Gist/LAN sync.
+    @discardableResult
+    public func removeAllLoopbackCatVodSubscriptions() -> Int {
+        let targets = localLoopbackCatVodSubscriptions.map(\.id)
+        guard !targets.isEmpty else { return 0 }
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        var next = document
+        var deleted = next.deletedRecords ?? DeletedRecordsSnapshot()
+        for id in targets {
+            next.subscriptions.removeAll { $0.id == id }
+            next.cachedSites.removeValue(forKey: id)
+            next.liveSources.removeAll { $0.origin == .tvbox && $0.subscriptionId == id }
+            if let lastId = next.lastSiteId, lastId.hasPrefix("\(id)::") {
+                next.lastSiteId = nil
+            }
+            next.recentSiteIds.removeAll { $0.hasPrefix("\(id)::") }
+            deleted.subscriptions[id] = nowMs
+        }
+        next.deletedRecords = deleted
+        document = next
+        persist(immediate: true)
+        return targets.count
+    }
+
     // MARK: - Subscriptions & Sites Mutations
 
     public func upsertSubscription(_ sub: SubscriptionItem) {
@@ -293,11 +324,13 @@ public final class LocalStore: ObservableObject {
         } else {
             next.subscriptions.append(sub)
         }
+        next.deletedRecords?.subscriptions.removeValue(forKey: sub.id)
         document = next
         persist(immediate: true)
     }
 
     public func removeSubscription(id: String) {
+        let nowMs = Date().timeIntervalSince1970 * 1000
         var next = document
         next.subscriptions.removeAll { $0.id == id }
         next.cachedSites.removeValue(forKey: id)
@@ -305,6 +338,10 @@ public final class LocalStore: ObservableObject {
         if let lastId = next.lastSiteId, lastId.hasPrefix("\(id)::") {
             next.lastSiteId = nil
         }
+        next.recentSiteIds.removeAll { $0.hasPrefix("\(id)::") }
+        var deleted = next.deletedRecords ?? DeletedRecordsSnapshot()
+        deleted.subscriptions[id] = nowMs
+        next.deletedRecords = deleted
         document = next
         persist(immediate: true)
     }
@@ -384,20 +421,31 @@ public final class LocalStore: ObservableObject {
         if next.history.count > 250 {
             next.history = Array(next.history.prefix(250))
         }
+        next.deletedRecords?.history.removeValue(forKey: item.id)
         document = next
         persist(immediate: immediate)
     }
 
     public func removeHistory(id: String) {
+        let nowMs = Date().timeIntervalSince1970 * 1000
         var next = document
         next.history.removeAll { $0.id == id }
+        var deleted = next.deletedRecords ?? DeletedRecordsSnapshot()
+        deleted.history[id] = nowMs
+        next.deletedRecords = deleted
         document = next
         persist(immediate: true)
     }
 
     public func clearHistory() {
+        let nowMs = Date().timeIntervalSince1970 * 1000
         var next = document
+        var deleted = next.deletedRecords ?? DeletedRecordsSnapshot()
+        for item in next.history {
+            deleted.history[item.id] = nowMs
+        }
         next.history = []
+        next.deletedRecords = deleted
         document = next
         persist(immediate: true)
     }
@@ -411,7 +459,11 @@ public final class LocalStore: ObservableObject {
         let favId = item.id
         var next = document
         if next.favorites.contains(where: { $0.id == favId }) {
+            let nowMs = Date().timeIntervalSince1970 * 1000
             next.favorites.removeAll { $0.id == favId }
+            var deleted = next.deletedRecords ?? DeletedRecordsSnapshot()
+            deleted.favorites[favId] = nowMs
+            next.deletedRecords = deleted
             document = next
             persist(immediate: true)
             return false
@@ -428,6 +480,7 @@ public final class LocalStore: ObservableObject {
                 addedAt: Date().timeIntervalSince1970 * 1000
             )
             next.favorites.insert(fav, at: 0)
+            next.deletedRecords?.favorites.removeValue(forKey: favId)
             document = next
             persist(immediate: true)
             return true
@@ -435,8 +488,12 @@ public final class LocalStore: ObservableObject {
     }
 
     public func removeFavorite(id: String) {
+        let nowMs = Date().timeIntervalSince1970 * 1000
         var next = document
         next.favorites.removeAll { $0.id == id }
+        var deleted = next.deletedRecords ?? DeletedRecordsSnapshot()
+        deleted.favorites[id] = nowMs
+        next.deletedRecords = deleted
         document = next
         persist(immediate: true)
     }
@@ -476,17 +533,22 @@ public final class LocalStore: ObservableObject {
         } else {
             next.liveSources.append(source)
         }
+        next.deletedRecords?.liveSources.removeValue(forKey: source.id)
         document = next
         persist(immediate: true)
     }
 
     public func removeLiveSource(id: String) {
+        let nowMs = Date().timeIntervalSince1970 * 1000
         var next = document
         next.liveSources.removeAll { $0.id == id }
         if next.lastLiveSourceId == id {
             next.lastLiveSourceId = next.liveSources.first(where: \.enabled)?.id
             next.lastLiveChannelId = nil
         }
+        var deleted = next.deletedRecords ?? DeletedRecordsSnapshot()
+        deleted.liveSources[id] = nowMs
+        next.deletedRecords = deleted
         document = next
         persist(immediate: true)
     }
@@ -566,13 +628,18 @@ public final class LocalStore: ObservableObject {
         } else {
             next.angelLiveSources.append(source)
         }
+        next.deletedRecords?.angelLiveSources.removeValue(forKey: source.id)
         document = next
         persist(immediate: true)
     }
 
     public func removeAngelLiveSource(id: String) {
+        let nowMs = Date().timeIntervalSince1970 * 1000
         var next = document
         next.angelLiveSources.removeAll { $0.id == id }
+        var deleted = next.deletedRecords ?? DeletedRecordsSnapshot()
+        deleted.angelLiveSources[id] = nowMs
+        next.deletedRecords = deleted
         document = next
         persist(immediate: true)
     }
@@ -651,45 +718,79 @@ public final class LocalStore: ObservableObject {
         )
     }
 
-    /// Detects raw TVBox / CatVod config JSON (`{ "sites": [...] }` or `{ "video": { "sites": [...] } }` or `{ "lives": [...] }`)
-    /// pasted or imported via the Backup sheet and converts it into a ready-to-use `CinemaStoreDocument`.
+    /// Imports inline pasted text (TVBox JSON, MoonTV `api_site` JSON, JSON array, encrypted config, or `名称,URL` batch lines)
+    /// directly as a standalone mobile VOD subscription without needing a remote server.
+    @discardableResult
+    public func importInlineSubscription(name: String, rawText: String) throws -> SubscriptionRefreshResult {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let subId = "sub-inline-\(Int(Date().timeIntervalSince1970 * 1000))"
+        var sub = SubscriptionItem(
+            id: subId,
+            name: trimmedName.isEmpty ? "自定义直连片源" : trimmedName,
+            url: "local://inline-\(subId)",
+            type: .tvbox,
+            enabled: true,
+            lastUpdatedAt: Date().timeIntervalSince1970 * 1000
+        )
+        let parsed = try TVBoxClient.parseTVBoxSubscriptionJSON(rawText: rawText, subscription: sub)
+        guard !parsed.sites.isEmpty || !parsed.liveSources.isEmpty else {
+            throw TVBoxClientError.decodeFailed(parsed.warning ?? "未解析到可用的直连点播或直播源")
+        }
+        sub.siteCount = parsed.sites.count
+        sub.lastError = parsed.warning
+        upsertSubscription(sub)
+        setCachedSites(for: sub.id, sites: parsed.sites, tvBoxLiveSources: parsed.liveSources)
+        return parsed
+    }
+
+    /// Detects raw TVBox / MoonTV / batch-text / encrypted config payloads pasted or imported via Backup/File sheet
+    /// and converts them into a ready-to-use `CinemaStoreDocument`.
     private static func tryConvertRawTVBoxConfig(data: Data) -> CinemaStoreDocument? {
         guard !data.isEmpty,
-              let rawText = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
-            return nil
-        }
-        let cleaned = VodRouteParser.stripJSONComments(rawText)
-        guard let cleanData = cleaned.data(using: .utf8),
-              let jsonObj = try? JSONSerialization.jsonObject(with: cleanData) as? [String: Any] else {
+              let decodedText = TVBoxConfigDecoder.decodeRawConfig(data: data) else {
             return nil
         }
 
-        // If it already contains cinema-store backup keys, decode through CinemaBackupCodec normally
-        let backupKeys = ["format", "subscriptions", "cachedSites", "history", "favorites", "liveSources", "angelLiveSources"]
-        if backupKeys.contains(where: { jsonObj[$0] != nil }) {
-            return nil
-        }
+        let cleaned = VodRouteParser.stripJSONComments(decodedText).trimmingCharacters(in: .whitespacesAndNewlines)
+        var isCatVodVideoSites = false
 
-        let hasDirectSites = (jsonObj["sites"] as? [[String: Any]]) != nil
-        let hasCatVodVideoSites = ((jsonObj["video"] as? [String: Any])?["sites"] as? [[String: Any]]) != nil
-        let hasLives = (jsonObj["lives"] as? [[String: Any]]) != nil
-        guard hasDirectSites || hasCatVodVideoSites || hasLives else {
+        if let cleanData = cleaned.data(using: .utf8),
+           let jsonObj = try? JSONSerialization.jsonObject(with: cleanData) as? [String: Any] {
+            // If it already contains cinema-store backup keys, decode through CinemaBackupCodec normally
+            let backupKeys = ["format", "subscriptions", "cachedSites", "history", "favorites", "liveSources", "angelLiveSources"]
+            if backupKeys.contains(where: { jsonObj[$0] != nil }) {
+                return nil
+            }
+            let hasDirectSites = (jsonObj["sites"] as? [[String: Any]]) != nil
+            let hasApiSite = (jsonObj["api_site"] as? [String: Any]) != nil
+            let hasCatVodVideoSites = ((jsonObj["video"] as? [String: Any])?["sites"] as? [[String: Any]]) != nil
+            let hasLives = (jsonObj["lives"] as? [[String: Any]]) != nil
+            guard hasDirectSites || hasApiSite || hasCatVodVideoSites || hasLives else {
+                return nil
+            }
+            isCatVodVideoSites = hasCatVodVideoSites && !hasDirectSites && !hasApiSite
+        } else if cleaned.hasPrefix("[") {
+            guard let cleanData = cleaned.data(using: .utf8),
+                  (try? JSONSerialization.jsonObject(with: cleanData) as? [[String: Any]]) != nil else {
+                return nil
+            }
+        } else if !TVBoxConfigDecoder.looksLikeBatchTextSources(decodedText) {
             return nil
         }
 
         let subId = "sub-import-\(Int(Date().timeIntervalSince1970 * 1000))"
-        let subType: SubscriptionType = hasCatVodVideoSites ? .catvod : .tvbox
+        let subType: SubscriptionType = isCatVodVideoSites ? .catvod : .tvbox
         var sub = SubscriptionItem(
             id: subId,
-            name: hasCatVodVideoSites ? "导入的 CatVod 配置" : "导入的 TVBox 配置",
-            url: hasCatVodVideoSites ? "http://127.0.0.1:19988" : "local://imported-tvbox.json",
+            name: isCatVodVideoSites ? "导入的 CatVod 配置" : "导入的点播订阅",
+            url: isCatVodVideoSites ? "http://127.0.0.1:19988" : "local://imported-tvbox.json",
             type: subType,
             enabled: true,
             lastUpdatedAt: Date().timeIntervalSince1970 * 1000,
-            runtimeUrl: hasCatVodVideoSites ? "http://127.0.0.1:19988" : nil
+            runtimeUrl: isCatVodVideoSites ? "http://127.0.0.1:19988" : nil
         )
 
-        guard let parsed = try? TVBoxClient.parseTVBoxSubscriptionJSON(rawText: rawText, subscription: sub),
+        guard let parsed = try? TVBoxClient.parseTVBoxSubscriptionJSON(rawText: decodedText, subscription: sub),
               (!parsed.sites.isEmpty || !parsed.liveSources.isEmpty) else {
             return nil
         }
@@ -762,6 +863,20 @@ public final class LocalStore: ObservableObject {
         guard let data = try? Data(contentsOf: url),
               let cfg = try? JSONDecoder().decode(WebDAVConfig.self, from: data) else {
             return WebDAVConfig()
+        }
+        return cfg
+    }
+
+    private func persistGistSyncConfig() {
+        if let data = try? JSONEncoder().encode(gistSyncConfig) {
+            try? data.write(to: gistSyncConfigURL, options: .atomic)
+        }
+    }
+
+    private static func loadGistSyncConfig(url: URL) -> GitHubGistSyncConfig {
+        guard let data = try? Data(contentsOf: url),
+              let cfg = try? JSONDecoder().decode(GitHubGistSyncConfig.self, from: data) else {
+            return GitHubGistSyncConfig()
         }
         return cfg
     }

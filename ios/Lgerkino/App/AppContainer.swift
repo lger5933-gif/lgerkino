@@ -98,6 +98,7 @@ public final class AppContainer: ObservableObject {
     public let store: LocalStore
     public let tvboxClient: TVBoxClient
     public let webdavService: WebDAVSyncService
+    public let gistSyncService: GitHubGistSyncService
     public let iptvService: IPTVService
     public let angelLiveManager: AngelLiveManager
     public let liveDanmuService: LiveDanmuService
@@ -126,6 +127,7 @@ public final class AppContainer: ObservableObject {
         self.store = resolvedStore
         self.tvboxClient = tvboxClient
         self.webdavService = WebDAVSyncService(keychain: keychain)
+        self.gistSyncService = GitHubGistSyncService(keychain: keychain)
         self.iptvService = IPTVService(store: resolvedStore)
         let angelMgr = AngelLiveManager(store: resolvedStore, keychain: keychain)
         self.angelLiveManager = angelMgr
@@ -184,6 +186,14 @@ public final class AppContainer: ObservableObject {
             Task { [weak self] in
                 guard let self else { return }
                 _ = try? await self.webdavService.syncBidirectional(store: self.store)
+            }
+        }
+
+        // Optional background GitHub Private Gist sync on launch
+        if resolvedStore.gistSyncConfig.autoSyncOnLaunch && !self.gistSyncService.loadToken().isEmpty {
+            Task { [weak self] in
+                guard let self else { return }
+                _ = try? await self.gistSyncService.sync(store: self.store, mode: .bidirectionalMerge)
             }
         }
     }
@@ -263,8 +273,16 @@ public final class AppContainer: ObservableObject {
     /// Refreshes a subscription via `TVBoxClient` and persists discovered sites & TVBox live sources.
     @discardableResult
     public func refreshSubscription(_ sub: SubscriptionItem) async throws -> SubscriptionRefreshResult {
+        if sub.url.lowercased().hasPrefix("local://") {
+            let existing = store.document.cachedSites[sub.id] ?? []
+            return SubscriptionRefreshResult(sites: existing, liveSources: [])
+        }
         do {
             let result = try await tvboxClient.refreshSubscription(sub)
+            if !result.multiRepoEntries.isEmpty && result.sites.isEmpty {
+                // Multi-repo index detected; caller UI will let the user pick a sub-repo line
+                return result
+            }
             var updatedSub = sub
             if let rt = result.resolvedRuntimeUrl, !rt.isEmpty {
                 updatedSub.runtimeUrl = rt

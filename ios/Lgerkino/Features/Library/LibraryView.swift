@@ -179,11 +179,16 @@ struct LibraryView: View {
     private var ecosystemModulesCard: some View {
         let subCount = container.store.subscriptions.count
         let siteCount = container.store.mergedSites(includeHidden: false).count
+        let gistReady = container.store.gistSyncConfig.isConfigured
         let webdavReady = container.store.webdavConfig.isConfigured
+        let syncTag = gistReady ? "GITHUB" : (webdavReady ? "WEBDAV" : "局域网")
+        let syncDetail = container.store.gistSyncConfig.lastSyncSummary
+            ?? container.store.webdavConfig.lastSyncSummary
+            ?? "局域网免账号直连 · GitHub 私有云 · WebDAV"
         let danmuServerCount = container.store.danmuSettings.servers.filter(\.enabled).count
 
         return VStack(alignment: .leading, spacing: 12) {
-            KinoSectionHeader("源配置与跨端互通")
+            KinoSectionHeader("片源配置与双端同步")
 
             VStack(spacing: 0) {
                 Button {
@@ -191,11 +196,11 @@ struct LibraryView: View {
                     showingSyncCenter = true
                 } label: {
                     moduleRow(
-                        icon: "externaldrive.badge.icloud",
-                        title: "数据备份与 WebDAV 同步",
-                        detail: container.store.webdavConfig.lastSyncSummary ?? "导入/导出桌面端 cinema-store.json",
-                        tag: webdavReady ? "WEBDAV" : "READY",
-                        tagTone: webdavReady ? .online : .amber,
+                        icon: "iphone.and.arrow.forward",
+                        title: "手机 ↔ 平板同步中心",
+                        detail: syncDetail,
+                        tag: syncTag,
+                        tagTone: (gistReady || webdavReady) ? .online : .amber,
                         showChevron: true
                     )
                 }
@@ -209,8 +214,8 @@ struct LibraryView: View {
                 } label: {
                     moduleRow(
                         icon: "server.rack",
-                        title: "点播订阅与远程 CatVod",
-                        detail: subCount > 0 ? "\(subCount) 个订阅 · \(siteCount) 个可用点播站点" : "TVBox / MacCMS / T4 / 局域网网盘",
+                        title: "点播订阅与直连站点",
+                        detail: subCount > 0 ? "\(subCount) 个订阅 · \(siteCount) 个可用点播站点" : "TVBox 多仓 / 加密源 / 苹果CMS / 批量文本",
                         tag: siteCount > 0 ? "\(siteCount) 站" : "去配置",
                         tagTone: siteCount > 0 ? .online : .amber,
                         showChevron: true

@@ -151,8 +151,8 @@ public enum SubscriptionType: String, Codable, Hashable, Sendable, CaseIterable 
 
     public var displayName: String {
         switch self {
-        case .catvod: return "远程 CatVod / Node"
-        case .tvbox: return "TVBox / T4 订阅"
+        case .catvod: return "远程 CatVod 服务（可选）"
+        case .tvbox: return "直连订阅 / TVBox / CMS / T4"
         }
     }
 }
@@ -1296,6 +1296,68 @@ public struct WebDAVConfig: Codable, Hashable, Sendable {
     }
 }
 
+// MARK: - Standalone Subscription Discovery & Health Models
+
+public struct MultiRepoEntry: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { "\(name)::\(url)" }
+    public var name: String
+    public var url: String
+
+    public init(name: String, url: String) {
+        self.name = name
+        self.url = url
+    }
+}
+
+public struct SiteHealthCheckResult: Identifiable, Hashable, Sendable {
+    public var id: String { siteId }
+    public let siteId: String
+    public let ok: Bool
+    public let latencyMs: Int
+    public let itemCount: Int
+    public let detail: String?
+
+    public init(siteId: String, ok: Bool, latencyMs: Int, itemCount: Int = 0, detail: String? = nil) {
+        self.siteId = siteId
+        self.ok = ok
+        self.latencyMs = latencyMs
+        self.itemCount = itemCount
+        self.detail = detail
+    }
+}
+
+// MARK: - GitHub Private Gist Sync Configuration (PAT stored exclusively in Keychain)
+
+public struct GitHubGistSyncConfig: Codable, Hashable, Sendable {
+    public var gistId: String
+    public var filename: String
+    public var autoSyncOnLaunch: Bool
+    public var lastSyncAt: Double?
+    public var lastSyncSummary: String?
+    public var accountLogin: String?
+
+    public init(
+        gistId: String = "",
+        filename: String = "lgerkino-sync.json",
+        autoSyncOnLaunch: Bool = false,
+        lastSyncAt: Double? = nil,
+        lastSyncSummary: String? = nil,
+        accountLogin: String? = nil
+    ) {
+        self.gistId = gistId
+        self.filename = filename
+        self.autoSyncOnLaunch = autoSyncOnLaunch
+        self.lastSyncAt = lastSyncAt
+        self.lastSyncSummary = lastSyncSummary
+        self.accountLogin = accountLogin
+    }
+
+    public var isConfigured: Bool {
+        !gistId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !(accountLogin?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+}
+
 // MARK: - Build Roadmap Metadata
 
 public struct MilestoneStatus: Identifiable, Hashable, Sendable {
@@ -1323,8 +1385,8 @@ public struct MilestoneStatus: Identifiable, Hashable, Sendable {
         MilestoneStatus(
             id: "phase2",
             phase: "PHASE 2",
-            title: "点播生态 & 桌面端互通",
-            detail: "TVBox/T4/远程 CatVod 适配、cinema-store.json 导入导出与 WebDAV 同步",
+            title: "多格式直连点播 & 订阅引擎",
+            detail: "TVBox 单仓/多仓/加密配置、MoonTV/LibreTV、苹果CMS直连、T4 与 JS 本地解析",
             isReady: true
         ),
         MilestoneStatus(
@@ -1346,6 +1408,13 @@ public struct MilestoneStatus: Identifiable, Hashable, Sendable {
             phase: "PHASE 5",
             title: "全源聚合搜索 & 细节调优",
             detail: "影视/直播/B站并发流式聚合检索、iPad 分屏微调与长时发热内存压测",
+            isReady: true
+        ),
+        MilestoneStatus(
+            id: "phase6",
+            phase: "PHASE 6",
+            title: "脱离电脑 · 手机/平板无缝同步",
+            detail: "iPhone ↔ iPad 局域网直连配对同步、WebDAV / GitHub 私有 Gist 云同步与站点一键测活",
             isReady: true
         )
     ]
