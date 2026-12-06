@@ -64,15 +64,27 @@ try {
     "$hash  $assetName" | Set-Content -Path $shaPath -Encoding ASCII
 
     Write-Host "Publishing GitHub Release $tag to $ReleasesRepo..." -ForegroundColor Cyan
-    & $gh release view $tag --repo $ReleasesRepo *> $null
-    if ($LASTEXITCODE -eq 0) {
+    $prevErrPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & $gh release view $tag --repo $ReleasesRepo 2>$null | Out-Null
+    $releaseExists = ($LASTEXITCODE -eq 0)
+    $ErrorActionPreference = $prevErrPref
+    if ($releaseExists) {
         & $gh release upload $tag $assetPath $shaPath --repo $ReleasesRepo --clobber
     } else {
         & $gh release create $tag $assetPath $shaPath --repo $ReleasesRepo --title "Lgerkino v$($meta.version) (Build $($meta.build))" --notes $Notes
     }
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to publish GitHub Release $tag (exit code $LASTEXITCODE)."
+    }
 
     $cloneDir = Join-Path $tmpDir "releases-repo"
+    $ErrorActionPreference = "Continue"
     & $gh repo clone $ReleasesRepo $cloneDir
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to clone $ReleasesRepo (exit code $LASTEXITCODE)."
+    }
+    $ErrorActionPreference = $prevErrPref
 
     Copy-Item (Join-Path $repoRoot "ios\Lgerkino\Resources\Assets.xcassets\AppIcon.appiconset\AppIcon-Default.png") (Join-Path $cloneDir "icon.png") -Force
 
@@ -87,14 +99,24 @@ try {
         --existing (Join-Path $cloneDir "apps.json") `
         --output (Join-Path $cloneDir "apps.json") `
         --release-notes $Notes
+    if ($LASTEXITCODE -ne 0) {
+        throw "update_sidestore_source.py failed (exit code $LASTEXITCODE)."
+    }
 
     Push-Location $cloneDir
     try {
+        $ErrorActionPreference = "Continue"
         git config user.name (git -C $repoRoot config user.name)
         git config user.email (git -C $repoRoot config user.email)
         git add icon.png apps.json
-        git commit -m "chore: publish Lgerkino $tag SideStore source"
-        git push origin main
+        git diff --cached --quiet
+        if ($LASTEXITCODE -ne 0) {
+            git commit -m "chore: publish Lgerkino $tag SideStore source"
+            if ($LASTEXITCODE -ne 0) { throw "git commit failed." }
+            git push origin main
+            if ($LASTEXITCODE -ne 0) { throw "git push failed." }
+        }
+        $ErrorActionPreference = $prevErrPref
     } finally {
         Pop-Location
     }
