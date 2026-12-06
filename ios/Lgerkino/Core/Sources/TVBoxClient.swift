@@ -796,10 +796,10 @@ public actor TVBoxClient {
     private func fetchTVBoxHome(site: SiteConfig) async throws -> HomeResult {
         // Fetch class/list + detail concurrently (mirrors desktop `tvbox-adapter.ts`)
         async let listFetch = queryTVBoxRaw(site: site, params: ["ac": "list", "pg": "1"], timeout: 10)
-        async let detailFetch: (Data, String)? = try? await queryTVBoxRaw(site: site, params: ["ac": "detail", "pg": "1"], timeout: 10)
+        async let detailFetch = queryTVBoxRaw(site: site, params: ["ac": "detail", "pg": "1"], timeout: 10)
 
         let (listData, _) = try await listFetch
-        let detailTuple = await detailFetch
+        let detailTuple: (Data, String)? = try? await detailFetch
 
         if Self.looksLikeXML(listData) {
             if let feed = MacCMSXMLParser.parse(data: listData) {
