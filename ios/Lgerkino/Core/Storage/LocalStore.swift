@@ -93,16 +93,37 @@ public final class LocalStore: ObservableObject {
             .flatMap { $0.plugins ?? [] }
     }
 
-    /// Returns true if the URL string is empty or points to a desktop loopback address (`127.0.0.1` / `localhost`).
+    /// Returns true if the URL string is empty, points to a desktop loopback address (`127.0.0.1` / `localhost`),
+    /// or carries a malformed / half-typed IPv4 host such as `http://192.168.1.` (which iOS reports as
+    /// "未能找到使用指定主机名的服务器").
     nonisolated public static func isLoopbackAddress(_ raw: String?) -> Bool {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
               !trimmed.isEmpty else {
             return true
         }
+        if isMalformedIPv4Host(trimmed) { return true }
         return trimmed.contains("127.0.0.1")
             || trimmed.contains("localhost")
             || trimmed.contains("0.0.0.0")
             || trimmed.contains("[::1]")
+    }
+
+    /// True when the host part consists only of digits and dots yet is not a complete valid IPv4 address.
+    nonisolated public static func isMalformedIPv4Host(_ raw: String) -> Bool {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let range = s.range(of: "://") { s = String(s[range.upperBound...]) }
+        if let slash = s.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) { s = String(s[..<slash]) }
+        if let colon = s.lastIndex(of: ":") { s = String(s[..<colon]) }
+        guard !s.isEmpty, s.contains("."),
+              s.allSatisfy({ $0.isNumber || $0 == "." }) else {
+            return false
+        }
+        let octets = s.split(separator: ".", omittingEmptySubsequences: false)
+        guard octets.count == 4 else { return true }
+        return !octets.allSatisfy { part in
+            if let v = Int(part), (0...255).contains(v) { return true }
+            return false
+        }
     }
 
     /// Normalizes a user-supplied LAN IP / host / URL into a clean CatVod runtime base URL.

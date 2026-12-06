@@ -278,7 +278,7 @@ struct CatVodLANFixSheet: View {
         let normalized = LocalStore.normalizeCatVodRuntimeURL(hostInput)
         guard !normalized.isEmpty else { return }
         guard !LocalStore.isLoopbackAddress(normalized) else {
-            showStatus("不能填写 127.0.0.1 或 localhost，请填写电脑/NAS 的局域网 IP（如 \(subnetPrefix ?? "192.168.1").100:19988）", isError: true)
+            showStatus("地址不完整或为本机回环地址，请填写完整的电脑/NAS 局域网 IP（如 \(subnetPrefix ?? "192.168.1").100:19988）", isError: true)
             return
         }
 
@@ -299,7 +299,7 @@ struct CatVodLANFixSheet: View {
         guard !normalized.isEmpty else { return }
         guard !LocalStore.isLoopbackAddress(normalized) else {
             KinoHaptics.shared.error()
-            showStatus("请输入电脑或 NAS 的真实局域网 IP（而非 127.0.0.1）", isError: true)
+            showStatus("地址不完整或为 127.0.0.1，请输入电脑或 NAS 的完整局域网 IP（如 \(subnetPrefix ?? "192.168.1").100）", isError: true)
             return
         }
 

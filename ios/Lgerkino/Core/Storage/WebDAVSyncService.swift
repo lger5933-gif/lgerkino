@@ -128,6 +128,103 @@ public final class WebDAVSyncService: @unchecked Sendable {
         }
     }
 
+    // MARK: - Nutstore (坚果云) Root Folder Resolution
+
+    /// 坚果云 WebDAV 根目录 (`/dav/`) 只允许访问已有「同步文件夹」，不允许直接新建顶层文件夹，
+    /// 因此把文件直接写到 `/dav/Lgerkino/...` 会得到 HTTP 404。
+    public static func isNutstoreRoot(serverURL: String) -> Bool {
+        let trimmed = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed), let host = url.host?.lowercased(), host.contains("jianguoyun.com") else {
+            return false
+        }
+        let path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return path.isEmpty || path.lowercased() == "dav"
+    }
+
+    /// Extracts first-level collection names from a `PROPFIND Depth:1` multistatus body.
+    public static func parseCollectionNames(from data: Data, basePath: String) -> [String] {
+        guard let xml = String(data: data, encoding: .utf8),
+              let regex = try? NSRegularExpression(
+                pattern: "<(?:[A-Za-z0-9_]+:)?href[^>]*>\\s*([^<]+?)\\s*</(?:[A-Za-z0-9_]+:)?href>",
+                options: [.caseInsensitive]
+              ) else {
+            return []
+        }
+        let ns = xml as NSString
+        let baseDecoded = (basePath.removingPercentEncoding ?? basePath)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var names: [String] = []
+        for match in regex.matches(in: xml, range: NSRange(location: 0, length: ns.length)) {
+            let raw = ns.substring(with: match.range(at: 1))
+            guard raw.hasSuffix("/") else { continue } // only collections end with a slash
+            let path = URLComponents(string: raw)?.path ?? raw
+            let decoded = (path.removingPercentEncoding ?? path)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            var relative = decoded
+            if !baseDecoded.isEmpty {
+                if decoded == baseDecoded { continue }
+                guard decoded.hasPrefix(baseDecoded + "/") else { continue }
+                relative = String(decoded.dropFirst(baseDecoded.count + 1))
+            }
+            guard !relative.isEmpty, !relative.contains("/"), !names.contains(relative) else { continue }
+            names.append(relative)
+        }
+        return names
+    }
+
+    /// Picks the root sync folder that must be prefixed to `remotePath` (nil = path already valid).
+    public static func chooseRootFolder(remotePath: String, collections: [String]) -> String? {
+        let first = remotePath
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .split(separator: "/")
+            .first.map(String.init) ?? ""
+        if collections.contains(first) { return nil }
+        if collections.contains("我的坚果云") { return "我的坚果云" }
+        return collections.first
+    }
+
+    /// Returns the remote path that is actually writable for this server (auto-prefixes a Nutstore sync folder).
+    public func resolveRemotePath(config: WebDAVConfig, password: String) async throws -> String {
+        let original = config.remotePath
+        guard Self.isNutstoreRoot(serverURL: config.serverURL),
+              let baseURL = URL(string: config.serverURL.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            return original
+        }
+        var req = URLRequest(url: baseURL, timeoutInterval: 12)
+        req.httpMethod = "PROPFIND"
+        req.setValue("1", forHTTPHeaderField: "Depth")
+        req.setValue(Self.makeBasicAuthHeader(username: config.username, password: password), forHTTPHeaderField: "Authorization")
+        req.setValue("Lgerkino/1.0", forHTTPHeaderField: "User-Agent")
+
+        let (data, resp): (Data, URLResponse)
+        do {
+            (data, resp) = try await session.data(for: req)
+        } catch {
+            throw WebDAVError.networkError(error.localizedDescription)
+        }
+        guard let http = resp as? HTTPURLResponse else { return original }
+        if http.statusCode == 401 || http.statusCode == 403 {
+            throw WebDAVError.authenticationFailed
+        }
+        guard http.statusCode == 207 || (200..<300).contains(http.statusCode) else { return original }
+
+        let collections = Self.parseCollectionNames(from: data, basePath: baseURL.path)
+        guard let prefix = Self.chooseRootFolder(remotePath: original, collections: collections) else {
+            return original
+        }
+        let tail = original
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return "/\(prefix)/\(tail)"
+    }
+
+    private func effectiveConfig(_ config: WebDAVConfig, password: String) async throws -> WebDAVConfig {
+        var cfg = config
+        cfg.remotePath = try await resolveRemotePath(config: config, password: password)
+        return cfg
+    }
+
     // MARK: - Remote Directory Creation (MKCOL)
 
     public func ensureParentDirectories(config: WebDAVConfig, password: String) async throws {
@@ -166,6 +263,7 @@ public final class WebDAVSyncService: @unchecked Sendable {
     public func pullDocument(config: WebDAVConfig, passwordOverride: String? = nil) async throws -> CinemaStoreDocument? {
         guard config.isConfigured else { throw WebDAVError.notConfigured }
         let password = passwordOverride ?? loadPassword()
+        let config = try await effectiveConfig(config, password: password)
         let fileURL = try Self.buildRemoteFileURL(serverURL: config.serverURL, remotePath: config.remotePath)
 
         var req = URLRequest(url: fileURL, timeoutInterval: 18)
@@ -204,6 +302,7 @@ public final class WebDAVSyncService: @unchecked Sendable {
     ) async throws {
         guard config.isConfigured else { throw WebDAVError.notConfigured }
         let password = passwordOverride ?? loadPassword()
+        let config = try await effectiveConfig(config, password: password)
         try await ensureParentDirectories(config: config, password: password)
 
         let fileURL = try Self.buildRemoteFileURL(serverURL: config.serverURL, remotePath: config.remotePath)
@@ -230,7 +329,10 @@ public final class WebDAVSyncService: @unchecked Sendable {
             throw WebDAVError.authenticationFailed
         }
         guard (200..<300).contains(http.statusCode) else {
-            throw WebDAVError.serverError(http.statusCode, "上传远端备份失败")
+            let detail = (http.statusCode == 404 || http.statusCode == 409)
+                ? "远端目录不存在或无写入权限，坚果云请先在网页端创建同步文件夹"
+                : "上传远端备份失败"
+            throw WebDAVError.serverError(http.statusCode, detail)
         }
     }
 
@@ -240,7 +342,13 @@ public final class WebDAVSyncService: @unchecked Sendable {
         store: LocalStore,
         passwordOverride: String? = nil
     ) async throws -> WebDAVSyncReport {
-        let config = store.webdavConfig
+        var config = store.webdavConfig
+        let password = passwordOverride ?? loadPassword()
+        let resolvedPath = try await resolveRemotePath(config: config, password: password)
+        if resolvedPath != config.remotePath {
+            config.remotePath = resolvedPath
+            store.webdavConfig = config
+        }
         let remote = try await pullDocument(config: config, passwordOverride: passwordOverride)
         let merged: CinemaStoreDocument
         if let remote {

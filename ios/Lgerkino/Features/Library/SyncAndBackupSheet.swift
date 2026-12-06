@@ -362,6 +362,7 @@ struct SyncAndBackupSheet: View {
                 store: container.store,
                 passwordOverride: password
             )
+            remotePath = container.store.webdavConfig.remotePath
             KinoHaptics.shared.success()
             showStatus(report.summaryText, isError: false)
         } catch {

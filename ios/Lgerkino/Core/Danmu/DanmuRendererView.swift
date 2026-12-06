@@ -42,11 +42,15 @@ public struct DanmuTrackScheduler: Sendable {
             if slot.trailingRightEdge + minHorizontalGap > canvasWidth {
                 continue
             }
-            // 2. Kinematic catch-up prevention: if the new bullet is faster, ensure previous bullet exits left first
+            // 2. Kinematic catch-up prevention: if the new bullet is faster, the horizontal gap at the moment the
+            //    previous bullet fully leaves the screen must still be >= minHorizontalGap (otherwise it overtakes & overlaps).
             if slot.speedPxPerSec > 0 && newSpeedPxPerSec > slot.speedPxPerSec {
                 let prevRemainingDistance = max(0, slot.trailingRightEdge)
                 let prevExitTime = prevRemainingDistance / slot.speedPxPerSec
-                if prevExitTime > newTravelTime {
+                let initialGap = (canvasWidth + 12) - slot.trailingRightEdge
+                let checkpoint = min(prevExitTime, newTravelTime)
+                let gapAtCheckpoint = initialGap - (newSpeedPxPerSec - slot.speedPxPerSec) * checkpoint
+                if gapAtCheckpoint < minHorizontalGap {
                     continue
                 }
             }
@@ -126,7 +130,7 @@ public struct DanmuRendererView: UIViewRepresentable {
 
 public final class DanmuCanvasUIView: UIView {
     private final class ActiveBullet {
-        let layer: CATextLayer
+        let layer: CALayer
         let type: DanmuType
         let laneIndex: Int
         let width: CGFloat
@@ -135,7 +139,7 @@ public final class DanmuCanvasUIView: UIView {
         var remainingPinnedLifetime: TimeInterval
 
         init(
-            layer: CATextLayer,
+            layer: CALayer,
             type: DanmuType,
             laneIndex: Int,
             width: CGFloat,
@@ -165,7 +169,7 @@ public final class DanmuCanvasUIView: UIView {
 
     private var timelineCursor: Int = 0
     private var activeBullets: [ActiveBullet] = []
-    private var layerPool: [CATextLayer] = []
+    private var layerPool: [CALayer] = []
     private var scrollSlots: [DanmuTrackSlot] = []
     private var topSlots: [DanmuTrackSlot] = []
     private var bottomSlots: [DanmuTrackSlot] = []
@@ -291,6 +295,7 @@ public final class DanmuCanvasUIView: UIView {
         // Rebuild lane geometry whenever font size, spacing, display area, or region changes
         if abs(previous.fontSize - settings.fontSize) > 0.5
             || abs(previous.lineSpacing - settings.lineSpacing) > 0.5
+            || abs(previous.strokeWidth - settings.strokeWidth) > 0.05
             || abs(previous.areaLimit - settings.areaLimit) > 0.01
             || previous.displayPosition != settings.displayPosition {
             rebuildLaneCapacities()
@@ -485,22 +490,19 @@ public final class DanmuCanvasUIView: UIView {
             ? uiColor(fromHex: item.color)
             : UIColor(red: 0.96, green: 0.96, blue: 0.97, alpha: 1.0)
 
-        var textAttrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: fillColor
-        ]
-        if strokePt > 0.05 {
-            // Negative strokeWidth draws both fill + outer crisp black outline for high legibility on bright frames.
-            textAttrs[.strokeColor] = UIColor.black.withAlphaComponent(0.92)
-            textAttrs[.strokeWidth] = NSNumber(value: Float(-strokePt * 2.0))
-        }
-        let attributedText = NSAttributedString(string: item.text, attributes: textAttrs)
-
-        let textSize = attributedText.size()
-        let bulletWidth = ceil(textSize.width) + 12
-        let bulletHeight = ceil(textSize.height) + 4
-        let spacing = CGFloat(min(max(currentSettings.lineSpacing, 2), 28))
-        let laneHeight = max(bulletHeight + spacing, 24)
+        // Two-pass bitmap rendering: (1) stroke-only outline, (2) solid fill on top.
+        // This removes the "line-segment splicing" artefact where per-contour strokes of CJK glyphs
+        // (PingFang SC) bled into the glyph interior when stroke+fill were drawn in a single CoreText pass.
+        let rendered = Self.renderBulletBitmap(
+            text: item.text,
+            font: font,
+            fill: fillColor,
+            strokePt: strokePt,
+            scale: UIScreen.main.scale
+        )
+        let bulletWidth = rendered.size.width
+        let bulletHeight = rendered.size.height
+        let laneHeight = Self.laneStride(fontSize: fontSize, lineSpacing: CGFloat(currentSettings.lineSpacing), strokePt: strokePt)
         let region = DanmuTrackScheduler.verticalRegion(
             canvasHeight: bounds.height,
             areaLimit: currentSettings.areaLimit,
@@ -570,14 +572,13 @@ public final class DanmuCanvasUIView: UIView {
         let textLayer = dequeueTextLayer()
 
         // CRITICAL: Wrap ALL layer property & geometry mutations inside a disabled-actions transaction
-        // so recycled/new CATextLayers NEVER animate implicitly from their old left-edge or (0,0) frame to startX!
+        // so recycled/new layers NEVER animate implicitly from their old left-edge or (0,0) frame to startX!
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         textLayer.removeAllAnimations()
-        textLayer.string = attributedText
+        textLayer.contents = rendered.image.cgImage
         textLayer.opacity = Float(min(max(currentSettings.opacity, 0.1), 1.0))
         textLayer.contentsScale = UIScreen.main.scale
-        textLayer.shadowOpacity = strokePt > 0.05 ? 0.55 : 0.85
         textLayer.frame = CGRect(x: startX, y: yPos, width: bulletWidth, height: bulletHeight)
         layer.addSublayer(textLayer)
         CATransaction.commit()
@@ -597,8 +598,11 @@ public final class DanmuCanvasUIView: UIView {
     }
 
     private func rebuildLaneCapacities() {
-        let spacing = CGFloat(min(max(currentSettings.lineSpacing, 2), 28))
-        let laneHeight = max(CGFloat(currentSettings.fontSize) + spacing + 6, 24)
+        let laneHeight = Self.laneStride(
+            fontSize: CGFloat(min(max(currentSettings.fontSize, 12), 40)),
+            lineSpacing: CGFloat(currentSettings.lineSpacing),
+            strokePt: CGFloat(min(max(currentSettings.strokeWidth, 0), 3.0))
+        )
         let region = DanmuTrackScheduler.verticalRegion(
             canvasHeight: max(bounds.height, 200),
             areaLimit: currentSettings.areaLimit,
@@ -667,24 +671,79 @@ public final class DanmuCanvasUIView: UIView {
         "onOrderOut": NSNull()
     ]
 
-    private func dequeueTextLayer() -> CATextLayer {
+    /// Single source of truth for vertical lane pitch, shared by lane-slot construction and bullet spawning
+    /// so adjacent lanes can never overlap vertically.
+    private static func laneStride(fontSize: CGFloat, lineSpacing: CGFloat, strokePt: CGFloat) -> CGFloat {
+        let font = UIFont.systemFont(ofSize: fontSize, weight: .medium)
+        let pad = ceil(strokePt) + 2
+        let spacing = min(max(lineSpacing, 2), 28)
+        // 1.18 slack absorbs taller fallback glyphs (emoji / symbols) in the bullet bitmap height.
+        return max(ceil(font.lineHeight * 1.18) + pad * 2 + spacing, 24)
+    }
+
+    /// Renders one danmu bullet to a transparent bitmap: stroke-only outline pass, then solid fill pass.
+    private static func renderBulletBitmap(
+        text: String,
+        font: UIFont,
+        fill: UIColor,
+        strokePt: CGFloat,
+        scale: CGFloat
+    ) -> (image: UIImage, size: CGSize) {
+        let ns = text as NSString
+        let pad = ceil(strokePt) + 2
+        let measured = ns.size(withAttributes: [.font: font])
+        let size = CGSize(
+            width: ceil(measured.width) + pad * 2,
+            height: max(ceil(font.lineHeight), ceil(measured.height)) + pad * 2
+        )
+
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = scale
+        format.opaque = false
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { rendererContext in
+            let ctx = rendererContext.cgContext
+            ctx.setLineJoin(.round)
+            ctx.setLineCap(.round)
+            ctx.setMiterLimit(2)
+            let origin = CGPoint(x: pad, y: pad)
+
+            if strokePt > 0.05 {
+                // Positive NSStrokeWidth = stroke only (no fill). Width is a percentage of font size;
+                // half of the centred line sits outside the glyph, half is later covered by the fill pass.
+                let percent = strokePt * 2.0 / max(font.pointSize, 1) * 100.0
+                ns.draw(at: origin, withAttributes: [
+                    .font: font,
+                    .foregroundColor: UIColor.black,
+                    .strokeColor: UIColor.black.withAlphaComponent(0.92),
+                    .strokeWidth: NSNumber(value: Float(percent))
+                ])
+            } else {
+                ctx.setShadow(offset: CGSize(width: 0.8, height: 1.0), blur: 2.0, color: UIColor.black.withAlphaComponent(0.8).cgColor)
+            }
+
+            ns.draw(at: origin, withAttributes: [
+                .font: font,
+                .foregroundColor: fill
+            ])
+        }
+        return (image, size)
+    }
+
+    private func dequeueTextLayer() -> CALayer {
         if let reused = layerPool.popLast() {
             reused.actions = Self.disabledLayerActions
             return reused
         }
-        let tl = CATextLayer()
+        let tl = CALayer()
         tl.actions = Self.disabledLayerActions
-        tl.alignmentMode = .left
-        tl.truncationMode = .none
-        tl.isWrapped = false
-        tl.shadowColor = UIColor.black.cgColor
-        tl.shadowOpacity = 0.75
-        tl.shadowRadius = 1.6
-        tl.shadowOffset = CGSize(width: 0.8, height: 1.0)
+        tl.contentsGravity = .resize
+        tl.minificationFilter = .linear
+        tl.magnificationFilter = .linear
+        tl.isOpaque = false
         return tl
     }
 
-    private func recycle(_ textLayer: CATextLayer) {
+    private func recycle(_ textLayer: CALayer) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         textLayer.removeAllAnimations()

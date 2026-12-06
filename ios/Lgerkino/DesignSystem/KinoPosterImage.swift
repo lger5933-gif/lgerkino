@@ -237,35 +237,46 @@ public struct KinoPosterImage: View {
         self.placeholderIcon = placeholderIcon
     }
 
-    public var body: some View {
-        ZStack {
-            LinearGradient(
-                colors: [
-                    KinoTheme.Palette.surfaceElevated,
-                    KinoTheme.Palette.surface
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-
-            #if canImport(UIKit)
-            if let img = loadedImage {
-                Image(uiImage: img)
-                    .resizable()
-                    .scaledToFill()
-                    .transition(.opacity.animation(.easeOut(duration: 0.22)))
-            } else {
-                VStack(spacing: 5) {
-                    Image(systemName: failed ? "photo.slash" : placeholderIcon)
-                        .font(.system(size: 18, weight: .light))
-                        .foregroundStyle(KinoTheme.Palette.textTertiary)
-                }
-            }
-            #else
-            Image(systemName: placeholderIcon)
+    @ViewBuilder
+    private func posterContent(size: CGSize) -> some View {
+        #if canImport(UIKit)
+        if let img = loadedImage {
+            Image(uiImage: img)
+                .resizable()
+                .scaledToFill()
+                .frame(width: size.width, height: size.height)
+                .clipped()
+                .transition(.opacity.animation(.easeOut(duration: 0.22)))
+        } else {
+            Image(systemName: failed ? "photo.slash" : placeholderIcon)
                 .font(.system(size: 18, weight: .light))
                 .foregroundStyle(KinoTheme.Palette.textTertiary)
-            #endif
+                .frame(width: size.width, height: size.height)
+        }
+        #else
+        Image(systemName: placeholderIcon)
+            .font(.system(size: 18, weight: .light))
+            .foregroundStyle(KinoTheme.Palette.textTertiary)
+            .frame(width: size.width, height: size.height)
+        #endif
+    }
+
+    public var body: some View {
+        // The gradient is the *only* layout-driving view: it adopts whatever size the parent proposes.
+        // The decoded bitmap is drawn in an overlay so its intrinsic pixel size (e.g. 1920x1080 covers)
+        // can never push grid columns wider and make neighbouring cards overlap.
+        LinearGradient(
+            colors: [
+                KinoTheme.Palette.surfaceElevated,
+                KinoTheme.Palette.surface
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+        .overlay {
+            GeometryReader { geo in
+                posterContent(size: geo.size)
+            }
         }
         .clipped()
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
