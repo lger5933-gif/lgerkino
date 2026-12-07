@@ -1003,6 +1003,80 @@ public struct AngelLiveRoom: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+/// Persisted cross-platform followed live streamer (supports Bilibili, Douyu, Huya, Douyin, etc.).
+public struct FollowedLiveStreamer: Codable, Identifiable, Hashable, Sendable {
+    public var id: String
+    public var pluginKey: String
+    public var platform: String
+    public var platformName: String
+    public var roomId: String
+    public var userId: String?
+    public var userName: String
+    public var roomTitle: String
+    public var roomCover: String
+    public var userHeadImg: String
+    public var followedAt: Double
+
+    public static func makeID(platform: String, roomId: String) -> String {
+        "\(platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())::\(roomId.trimmingCharacters(in: .whitespacesAndNewlines))"
+    }
+
+    public init(
+        id: String? = nil,
+        pluginKey: String,
+        platform: String,
+        platformName: String,
+        roomId: String,
+        userId: String? = nil,
+        userName: String,
+        roomTitle: String,
+        roomCover: String = "",
+        userHeadImg: String = "",
+        followedAt: Double = Date().timeIntervalSince1970 * 1000
+    ) {
+        self.id = id ?? Self.makeID(platform: platform, roomId: roomId)
+        self.pluginKey = pluginKey
+        self.platform = platform
+        self.platformName = platformName
+        self.roomId = roomId
+        self.userId = userId
+        self.userName = userName
+        self.roomTitle = roomTitle
+        self.roomCover = roomCover
+        self.userHeadImg = userHeadImg
+        self.followedAt = followedAt
+    }
+
+    public init(from room: AngelLiveRoom, followedAt: Double = Date().timeIntervalSince1970 * 1000) {
+        self.init(
+            pluginKey: room.pluginKey,
+            platform: room.platform,
+            platformName: room.platformName,
+            roomId: room.roomId,
+            userId: room.userId,
+            userName: room.userName,
+            roomTitle: room.roomTitle,
+            roomCover: room.roomCover,
+            userHeadImg: room.userHeadImg,
+            followedAt: followedAt
+        )
+    }
+
+    public func asAngelLiveRoom(resolvedPluginKey: String? = nil) -> AngelLiveRoom {
+        AngelLiveRoom(
+            pluginKey: resolvedPluginKey ?? pluginKey,
+            platform: platform,
+            platformName: platformName,
+            roomId: roomId,
+            userId: userId,
+            userName: userName,
+            roomTitle: roomTitle,
+            roomCover: roomCover,
+            userHeadImg: userHeadImg
+        )
+    }
+}
+
 public struct AngelLiveQualityItem: Codable, Identifiable, Hashable, Sendable {
     public var id: String { "\(cdn)::\(title)::\(qn)::\(url)" }
     public var roomId: String

@@ -10,6 +10,7 @@ public struct DeletedRecordsSnapshot: Codable, Equatable, Sendable {
     public var liveSources: [String: Double]
     public var angelLiveSources: [String: Double]
     public var mountedDrives: [String: Double]
+    public var followedLiveStreamers: [String: Double]
 
     public init(
         subscriptions: [String: Double] = [:],
@@ -17,7 +18,8 @@ public struct DeletedRecordsSnapshot: Codable, Equatable, Sendable {
         favorites: [String: Double] = [:],
         liveSources: [String: Double] = [:],
         angelLiveSources: [String: Double] = [:],
-        mountedDrives: [String: Double] = [:]
+        mountedDrives: [String: Double] = [:],
+        followedLiveStreamers: [String: Double] = [:]
     ) {
         self.subscriptions = subscriptions
         self.history = history
@@ -25,6 +27,7 @@ public struct DeletedRecordsSnapshot: Codable, Equatable, Sendable {
         self.liveSources = liveSources
         self.angelLiveSources = angelLiveSources
         self.mountedDrives = mountedDrives
+        self.followedLiveStreamers = followedLiveStreamers
     }
 
     public var isEmpty: Bool {
@@ -34,10 +37,11 @@ public struct DeletedRecordsSnapshot: Codable, Equatable, Sendable {
             && liveSources.isEmpty
             && angelLiveSources.isEmpty
             && mountedDrives.isEmpty
+            && followedLiveStreamers.isEmpty
     }
 
     private enum CodingKeys: String, CodingKey {
-        case subscriptions, history, favorites, liveSources, angelLiveSources, mountedDrives
+        case subscriptions, history, favorites, liveSources, angelLiveSources, mountedDrives, followedLiveStreamers
     }
 
     public init(from decoder: Decoder) throws {
@@ -48,6 +52,7 @@ public struct DeletedRecordsSnapshot: Codable, Equatable, Sendable {
         self.liveSources = (try? c.decodeIfPresent([String: Double].self, forKey: .liveSources)) ?? [:]
         self.angelLiveSources = (try? c.decodeIfPresent([String: Double].self, forKey: .angelLiveSources)) ?? [:]
         self.mountedDrives = (try? c.decodeIfPresent([String: Double].self, forKey: .mountedDrives)) ?? [:]
+        self.followedLiveStreamers = (try? c.decodeIfPresent([String: Double].self, forKey: .followedLiveStreamers)) ?? [:]
     }
 
     public func merged(with other: DeletedRecordsSnapshot?) -> DeletedRecordsSnapshot {
@@ -69,7 +74,8 @@ public struct DeletedRecordsSnapshot: Codable, Equatable, Sendable {
             favorites: mergeMap(favorites, other.favorites),
             liveSources: mergeMap(liveSources, other.liveSources),
             angelLiveSources: mergeMap(angelLiveSources, other.angelLiveSources),
-            mountedDrives: mergeMap(mountedDrives, other.mountedDrives)
+            mountedDrives: mergeMap(mountedDrives, other.mountedDrives),
+            followedLiveStreamers: mergeMap(followedLiveStreamers, other.followedLiveStreamers)
         )
     }
 }
@@ -106,6 +112,7 @@ public struct CinemaStoreDocument: Codable, Equatable, Sendable {
     public var showMemories: [String: ShowPlaybackMemory]
     public var deletedRecords: DeletedRecordsSnapshot?
     public var cloudDriveConfig: CloudDriveMountConfig?
+    public var followedLiveStreamers: [FollowedLiveStreamer]
 
     public init(
         format: String? = "kino-film-backup-v1",
@@ -129,7 +136,8 @@ public struct CinemaStoreDocument: Codable, Equatable, Sendable {
         windowBounds: [String: AnyCodableValue]? = nil,
         showMemories: [String: ShowPlaybackMemory] = [:],
         deletedRecords: DeletedRecordsSnapshot? = nil,
-        cloudDriveConfig: CloudDriveMountConfig? = nil
+        cloudDriveConfig: CloudDriveMountConfig? = nil,
+        followedLiveStreamers: [FollowedLiveStreamer] = []
     ) {
         self.format = format
         self.exportedAt = exportedAt
@@ -153,13 +161,14 @@ public struct CinemaStoreDocument: Codable, Equatable, Sendable {
         self.showMemories = showMemories
         self.deletedRecords = deletedRecords
         self.cloudDriveConfig = cloudDriveConfig
+        self.followedLiveStreamers = followedLiveStreamers
     }
 
     private enum CodingKeys: String, CodingKey {
         case format, exportedAt, settings, subscriptions, sitePreferences, cachedSites
         case history, favorites, lastSiteId, recentSiteIds
         case liveSources, liveFavorites, lastLiveSourceId, lastLiveChannelId, livePrefs
-        case angelLiveSources, angelLiveCookies, searchPrefs, windowBounds, showMemories, deletedRecords, cloudDriveConfig
+        case angelLiveSources, angelLiveCookies, searchPrefs, windowBounds, showMemories, deletedRecords, cloudDriveConfig, followedLiveStreamers
     }
 
     public init(from decoder: Decoder) throws {
@@ -186,6 +195,7 @@ public struct CinemaStoreDocument: Codable, Equatable, Sendable {
         self.showMemories = (try? c.decodeIfPresent([String: ShowPlaybackMemory].self, forKey: .showMemories)) ?? [:]
         self.deletedRecords = try? c.decodeIfPresent(DeletedRecordsSnapshot.self, forKey: .deletedRecords)
         self.cloudDriveConfig = try? c.decodeIfPresent(CloudDriveMountConfig.self, forKey: .cloudDriveConfig)
+        self.followedLiveStreamers = (try? c.decodeIfPresent([FollowedLiveStreamer].self, forKey: .followedLiveStreamers)) ?? []
     }
 }
 
@@ -549,6 +559,23 @@ public enum CinemaBackupCodec {
             deletedMountedDrives: mergedDeleted.mountedDrives
         )
 
+        var followedMap: [String: FollowedLiveStreamer] = [:]
+        for item in local.followedLiveStreamers { followedMap[item.id] = item }
+        for item in incoming.followedLiveStreamers {
+            if let existing = followedMap[item.id], existing.followedAt > item.followedAt {
+                continue
+            }
+            followedMap[item.id] = item
+        }
+        let mergedFollowedStreamers = followedMap.values
+            .filter { item in
+                if let deletedAt = mergedDeleted.followedLiveStreamers[item.id], deletedAt > item.followedAt {
+                    return false
+                }
+                return true
+            }
+            .sorted { $0.followedAt > $1.followedAt }
+
         return CinemaStoreDocument(
             format: "kino-film-backup-v1",
             exportedAt: Date().timeIntervalSince1970 * 1000,
@@ -574,7 +601,8 @@ public enum CinemaBackupCodec {
             windowBounds: incoming.windowBounds ?? local.windowBounds,
             showMemories: memoryMap,
             deletedRecords: mergedDeleted.isEmpty ? nil : mergedDeleted,
-            cloudDriveConfig: mergedCloudDrive
+            cloudDriveConfig: mergedCloudDrive,
+            followedLiveStreamers: mergedFollowedStreamers
         )
     }
 

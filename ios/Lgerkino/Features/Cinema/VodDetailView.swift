@@ -1,15 +1,27 @@
 import SwiftUI
 
-/// Immersive Cinema Detail & Series-Tracking view:
-/// - Blurred poster atmosphere header + crisp 2:3 floating poster & metadata
-/// - Auto-resume CTA from `LocalStore.history` + Favorite toggle + Per-show Memory (intro/outro skip & speed)
-/// - Multi-route switcher (`$$$` routes) + high-density Episode Grid with sort toggle & 50-episode range pills
-/// - Seamless stream resolution (`TVBoxClient.resolvePlayURL`) into `FullScreenPlayerView`
+/// Typed navigation payload for pushing `VodDetailView` inside a `NavigationStack(path:)`.
+public struct VodDetailRoute: Hashable, Sendable {
+    public let item: VodItem
+    public let initialAlternatives: [VodItem]
+
+    public init(item: VodItem, initialAlternatives: [VodItem] = []) {
+        self.item = item
+        self.initialAlternatives = initialAlternatives
+    }
+}
+
+/// Cinema Detail & Series-Tracking view with live cross-source switching across all available 4K/VOD sites.
 struct VodDetailView: View {
     @EnvironmentObject private var container: AppContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     let item: VodItem
+    let initialAlternatives: [VodItem]
+
+    @State private var currentItem: VodItem
+    @State private var matchedSources: [VodItem]
+    @State private var isDiscoveringSources: Bool = false
 
     @State private var detail: VodDetail?
     @State private var isLoadingDetail: Bool = true
@@ -28,6 +40,18 @@ struct VodDetailView: View {
     @State private var catPawWebsiteURL: IdentifiedURL?
     @State private var didTrackDetailPush: Bool = false
 
+    init(item: VodItem, initialAlternatives: [VodItem] = []) {
+        self.item = item
+        self.initialAlternatives = initialAlternatives
+        _currentItem = State(initialValue: item)
+
+        var initial: [VodItem] = [item]
+        for alt in initialAlternatives where !initial.contains(where: { $0.siteId == alt.siteId }) {
+            initial.append(alt)
+        }
+        _matchedSources = State(initialValue: initial)
+    }
+
     private struct IdentifiedURL: Identifiable {
         let id = UUID()
         let url: URL
@@ -35,10 +59,10 @@ struct VodDetailView: View {
 
     private let rangeChunkSize = 50
 
-    private var showId: String { item.id }
+    private var showId: String { currentItem.id }
 
     private var activeSite: SiteConfig? {
-        container.store.site(for: item.siteId) ?? container.activeSite
+        container.store.site(for: currentItem.siteId) ?? container.activeSite
     }
 
     private var watchHistory: WatchHistoryItem? {
@@ -75,8 +99,9 @@ struct VodDetailView: View {
                 VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
                     heroHeader
                     primaryActionRow
-                    synopsisCard
+                    multiSourceSwitcherSection
                     routesAndEpisodesSection
+                    synopsisCard
                 }
                 .frame(maxWidth: 1080, alignment: .leading)
                 .padding(.horizontal, horizontalSizeClass == .regular ? 28 : 16)
@@ -89,22 +114,12 @@ struct VodDetailView: View {
                 resolvingOverlay
             }
         }
-        .navigationTitle(detail?.vodName ?? item.vodName)
+        .navigationTitle(detail?.vodName ?? currentItem.vodName)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    KinoHaptics.shared.tap()
-                    showingMemorySheet = true
-                } label: {
-                    Image(systemName: "slider.horizontal.below.rectangle")
-                        .foregroundStyle(hasCustomMemory ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary)
-                }
-            }
-        }
         .sheet(isPresented: $showingMemorySheet) {
-            ShowMemoryEditorSheet(showId: showId, showTitle: detail?.vodName ?? item.vodName)
+            ShowMemoryEditorSheet(showId: showId, showTitle: detail?.vodName ?? currentItem.vodName)
                 .environmentObject(container)
+                .environment(\.kinoGlassTheme, container.glassTheme)
         }
         .sheet(isPresented: $showingConfigCenter) {
             ConfigCenterSheet(
@@ -112,22 +127,23 @@ struct VodDetailView: View {
                 initialProvider: missingCloudProvider
             )
             .environmentObject(container)
+            .environment(\.kinoGlassTheme, container.glassTheme)
         }
         #if canImport(WebKit) && canImport(UIKit)
         .sheet(item: $catPawWebsiteURL) { wrapper in
             CatPawConfigWebSheet(
-                title: detail?.vodName ?? item.vodName,
-                bundleURL: container.activeSite.flatMap { $0.baseUrl.flatMap(URL.init(string:)) },
+                title: detail?.vodName ?? currentItem.vodName,
+                bundleURL: activeSite.flatMap { $0.baseUrl.flatMap(URL.init(string:)) },
                 initialDirectURL: wrapper.url
             )
         }
         #endif
-        .alert(missingCloudProvider != nil ? "请先挂载本地网盘" : "无法起播该剧集", isPresented: Binding(
+        .alert(missingCloudProvider != nil ? "请先挂载网盘" : "无法起播", isPresented: Binding(
             get: { playError != nil },
             set: { if !$0 { playError = nil } }
         )) {
             if missingCloudProvider != nil {
-                Button("前往配置中心挂载") {
+                Button("前往配置") {
                     playError = nil
                     showingConfigCenter = true
                 }
@@ -139,8 +155,11 @@ struct VodDetailView: View {
         } message: {
             Text(playError ?? "")
         }
-        .task(id: item.id) {
+        .task(id: currentItem.id) {
             await loadDetail(forceRefresh: false)
+        }
+        .task(id: "discover::\(item.id)") {
+            await discoverAlternativeSources(forceRefresh: false)
         }
         .onAppear {
             if !didTrackDetailPush {
@@ -163,87 +182,87 @@ struct VodDetailView: View {
     // MARK: - Blurred Atmosphere Poster Header
 
     private var heroHeader: some View {
-        let activePic = (detail?.vodPic.isEmpty == false ? detail?.vodPic : nil) ?? item.vodPic
-        let activeName = (detail?.vodName.isEmpty == false ? detail?.vodName : nil) ?? item.vodName
-        let activeRemarks = detail?.vodRemarks ?? item.vodRemarks
-        let activeYear = detail?.vodYear ?? item.vodYear
-        let activeArea = detail?.vodArea ?? item.vodArea
-        let activeType = detail?.typeName ?? item.typeName
+        let activePic = (detail?.vodPic.isEmpty == false ? detail?.vodPic : nil) ?? (currentItem.vodPic.isEmpty ? item.vodPic : currentItem.vodPic)
+        let activeName = (detail?.vodName.isEmpty == false ? detail?.vodName : nil) ?? currentItem.vodName
+        let activeRemarks = detail?.vodRemarks ?? currentItem.vodRemarks
+        let activeYear = detail?.vodYear ?? currentItem.vodYear ?? item.vodYear
+        let activeArea = detail?.vodArea ?? currentItem.vodArea ?? item.vodArea
+        let activeType = detail?.typeName ?? currentItem.typeName ?? item.typeName
 
-        return ZStack(alignment: .bottomLeading) {
-            GeometryReader { geo in
-                KinoPosterImage(urlString: activePic, cornerRadius: KinoTheme.Radius.large)
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .blur(radius: 28)
-                    .scaleEffect(1.2)
-                    .opacity(0.45)
-            }
+        return HStack(alignment: .bottom, spacing: 16) {
+            KinoPosterImage(urlString: activePic, cornerRadius: KinoTheme.Radius.small)
+                .frame(
+                    width: horizontalSizeClass == .regular ? 128 : 100,
+                    height: horizontalSizeClass == .regular ? 188 : 148
+                )
+                .shadow(color: Color.black.opacity(0.5), radius: 14, x: 0, y: 8)
 
-            LinearGradient(
-                colors: [
-                    Color(hex: 0x0B0C10).opacity(0.30),
-                    Color(hex: 0x0B0C10).opacity(0.84),
-                    Color(hex: 0x090A0D).opacity(0.96)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-
-            HStack(alignment: .bottom, spacing: 16) {
-                KinoPosterImage(urlString: activePic, cornerRadius: KinoTheme.Radius.small)
-                    .frame(
-                        width: horizontalSizeClass == .regular ? 132 : 104,
-                        height: horizontalSizeClass == .regular ? 194 : 154
-                    )
-                    .shadow(color: Color.black.opacity(0.55), radius: 14, x: 0, y: 8)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 6) {
-                        KinoTelemetryBadge(item.siteName, tone: .amber)
-                        if let remarks = activeRemarks, !remarks.isEmpty {
-                            KinoTelemetryBadge(remarks, tone: .online)
-                        }
-                    }
-
-                    Text(activeName)
-                        .font(.system(size: horizontalSizeClass == .regular ? 24 : 20, weight: .semibold))
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    let tags = [activeYear, activeArea, activeType].compactMap { $0 }.filter { !$0.isEmpty }
-                    if !tags.isEmpty {
-                        Text(tags.joined(separator: " · "))
-                            .font(KinoTheme.Typography.metaMedium)
-                            .foregroundStyle(KinoTheme.Palette.textSecondary)
-                    }
-
-                    if let director = detail?.vodDirector, !director.isEmpty {
-                        Text("导演：\(director)")
-                            .font(KinoTheme.Typography.meta)
-                            .foregroundStyle(KinoTheme.Palette.textSecondary)
-                            .lineLimit(1)
-                    }
-
-                    if let actor = detail?.vodActor, !actor.isEmpty {
-                        Text("主演：\(actor)")
-                            .font(KinoTheme.Typography.meta)
-                            .foregroundStyle(KinoTheme.Palette.textTertiary)
-                            .lineLimit(2)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    KinoTelemetryBadge(currentItem.siteName, tone: .amber)
+                    if let remarks = activeRemarks, !remarks.isEmpty {
+                        KinoTelemetryBadge(remarks, tone: .online)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Text(activeName)
+                    .font(.system(size: horizontalSizeClass == .regular ? 24 : 20, weight: .semibold))
+                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                let tags = [activeYear, activeArea, activeType].compactMap { $0 }.filter { !$0.isEmpty }
+                if !tags.isEmpty {
+                    Text(tags.joined(separator: " · "))
+                        .font(KinoTheme.Typography.metaMedium)
+                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                }
+
+                if let director = detail?.vodDirector, !director.isEmpty {
+                    Text("导演：\(director)")
+                        .font(KinoTheme.Typography.meta)
+                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        .lineLimit(1)
+                }
+
+                if let actor = detail?.vodActor, !actor.isEmpty {
+                    Text("主演：\(actor)")
+                        .font(KinoTheme.Typography.meta)
+                        .foregroundStyle(KinoTheme.Palette.textTertiary)
+                        .lineLimit(2)
+                }
             }
-            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(minHeight: horizontalSizeClass == .regular ? 230 : 196)
+        .padding(18)
+        .frame(minHeight: horizontalSizeClass == .regular ? 224 : 186, alignment: .bottomLeading)
+        .background {
+            ZStack {
+                KinoPosterImage(urlString: activePic, cornerRadius: KinoTheme.Radius.large)
+                    .blur(radius: 28)
+                    .scaleEffect(1.18)
+                    .opacity(0.42)
+
+                LinearGradient(
+                    colors: [
+                        Color(hex: 0x0B0C10).opacity(0.28),
+                        Color(hex: 0x0B0C10).opacity(0.76),
+                        Color(hex: 0x090A0D).opacity(0.92)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+            .allowsHitTesting(false)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous)
                 .strokeBorder(KinoTheme.Palette.glassRimGradient, lineWidth: 0.75)
+                .allowsHitTesting(false)
         }
-        .clipShape(RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous))
     }
 
-    // MARK: - Primary Action Bar (Resume / Favorite / Show Memory)
+    // MARK: - Primary Action Bar
 
     private var primaryActionRow: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -281,26 +300,24 @@ struct VodDetailView: View {
                 .disabled(routes.isEmpty)
                 .opacity(routes.isEmpty ? 0.55 : 1.0)
 
-                // Favorite toggle button
                 Button {
                     KinoHaptics.shared.tap()
-                    let target = detail?.asVodItem ?? item
+                    let target = detail?.asVodItem ?? currentItem
                     _ = container.store.toggleFavorite(from: target)
                 } label: {
                     VStack(spacing: 3) {
                         Image(systemName: isFavorited ? "star.fill" : "star")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 15.5, weight: .semibold))
                             .foregroundStyle(isFavorited ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary)
-                        Text(isFavorited ? "已收藏" : "收藏")
+                        Text(isFavorited ? "已藏" : "收藏")
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(isFavorited ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary)
                     }
-                    .frame(width: 68, height: 48)
-                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.78, highlighted: isFavorited)
+                    .frame(width: 64, height: 48)
+                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.72, highlighted: isFavorited)
                 }
                 .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
 
-                // Per-show memory button (intro/outro skip & speed)
                 Button {
                     KinoHaptics.shared.tap()
                     showingMemorySheet = true
@@ -309,12 +326,12 @@ struct VodDetailView: View {
                         Image(systemName: "forward.end.alt")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(hasCustomMemory ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary)
-                        Text("跳片头")
+                        Text("片头")
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(hasCustomMemory ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary)
                     }
-                    .frame(width: 68, height: 48)
-                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.78, highlighted: hasCustomMemory)
+                    .frame(width: 64, height: 48)
+                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.72, highlighted: hasCustomMemory)
                 }
                 .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
             }
@@ -322,13 +339,13 @@ struct VodDetailView: View {
             if hasCustomMemory {
                 HStack(spacing: 8) {
                     if showMemory.introSkipSeconds > 0 {
-                        KinoTelemetryBadge("跳过片头 \(Int(showMemory.introSkipSeconds))s", tone: .amber)
+                        KinoTelemetryBadge("片头 \(Int(showMemory.introSkipSeconds))s", tone: .amber)
                     }
                     if showMemory.outroSkipSeconds > 0 {
-                        KinoTelemetryBadge("跳过片尾 \(Int(showMemory.outroSkipSeconds))s", tone: .amber)
+                        KinoTelemetryBadge("片尾 \(Int(showMemory.outroSkipSeconds))s", tone: .amber)
                     }
                     if abs(showMemory.preferredSpeed - 1.0) > 0.05 {
-                        KinoTelemetryBadge(String(format: "记忆倍速 %.2gx", showMemory.preferredSpeed), tone: .online)
+                        KinoTelemetryBadge(String(format: "%.2gx", showMemory.preferredSpeed), tone: .online)
                     }
                 }
             }
@@ -342,44 +359,129 @@ struct VodDetailView: View {
         if let firstEp = currentRoute?.episodes.first {
             return "立即播放 · \(firstEp.name)"
         }
-        return isLoadingDetail ? "正在解析片源..." : "暂无播放线路"
+        return isLoadingDetail ? "加载中..." : "暂无线路"
     }
 
     private var primaryPlaySubtitle: String? {
         guard let hist = watchHistory, hist.position > 2 else { return nil }
-        return "续播 \(PlayerTimeFormatter.format(hist.position)) / \(PlayerTimeFormatter.format(hist.duration)) · \(hist.routeName)"
+        return "\(PlayerTimeFormatter.format(hist.position)) / \(PlayerTimeFormatter.format(hist.duration)) · \(hist.routeName)"
+    }
+
+    // MARK: - Multi-Source Switcher (Across All 4K / VOD Sites)
+
+    @ViewBuilder
+    private var multiSourceSwitcherSection: some View {
+        if matchedSources.count > 1 || isDiscoveringSources {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Text("片源")
+                        .font(KinoTheme.Typography.sectionTitle)
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+
+                    if isDiscoveringSources {
+                        ProgressView()
+                            .scaleEffect(0.68)
+                            .tint(KinoTheme.Palette.amber)
+                    } else if matchedSources.count > 1 {
+                        KinoTelemetryBadge("\(matchedSources.count)", tone: .neutral)
+                    }
+
+                    Spacer()
+
+                    if !isDiscoveringSources {
+                        Button {
+                            KinoHaptics.shared.tap()
+                            Task { await discoverAlternativeSources(forceRefresh: true) }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(KinoTheme.Palette.textSecondary)
+                                .frame(width: 28, height: 28)
+                                .kinoGlassCard(cornerRadius: 14, tintOpacity: 0.6)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(matchedSources) { source in
+                            let isCurrent = source.siteId == currentItem.siteId
+                            Button {
+                                guard !isCurrent else { return }
+                                KinoHaptics.shared.selection()
+                                withAnimation(KinoTheme.Motion.standard) {
+                                    currentItem = source
+                                    detail = nil
+                                    selectedRouteIndex = 0
+                                    selectedRangeIndex = 0
+                                    detailError = nil
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Circle()
+                                        .fill(isCurrent ? KinoTheme.Palette.onlineGreen : KinoTheme.Palette.textTertiary.opacity(0.6))
+                                        .frame(width: 6, height: 6)
+                                    Text(source.siteName)
+                                        .font(.system(size: 13, weight: isCurrent ? .semibold : .medium))
+                                        .lineLimit(1)
+                                    if let rem = source.vodRemarks, !rem.isEmpty, rem.count <= 10 {
+                                        Text(rem)
+                                            .font(.system(size: 10.5, weight: .medium))
+                                            .opacity(0.72)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .foregroundStyle(isCurrent ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 8)
+                                .kinoGlassCard(
+                                    cornerRadius: KinoTheme.Radius.pill,
+                                    tintOpacity: isCurrent ? 0.80 : 0.60,
+                                    highlighted: isCurrent
+                                )
+                            }
+                            .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - Synopsis Card
 
+    @ViewBuilder
     private var synopsisCard: some View {
-        let synopsis = detail?.cleanSynopsis ?? (item.vodContent ?? "正在加载简介...")
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("剧情简介")
-                    .font(KinoTheme.Typography.cardTitle)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
-                Spacer()
-                Button {
-                    withAnimation(KinoTheme.Motion.standard) {
-                        isSynopsisExpanded.toggle()
+        let synopsis = detail?.cleanSynopsis ?? currentItem.vodContent ?? ""
+        if !synopsis.isEmpty && synopsis != "暂无剧情简介" {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("简介")
+                        .font(KinoTheme.Typography.cardTitle)
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    Spacer()
+                    Button {
+                        withAnimation(KinoTheme.Motion.standard) {
+                            isSynopsisExpanded.toggle()
+                        }
+                    } label: {
+                        Text(isSynopsisExpanded ? "收起" : "展开")
+                            .font(KinoTheme.Typography.metaMedium)
+                            .foregroundStyle(KinoTheme.Palette.amber)
                     }
-                } label: {
-                    Text(isSynopsisExpanded ? "收起" : "展开")
-                        .font(KinoTheme.Typography.metaMedium)
-                        .foregroundStyle(KinoTheme.Palette.amber)
                 }
-            }
 
-            Text(synopsis)
-                .font(KinoTheme.Typography.body)
-                .foregroundStyle(KinoTheme.Palette.textSecondary)
-                .lineSpacing(4)
-                .lineLimit(isSynopsisExpanded ? nil : 3)
+                Text(synopsis)
+                    .font(KinoTheme.Typography.body)
+                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+                    .lineSpacing(4)
+                    .lineLimit(isSynopsisExpanded ? nil : 3)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.65)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.72)
     }
 
     // MARK: - Multi-Route Selector & Episode Grid
@@ -390,32 +492,27 @@ struct VodDetailView: View {
                 HStack(spacing: 10) {
                     ProgressView()
                         .tint(KinoTheme.Palette.amber)
-                    Text("正在拉取剧集与多线路信息...")
+                    Text("正在加载线路...")
                         .font(KinoTheme.Typography.body)
                         .foregroundStyle(KinoTheme.Palette.textSecondary)
                 }
-                .padding(22)
+                .padding(20)
                 .frame(maxWidth: .infinity)
-                .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.7)
-            } else if let webURL = CatPawBundleHelper.extractLocalWebsiteURL(from: detail?.vodContent ?? item.vodContent),
+                .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.65)
+            } else if let webURL = CatPawBundleHelper.extractLocalWebsiteURL(from: detail?.vodContent ?? currentItem.vodContent),
                       routes.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    KinoTelemetryBadge("CATPAWOPEN 内置配置页面", tone: .amber, showDot: true)
-                    Text("检测到猫源内置配置中心地址，点击下方即可在 App 内直接打开网页配置（网盘登录 / Token / 弹幕）。")
-                        .font(KinoTheme.Typography.meta)
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    KinoAmberButton("打开猫源内置配置页面", icon: "globe") {
+                    KinoAmberButton("打开配置页面", icon: "globe") {
                         catPawWebsiteURL = IdentifiedURL(url: webURL)
                     }
                     .frame(maxWidth: .infinity)
                 }
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.84, highlighted: true)
+                .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.78, highlighted: true)
             } else if let detailError, routes.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("详情加载失败")
+                    Text("加载失败")
                         .font(KinoTheme.Typography.cardTitle)
                         .foregroundStyle(KinoTheme.Palette.textPrimary)
                     Text(detailError)
@@ -423,10 +520,10 @@ struct VodDetailView: View {
                         .foregroundStyle(KinoTheme.Palette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 10) {
-                        KinoAmberButton("重新加载", icon: "arrow.clockwise") {
+                        KinoAmberButton("重试", icon: "arrow.clockwise") {
                             Task { await loadDetail(forceRefresh: true) }
                         }
-                        KinoGlassButton("配置中心", icon: "externaldrive.badge.checkmark") {
+                        KinoGlassButton("配置", icon: "slider.horizontal.3") {
                             missingCloudProvider = nil
                             showingConfigCenter = true
                         }
@@ -434,11 +531,11 @@ struct VodDetailView: View {
                 }
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.76)
+                .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.70)
             } else if !routes.isEmpty {
                 // Route selector bar
                 VStack(alignment: .leading, spacing: 10) {
-                    KinoSectionHeader("播放线路", badge: "\(routes.count) 条")
+                    KinoSectionHeader("播放线路", badge: routes.count > 1 ? "\(routes.count)" : nil)
 
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
@@ -462,16 +559,18 @@ struct VodDetailView: View {
                                         }
                                         Text(route.name)
                                             .font(.system(size: 13, weight: selected ? .semibold : .medium))
-                                        Text("\(route.episodes.count)")
-                                            .font(KinoTheme.Typography.micro)
-                                            .opacity(0.75)
+                                        if route.episodes.count > 1 {
+                                            Text("\(route.episodes.count)")
+                                                .font(KinoTheme.Typography.micro)
+                                                .opacity(0.75)
+                                        }
                                     }
                                     .foregroundStyle(selected ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary)
                                     .padding(.horizontal, 13)
                                     .padding(.vertical, 8)
                                     .kinoGlassCard(
                                         cornerRadius: KinoTheme.Radius.pill,
-                                        tintOpacity: selected ? 0.85 : 0.65,
+                                        tintOpacity: selected ? 0.80 : 0.60,
                                         highlighted: selected
                                     )
                                 }
@@ -499,30 +598,31 @@ struct VodDetailView: View {
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                KinoSectionHeader("选集", badge: "共 \(route.episodes.count) 集")
+                KinoSectionHeader("选集", badge: route.episodes.count > 1 ? "\(route.episodes.count)" : nil)
                 Spacer()
-                Button {
-                    KinoHaptics.shared.selection()
-                    withAnimation(KinoTheme.Motion.standard) {
-                        isAscendingOrder.toggle()
-                        selectedRangeIndex = 0
+                if route.episodes.count > 1 {
+                    Button {
+                        KinoHaptics.shared.selection()
+                        withAnimation(KinoTheme.Motion.standard) {
+                            isAscendingOrder.toggle()
+                            selectedRangeIndex = 0
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: isAscendingOrder ? "arrow.up.arrow.down" : "arrow.down.arrow.up")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(isAscendingOrder ? "正序" : "倒序")
+                                .font(KinoTheme.Typography.metaMedium)
+                        }
+                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.65)
                     }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: isAscendingOrder ? "arrow.up.arrow.down" : "arrow.down.arrow.up")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(isAscendingOrder ? "正序" : "倒序")
-                            .font(KinoTheme.Typography.metaMedium)
-                    }
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.7)
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
                 }
-                .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
             }
 
-            // Range pills when > 50 episodes
             if totalChunks > 1 {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
@@ -577,7 +677,7 @@ struct VodDetailView: View {
                         .padding(.vertical, 10)
                         .kinoGlassCard(
                             cornerRadius: KinoTheme.Radius.small,
-                            tintOpacity: isLastWatched ? 0.88 : 0.68,
+                            tintOpacity: isLastWatched ? 0.84 : 0.62,
                             highlighted: isLastWatched
                         )
                     }
@@ -594,22 +694,42 @@ struct VodDetailView: View {
                 ProgressView()
                     .tint(KinoTheme.Palette.amber)
                     .scaleEffect(1.1)
-                Text("正在解析高清直链...")
+                Text("正在解析...")
                     .font(KinoTheme.Typography.cardTitle)
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
             }
             .padding(.horizontal, 26)
             .padding(.vertical, 20)
-            .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.88, highlighted: true)
+            .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.82, highlighted: true)
         }
     }
 
-    // MARK: - Detail Loading & Stream Resolution
+    // MARK: - Detail Loading, Cross-Source Discovery & Stream Resolution
+
+    private func discoverAlternativeSources(forceRefresh: Bool) async {
+        let allSites = container.store.mergedSites(includeHidden: false)
+        guard allSites.count > 1 else { return }
+        isDiscoveringSources = true
+        let results = await container.vodSourceAggregator.discoverSources(
+            for: item,
+            initialAlternatives: initialAlternatives,
+            allSites: allSites,
+            excludedSourceIds: container.searchAggregator.excludedSourceIds,
+            forceRefresh: forceRefresh
+        ) { partial in
+            withAnimation(KinoTheme.Motion.standard) {
+                matchedSources = partial
+            }
+        }
+        matchedSources = results
+        isDiscoveringSources = false
+    }
 
     private func loadDetail(forceRefresh: Bool) async {
-        guard let site = activeSite else {
+        let targetItem = currentItem
+        guard let site = container.store.site(for: targetItem.siteId) ?? container.activeSite else {
             isLoadingDetail = false
-            detailError = "找不到该影片所属的点播站点（\(item.siteName)），请检查订阅源是否已启用。"
+            detailError = "未找到对应站点（\(targetItem.siteName)）"
             return
         }
 
@@ -619,15 +739,15 @@ struct VodDetailView: View {
         do {
             let fetched = try await container.tvboxClient.fetchDetail(
                 site: site,
-                vodId: item.vodId,
-                fallbackItem: item,
+                vodId: targetItem.vodId,
+                fallbackItem: targetItem,
                 forceRefresh: forceRefresh
             )
+            guard currentItem.id == targetItem.id else { return }
             detail = fetched
             isLoadingDetail = false
 
-            // Auto-select previously watched route if present in history
-            if let hist = watchHistory {
+            if let hist = container.store.historyItem(for: targetItem.id) {
                 if fetched.routes.indices.contains(hist.routeIndex) {
                     selectedRouteIndex = hist.routeIndex
                 } else if let idx = fetched.routes.firstIndex(where: { $0.name == hist.routeName }) {
@@ -635,6 +755,7 @@ struct VodDetailView: View {
                 }
             }
         } catch {
+            guard currentItem.id == targetItem.id else { return }
             isLoadingDetail = false
             detailError = error.localizedDescription
         }
@@ -685,7 +806,6 @@ struct VodDetailView: View {
                     throw TVBoxClientError.playURLNotFound
                 }
 
-                // Map all episodes in this route so HUD episode picker & auto-next work seamlessly
                 let playbackEpisodes: [PlaybackEpisode] = route.episodes.map { ep in
                     let epURL = TVBoxClient.playableURL(from: ep.url, site: site) ?? finalURL
                     return PlaybackEpisode(
@@ -697,7 +817,6 @@ struct VodDetailView: View {
                     )
                 }
 
-                // Compute resume position (only resume if same episode and not already at >=95% completion)
                 var startTime: TimeInterval = 0
                 if let hist = watchHistory,
                    hist.routeIndex == routeIndex,
@@ -716,17 +835,17 @@ struct VodDetailView: View {
                 }
 
                 let activeDetail = detail
-                let vodName = (activeDetail?.vodName.isEmpty == false ? activeDetail?.vodName : nil) ?? item.vodName
-                let vodPic = (activeDetail?.vodPic.isEmpty == false ? activeDetail?.vodPic : nil) ?? item.vodPic
+                let vodName = (activeDetail?.vodName.isEmpty == false ? activeDetail?.vodName : nil) ?? currentItem.vodName
+                let vodPic = (activeDetail?.vodPic.isEmpty == false ? activeDetail?.vodPic : nil) ?? currentItem.vodPic
 
                 let ctx = VodPlaybackContext(
                     showId: showId,
                     siteId: site.id,
                     siteName: site.name,
-                    vodId: item.vodId,
+                    vodId: currentItem.vodId,
                     vodName: vodName,
                     vodPic: vodPic,
-                    vodRemarks: activeDetail?.vodRemarks ?? item.vodRemarks,
+                    vodRemarks: activeDetail?.vodRemarks ?? currentItem.vodRemarks,
                     routeName: route.name,
                     routeIndex: routeIndex,
                     danmuUrl: resolved.danmu ?? activeDetail?.danmuUrl
@@ -794,36 +913,47 @@ private struct ShowMemoryEditorSheet: View {
 
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 18) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            KinoTelemetryBadge("SERIES MEMORY", tone: .amber, showDot: true)
-                            Text(showTitle)
-                                .font(KinoTheme.Typography.sectionTitle)
-                                .foregroundStyle(KinoTheme.Palette.textPrimary)
-                            Text("该剧专属配置，自动同步至 WebDAV 并在连播下一集时生效。")
-                                .font(KinoTheme.Typography.meta)
-                                .foregroundStyle(KinoTheme.Palette.textSecondary)
-                        }
+                        Text(showTitle)
+                            .font(KinoTheme.Typography.sectionTitle)
+                            .foregroundStyle(KinoTheme.Palette.textPrimary)
 
-                        // Intro Skip
-                        skipCard(
-                            title: "自动跳过片头",
-                            subtitle: "新剧集起播时自动空降至指定秒数",
-                            value: $introSkip,
-                            range: 0...240
-                        )
-
-                        // Outro Skip
-                        skipCard(
-                            title: "自动跳过片尾并连播",
-                            subtitle: "距片尾剩余该时长时无缝切换下一集",
-                            value: $outroSkip,
-                            range: 0...240
-                        )
-
-                        // Per-show speed
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
-                                Text("本剧记忆倍速")
+                                Text("跳过片头")
+                                    .font(KinoTheme.Typography.cardTitle)
+                                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                                Spacer()
+                                Text(introSkip > 0 ? "\(Int(introSkip)) 秒" : "关闭")
+                                    .font(KinoTheme.Typography.telemetry)
+                                    .foregroundStyle(KinoTheme.Palette.amberBright)
+                            }
+                            Slider(value: $introSkip, in: 0...240, step: 5)
+                                .tint(KinoTheme.Palette.amber)
+                            presetChips(values: skipPresets, selected: introSkip, suffix: "s") { introSkip = $0 }
+                        }
+                        .padding(15)
+                        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.70)
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("跳过片尾")
+                                    .font(KinoTheme.Typography.cardTitle)
+                                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                                Spacer()
+                                Text(outroSkip > 0 ? "\(Int(outroSkip)) 秒" : "关闭")
+                                    .font(KinoTheme.Typography.telemetry)
+                                    .foregroundStyle(KinoTheme.Palette.amberBright)
+                            }
+                            Slider(value: $outroSkip, in: 0...240, step: 5)
+                                .tint(KinoTheme.Palette.amber)
+                            presetChips(values: skipPresets, selected: outroSkip, suffix: "s") { outroSkip = $0 }
+                        }
+                        .padding(15)
+                        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.70)
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("默认倍速")
                                     .font(KinoTheme.Typography.cardTitle)
                                     .foregroundStyle(KinoTheme.Palette.textPrimary)
                                 Spacer()
@@ -831,112 +961,85 @@ private struct ShowMemoryEditorSheet: View {
                                     .font(KinoTheme.Typography.telemetry)
                                     .foregroundStyle(KinoTheme.Palette.amberBright)
                             }
-
                             HStack(spacing: 8) {
                                 ForEach(speedPresets, id: \.self) { sp in
-                                    let sel = abs(preferredSpeed - sp) < 0.02
+                                    let isSel = abs(preferredSpeed - sp) < 0.01
                                     Button {
                                         KinoHaptics.shared.selection()
                                         preferredSpeed = sp
                                     } label: {
                                         Text(String(format: "%.2gx", sp))
                                             .font(KinoTheme.Typography.telemetry)
-                                            .foregroundStyle(sel ? Color(hex: 0x0B0C10) : KinoTheme.Palette.textSecondary)
+                                            .foregroundStyle(isSel ? Color(hex: 0x0B0C10) : KinoTheme.Palette.textSecondary)
                                             .frame(maxWidth: .infinity)
                                             .padding(.vertical, 8)
                                             .background {
-                                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                                    .fill(sel ? AnyShapeStyle(KinoTheme.Palette.amberButtonGradient) : AnyShapeStyle(KinoTheme.Palette.surfaceElevated))
+                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                    .fill(isSel ? AnyShapeStyle(KinoTheme.Palette.amberButtonGradient) : AnyShapeStyle(KinoTheme.Palette.surfaceElevated))
                                             }
                                     }
-                                    .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+                                    .buttonStyle(.plain)
                                 }
                             }
                         }
-                        .padding(16)
-                        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.76)
-
-                        KinoAmberButton("保存追剧记忆", icon: "checkmark.circle.fill") {
-                            let updated = ShowPlaybackMemory(
-                                showId: showId,
-                                preferredSpeed: preferredSpeed,
-                                introSkipSeconds: introSkip,
-                                outroSkipSeconds: outroSkip
-                            )
-                            container.store.updateShowMemory(updated)
-                            KinoHaptics.shared.success()
-                            dismiss()
-                        }
-                        .frame(maxWidth: .infinity)
+                        .padding(15)
+                        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.70)
                     }
-                    .padding(20)
+                    .padding(18)
                 }
             }
-            .navigationTitle("追剧记忆设置")
+            .navigationTitle("片头片尾与倍速")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
                         .foregroundStyle(KinoTheme.Palette.textSecondary)
                 }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        let mem = ShowPlaybackMemory(
+                            showId: showId,
+                            preferredSpeed: preferredSpeed,
+                            introSkipSeconds: introSkip,
+                            outroSkipSeconds: outroSkip
+                        )
+                        container.store.updateShowMemory(mem)
+                        KinoHaptics.shared.success()
+                        dismiss()
+                    }
+                    .foregroundStyle(KinoTheme.Palette.amberBright)
+                }
+            }
+            .onAppear {
+                let current = container.store.showMemory(for: showId)
+                introSkip = current.introSkipSeconds
+                outroSkip = current.outroSkipSeconds
+                preferredSpeed = current.preferredSpeed
             }
         }
         .preferredColorScheme(.dark)
-        .onAppear {
-            let existing = container.store.showMemory(for: showId)
-            introSkip = existing.introSkipSeconds
-            outroSkip = existing.outroSkipSeconds
-            preferredSpeed = existing.preferredSpeed
-        }
     }
 
-    private func skipCard(
-        title: String,
-        subtitle: String,
-        value: Binding<Double>,
-        range: ClosedRange<Double>
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(KinoTheme.Typography.cardTitle)
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    Text(subtitle)
-                        .font(KinoTheme.Typography.meta)
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+    private func presetChips(values: [Double], selected: Double, suffix: String, onSelect: @escaping (Double) -> Void) -> some View {
+        HStack(spacing: 6) {
+            ForEach(values, id: \.self) { val in
+                let active = abs(selected - val) < 0.5
+                Button {
+                    KinoHaptics.shared.selection()
+                    onSelect(val)
+                } label: {
+                    Text(val == 0 ? "关" : "\(Int(val))\(suffix)")
+                        .font(KinoTheme.Typography.micro)
+                        .foregroundStyle(active ? Color(hex: 0x0B0C10) : KinoTheme.Palette.textSecondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background {
+                            Capsule(style: .continuous)
+                                .fill(active ? AnyShapeStyle(KinoTheme.Palette.amberButtonGradient) : AnyShapeStyle(KinoTheme.Palette.surfaceElevated))
+                        }
                 }
-                Spacer()
-                Text(value.wrappedValue > 0 ? "\(Int(value.wrappedValue))s" : "关闭")
-                    .font(KinoTheme.Typography.telemetry)
-                    .foregroundStyle(value.wrappedValue > 0 ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textTertiary)
-            }
-
-            Slider(value: value, in: range, step: 5)
-                .tint(KinoTheme.Palette.amber)
-
-            HStack(spacing: 6) {
-                ForEach(skipPresets, id: \.self) { sec in
-                    let sel = abs(value.wrappedValue - sec) < 0.5
-                    Button {
-                        KinoHaptics.shared.selection()
-                        value.wrappedValue = sec
-                    } label: {
-                        Text(sec == 0 ? "关闭" : "\(Int(sec))s")
-                            .font(.system(size: 11.5, weight: sel ? .semibold : .medium).monospacedDigit())
-                            .foregroundStyle(sel ? Color(hex: 0x0B0C10) : KinoTheme.Palette.textSecondary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                            .background {
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(sel ? AnyShapeStyle(KinoTheme.Palette.amberButtonGradient) : AnyShapeStyle(KinoTheme.Palette.surfaceElevated))
-                            }
-                    }
-                    .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
-                }
+                .buttonStyle(.plain)
             }
         }
-        .padding(16)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.76)
     }
 }

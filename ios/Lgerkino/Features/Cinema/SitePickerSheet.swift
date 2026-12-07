@@ -71,6 +71,10 @@ struct SitePickerSheet: View {
                 } else {
                     ScrollView(showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 18) {
+                            if allVisibleSites.count > 1 {
+                                aggregatedModeCard
+                            }
+
                             if subscriptionsWithSites.count > 1 {
                                 subscriptionSwitcherSection
                             }
@@ -128,6 +132,54 @@ struct SitePickerSheet: View {
         .preferredColorScheme(.dark)
     }
 
+    // MARK: - Aggregated Multi-Source Option
+
+    private var aggregatedModeCard: some View {
+        let isAggregated = container.isCinemaAggregatedMode
+        let prioritizedCount = VodSourceAggregator.prioritizedAggregationSites(from: allVisibleSites, limit: 12).count
+        return Button {
+            container.selectAggregatedCinemaMode()
+            dismiss()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "square.stack.3d.up.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(isAggregated ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary)
+                    .frame(width: 34, height: 34)
+                    .background(
+                        (isAggregated ? KinoTheme.Palette.amberGlow : KinoTheme.Palette.surfaceElevated),
+                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("全部聚合")
+                        .font(KinoTheme.Typography.cardTitle)
+                        .foregroundStyle(isAggregated ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary)
+                    Text("合并 \(prioritizedCount) 个片源，进入影片可直接切换播放源")
+                        .font(KinoTheme.Typography.meta)
+                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 8)
+
+                if isAggregated {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(KinoTheme.Palette.amber)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .kinoGlassCard(
+                cornerRadius: KinoTheme.Radius.medium,
+                tintOpacity: isAggregated ? 0.80 : 0.62,
+                highlighted: isAggregated
+            )
+        }
+        .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
+    }
+
     // MARK: - Subscription Config Switcher
 
     private var subscriptionSwitcherSection: some View {
@@ -178,7 +230,7 @@ struct SitePickerSheet: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(recentSites) { site in
-                        let isSelected = container.activeSite?.id == site.id
+                        let isSelected = !container.isCinemaAggregatedMode && container.activeSite?.id == site.id
                         Button {
                             container.selectSite(site)
                             dismiss()
@@ -221,7 +273,7 @@ struct SitePickerSheet: View {
 
             LazyVStack(spacing: 8) {
                 ForEach(displayedSites) { site in
-                    let isSelected = container.activeSite?.id == site.id
+                    let isSelected = !container.isCinemaAggregatedMode && container.activeSite?.id == site.id
                     Button {
                         container.selectSite(site)
                         dismiss()

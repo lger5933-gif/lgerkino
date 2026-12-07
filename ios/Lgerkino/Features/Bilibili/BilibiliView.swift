@@ -7,10 +7,12 @@ struct BilibiliView: View {
     @EnvironmentObject private var container: AppContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
+    var popToRootTrigger: Int = 0
+
+    @State private var navPath: [BiliDetailTarget] = []
     @State private var activeFeed: BiliFeedTab = .recommend
     @State private var showingAuthSheet = false
     @State private var showingSearchSheet = false
-    @State private var selectedDetailTarget: BiliDetailTarget?
     @Namespace private var feedNamespace
 
     // Feed State
@@ -59,33 +61,35 @@ struct BilibiliView: View {
     }
 
     var body: some View {
-        ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
-                topBar
-                feedFilterBar
+        NavigationStack(path: $navPath) {
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
+                    topBar
+                    feedFilterBar
 
-                if !bili.isAuthenticated {
-                    guestHandshakeBanner
+                    if !bili.isAuthenticated {
+                        guestHandshakeBanner
+                    }
+
+                    activeFeedContent
                 }
-
-                activeFeedContent
+                .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
+                .padding(.top, 10)
+                .padding(.bottom, horizontalSizeClass == .regular ? 36 : KinoTheme.Spacing.floatingDockClearance)
             }
-            .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
-            .padding(.top, 12)
-            .padding(.bottom, horizontalSizeClass == .regular ? 36 : KinoTheme.Spacing.floatingDockClearance)
-        }
-        .readViewportWidth($viewportWidth)
-        .refreshable {
-            await loadFeed(activeFeed, reset: true)
-        }
-        .background(ObsidianBackdrop(accentIntensity: 0.7))
-        .toolbar(.hidden, for: .navigationBar)
-        .navigationDestination(isPresented: Binding(
-            get: { selectedDetailTarget != nil },
-            set: { if !$0 { selectedDetailTarget = nil } }
-        )) {
-            if let target = selectedDetailTarget {
+            .readViewportWidth($viewportWidth)
+            .refreshable {
+                await loadFeed(activeFeed, reset: true)
+            }
+            .background(ObsidianBackdrop(accentIntensity: 0.7))
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: BiliDetailTarget.self) { target in
                 BilibiliDetailView(target: target)
+            }
+        }
+        .onChange(of: popToRootTrigger) { _ in
+            if !navPath.isEmpty {
+                navPath.removeAll()
             }
         }
         .sheet(isPresented: $showingAuthSheet, onDismiss: {
@@ -94,11 +98,13 @@ struct BilibiliView: View {
             }
         }) {
             BilibiliAuthSheet()
+                .environment(\.kinoGlassTheme, container.glassTheme)
         }
         .sheet(isPresented: $showingSearchSheet) {
             BilibiliSearchSheet { target in
-                selectedDetailTarget = target
+                navPath.append(target)
             }
+            .environment(\.kinoGlassTheme, container.glassTheme)
         }
         .task {
             guard !didInitialBootstrap else { return }
@@ -112,17 +118,9 @@ struct BilibiliView: View {
 
     private var topBar: some View {
         HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 8) {
-                    Text("Bilibili")
-                        .font(KinoTheme.Typography.pageTitle)
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    KinoTelemetryBadge("纯净版", tone: .amber)
-                }
-                Text("无广告 · Wbi 4K HDR DASH · Protobuf 弹幕")
-                    .font(KinoTheme.Typography.meta)
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
-            }
+            Text("Bilibili")
+                .font(KinoTheme.Typography.pageTitle)
+                .foregroundStyle(KinoTheme.Palette.textPrimary)
 
             Spacer(minLength: 6)
 
@@ -135,7 +133,7 @@ struct BilibiliView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
                     .frame(width: 36, height: 36)
-                    .kinoGlassCard(cornerRadius: 18, tintOpacity: 0.72)
+                    .kinoGlassCard(cornerRadius: 18, tintOpacity: 0.65)
             }
             .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
 
@@ -158,16 +156,16 @@ struct BilibiliView: View {
                         Image(systemName: "qrcode")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(KinoTheme.Palette.amber)
-                        Text("扫码登录")
+                        Text("登录")
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(KinoTheme.Palette.textPrimary)
                     }
                 }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 7)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7.5)
                 .kinoGlassCard(
                     cornerRadius: KinoTheme.Radius.pill,
-                    tintOpacity: 0.74,
+                    tintOpacity: 0.68,
                     highlighted: bili.isAuthenticated
                 )
             }
@@ -197,30 +195,21 @@ struct BilibiliView: View {
         }
     }
 
-    // MARK: - Guest Handshake Banner
+    // MARK: - Guest Login Banner
 
     private var guestHandshakeBanner: some View {
-        KinoAmbientGlowCard(accent: KinoTheme.Palette.amber) {
-            HStack(spacing: 14) {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        KinoTelemetryBadge("KEYCHAIN 互通", tone: .amber, showDot: true)
-                        KinoTelemetryBadge("解锁 4K/HDR & B站直播", tone: .neutral)
-                    }
-                    Text("扫码登录解锁 4K 影音与原画直播")
-                        .font(KinoTheme.Typography.cardTitle)
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    Text("凭证仅存本机 Keychain，自动同步至 Angel Live 哔哩哔哩插件。")
-                        .font(KinoTheme.Typography.meta)
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-                }
-                Spacer(minLength: 4)
-                KinoAmberButton("登录", icon: "qrcode.viewfinder") {
-                    showingAuthSheet = true
-                }
+        HStack(spacing: 12) {
+            Text("登录后解锁 4K 画质与动态收藏")
+                .font(KinoTheme.Typography.cardTitle)
+                .foregroundStyle(KinoTheme.Palette.textPrimary)
+            Spacer(minLength: 4)
+            KinoAmberButton("登录", icon: "qrcode.viewfinder") {
+                showingAuthSheet = true
             }
-            .padding(14)
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.68)
     }
 
     // MARK: - Active Feed Renderer
@@ -258,15 +247,15 @@ struct BilibiliView: View {
             switch activeFeed {
             case .recommend:
                 videoGridSection(
-                    title: "首页推荐",
-                    badge: "\(recommendItems.count) 条纯净视频",
+                    title: "推荐",
+                    badge: nil,
                     items: recommendItems,
                     canLoadMore: !recommendItems.isEmpty
                 )
             case .dynamics:
                 videoGridSection(
-                    title: "关注动态 · 仅视频",
-                    badge: "\(dynamicItems.count) 条",
+                    title: "动态",
+                    badge: nil,
                     items: dynamicItems,
                     canLoadMore: dynamicHasMore
                 )
@@ -315,7 +304,7 @@ struct BilibiliView: View {
 
     private func videoGridSection(
         title: String,
-        badge: String,
+        badge: String?,
         items: [BiliVideoCard],
         canLoadMore: Bool
     ) -> some View {
@@ -365,7 +354,7 @@ struct BilibiliView: View {
                         ForEach(followedBangumi) { item in
                             Button {
                                 KinoHaptics.shared.tap()
-                                selectedDetailTarget = .bangumi(seasonId: item.seasonId, epId: item.epId, title: item.title, cover: item.cover)
+                                navPath.append(.bangumi(seasonId: item.seasonId, epId: item.epId, title: item.title, cover: item.cover))
                             } label: {
                                 BilibiliBangumiGridCard(card: item)
                             }
@@ -458,9 +447,9 @@ struct BilibiliView: View {
 
     private func openCard(_ card: BiliVideoCard) {
         if card.isBangumi {
-            selectedDetailTarget = .bangumi(seasonId: card.seasonId, epId: card.epId, title: card.title, cover: card.cover)
+            navPath.append(.bangumi(seasonId: card.seasonId, epId: card.epId, title: card.title, cover: card.cover))
         } else {
-            selectedDetailTarget = .video(bvid: card.bvid, initialCard: card)
+            navPath.append(.video(bvid: card.bvid, initialCard: card))
         }
     }
 

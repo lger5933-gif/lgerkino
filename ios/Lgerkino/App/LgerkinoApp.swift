@@ -27,6 +27,7 @@ struct LgerkinoApp: App {
         WindowGroup {
             AdaptiveRootView()
                 .environmentObject(container)
+                .environment(\.kinoGlassTheme, container.glassTheme)
                 .preferredColorScheme(.dark)
                 .tint(KinoTheme.Palette.amber)
                 .onChange(of: scenePhase) { newPhase in

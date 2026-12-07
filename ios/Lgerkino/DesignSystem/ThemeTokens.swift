@@ -32,22 +32,55 @@ public extension Color {
     }
 }
 
+// MARK: - Glass Theme Mode (Obsidian Dark Glass / Translucent Crystal Glass)
+
+public enum KinoGlassTheme: String, CaseIterable, Identifiable, Codable, Sendable {
+    case obsidian
+    case translucent
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .obsidian: return "暗黑"
+        case .translucent: return "通透"
+        }
+    }
+
+    public var iconName: String {
+        switch self {
+        case .obsidian: return "moon.fill"
+        case .translucent: return "sparkles"
+        }
+    }
+}
+
+private struct KinoGlassThemeKey: EnvironmentKey {
+    static let defaultValue: KinoGlassTheme = .obsidian
+}
+
+public extension EnvironmentValues {
+    var kinoGlassTheme: KinoGlassTheme {
+        get { self[KinoGlassThemeKey.self] }
+        set { self[KinoGlassThemeKey.self] = newValue }
+    }
+}
+
 // MARK: - Lgerkino Design Tokens
-// Single curated dark theme: Obsidian Canvas + Warm Amber focal glow + Tesla industrial restraint.
 
 public enum KinoTheme {
     // MARK: Palette
     public enum Palette {
-        /// Primary OLED-friendly obsidian backdrop (`#090A0D`)
-        public static let canvas = Color(hex: 0x090A0D)
-        /// Secondary recessed canvas layer (`#0E1015`)
-        public static let canvasRecessed = Color(hex: 0x0E1015)
-        /// Primary elevated surface (`#12141A`)
-        public static let surface = Color(hex: 0x12141A)
-        /// Higher elevation card/popover surface (`#181B22`)
-        public static let surfaceElevated = Color(hex: 0x181B22)
-        /// Interactive hover/pressed fill (`#20242E`)
-        public static let surfaceInteractive = Color(hex: 0x20242E)
+        /// Primary OLED-friendly obsidian backdrop (`#06070A`)
+        public static let canvas = Color(hex: 0x06070A)
+        /// Secondary recessed canvas layer (`#0C0E14`)
+        public static let canvasRecessed = Color(hex: 0x0C0E14)
+        /// Primary elevated surface (`#12151D`)
+        public static let surface = Color(hex: 0x12151D)
+        /// Higher elevation card/popover surface (`#1A1E29`)
+        public static let surfaceElevated = Color(hex: 0x1A1E29)
+        /// Interactive hover/pressed fill (`#222736`)
+        public static let surfaceInteractive = Color(hex: 0x222736)
 
         /// Primary Warm Amber accent (`#E5A95C`) — focus, progress, ember focal glow
         public static let amber = Color(hex: 0xE5A95C)
@@ -57,15 +90,15 @@ public enum KinoTheme {
         public static let amberDeep = Color(hex: 0xB87D38)
         /// Subtle warm amber ambient glow (`rgba(229, 169, 92, 0.16)`)
         public static let amberGlow = Color(hex: 0xE5A95C, opacity: 0.16)
-        /// Restrained amber stroke for active pills (`rgba(229, 169, 92, 0.36)`)
-        public static let amberStroke = Color(hex: 0xE5A95C, opacity: 0.36)
+        /// Restrained amber stroke for active pills (`rgba(229, 169, 92, 0.38)`)
+        public static let amberStroke = Color(hex: 0xE5A95C, opacity: 0.38)
 
         /// Primary high-contrast ink (`#F5F6F8`)
         public static let textPrimary = Color(hex: 0xF5F6F8)
-        /// Secondary metadata ink (`#8E95A3`)
-        public static let textSecondary = Color(hex: 0x8E95A3)
-        /// Tertiary subtle caption ink (`#565D6B`)
-        public static let textTertiary = Color(hex: 0x565D6B)
+        /// Secondary metadata ink (`#969EAD`)
+        public static let textSecondary = Color(hex: 0x969EAD)
+        /// Tertiary subtle caption ink (`#61697A`)
+        public static let textTertiary = Color(hex: 0x61697A)
 
         /// Semantic status hues
         public static let liveRed = Color(hex: 0xE05252)
@@ -74,20 +107,38 @@ public enum KinoTheme {
         public static let warningAmber = Color(hex: 0xE89B4C)
 
         /// Precision hairlines (0.5pt)
-        public static let hairline = Color.white.opacity(0.08)
-        public static let hairlineStrong = Color.white.opacity(0.14)
-        public static let hairlineSubtle = Color.white.opacity(0.05)
+        public static let hairline = Color.white.opacity(0.09)
+        public static let hairlineStrong = Color.white.opacity(0.18)
+        public static let hairlineSubtle = Color.white.opacity(0.06)
 
-        /// Top-lit specular glass rim gradient (VisionOS / Tesla hardware glass sheen)
+        /// Top-lit specular glass rim gradient (directional light reflection)
         public static let glassRimGradient = LinearGradient(
             colors: [
-                Color.white.opacity(0.18),
-                Color.white.opacity(0.06),
-                Color.white.opacity(0.02)
+                Color.white.opacity(0.24),
+                Color.white.opacity(0.07),
+                Color.white.opacity(0.03),
+                Color.white.opacity(0.11)
             ],
-            startPoint: .top,
-            endPoint: .bottom
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
         )
+
+        /// Translucent crystal glass rim gradient
+        public static let crystalRimGradient = LinearGradient(
+            colors: [
+                Color.white.opacity(0.42),
+                Color.white.opacity(0.14),
+                Color.white.opacity(0.06),
+                Color.white.opacity(0.22)
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+
+        /// Theme-aware glass specular rim
+        public static func glassRim(for theme: KinoGlassTheme) -> LinearGradient {
+            theme == .translucent ? crystalRimGradient : glassRimGradient
+        }
 
         /// Warm amber metallic button fill
         public static let amberButtonGradient = LinearGradient(
@@ -99,13 +150,13 @@ public enum KinoTheme {
         /// Obsidian ambient top sheen
         public static let ambientBackdropGradient = RadialGradient(
             colors: [
-                Color(hex: 0xE5A95C, opacity: 0.085),
-                Color(hex: 0x1A1F2C, opacity: 0.22),
+                Color(hex: 0xE5A95C, opacity: 0.11),
+                Color(hex: 0x1E2942, opacity: 0.34),
                 Color.clear
             ],
-            center: UnitPoint(x: 0.5, y: -0.08),
-            startRadius: 24,
-            endRadius: 460
+            center: UnitPoint(x: 0.5, y: -0.06),
+            startRadius: 20,
+            endRadius: 520
         )
     }
 

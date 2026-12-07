@@ -5,7 +5,9 @@ import SwiftUI
 /// - Live Hardware/Codec/FPS/HDR floating stats card
 /// - Bottom glass transport dock (scrub bar, speed, aspect ratio, tracks, episodes, screen lock, rotate)
 struct PlayerHUDView: View {
+    @EnvironmentObject private var container: AppContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.kinoGlassTheme) private var glassTheme
 
     @ObservedObject var coordinator: PlayerCoordinator
     @ObservedObject var danmuEngine: DanmuEngine
@@ -225,10 +227,10 @@ struct PlayerHUDView: View {
         }
     }
 
-    // MARK: - Ultra-Slim Top Bar
+    // MARK: - Minimal Floating Glass Top Bar
 
     private var topBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             Button {
                 KinoHaptics.shared.tap()
                 onClose()
@@ -236,51 +238,51 @@ struct PlayerHUDView: View {
                 Image(systemName: "chevron.backward")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    .frame(width: 34, height: 34)
-                    .kinoGlassCard(cornerRadius: 17, tintOpacity: 0.62)
+                    .frame(width: 36, height: 36)
+                    .kinoGlassCard(cornerRadius: 18, tintOpacity: 0.56)
             }
             .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
 
             VStack(alignment: .leading, spacing: 1.5) {
                 Text(coordinator.currentRequest?.title ?? "Lgerkino")
-                    .font(.system(size: 14.5, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
                     .lineLimit(1)
 
-                HStack(spacing: 6) {
-                    if let sub = coordinator.currentRequest?.subtitle, !sub.isEmpty {
-                        Text(sub)
-                            .font(.system(size: 11, weight: .regular))
-                            .foregroundStyle(KinoTheme.Palette.textSecondary)
-                            .lineLimit(1)
-                    }
-                    if coordinator.currentRequest?.isLive == true && coordinator.metrics.resolution != "—" {
-                        Text("· \(coordinator.metrics.compactSummary)")
-                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                            .foregroundStyle(KinoTheme.Palette.amber.opacity(0.9))
-                            .lineLimit(1)
-                    }
+                if let sub = coordinator.currentRequest?.subtitle, !sub.isEmpty {
+                    Text(sub)
+                        .font(.system(size: 11.5, weight: .regular))
+                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        .lineLimit(1)
                 }
             }
 
-            Spacer(minLength: 6)
+            Spacer(minLength: 8)
 
-            // Live stats toggle pill
-            hudIconButton(
-                icon: "waveform.path.ecg",
-                active: showTelemetryOverlay
-            ) {
-                withAnimation(KinoTheme.Motion.standard) {
-                    showTelemetryOverlay.toggle()
+            // 1-Tap Follow button when watching an Angel Live streamer
+            if case .angelLive(let pluginKey, let platform, let platformName, let roomId, let userId, let anchorName, _, _, _) = coordinator.currentRequest?.liveContext {
+                let followed = container.store.isLiveStreamerFollowed(platform: platform, roomId: roomId)
+                Button {
+                    KinoHaptics.shared.selection()
+                    let nowFollowed = container.store.toggleFollowLiveStreamer(
+                        pluginKey: pluginKey,
+                        platform: platform,
+                        platformName: platformName,
+                        roomId: roomId,
+                        userId: userId,
+                        userName: anchorName,
+                        roomTitle: coordinator.currentRequest?.title ?? anchorName
+                    )
+                    coordinator.showToast(nowFollowed ? "已关注 \(anchorName)" : "已取消关注")
+                    onInteraction()
+                } label: {
+                    Image(systemName: followed ? "heart.fill" : "heart")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(followed ? KinoTheme.Palette.liveRed : KinoTheme.Palette.textPrimary)
+                        .frame(width: 36, height: 36)
+                        .kinoGlassCard(cornerRadius: 18, tintOpacity: 0.56, highlighted: followed)
                 }
-            }
-
-            // Danmu studio drawer
-            hudIconButton(
-                icon: danmuEngine.settings.enabled ? "captions.bubble.fill" : "captions.bubble",
-                active: danmuEngine.settings.enabled
-            ) {
-                activeDrawer = .danmu
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
             }
 
             // Cast (AirPlay + DLNA)
@@ -302,203 +304,228 @@ struct PlayerHUDView: View {
                 }
             }
 
-            // More settings (Engine / Aspect / Speed)
+            // Settings (Speed / Aspect / Engine)
             hudIconButton(icon: "slider.horizontal.3", active: false) {
                 activeDrawer = .settings
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 8)
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
     }
 
-    // MARK: - Ultra-Slim Adaptive Bottom Transport Dock
+    // MARK: - Refined Floating Glass Bottom Transport Dock
 
     private var bottomDock: some View {
         let isLive = coordinator.currentRequest?.isLive == true
-        return VStack(spacing: isLive ? 0 : 6) {
-            // Precision Scrubber Row (VOD / Bilibili only — live metadata lives cleanly in single row + top subtitle)
+        let isTranslucent = glassTheme == .translucent
+        let dockRadius: CGFloat = isLive ? 26 : 24
+
+        return VStack(spacing: isLive ? 0 : 10) {
             if !isLive {
-                HStack(spacing: 8) {
+                HStack(spacing: 10) {
                     Text(PlayerTimeFormatter.format(isDraggingScrubber ? dragScrubTime : coordinator.currentTime))
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                         .foregroundStyle(KinoTheme.Palette.textPrimary)
-                        .frame(minWidth: 40, alignment: .leading)
+                        .frame(minWidth: 42, alignment: .leading)
 
                     precisionScrubber
 
                     Text(PlayerTimeFormatter.format(coordinator.duration))
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                         .foregroundStyle(KinoTheme.Palette.textSecondary)
-                        .frame(minWidth: 40, alignment: .trailing)
+                        .frame(minWidth: 42, alignment: .trailing)
                 }
             }
 
-            // Single-line sleek control bar (zero vertical wrapping on portrait & landscape!)
-            HStack(spacing: 8) {
-                // Primary Transport (pinned left)
-                Button {
-                    KinoHaptics.shared.tap()
-                    coordinator.togglePlayPause()
-                    onInteraction()
-                } label: {
-                    Image(systemName: coordinator.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(KinoTheme.Palette.amberBright)
-                        .frame(width: 30, height: 30)
-                }
-                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
-
-                if !isLive {
-                    Button {
-                        KinoHaptics.shared.soft()
-                        coordinator.seekBy(delta: -10)
-                        onInteraction()
-                    } label: {
-                        Image(systemName: "gobackward.10")
-                            .font(.system(size: 14.5, weight: .medium))
-                            .foregroundStyle(KinoTheme.Palette.textPrimary)
-                            .frame(width: 26, height: 28)
-                    }
-                    .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
-
-                    Button {
-                        KinoHaptics.shared.soft()
-                        coordinator.seekBy(delta: 10)
-                        onInteraction()
-                    } label: {
-                        Image(systemName: "goforward.10")
-                            .font(.system(size: 14.5, weight: .medium))
-                            .foregroundStyle(KinoTheme.Palette.textPrimary)
-                            .frame(width: 26, height: 28)
-                    }
-                    .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
-                } else {
+            HStack(spacing: 10) {
+                // Primary Transport Cluster (Left)
+                HStack(spacing: 6) {
                     Button {
                         KinoHaptics.shared.tap()
-                        coordinator.reloadCurrentStream()
+                        coordinator.togglePlayPause()
                         onInteraction()
                     } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(KinoTheme.Palette.textPrimary)
-                            .frame(width: 28, height: 28)
+                        Image(systemName: coordinator.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(KinoTheme.Palette.amberBright)
+                            .frame(width: 36, height: 34)
+                            .background(
+                                KinoTheme.Palette.amber.opacity(0.14),
+                                in: Circle()
+                            )
                     }
                     .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
 
-                    // Compact LIVE dot + live danmu counter
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(KinoTheme.Palette.liveRed)
-                            .frame(width: 5.5, height: 5.5)
-                            .shadow(color: KinoTheme.Palette.liveRed.opacity(0.8), radius: 3)
-                        Text("LIVE")
-                            .font(.system(size: 10, weight: .bold).monospacedDigit())
-                            .foregroundStyle(Color(hex: 0xFF9A9A))
+                    if !isLive {
+                        Button {
+                            KinoHaptics.shared.soft()
+                            coordinator.seekBy(delta: -10)
+                            onInteraction()
+                        } label: {
+                            Image(systemName: "gobackward.10")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(KinoTheme.Palette.textPrimary.opacity(0.92))
+                                .frame(width: 32, height: 32)
+                        }
+                        .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
+
+                        Button {
+                            KinoHaptics.shared.soft()
+                            coordinator.seekBy(delta: 10)
+                            onInteraction()
+                        } label: {
+                            Image(systemName: "goforward.10")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(KinoTheme.Palette.textPrimary.opacity(0.92))
+                                .frame(width: 32, height: 32)
+                        }
+                        .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
+                    } else {
+                        Button {
+                            KinoHaptics.shared.tap()
+                            coordinator.reloadCurrentStream()
+                            onInteraction()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(KinoTheme.Palette.textPrimary.opacity(0.92))
+                                .frame(width: 32, height: 32)
+                        }
+                        .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
+
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(KinoTheme.Palette.liveRed)
+                                .frame(width: 6, height: 6)
+                            Text("LIVE")
+                                .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                                .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(KinoTheme.Palette.liveRed.opacity(0.20), in: Capsule(style: .continuous))
+                        .fixedSize(horizontal: true, vertical: false)
                     }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
-                    .background(KinoTheme.Palette.liveRed.opacity(0.16), in: Capsule(style: .continuous))
-                    .fixedSize(horizontal: true, vertical: false)
-
-                    liveDanmuCompactPill
                 }
 
-                // Horizontally scrollable pill strip so controls NEVER wrap on compact portrait screens
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        Spacer(minLength: 0)
+                Spacer(minLength: 4)
 
-                        // Quick Danmu toggle + long-press opens full Danmu Studio
+                // Essential Controls Cluster (Right)
+                HStack(spacing: 7) {
+                    // Danmu quick toggle / settings
+                    Button {
+                        KinoHaptics.shared.selection()
+                        activeDrawer = .danmu
+                        onInteraction()
+                    } label: {
+                        Image(systemName: danmuEngine.settings.enabled ? "captions.bubble.fill" : "captions.bubble")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(danmuEngine.settings.enabled ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary)
+                            .frame(width: 34, height: 32)
+                            .background(
+                                danmuEngine.settings.enabled ? KinoTheme.Palette.amberGlow : Color.white.opacity(0.07),
+                                in: Capsule(style: .continuous)
+                            )
+                    }
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
+
+                    if !isLive {
                         hudCapsulePill(
-                            title: danmuEngine.settings.enabled ? "弹幕开" : "弹幕关",
-                            icon: danmuEngine.settings.enabled ? "captions.bubble.fill" : "captions.bubble",
-                            highlighted: danmuEngine.settings.enabled
+                            title: String(format: "%.2gx", coordinator.playbackRate),
+                            highlighted: abs(coordinator.playbackRate - 1.0) > 0.01
                         ) {
-                            danmuEngine.settings.enabled.toggle()
-                        }
-
-                        // Quick Aspect Ratio cycler (instant fix for live/VOD proportion)
-                        hudCapsulePill(
-                            title: coordinator.aspectMode.shortLabel,
-                            icon: "aspectratio",
-                            highlighted: coordinator.aspectMode != .fit
-                        ) {
-                            coordinator.cycleAspectMode()
-                        }
-
-                        // Speed (VOD / Bilibili)
-                        if !isLive {
-                            hudCapsulePill(
-                                title: String(format: "%.2gx", coordinator.playbackRate),
-                                highlighted: abs(coordinator.playbackRate - 1.0) > 0.01
-                            ) {
-                                activeDrawer = .settings
-                            }
-                        }
-
-                        // Live CDN / Quality or IPTV multi-line picker
-                        if let liveLabel = coordinator.currentRequest?.liveContext?.currentQualityLabel {
-                            hudCapsulePill(title: liveLabel, highlighted: true) {
-                                activeDrawer = .liveStream
-                            }
-                        }
-
-                        // Bilibili DASH quality / audio & quick interaction pill
-                        if let biliCtx = coordinator.currentRequest?.bilibiliContext {
-                            hudCapsulePill(title: biliCtx.activeQualityLabel, highlighted: true) {
-                                activeDrawer = .bilibiliStream
-                            }
-                        }
-
-                        // Episodes button if multi-episode
-                        if let eps = coordinator.currentRequest?.episodes, eps.count > 1 {
-                            hudCapsulePill(title: "选集", highlighted: true) {
-                                activeDrawer = .episodes
-                            }
-                        }
-
-                        // Audio / Subtitle tracks (only show when VOD or tracks exist)
-                        if !isLive || !coordinator.audioTracks.isEmpty || !coordinator.subtitleTracks.isEmpty {
-                            hudCapsulePill(title: "音轨", highlighted: false) {
-                                activeDrawer = .tracks
-                            }
+                            activeDrawer = .settings
                         }
                     }
-                    .frame(minWidth: 10)
-                }
-                .frame(height: 30)
 
-                // Landscape rotate / lock (pinned far right)
-                Button {
-                    KinoHaptics.shared.tap()
-                    orientation.toggleLandscapeLock()
-                    onInteraction()
-                } label: {
-                    Image(systemName: orientation.isLandscapeLocked ? "rectangle.portrait.rotate" : "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
-                        .frame(width: 30, height: 30)
+                    if let liveLabel = coordinator.currentRequest?.liveContext?.currentQualityLabel {
+                        hudCapsulePill(title: liveLabel, highlighted: true) {
+                            activeDrawer = .liveStream
+                        }
+                    }
+
+                    if let biliCtx = coordinator.currentRequest?.bilibiliContext {
+                        hudCapsulePill(title: biliCtx.activeQualityLabel, highlighted: true) {
+                            activeDrawer = .bilibiliStream
+                        }
+                    }
+
+                    if let eps = coordinator.currentRequest?.episodes, eps.count > 1 {
+                        hudCapsulePill(title: "选集", highlighted: false) {
+                            activeDrawer = .episodes
+                        }
+                    }
+
+                    if !coordinator.audioTracks.isEmpty || !coordinator.subtitleTracks.isEmpty {
+                        hudCapsulePill(title: "音轨", highlighted: false) {
+                            activeDrawer = .tracks
+                        }
+                    }
+
+                    // Aspect cycle icon
+                    Button {
+                        KinoHaptics.shared.selection()
+                        coordinator.cycleAspectMode()
+                        onInteraction()
+                    } label: {
+                        Image(systemName: "aspectratio")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(coordinator.aspectMode != .fit ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary.opacity(0.9))
+                            .frame(width: 32, height: 32)
+                            .background(
+                                coordinator.aspectMode != .fit ? KinoTheme.Palette.amberGlow : Color.white.opacity(0.07),
+                                in: Circle()
+                            )
+                    }
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
+
+                    // Orientation lock / fullscreen
+                    Button {
+                        KinoHaptics.shared.tap()
+                        orientation.toggleLandscapeLock()
+                        onInteraction()
+                    } label: {
+                        Image(systemName: orientation.isLandscapeLocked ? "rectangle.portrait.rotate" : "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(KinoTheme.Palette.textPrimary.opacity(0.92))
+                            .frame(width: 32, height: 32)
+                            .background(Color.white.opacity(0.07), in: Circle())
+                    }
+                    .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                 }
-                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, isLive ? 7 : 8)
+        .padding(.horizontal, 16)
+        .padding(.vertical, isLive ? 10 : 12)
         .background {
-            RoundedRectangle(cornerRadius: isLive ? 20 : 18, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay {
-                    RoundedRectangle(cornerRadius: isLive ? 20 : 18, style: .continuous)
-                        .fill(KinoTheme.Palette.canvas.opacity(0.64))
-                }
-                .overlay {
-                    RoundedRectangle(cornerRadius: isLive ? 20 : 18, style: .continuous)
-                        .strokeBorder(KinoTheme.Palette.glassRimGradient, lineWidth: 0.55)
-                }
+            ZStack {
+                RoundedRectangle(cornerRadius: dockRadius, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                RoundedRectangle(cornerRadius: dockRadius, style: .continuous)
+                    .fill(
+                        isTranslucent
+                            ? Color.white.opacity(0.10)
+                            : Color(hex: 0x090C12).opacity(0.54)
+                    )
+                RoundedRectangle(cornerRadius: dockRadius, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(isTranslucent ? 0.16 : 0.08),
+                                Color.clear
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                RoundedRectangle(cornerRadius: dockRadius, style: .continuous)
+                    .strokeBorder(KinoTheme.Palette.glassRim(for: glassTheme), lineWidth: isTranslucent ? 0.8 : 0.65)
+            }
+            .shadow(color: Color.black.opacity(0.42), radius: 22, x: 0, y: 10)
         }
-        .frame(maxWidth: horizontalSizeClass == .regular ? 780 : .infinity)
-        .padding(.horizontal, 12)
-        .padding(.bottom, 6)
+        .frame(maxWidth: horizontalSizeClass == .regular ? 740 : .infinity)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 10)
     }
 
     private func hudCapsulePill(
@@ -793,16 +820,16 @@ struct PlayerHUDView: View {
                     .foregroundStyle(KinoTheme.Palette.textTertiary)
 
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
-                    danmuPresetChip("沉浸极简", icon: "moon.stars") {
+                    danmuPresetChip("精简", icon: "moon.stars") {
                         applyDanmuPreset(fontSize: 16, opacity: 0.70, speed: 0.9, area: 0.25, pos: .top, density: 0.45, spacing: 10, bold: false, stroke: 1.0, colorful: false)
                     }
-                    danmuPresetChip("标准观影", icon: "film") {
+                    danmuPresetChip("标准", icon: "film") {
                         applyDanmuPreset(fontSize: 20, opacity: 0.85, speed: 1.0, area: 0.50, pos: .top, density: 0.80, spacing: 8, bold: true, stroke: 1.5, colorful: true)
                     }
-                    danmuPresetChip("直播专属", icon: "dot.radiowaves.left.and.right") {
+                    danmuPresetChip("直播", icon: "dot.radiowaves.left.and.right") {
                         applyDanmuPreset(fontSize: 19, opacity: 0.88, speed: 1.1, area: 0.50, pos: .top, density: 0.75, spacing: 8, bold: true, stroke: 1.8, colorful: true)
                     }
-                    danmuPresetChip("高能满屏", icon: "flame") {
+                    danmuPresetChip("满屏", icon: "flame") {
                         applyDanmuPreset(fontSize: 21, opacity: 0.95, speed: 1.2, area: 1.0, pos: .full, density: 1.0, spacing: 6, bold: true, stroke: 1.5, colorful: true)
                     }
                 }
@@ -899,7 +926,7 @@ struct PlayerHUDView: View {
 
             // Quick In-Player Keyword Filter
             VStack(alignment: .leading, spacing: 10) {
-                Text("快速屏蔽词（支持关键词或 /正则/）")
+                Text("屏蔽词")
                     .font(KinoTheme.Typography.metaMedium)
                     .foregroundStyle(KinoTheme.Palette.textSecondary)
 
@@ -954,26 +981,6 @@ struct PlayerHUDView: View {
             }
             .padding(13)
             .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.72)
-
-            // Test Actions
-            HStack(spacing: 10) {
-                KinoGlassButton("发射测试弹幕", icon: "paperplane.fill") {
-                    danmuEngine.emitRealtimeBullet(
-                        DanmuItem(
-                            time: coordinator.currentTime,
-                            type: .scroll,
-                            color: "#E5A95C",
-                            text: "Lgerkino \(coordinator.metrics.displayMaxFPS)Hz 弹幕丝滑测试"
-                        )
-                    )
-                }
-                if !isLive {
-                    KinoGlassButton("注入压测池", icon: "sparkles") {
-                        danmuEngine.loadDemoStressDanmu(duration: max(coordinator.duration, 300), count: 420)
-                        coordinator.showToast("已注入 420 条测试弹幕")
-                    }
-                }
-            }
         }
     }
 

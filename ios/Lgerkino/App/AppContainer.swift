@@ -92,6 +92,16 @@ public final class AppContainer: ObservableObject {
             userDefaults.set(autoPlayNextEpisode, forKey: DefaultsKey.autoPlayNext)
         }
     }
+    @Published public var glassTheme: KinoGlassTheme {
+        didSet {
+            userDefaults.set(glassTheme.rawValue, forKey: DefaultsKey.glassTheme)
+        }
+    }
+    @Published public var isCinemaAggregatedMode: Bool {
+        didSet {
+            userDefaults.set(isCinemaAggregatedMode, forKey: DefaultsKey.cinemaAggregatedMode)
+        }
+    }
     @Published public var telemetry: DeviceTelemetry
 
     public let keychain: KeychainStore
@@ -105,6 +115,7 @@ public final class AppContainer: ObservableObject {
     public let liveDanmuService: LiveDanmuService
     public let bilibiliClient: BilibiliClient
     public let searchAggregator: SearchAggregator
+    public let vodSourceAggregator: VodSourceAggregator
     private let userDefaults: UserDefaults
     private let cloudConfigBox: CloudDriveConfigBox
     private var cancellables: Set<AnyCancellable> = []
@@ -136,6 +147,8 @@ public final class AppContainer: ObservableObject {
         static let autoEnterPiP = "lgerkino.pref.autoEnterPiP"
         static let rememberSpeed = "lgerkino.pref.rememberSpeed"
         static let autoPlayNext = "lgerkino.pref.autoPlayNext"
+        static let glassTheme = "lgerkino.pref.glassTheme"
+        static let cinemaAggregatedMode = "lgerkino.pref.cinemaAggregatedMode"
     }
 
     public init(
@@ -170,18 +183,23 @@ public final class AppContainer: ObservableObject {
             userDefaults: userDefaults
         )
         self.searchAggregator = aggregator
+        self.vodSourceAggregator = VodSourceAggregator(tvboxClient: resolvedTVBox)
 
         let storedHaptics = userDefaults.object(forKey: DefaultsKey.hapticsEnabled) as? Bool ?? true
         let storedHoldSpeed = userDefaults.object(forKey: DefaultsKey.holdSpeed) as? Double ?? 2.0
         let storedAutoPiP = userDefaults.object(forKey: DefaultsKey.autoEnterPiP) as? Bool ?? true
         let storedRememberSpeed = userDefaults.object(forKey: DefaultsKey.rememberSpeed) as? Bool ?? true
         let storedAutoPlayNext = userDefaults.object(forKey: DefaultsKey.autoPlayNext) as? Bool ?? true
+        let storedGlassTheme = (userDefaults.string(forKey: DefaultsKey.glassTheme)).flatMap(KinoGlassTheme.init(rawValue:)) ?? .obsidian
+        let storedAggregated = userDefaults.object(forKey: DefaultsKey.cinemaAggregatedMode) as? Bool ?? true
 
         self.hapticsEnabled = storedHaptics
         self.preferredHoldSpeed = storedHoldSpeed
         self.autoEnterPiP = storedAutoPiP
         self.rememberSpeedAcrossEpisodes = storedRememberSpeed
         self.autoPlayNextEpisode = storedAutoPlayNext
+        self.glassTheme = storedGlassTheme
+        self.isCinemaAggregatedMode = storedAggregated
         self.telemetry = DeviceTelemetry.current()
         self.activeSite = resolvedStore.preferredActiveSite()
 
@@ -283,8 +301,19 @@ public final class AppContainer: ObservableObject {
             enabledSub.enabled = true
             store.upsertSubscription(enabledSub)
         }
+        isCinemaAggregatedMode = false
         activeSite = site
         store.selectActiveSite(site.id)
+    }
+
+    public func selectAggregatedCinemaMode() {
+        KinoHaptics.shared.selection()
+        isCinemaAggregatedMode = true
+    }
+
+    public func toggleGlassTheme() {
+        KinoHaptics.shared.selection()
+        glassTheme = (glassTheme == .obsidian) ? .translucent : .obsidian
     }
 
     /// Switches the active Cinema view to a specific subscription by enabling it (if needed)
@@ -328,6 +357,7 @@ public final class AppContainer: ObservableObject {
     /// Explicit user-triggered cache & memory hygiene action from Library telemetry console.
     public func performFullMemoryAndCacheCleanup() {
         KinoImageCache.shared.clearCache()
+        vodSourceAggregator.clearCache()
         angelLiveManager.releaseIdleRuntimes(olderThan: 0)
         Self.pruneTemporaryDashManifests(olderThan: 0)
         URLCache.shared.removeAllCachedResponses()

@@ -121,6 +121,10 @@ public final class LocalStore: ObservableObject {
         document.liveFavorites.sorted { $0.addedAt > $1.addedAt }
     }
 
+    public var followedLiveStreamers: [FollowedLiveStreamer] {
+        document.followedLiveStreamers.sorted { $0.followedAt > $1.followedAt }
+    }
+
     public var lastLiveSourceId: String? {
         document.lastLiveSourceId
     }
@@ -747,6 +751,88 @@ public final class LocalStore: ObservableObject {
         } else {
             next.angelLiveCookies[key] = trimmed
         }
+        document = next
+        persist(immediate: true)
+    }
+
+    // MARK: - Followed Live Streamers (Cross-Platform)
+
+    public func isLiveStreamerFollowed(platform: String, roomId: String) -> Bool {
+        let targetId = FollowedLiveStreamer.makeID(platform: platform, roomId: roomId)
+        return document.followedLiveStreamers.contains { $0.id == targetId }
+    }
+
+    @discardableResult
+    public func toggleFollowLiveStreamer(_ room: AngelLiveRoom) -> Bool {
+        let targetId = FollowedLiveStreamer.makeID(platform: room.platform, roomId: room.roomId)
+        var next = document
+        if next.followedLiveStreamers.contains(where: { $0.id == targetId }) {
+            let nowMs = Date().timeIntervalSince1970 * 1000
+            next.followedLiveStreamers.removeAll { $0.id == targetId }
+            var deleted = next.deletedRecords ?? DeletedRecordsSnapshot()
+            deleted.followedLiveStreamers[targetId] = nowMs
+            next.deletedRecords = deleted
+            document = next
+            persist(immediate: true)
+            return false
+        } else {
+            let entry = FollowedLiveStreamer(from: room)
+            next.followedLiveStreamers.insert(entry, at: 0)
+            next.deletedRecords?.followedLiveStreamers.removeValue(forKey: targetId)
+            document = next
+            persist(immediate: true)
+            return true
+        }
+    }
+
+    public func toggleFollowLiveStreamer(
+        pluginKey: String,
+        platform: String,
+        platformName: String,
+        roomId: String,
+        userId: String?,
+        userName: String,
+        roomTitle: String,
+        roomCover: String = "",
+        userHeadImg: String = ""
+    ) -> Bool {
+        let room = AngelLiveRoom(
+            pluginKey: pluginKey,
+            platform: platform,
+            platformName: platformName,
+            roomId: roomId,
+            userId: userId,
+            userName: userName,
+            roomTitle: roomTitle,
+            roomCover: roomCover,
+            userHeadImg: userHeadImg
+        )
+        return toggleFollowLiveStreamer(room)
+    }
+
+    public func updateFollowedStreamerSnapshot(from room: AngelLiveRoom) {
+        let targetId = FollowedLiveStreamer.makeID(platform: room.platform, roomId: room.roomId)
+        guard let idx = document.followedLiveStreamers.firstIndex(where: { $0.id == targetId }) else { return }
+        var next = document
+        var existing = next.followedLiveStreamers[idx]
+        existing.pluginKey = room.pluginKey
+        if !room.userName.isEmpty { existing.userName = room.userName }
+        if !room.roomTitle.isEmpty { existing.roomTitle = room.roomTitle }
+        if !room.roomCover.isEmpty { existing.roomCover = room.roomCover }
+        if !room.userHeadImg.isEmpty { existing.userHeadImg = room.userHeadImg }
+        if let uid = room.userId, !uid.isEmpty { existing.userId = uid }
+        next.followedLiveStreamers[idx] = existing
+        document = next
+        persist(immediate: false)
+    }
+
+    public func removeFollowedLiveStreamer(id: String) {
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        var next = document
+        next.followedLiveStreamers.removeAll { $0.id == id }
+        var deleted = next.deletedRecords ?? DeletedRecordsSnapshot()
+        deleted.followedLiveStreamers[id] = nowMs
+        next.deletedRecords = deleted
         document = next
         persist(immediate: true)
     }

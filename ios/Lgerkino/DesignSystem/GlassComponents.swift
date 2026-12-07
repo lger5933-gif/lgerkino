@@ -1,9 +1,11 @@
 import SwiftUI
 
-// MARK: - Obsidian Atmospheric Backdrop
+// MARK: - Dual-Theme Atmospheric Glass Backdrop
 
-/// Full-bleed obsidian canvas with subtle top optical sheen and vignette.
+/// Full-bleed atmospheric backdrop providing tonal light fields that refract through frosted glass layers.
+/// Rendered via `.drawingGroup()` into a single GPU layer for zero-jank 120Hz scrolling and tab transitions.
 public struct ObsidianBackdrop: View {
+    @Environment(\.kinoGlassTheme) private var glassTheme
     public var accentIntensity: Double = 1.0
 
     public init(accentIntensity: Double = 1.0) {
@@ -12,28 +14,144 @@ public struct ObsidianBackdrop: View {
 
     public var body: some View {
         ZStack {
-            KinoTheme.Palette.canvas
+            if glassTheme == .translucent {
+                translucentBackdrop
+            } else {
+                obsidianBackdrop
+            }
+        }
+        .drawingGroup(opaque: true)
+        .ignoresSafeArea()
+        .animation(.easeInOut(duration: 0.35), value: glassTheme)
+    }
 
-            KinoTheme.Palette.ambientBackdropGradient
-                .opacity(accentIntensity)
-
-            // Ultra-subtle industrial horizontal horizon line near top edge
+    private var obsidianBackdrop: some View {
+        ZStack {
             LinearGradient(
                 colors: [
-                    Color.white.opacity(0.025),
+                    Color(hex: 0x050609),
+                    Color(hex: 0x080A10),
+                    Color(hex: 0x050609)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+
+            // Cool slate-sapphire atmospheric depth behind top-left smoked glass
+            RadialGradient(
+                colors: [
+                    Color(hex: 0x263A60, opacity: 0.34 * accentIntensity),
+                    Color(hex: 0x141D30, opacity: 0.14 * accentIntensity),
+                    Color.clear
+                ],
+                center: UnitPoint(x: 0.14, y: 0.08),
+                startRadius: 10,
+                endRadius: 480
+            )
+
+            // Warm smoked-amber optical refraction lobe behind top-right controls
+            RadialGradient(
+                colors: [
+                    Color(hex: 0xD9964B, opacity: 0.17 * accentIntensity),
+                    Color(hex: 0x7A4B1E, opacity: 0.06 * accentIntensity),
+                    Color.clear
+                ],
+                center: UnitPoint(x: 0.88, y: 0.04),
+                startRadius: 8,
+                endRadius: 420
+            )
+
+            // Subtle lower-center midnight indigo bloom so bottom glass dock/cards refract depth
+            RadialGradient(
+                colors: [
+                    Color(hex: 0x1D2944, opacity: 0.30 * accentIntensity),
+                    Color(hex: 0x0E1422, opacity: 0.10 * accentIntensity),
+                    Color.clear
+                ],
+                center: UnitPoint(x: 0.52, y: 0.96),
+                startRadius: 20,
+                endRadius: 520
+            )
+
+            // Subtle specular horizon sheen
+            LinearGradient(
+                colors: [
+                    Color.white.opacity(0.035),
                     Color.clear
                 ],
                 startPoint: .top,
-                endPoint: UnitPoint(x: 0.5, y: 0.28)
+                endPoint: UnitPoint(x: 0.5, y: 0.26)
             )
         }
-        .ignoresSafeArea()
+    }
+
+    private var translucentBackdrop: some View {
+        ZStack {
+            LinearGradient(
+                colors: [
+                    Color(hex: 0x111827),
+                    Color(hex: 0x182336),
+                    Color(hex: 0x0F1724)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+
+            // Luminous glacial-blue light field (top-left)
+            RadialGradient(
+                colors: [
+                    Color(hex: 0x6AA7E4, opacity: 0.32 * accentIntensity),
+                    Color(hex: 0x3A6294, opacity: 0.12 * accentIntensity),
+                    Color.clear
+                ],
+                center: UnitPoint(x: 0.12, y: 0.10),
+                startRadius: 16,
+                endRadius: 520
+            )
+
+            // Soft champagne-amber prism glow (top-right)
+            RadialGradient(
+                colors: [
+                    Color(hex: 0xEBC084, opacity: 0.22 * accentIntensity),
+                    Color(hex: 0xB88242, opacity: 0.07 * accentIntensity),
+                    Color.clear
+                ],
+                center: UnitPoint(x: 0.88, y: 0.12),
+                startRadius: 12,
+                endRadius: 440
+            )
+
+            // Pearl-silver mist bloom (center-right)
+            RadialGradient(
+                colors: [
+                    Color(hex: 0x99B2DC, opacity: 0.22 * accentIntensity),
+                    Color(hex: 0x4A638A, opacity: 0.08 * accentIntensity),
+                    Color.clear
+                ],
+                center: UnitPoint(x: 0.72, y: 0.62),
+                startRadius: 20,
+                endRadius: 480
+            )
+
+            // Lower-left crystalline depth bloom
+            RadialGradient(
+                colors: [
+                    Color(hex: 0x4D78B8, opacity: 0.26 * accentIntensity),
+                    Color.clear
+                ],
+                center: UnitPoint(x: 0.22, y: 0.94),
+                startRadius: 16,
+                endRadius: 460
+            )
+        }
     }
 }
 
 // MARK: - Precision Frosted Glass Modifier
 
 public struct KinoGlassModifier: ViewModifier {
+    @Environment(\.kinoGlassTheme) private var glassTheme
+
     public var cornerRadius: CGFloat
     public var material: Material
     public var tintOpacity: Double
@@ -41,25 +159,70 @@ public struct KinoGlassModifier: ViewModifier {
 
     public func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let isTranslucent = glassTheme == .translucent
+        // Calibrate tint so native UIVisualEffectView blur actually breathes in both themes
+        let smokedOpacity = min(0.56, max(0.24, tintOpacity * 0.56))
+
         content
             .background {
                 ZStack {
                     shape.fill(material)
-                    shape.fill(
-                        (highlighted ? KinoTheme.Palette.surfaceElevated : KinoTheme.Palette.surface)
-                            .opacity(tintOpacity)
-                    )
-                    if highlighted {
-                        shape.fill(KinoTheme.Palette.amberGlow.opacity(0.55))
+
+                    if isTranslucent {
+                        shape.fill(Color(hex: 0x0E1522).opacity(highlighted ? 0.22 : 0.16))
+                        shape.fill(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(highlighted ? 0.20 : 0.14),
+                                    Color.white.opacity(0.05),
+                                    Color.white.opacity(0.02)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        if highlighted {
+                            shape.fill(KinoTheme.Palette.amber.opacity(0.14))
+                        }
+                    } else {
+                        shape.fill(
+                            (highlighted ? Color(hex: 0x161B26) : Color(hex: 0x0B0E15))
+                                .opacity(smokedOpacity)
+                        )
+                        // Subtle top-lit smoked-glass sheen giving dark glass tangible physical depth
+                        shape.fill(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(highlighted ? 0.11 : 0.075),
+                                    Color.white.opacity(0.015),
+                                    Color.clear
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        if highlighted {
+                            shape.fill(KinoTheme.Palette.amberGlow.opacity(0.65))
+                        }
                     }
                 }
             }
             .overlay {
                 shape.strokeBorder(
                     highlighted
-                        ? AnyShapeStyle(KinoTheme.Palette.amberStroke)
-                        : AnyShapeStyle(KinoTheme.Palette.glassRimGradient),
-                    lineWidth: highlighted ? 0.8 : 0.6
+                        ? AnyShapeStyle(
+                            LinearGradient(
+                                colors: [
+                                    KinoTheme.Palette.amberBright.opacity(isTranslucent ? 0.65 : 0.52),
+                                    KinoTheme.Palette.amber.opacity(0.22),
+                                    Color.white.opacity(isTranslucent ? 0.24 : 0.10)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        : AnyShapeStyle(KinoTheme.Palette.glassRim(for: glassTheme)),
+                    lineWidth: highlighted ? 0.85 : (isTranslucent ? 0.75 : 0.65)
                 )
             }
             .clipShape(shape)
@@ -154,6 +317,8 @@ public struct KinoAmberButton: View {
 // MARK: - Secondary Frosted Glass Capsule Button
 
 public struct KinoGlassButton: View {
+    @Environment(\.kinoGlassTheme) private var glassTheme
+
     public let title: String
     public let icon: String?
     public let action: () -> Void
@@ -165,6 +330,7 @@ public struct KinoGlassButton: View {
     }
 
     public var body: some View {
+        let isTranslucent = glassTheme == .translucent
         Button(action: action) {
             HStack(spacing: 7) {
                 if let icon {
@@ -182,11 +348,15 @@ public struct KinoGlassButton: View {
                     .fill(.ultraThinMaterial)
                     .overlay {
                         Capsule(style: .continuous)
-                            .fill(KinoTheme.Palette.surfaceElevated.opacity(0.62))
+                            .fill(
+                                isTranslucent
+                                    ? Color.white.opacity(0.11)
+                                    : Color(hex: 0x141822).opacity(0.46)
+                            )
                     }
                     .overlay {
                         Capsule(style: .continuous)
-                            .strokeBorder(KinoTheme.Palette.glassRimGradient, lineWidth: 0.6)
+                            .strokeBorder(KinoTheme.Palette.glassRim(for: glassTheme), lineWidth: isTranslucent ? 0.75 : 0.65)
                     }
             }
         }
@@ -197,6 +367,8 @@ public struct KinoGlassButton: View {
 // MARK: - Interactive Filter Pill
 
 public struct KinoFilterPill: View {
+    @Environment(\.kinoGlassTheme) private var glassTheme
+
     public let title: String
     public let icon: String?
     public let isSelected: Bool
@@ -221,6 +393,7 @@ public struct KinoFilterPill: View {
     }
 
     public var body: some View {
+        let isTranslucent = glassTheme == .translucent
         Button {
             KinoHaptics.shared.selection()
             action()
@@ -242,10 +415,17 @@ public struct KinoFilterPill: View {
                     selectedBackground
                 } else {
                     Capsule(style: .continuous)
-                        .fill(KinoTheme.Palette.surface.opacity(0.75))
+                        .fill(.ultraThinMaterial)
                         .overlay {
                             Capsule(style: .continuous)
-                                .strokeBorder(KinoTheme.Palette.hairline, lineWidth: 0.5)
+                                .fill(isTranslucent ? Color.white.opacity(0.07) : Color(hex: 0x0D1018).opacity(0.44))
+                        }
+                        .overlay {
+                            Capsule(style: .continuous)
+                                .strokeBorder(
+                                    isTranslucent ? Color.white.opacity(0.18) : Color.white.opacity(0.09),
+                                    lineWidth: 0.55
+                                )
                         }
                 }
             }
@@ -255,11 +435,26 @@ public struct KinoFilterPill: View {
 
     @ViewBuilder
     private var selectedBackground: some View {
+        let isTranslucent = glassTheme == .translucent
         let base = Capsule(style: .continuous)
-            .fill(KinoTheme.Palette.amberGlow)
+            .fill(.ultraThinMaterial)
             .overlay {
                 Capsule(style: .continuous)
-                    .strokeBorder(KinoTheme.Palette.amberStroke, lineWidth: 0.75)
+                    .fill(KinoTheme.Palette.amber.opacity(isTranslucent ? 0.22 : 0.16))
+            }
+            .overlay {
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                KinoTheme.Palette.amberBright.opacity(isTranslucent ? 0.72 : 0.55),
+                                KinoTheme.Palette.amber.opacity(0.24)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.8
+                    )
             }
         if let namespace {
             base.matchedGeometryEffect(id: matchID, in: namespace)
@@ -466,6 +661,8 @@ public struct KinoBrandMark: View {
 // MARK: - Subtle Shimmer Surface for Architectural Placeholders
 
 public struct KinoAmbientGlowCard<Content: View>: View {
+    @Environment(\.kinoGlassTheme) private var glassTheme
+
     public let accent: Color
     public let content: () -> Content
 
@@ -475,21 +672,35 @@ public struct KinoAmbientGlowCard<Content: View>: View {
     }
 
     public var body: some View {
+        let isTranslucent = glassTheme == .translucent
         content()
             .background {
                 ZStack(alignment: .topTrailing) {
-                    KinoTheme.Palette.surface
+                    Rectangle().fill(.ultraThinMaterial)
+                    Rectangle().fill(
+                        isTranslucent
+                            ? Color.white.opacity(0.08)
+                            : Color(hex: 0x0B0E15).opacity(0.45)
+                    )
                     RadialGradient(
-                        colors: [accent.opacity(0.14), Color.clear],
+                        colors: [accent.opacity(isTranslucent ? 0.20 : 0.16), Color.clear],
                         center: .topTrailing,
                         startRadius: 4,
-                        endRadius: 210
+                        endRadius: 230
+                    )
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(isTranslucent ? 0.14 : 0.06),
+                            Color.clear
+                        ],
+                        startPoint: .top,
+                        endPoint: .center
                     )
                 }
             }
             .overlay {
                 RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous)
-                    .strokeBorder(KinoTheme.Palette.glassRimGradient, lineWidth: 0.65)
+                    .strokeBorder(KinoTheme.Palette.glassRim(for: glassTheme), lineWidth: isTranslucent ? 0.8 : 0.65)
             }
             .clipShape(RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous))
     }

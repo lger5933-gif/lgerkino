@@ -663,6 +663,56 @@ public final class AngelLiveManager: ObservableObject {
         return list.compactMap { normalizeRoom(meta: loaded.meta, raw: $0) }
     }
 
+    /// Queries the latest room detail / live status for a followed streamer using the plugin's
+    /// `getRoomDetail`, `getLiveStatus`, or fallback `search` method.
+    public func fetchFollowedRoomSnapshot(
+        pluginKey: String,
+        roomId: String,
+        userId: String?,
+        userName: String
+    ) async -> (isLive: Bool?, room: AngelLiveRoom?) {
+        guard let loaded = try? await ensureRuntime(pluginKey: pluginKey) else {
+            return (nil, nil)
+        }
+        let payload: [String: Any] = ["roomId": roomId, "userId": userId ?? ""]
+
+        if loaded.runtime.hasPluginMethod("getRoomDetail"),
+           let raw = try? await loaded.runtime.callPluginMethod("getRoomDetail", argument: payload) as? [String: Any],
+           let normalized = normalizeRoom(meta: loaded.meta, raw: raw) {
+            let liveFlag = Self.interpretLiveState(raw["liveState"] ?? raw["isLive"] ?? raw["status"])
+            return (liveFlag, normalized)
+        }
+
+        if loaded.runtime.hasPluginMethod("getLiveStatus"),
+           let raw = try? await loaded.runtime.callPluginMethod("getLiveStatus", argument: payload) {
+            if let dict = raw as? [String: Any] {
+                let liveFlag = Self.interpretLiveState(dict["liveState"] ?? dict["isLive"] ?? dict["status"])
+                let normalized = normalizeRoom(meta: loaded.meta, raw: dict)
+                return (liveFlag, normalized)
+            }
+            return (Self.interpretLiveState(raw), nil)
+        }
+
+        if loaded.runtime.hasPluginMethod("search"), !userName.isEmpty,
+           let hits = try? await searchRooms(pluginKey: pluginKey, keyword: userName, page: 1) {
+            if let exact = hits.first(where: { $0.roomId == roomId || (userId != nil && $0.userId == userId) }) {
+                let liveFlag = Self.interpretLiveState(exact.liveState) ?? true
+                return (liveFlag, exact)
+            }
+        }
+        return (nil, nil)
+    }
+
+    private static func interpretLiveState(_ value: Any?) -> Bool? {
+        guard let value, !(value is NSNull) else { return nil }
+        if let b = value as? Bool { return b }
+        if let n = value as? NSNumber { return n.intValue == 1 }
+        let s = stringify(value).lowercased()
+        if s == "1" || s == "true" || s == "live" || s == "online" || s == "直播中" { return true }
+        if s == "0" || s == "false" || s == "offline" || s == "未开播" { return false }
+        return nil
+    }
+
     public func getPlayback(
         pluginKey: String,
         roomId: String,

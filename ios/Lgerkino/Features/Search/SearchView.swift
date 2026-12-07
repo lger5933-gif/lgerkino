@@ -8,10 +8,16 @@ struct SearchView: View {
     @EnvironmentObject private var container: AppContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
+    var popToRootTrigger: Int = 0
+
+    private enum SearchRoute: Hashable {
+        case vod(VodDetailRoute)
+        case bilibili(BiliDetailTarget)
+    }
+
+    @State private var navPath: [SearchRoute] = []
     @State private var query: String = ""
     @State private var scope: GlobalSearchScope = .all
-    @State private var selectedVodForDetail: VodItem?
-    @State private var selectedBiliTarget: BiliDetailTarget?
     @State private var showingExclusionSheet: Bool = false
     @State private var resolvingLiveTitle: String?
     @State private var liveLaunchError: String?
@@ -28,78 +34,77 @@ struct SearchView: View {
     }
 
     var body: some View {
-        GeometryReader { geo in
-            let containerWidth = geo.size.width
-            let hPad = KinoLayoutMetrics.horizontalPadding(forWidth: containerWidth, isRegular: horizontalSizeClass == .regular)
-            let contentWidth = max(280, containerWidth - hPad * 2)
+        NavigationStack(path: $navPath) {
+            GeometryReader { geo in
+                let containerWidth = geo.size.width
+                let hPad = KinoLayoutMetrics.horizontalPadding(forWidth: containerWidth, isRegular: horizontalSizeClass == .regular)
+                let contentWidth = max(280, containerWidth - hPad * 2)
 
-            ZStack {
-                ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
-                        header
-                        frostedSearchField
-                        scopeBar
+                ZStack {
+                    ScrollView(showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
+                            header
+                            frostedSearchField
+                            scopeBar
 
-                        if !aggregator.activeQuery.isEmpty {
-                            streamingTelemetryStrip
+                            if !aggregator.activeQuery.isEmpty {
+                                streamingTelemetryStrip
+                            }
+
+                            if let bvid = aggregator.directBvidMatch, (scope == .all || scope == .bilibili) {
+                                directBvidBanner(bvid: bvid)
+                            }
+
+                            if aggregator.activeQuery.isEmpty {
+                                recentSearchesSection
+                            } else if visibleGroups.isEmpty {
+                                emptyOrLoadingResultsCard
+                            } else {
+                                streamingResultsList(contentWidth: contentWidth)
+                            }
                         }
-
-                        if let bvid = aggregator.directBvidMatch, (scope == .all || scope == .bilibili) {
-                            directBvidBanner(bvid: bvid)
-                        }
-
-                        if aggregator.activeQuery.isEmpty {
-                            recentSearchesSection
-                            activeSourcesOverviewCard
-                        } else if visibleGroups.isEmpty {
-                            emptyOrLoadingResultsCard
-                        } else {
-                            streamingResultsList(contentWidth: contentWidth)
-                        }
+                        .padding(.horizontal, hPad)
+                        .padding(.top, 10)
+                        .padding(.bottom, horizontalSizeClass == .regular ? 36 : KinoTheme.Spacing.floatingDockClearance)
                     }
-                    .padding(.horizontal, hPad)
-                    .padding(.top, 12)
-                    .padding(.bottom, horizontalSizeClass == .regular ? 36 : KinoTheme.Spacing.floatingDockClearance)
-                }
 
-                if let resolvingTitle = resolvingLiveTitle {
-                    liveResolvingOverlay(title: resolvingTitle)
+                    if let resolvingTitle = resolvingLiveTitle {
+                        liveResolvingOverlay(title: resolvingTitle)
+                    }
                 }
+                .background(ObsidianBackdrop(accentIntensity: 0.68))
+                .toolbar(.hidden, for: .navigationBar)
             }
-            .background(ObsidianBackdrop(accentIntensity: 0.68))
-            .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(isPresented: Binding(
-                get: { selectedVodForDetail != nil },
-                set: { if !$0 { selectedVodForDetail = nil } }
-            )) {
-                if let item = selectedVodForDetail {
-                    VodDetailView(item: item)
-                }
-            }
-            .navigationDestination(isPresented: Binding(
-                get: { selectedBiliTarget != nil },
-                set: { if !$0 { selectedBiliTarget = nil } }
-            )) {
-                if let target = selectedBiliTarget {
+            .navigationDestination(for: SearchRoute.self) { route in
+                switch route {
+                case .vod(let vodRoute):
+                    VodDetailView(item: vodRoute.item, initialAlternatives: vodRoute.initialAlternatives)
+                case .bilibili(let target):
                     BilibiliDetailView(target: target)
                 }
             }
-            .sheet(isPresented: $showingExclusionSheet) {
-                SearchSourceExclusionSheet()
-                    .environmentObject(container)
+        }
+        .onChange(of: popToRootTrigger) { _ in
+            if !navPath.isEmpty {
+                navPath.removeAll()
             }
-            .alert("无法进入直播间", isPresented: Binding(
-                get: { liveLaunchError != nil },
-                set: { if !$0 { liveLaunchError = nil } }
-            )) {
-                Button("好的", role: .cancel) { liveLaunchError = nil }
-            } message: {
-                Text(liveLaunchError ?? "")
-            }
-            .onAppear {
-                if query.isEmpty && !aggregator.activeQuery.isEmpty {
-                    query = aggregator.activeQuery
-                }
+        }
+        .sheet(isPresented: $showingExclusionSheet) {
+            SearchSourceExclusionSheet()
+                .environmentObject(container)
+                .environment(\.kinoGlassTheme, container.glassTheme)
+        }
+        .alert("无法进入直播间", isPresented: Binding(
+            get: { liveLaunchError != nil },
+            set: { if !$0 { liveLaunchError = nil } }
+        )) {
+            Button("好的", role: .cancel) { liveLaunchError = nil }
+        } message: {
+            Text(liveLaunchError ?? "")
+        }
+        .onAppear {
+            if query.isEmpty && !aggregator.activeQuery.isEmpty {
+                query = aggregator.activeQuery
             }
         }
     }
@@ -108,14 +113,9 @@ struct SearchView: View {
 
     private var header: some View {
         HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("聚合搜索")
-                    .font(KinoTheme.Typography.pageTitle)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
-                Text("并发流式检索影视站点 · Angel Live 直播 · Bilibili")
-                    .font(KinoTheme.Typography.meta)
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
-            }
+            Text("搜索")
+                .font(KinoTheme.Typography.pageTitle)
+                .foregroundStyle(KinoTheme.Palette.textPrimary)
 
             Spacer(minLength: 8)
 
@@ -134,11 +134,11 @@ struct SearchView: View {
                         ? KinoTheme.Palette.textSecondary
                         : KinoTheme.Palette.amberBright
                 )
-                .padding(.horizontal, 11)
-                .padding(.vertical, 7)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7.5)
                 .kinoGlassCard(
                     cornerRadius: KinoTheme.Radius.pill,
-                    tintOpacity: 0.72,
+                    tintOpacity: 0.65,
                     highlighted: !aggregator.excludedSourceIds.isEmpty
                 )
             }
@@ -256,7 +256,7 @@ struct SearchView: View {
         }
     }
 
-    // MARK: - Live Streaming Source Telemetry
+    // MARK: - Compact Search Status Strip
 
     private var streamingTelemetryStrip: some View {
         let relevantProgress = scope == .all
@@ -266,84 +266,37 @@ struct SearchView: View {
         let total = relevantProgress.count
         let hits = aggregator.hitCount(for: scope)
 
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                if aggregator.isSearching {
-                    KinoTelemetryBadge("并发检索 \(completed)/\(total)", tone: .amber, showDot: true)
-                } else {
-                    KinoTelemetryBadge("已完成 \(completed)/\(total) 源", tone: .online, showDot: true)
-                }
-
-                KinoTelemetryBadge("命中 \(hits) 条", tone: .neutral)
-
-                if aggregator.timedOutSourceCount > 0 {
-                    KinoTelemetryBadge("\(aggregator.timedOutSourceCount) 慢站已熔断", tone: .live)
-                }
-
-                Spacer()
-
-                if !aggregator.isSearching {
-                    Button {
-                        KinoHaptics.shared.tap()
-                        aggregator.search(keyword: aggregator.activeQuery, scope: scope)
-                    } label: {
-                        Label("重试", systemImage: "arrow.clockwise")
-                            .font(KinoTheme.Typography.micro)
-                            .foregroundStyle(KinoTheme.Palette.amberBright)
-                    }
-                    .buttonStyle(.plain)
-                }
+        return HStack(spacing: 8) {
+            if aggregator.isSearching {
+                ProgressView()
+                    .scaleEffect(0.7)
+                    .tint(KinoTheme.Palette.amber)
+                Text("检索中 \(completed)/\(total)")
+                    .font(KinoTheme.Typography.metaMedium)
+                    .foregroundStyle(KinoTheme.Palette.amberBright)
+            } else {
+                Text("共 \(hits) 条结果")
+                    .font(KinoTheme.Typography.metaMedium)
+                    .foregroundStyle(KinoTheme.Palette.textSecondary)
             }
 
-            if !relevantProgress.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(relevantProgress) { prog in
-                            sourceProgressChip(prog)
-                        }
-                    }
+            Spacer()
+
+            if !aggregator.isSearching {
+                Button {
+                    KinoHaptics.shared.tap()
+                    aggregator.search(keyword: aggregator.activeQuery, scope: scope)
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(KinoTheme.Palette.amberBright)
                 }
+                .buttonStyle(.plain)
             }
         }
-        .padding(12)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.68)
-    }
-
-    private func sourceProgressChip(_ prog: SearchSourceProgress) -> some View {
-        let dotColor: Color
-        switch prog.status {
-        case .searching:
-            dotColor = KinoTheme.Palette.amber
-        case .succeeded(let count, _):
-            dotColor = count > 0 ? KinoTheme.Palette.onlineGreen : KinoTheme.Palette.textTertiary
-        case .timedOut:
-            dotColor = KinoTheme.Palette.liveRed
-        case .failed:
-            dotColor = KinoTheme.Palette.warningAmber
-        case .skipped:
-            dotColor = KinoTheme.Palette.textTertiary
-        }
-
-        return HStack(spacing: 5) {
-            Circle()
-                .fill(dotColor)
-                .frame(width: 6, height: 6)
-            Text(prog.sourceName)
-                .font(KinoTheme.Typography.micro)
-                .foregroundStyle(KinoTheme.Palette.textPrimary)
-                .lineLimit(1)
-            Text(prog.status.shortTelemetry)
-                .font(KinoTheme.Typography.telemetry)
-                .foregroundStyle(KinoTheme.Palette.textSecondary)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
-        .background(KinoTheme.Palette.surfaceElevated.opacity(0.85), in: Capsule(style: .continuous))
-        .overlay {
-            Capsule(style: .continuous)
-                .strokeBorder(KinoTheme.Palette.hairline, lineWidth: 0.5)
-        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.58)
     }
 
     // MARK: - Direct BV Code Shortcut
@@ -351,21 +304,16 @@ struct SearchView: View {
     private func directBvidBanner(bvid: String) -> some View {
         Button {
             KinoHaptics.shared.confirm()
-            selectedBiliTarget = .video(bvid: bvid, initialCard: nil)
+            navPath.append(.bilibili(.video(bvid: bvid, initialCard: nil)))
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "bolt.circle.fill")
-                    .font(.system(size: 22))
+                    .font(.system(size: 20))
                     .foregroundStyle(KinoTheme.Palette.amber)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("直达 Bilibili 视频 · \(bvid)")
-                        .font(KinoTheme.Typography.cardTitle)
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    Text("已识别 BV 编号，点按立即加载 4K HDR DASH 详情页")
-                        .font(KinoTheme.Typography.meta)
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-                }
+                Text("直达 Bilibili · \(bvid)")
+                    .font(KinoTheme.Typography.cardTitle)
+                    .foregroundStyle(KinoTheme.Palette.textPrimary)
 
                 Spacer()
 
@@ -374,7 +322,7 @@ struct SearchView: View {
                     .foregroundStyle(KinoTheme.Palette.amberBright)
             }
             .padding(14)
-            .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.78, highlighted: true)
+            .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.72, highlighted: true)
         }
         .buttonStyle(KinoPressButtonStyle(scale: 0.98, triggerHaptic: false))
     }
@@ -476,7 +424,8 @@ struct SearchView: View {
     private func vodCard(_ vod: VodItem) -> some View {
         Button {
             KinoHaptics.shared.tap()
-            selectedVodForDetail = vod
+            let alternatives = matchingVodAlternatives(for: vod)
+            navPath.append(.vod(VodDetailRoute(item: vod, initialAlternatives: alternatives)))
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 ZStack(alignment: .bottomLeading) {
@@ -513,11 +462,28 @@ struct SearchView: View {
         .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
     }
 
+    private func matchingVodAlternatives(for vod: VodItem) -> [VodItem] {
+        var result: [VodItem] = [vod]
+        var seenSites: Set<String> = [vod.siteId]
+        for group in aggregator.groups where group.kind == .vod {
+            for item in group.items {
+                if case .vod(let cand) = item,
+                   !seenSites.contains(cand.siteId),
+                   VodSourceAggregator.matchScore(candidate: cand, targetTitle: vod.vodName, targetYear: vod.vodYear) >= 65 {
+                    seenSites.insert(cand.siteId)
+                    result.append(cand)
+                }
+            }
+        }
+        return result
+    }
+
     private func liveRoomCard(_ room: AngelLiveRoom) -> some View {
-        Button {
-            Task { await launchLiveRoom(room) }
-        } label: {
-            VStack(alignment: .leading, spacing: 6) {
+        let isFollowed = container.store.isLiveStreamerFollowed(platform: room.platform, roomId: room.roomId)
+        return VStack(alignment: .leading, spacing: 6) {
+            Button {
+                Task { await launchLiveRoom(room) }
+            } label: {
                 ZStack(alignment: .topLeading) {
                     KinoPosterImage(
                         urlString: room.roomCover.isEmpty ? room.userHeadImg : room.roomCover,
@@ -555,27 +521,48 @@ struct SearchView: View {
                         }
                     }
                 }
-
-                Text(room.roomTitle)
-                    .font(KinoTheme.Typography.cardTitle)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    .lineLimit(1)
-
-                Text(room.userName)
-                    .font(KinoTheme.Typography.meta)
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
-                    .lineLimit(1)
             }
-            .padding(8)
-            .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.66)
+            .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
+
+            HStack(spacing: 6) {
+                Button {
+                    Task { await launchLiveRoom(room) }
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(room.roomTitle)
+                            .font(KinoTheme.Typography.cardTitle)
+                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                            .lineLimit(1)
+
+                        Text(room.userName)
+                            .font(KinoTheme.Typography.meta)
+                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    KinoHaptics.shared.selection()
+                    _ = container.store.toggleFollowLiveStreamer(room)
+                } label: {
+                    Image(systemName: isFollowed ? "heart.fill" : "heart")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(isFollowed ? KinoTheme.Palette.liveRed : KinoTheme.Palette.textTertiary)
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+            }
         }
-        .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
+        .padding(8)
+        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.62)
     }
 
     private func biliVideoCard(_ card: BiliVideoCard) -> some View {
         Button {
             KinoHaptics.shared.tap()
-            selectedBiliTarget = .video(bvid: card.bvid, initialCard: card)
+            navPath.append(.bilibili(.video(bvid: card.bvid, initialCard: card)))
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 ZStack(alignment: .bottomTrailing) {
@@ -624,7 +611,7 @@ struct SearchView: View {
     private func biliBangumiCard(_ card: BiliBangumiCard) -> some View {
         Button {
             KinoHaptics.shared.tap()
-            selectedBiliTarget = .bangumi(seasonId: card.seasonId, epId: nil, title: card.title, cover: card.cover)
+            navPath.append(.bilibili(.bangumi(seasonId: card.seasonId, epId: nil, title: card.title, cover: card.cover)))
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 ZStack(alignment: .topTrailing) {
@@ -675,7 +662,7 @@ struct SearchView: View {
             }
 
             if aggregator.recentQueries.isEmpty {
-                Text("输入片名、番剧、直播主播或 BV 号，即可全源并发检索")
+                Text("输入片名、番剧、主播或 BV 号搜索")
                     .font(KinoTheme.Typography.meta)
                     .foregroundStyle(KinoTheme.Palette.textTertiary)
                     .padding(.vertical, 6)
@@ -727,91 +714,28 @@ struct SearchView: View {
         }
     }
 
-    private var activeSourcesOverviewCard: some View {
-        let vodCount = container.store.mergedSites(includeHidden: false).filter { !$0.isUtilityStub && $0.searchable }.count
-        let liveCount = container.store.enabledAngelLivePlugins.filter { $0.installed == true && $0.supportsSearch != false }.count
-        let excludedCount = aggregator.excludedSourceIds.count
-
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                KinoTelemetryBadge("STREAMING AGGREGATOR", tone: .amber, showDot: true)
-                Spacer()
-                KinoTelemetryBadge("并发上限 \(aggregator.config.maxConcurrentSources) · 超时熔断", tone: .neutral)
-            }
-
-            HStack(spacing: 10) {
-                sourceCountPill(icon: "film", title: "影视站点", value: "\(vodCount)")
-                sourceCountPill(icon: "dot.radiowaves.left.and.right", title: "直播插件", value: "\(liveCount)")
-                sourceCountPill(icon: "play.rectangle.on.rectangle", title: "Bilibili", value: container.bilibiliClient.isAuthenticated ? "已登录" : "游客")
-            }
-
-            if excludedCount > 0 {
-                HStack {
-                    Text("当前已排除 \(excludedCount) 个搜索源")
-                        .font(KinoTheme.Typography.meta)
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-                    Spacer()
-                    Button("管理排除列表") {
-                        showingExclusionSheet = true
-                    }
-                    .font(KinoTheme.Typography.metaMedium)
-                    .foregroundStyle(KinoTheme.Palette.amberBright)
-                }
-            }
-        }
-        .padding(16)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.72)
-    }
-
-    private func sourceCountPill(icon: String, title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(KinoTheme.Palette.amber)
-                Text(title)
-                    .font(KinoTheme.Typography.micro)
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
-            }
-            Text(value)
-                .font(KinoTheme.Typography.telemetryLarge)
-                .foregroundStyle(KinoTheme.Palette.textPrimary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(KinoTheme.Palette.surfaceElevated.opacity(0.75), in: RoundedRectangle(cornerRadius: KinoTheme.Radius.small, style: .continuous))
-    }
-
     private var emptyOrLoadingResultsCard: some View {
         VStack(spacing: 12) {
             if aggregator.isSearching {
                 ProgressView()
                     .tint(KinoTheme.Palette.amber)
-                    .scaleEffect(1.1)
-                Text("正在并发检索「\(aggregator.activeQuery)」…")
+                    .scaleEffect(1.05)
+                Text("正在搜索「\(aggregator.activeQuery)」…")
                     .font(KinoTheme.Typography.cardTitle)
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
-                Text("高速响应站点将优先流式呈现，慢站超过阈值自动熔断")
-                    .font(KinoTheme.Typography.meta)
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
-                    .multilineTextAlignment(.center)
             } else {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 26, weight: .light))
                     .foregroundStyle(KinoTheme.Palette.textTertiary)
-                Text("当前分类暂无匹配结果")
+                Text("暂无匹配结果")
                     .font(KinoTheme.Typography.cardTitle)
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
-                Text("可切换顶部分类胶囊、检查是否排除了目标站点，或尝试更精简的关键词。")
-                    .font(KinoTheme.Typography.meta)
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
-                    .multilineTextAlignment(.center)
             }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 36)
         .padding(.horizontal, 20)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.68)
+        .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.62)
     }
 
     private func liveResolvingOverlay(title: String) -> some View {
