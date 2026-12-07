@@ -370,7 +370,7 @@ struct BilibiliView: View {
                     ForEach(popularBangumi) { item in
                         Button {
                             KinoHaptics.shared.tap()
-                            selectedDetailTarget = .bangumi(seasonId: item.seasonId, epId: item.epId, title: item.title, cover: item.cover)
+                            navPath.append(.bangumi(seasonId: item.seasonId, epId: item.epId, title: item.title, cover: item.cover))
                         } label: {
                             BilibiliBangumiGridCard(card: item)
                         }
