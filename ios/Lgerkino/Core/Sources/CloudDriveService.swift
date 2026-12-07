@@ -62,7 +62,7 @@ public enum CloudMediaFileHelper {
 /// - Resolves direct high-speed stream URLs via user's local Config Center credentials
 /// - Browses & plays mounted Alist / OpenList and WebDAV media libraries directly in Cinema
 public actor CloudDriveService {
-    private static let pcUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch"
+    private static let pcUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/3.14.2 Chrome/112.0.5615.165 Electron/24.1.3.8 Safari/537.36 Channel/pckk_other_ch"
     private static let ucUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) uc-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch"
     private static let webUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
 
@@ -462,33 +462,38 @@ public actor CloudDriveService {
             throw CloudDriveError.serverError("转存任务超时，请稍后重试")
         }
 
-        let playHeaders: [String: String] = [
-            "Cookie": cookie,
-            "Referer": referer,
-            "User-Agent": ua
-        ]
+        let origin = isUC ? "https://drive.uc.cn" : "https://pan.quark.cn"
+
+        func makePlayHeaders(cookieValue: String) -> [String: String] {
+            [
+                "Cookie": cookieValue,
+                "Referer": referer,
+                "Origin": origin,
+                "User-Agent": ua
+            ]
+        }
 
         // Prefer direct raw download URL when user prefers 原画/4K
         if cred.preferredQuality == "原画" || cred.preferredQuality == "4K" {
-            if let dlURL = try? await fetchQuarkOrUCDownloadURL(
-                apiBase: apiBase, pr: pr, referer: referer, ua: ua, cookie: cookie, fid: savedFid
-            ), !dlURL.isEmpty {
-                return PlayUrlResult(url: dlURL, headers: playHeaders)
+            if let dl = try? await fetchQuarkOrUCDownloadURL(
+                apiBase: apiBase, pr: pr, referer: referer, origin: origin, ua: ua, cookie: cookie, fid: savedFid
+            ), !dl.url.isEmpty {
+                return PlayUrlResult(url: dl.url, headers: makePlayHeaders(cookieValue: dl.mergedCookie))
             }
         }
 
         // Fallback to transcoded HLS play URL (`/file/v2/play`)
-        if let hlsURL = try? await fetchQuarkOrUCTranscodeURL(
-            apiBase: apiBase, pr: pr, referer: referer, ua: ua, cookie: cookie, fid: savedFid
-        ), !hlsURL.isEmpty {
-            return PlayUrlResult(url: hlsURL, headers: playHeaders)
+        if let hls = try? await fetchQuarkOrUCTranscodeURL(
+            apiBase: apiBase, pr: pr, referer: referer, origin: origin, ua: ua, cookie: cookie, fid: savedFid
+        ), !hls.url.isEmpty {
+            return PlayUrlResult(url: hls.url, headers: makePlayHeaders(cookieValue: hls.mergedCookie))
         }
 
         // Last attempt: raw download URL even if preferredQuality was lower
-        if let dlURL = try? await fetchQuarkOrUCDownloadURL(
-            apiBase: apiBase, pr: pr, referer: referer, ua: ua, cookie: cookie, fid: savedFid
-        ), !dlURL.isEmpty {
-            return PlayUrlResult(url: dlURL, headers: playHeaders)
+        if let dl = try? await fetchQuarkOrUCDownloadURL(
+            apiBase: apiBase, pr: pr, referer: referer, origin: origin, ua: ua, cookie: cookie, fid: savedFid
+        ), !dl.url.isEmpty {
+            return PlayUrlResult(url: dl.url, headers: makePlayHeaders(cookieValue: dl.mergedCookie))
         }
 
         throw CloudDriveError.serverError("未获取到有效播放直链，请检查网盘 Cookie 权限或稍后重试")
@@ -586,24 +591,77 @@ public actor CloudDriveService {
         _ = try? await session.data(for: delReq)
     }
 
+    /// Merges refreshed `Set-Cookie` values (such as Quark's `__puus` download auth token) into a Cookie header string.
+    public static func mergeCookiePairs(base: String, updates: [String: String]) -> String {
+        guard !updates.isEmpty else { return base }
+        var orderedKeys: [String] = []
+        var map: [String: String] = [:]
+
+        for part in base.split(separator: ";") {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let eq = trimmed.firstIndex(of: "=") else { continue }
+            let key = String(trimmed[..<eq]).trimmingCharacters(in: .whitespaces)
+            let val = String(trimmed[trimmed.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+            guard !key.isEmpty else { continue }
+            if map[key] == nil { orderedKeys.append(key) }
+            map[key] = val
+        }
+
+        for (k, v) in updates where !k.isEmpty && !v.isEmpty {
+            if map[k] == nil { orderedKeys.append(k) }
+            map[k] = v
+        }
+
+        return orderedKeys.compactMap { key in
+            guard let val = map[key] else { return nil }
+            return "\(key)=\(val)"
+        }.joined(separator: "; ")
+    }
+
+    private static func mergedResponseCookie(base: String, response: URLResponse, url: URL) -> String {
+        var updates: [String: String] = [:]
+        if let http = response as? HTTPURLResponse {
+            var headerFields: [String: String] = [:]
+            for (k, v) in http.allHeaderFields {
+                if let ks = k as? String, let vs = v as? String {
+                    headerFields[ks] = vs
+                }
+            }
+            for c in HTTPCookie.cookies(withResponseHeaderFields: headerFields, for: url) {
+                updates[c.name] = c.value
+            }
+        }
+        if let stored = HTTPCookieStorage.shared.cookies(for: url) {
+            for c in stored where c.name == "__puus" || c.name == "__pus" {
+                if updates[c.name] == nil {
+                    updates[c.name] = c.value
+                }
+            }
+        }
+        return mergeCookiePairs(base: base, updates: updates)
+    }
+
     private func fetchQuarkOrUCDownloadURL(
         apiBase: String,
         pr: String,
         referer: String,
+        origin: String,
         ua: String,
         cookie: String,
         fid: String
-    ) async throws -> String? {
-        guard let url = URL(string: "\(apiBase)/file/download?pr=\(pr)&fr=pc") else { return nil }
+    ) async throws -> (url: String, mergedCookie: String)? {
+        guard let url = URL(string: "\(apiBase)/file/download?pr=\(pr)&fr=pc&uc_param_str=") else { return nil }
         var req = URLRequest(url: url, timeoutInterval: 10)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
         req.setValue(cookie, forHTTPHeaderField: "Cookie")
         req.setValue(referer, forHTTPHeaderField: "Referer")
+        req.setValue(origin, forHTTPHeaderField: "Origin")
         req.setValue(ua, forHTTPHeaderField: "User-Agent")
         req.httpBody = try JSONSerialization.data(withJSONObject: ["fids": [fid]])
 
-        let (data, _) = try await session.data(for: req)
+        let (data, resp) = try await session.data(for: req)
         guard let json = Self.jsonDict(data),
               let list = json["data"] as? [[String: Any]],
               let first = list.first,
@@ -611,23 +669,27 @@ public actor CloudDriveService {
               dl.lowercased().hasPrefix("http") else {
             return nil
         }
-        return dl
+        let refreshedCookie = Self.mergedResponseCookie(base: cookie, response: resp, url: url)
+        return (dl, refreshedCookie)
     }
 
     private func fetchQuarkOrUCTranscodeURL(
         apiBase: String,
         pr: String,
         referer: String,
+        origin: String,
         ua: String,
         cookie: String,
         fid: String
-    ) async throws -> String? {
-        guard let url = URL(string: "\(apiBase)/file/v2/play?pr=\(pr)&fr=pc") else { return nil }
+    ) async throws -> (url: String, mergedCookie: String)? {
+        guard let url = URL(string: "\(apiBase)/file/v2/play?pr=\(pr)&fr=pc&uc_param_str=") else { return nil }
         var req = URLRequest(url: url, timeoutInterval: 10)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
         req.setValue(cookie, forHTTPHeaderField: "Cookie")
         req.setValue(referer, forHTTPHeaderField: "Referer")
+        req.setValue(origin, forHTTPHeaderField: "Origin")
         req.setValue(ua, forHTTPHeaderField: "User-Agent")
         req.httpBody = try JSONSerialization.data(withJSONObject: [
             "fid": fid,
@@ -635,17 +697,18 @@ public actor CloudDriveService {
             "supports": "fmp4,m3u8"
         ])
 
-        let (data, _) = try await session.data(for: req)
+        let (data, resp) = try await session.data(for: req)
         guard let json = Self.jsonDict(data),
               let dataObj = json["data"] as? [String: Any],
               let videoList = dataObj["video_list"] as? [[String: Any]] else {
             return nil
         }
+        let refreshedCookie = Self.mergedResponseCookie(base: cookie, response: resp, url: url)
         // Pick highest resolution video with a valid URL
         for v in videoList.reversed() {
             if let info = v["video_info"] as? [String: Any],
                let u = Self.stringValue(info["url"]), u.lowercased().hasPrefix("http") {
-                return u
+                return (u, refreshedCookie)
             }
         }
         return nil

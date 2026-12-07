@@ -3,6 +3,7 @@ import AVKit
 import Combine
 import Foundation
 import MediaPlayer
+import QuartzCore
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -11,18 +12,20 @@ import UIKit
 import KSPlayer
 #endif
 
-// MARK: - Thermal & Memory-Safe Playback Buffer Policy
+// MARK: - Thermal, Speed & Memory-Safe Playback Buffer Policy
 
-/// Pure policy resolving VideoToolbox hardware decode & dynamic buffer caps from live/VOD mode and thermal pressure.
+/// Pure policy resolving VideoToolbox hardware decode & dynamic buffer caps from live/VOD mode, playback speed, and thermal pressure.
 public struct PlaybackThermalPolicy: Equatable, Sendable {
     public let preferredForwardBufferDuration: TimeInterval
     public let maxBufferDuration: TimeInterval
+    public let videoFrameQueueCapacity: UInt8
     public let preferHardwareDecode: Bool
     public let allowProMotion120Hz: Bool
     public let statusLabel: String
 
     public static func resolve(
         isLive: Bool,
+        playbackRate: Float = 1.0,
         thermalState: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState,
         isLowPowerMode: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled
     ) -> PlaybackThermalPolicy {
@@ -31,17 +34,40 @@ public struct PlaybackThermalPolicy: Equatable, Sendable {
             return PlaybackThermalPolicy(
                 preferredForwardBufferDuration: underPressure ? 2.0 : 3.0,
                 maxBufferDuration: underPressure ? 6.0 : 10.0,
+                videoFrameQueueCapacity: 6,
                 preferHardwareDecode: true,
                 allowProMotion120Hz: !underPressure,
                 statusLabel: underPressure ? "节能直播缓冲" : "低延迟直播"
             )
         }
+
+        // Scale forward buffer and decoded frame queue with playback speed so 1.5x–3.0x never starves.
+        let clampedRate = Double(min(max(playbackRate, 0.5), 3.0))
+        let rateScale = clampedRate > 1.05 ? min(clampedRate, 2.2) : 1.0
+
+        let baseForward: TimeInterval = underPressure ? 10.0 : 15.0
+        let baseMax: TimeInterval = underPressure ? 18.0 : 30.0
+        let forwardBuffer = min(underPressure ? 20.0 : 36.0, baseForward * rateScale)
+        let maxBuffer = min(underPressure ? 36.0 : 65.0, baseMax * rateScale)
+
+        let frameQueue: UInt8
+        if underPressure {
+            frameQueue = 16
+        } else if clampedRate >= 2.0 {
+            frameQueue = 32
+        } else if clampedRate > 1.2 {
+            frameQueue = 28
+        } else {
+            frameQueue = 24
+        }
+
         return PlaybackThermalPolicy(
-            preferredForwardBufferDuration: underPressure ? 10.0 : 15.0,
-            maxBufferDuration: underPressure ? 18.0 : 30.0,
+            preferredForwardBufferDuration: forwardBuffer,
+            maxBufferDuration: maxBuffer,
+            videoFrameQueueCapacity: frameQueue,
             preferHardwareDecode: true,
             allowProMotion120Hz: !underPressure,
-            statusLabel: underPressure ? "温控保护中" : "VideoToolbox 硬解"
+            statusLabel: underPressure ? "温控保护中" : (clampedRate > 1.05 ? String(format: "专业倍速 %.2gx · 硬解", clampedRate) : "VideoToolbox 硬解")
         )
     }
 
@@ -55,6 +81,237 @@ public struct PlaybackThermalPolicy: Equatable, Sendable {
         }
     }
 }
+
+// MARK: - Smart Dual-Engine Router (Quark/Cloud-Drive/MKV/Cookie -> FFmpeg HW; Native HLS/MP4 -> AVPlayer)
+
+public enum PlaybackEngineRouter {
+    private static let cloudDriveHostTokens: [String] = [
+        "quark.cn", "uc.cn", "aliyundrive.com", "alipan.com",
+        "115cdn.net", "115.com", "baidupcs.com", "baidu.com",
+        "123pan.cn", "123pan.com", "ctfile.com", "xunlei.com", "mypikpak.com"
+    ]
+
+    private static let ffmpegPreferredExtensions: Set<String> = [
+        "mkv", "flv", "ts", "avi", "wmv", "rmvb", "webm", "mpg", "mpeg", "vob", "ogv", "mpd"
+    ]
+
+    private static let cloudRouteTokens: [String] = [
+        "原画", "夸克", "quark", "uc网盘", "uc原画", "阿里", "115", "天翼", "百度", "迅雷", "蓝光原盘"
+    ]
+
+    /// Routes streams to the optimal primary player when user preference is `.auto`:
+    /// - Cloud-drive raw URLs (Quark/UC/Alipan/115/Baidu), MKV/FLV/TS containers, Cookie-authenticated streams,
+    ///   and local CatPaw `/proxy/` streams start directly on `KSMEPlayer` (FFmpeg + VideoToolbox HW decode)
+    ///   with `KSAVPlayer` as fallback, avoiding AVFoundation 403s / MKV failures / redirect cookie drops.
+    public static func resolveEffectiveEngine(
+        url: URL,
+        headers: [String: String],
+        routeName: String? = nil,
+        preference: PlayerEnginePreference
+    ) -> PlayerEnginePreference {
+        guard preference == .auto else { return preference }
+
+        let host = (url.host ?? "").lowercased()
+        let pathLower = url.path.lowercased()
+        let absLower = url.absoluteString.lowercased()
+        let ext = url.pathExtension.lowercased()
+
+        // 1. Local CatPawOpen proxy streams (e.g. http://127.0.0.1:<port>/proxy/...)
+        if (host == "127.0.0.1" || host == "localhost"), pathLower.contains("/proxy/") {
+            return .ffmpeg
+        }
+
+        // 2. Direct cloud-drive CDN hosts (Quark / UC / Alipan / 115 / Baidu / 123Pan / etc.)
+        if cloudDriveHostTokens.contains(where: { host.contains($0) }) {
+            return .ffmpeg
+        }
+
+        // 3. Containers that AVPlayer cannot natively demux (MKV / FLV / TS / AVI / WebM / MPD)
+        if ffmpegPreferredExtensions.contains(ext) || absLower.contains(".mkv?") || absLower.contains(".flv?") {
+            return .ffmpeg
+        }
+
+        // 4. Streams carrying Cookie authentication headers (AVURLAsset drops/mishandles cookies across 302 redirects)
+        if headers.keys.contains(where: { $0.lowercased() == "cookie" }) {
+            return .ffmpeg
+        }
+
+        // 5. Explicit cloud-drive / raw-quality route names (e.g. "夸克原画", "UC原画")
+        if let routeLower = routeName?.lowercased(), !routeLower.isEmpty {
+            if cloudRouteTokens.contains(where: { routeLower.contains($0) }) {
+                return .ffmpeg
+            }
+        }
+
+        return .auto
+    }
+
+    /// Parses a raw `Cookie: a=1; b=2` header into `HTTPCookie` objects for `AVURLAssetHTTPCookiesKey`.
+    public static func parseHTTPCookies(from cookieHeader: String, for url: URL) -> [HTTPCookie] {
+        guard let host = url.host, !host.isEmpty else { return [] }
+        let lowerHost = host.lowercased()
+        let cookieDomain: String
+        if lowerHost.hasSuffix(".quark.cn") || lowerHost == "quark.cn" {
+            cookieDomain = ".quark.cn"
+        } else if lowerHost.hasSuffix(".uc.cn") || lowerHost == "uc.cn" {
+            cookieDomain = ".uc.cn"
+        } else {
+            cookieDomain = host
+        }
+        var cookies: [HTTPCookie] = []
+        for part in cookieHeader.split(separator: ";") {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let eq = trimmed.firstIndex(of: "=") else { continue }
+            let name = String(trimmed[..<eq]).trimmingCharacters(in: .whitespaces)
+            let value = String(trimmed[trimmed.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty else { continue }
+            var props: [HTTPCookiePropertyKey: Any] = [
+                .domain: cookieDomain,
+                .path: "/",
+                .name: name,
+                .value: value
+            ]
+            if url.scheme?.lowercased() == "https" {
+                props[.secure] = "TRUE"
+            }
+            if let cookie = HTTPCookie(properties: props) {
+                cookies.append(cookie)
+            }
+        }
+        return cookies
+    }
+}
+
+// MARK: - Rate-Aware Video Clock Sync Engine (Pure, Unit-Testable)
+
+public enum PlaybackSyncDecision: Equatable, Sendable {
+    case remain
+    case next
+    case dropNextFrame
+    case flush
+    case seek
+    case dropGOPPacket
+}
+
+/// Professional rate-aware A/V clock synchronization algorithm.
+/// Fixes stock KSPlayer 2.3.4's 1.0x-hardcoded clock extrapolation and fixed drop/flush thresholds
+/// that cause severe frame-dropping & queue-flush stuttering at 1.5x–3.0x playback speeds.
+public struct PlaybackClockSyncEngine: Sendable {
+    public static func evaluate(
+        clockTimeSeconds: TimeInterval,
+        elapsedSinceClockUpdate: TimeInterval,
+        videoDelay: TimeInterval,
+        nextVideoTime: TimeInterval,
+        fps: Double,
+        playbackRate: Float,
+        frameCount: Int,
+        delayCount: inout Int
+    ) -> (diff: Double, decision: PlaybackSyncDecision) {
+        let rate = Double(min(max(playbackRate, 0.5), 3.0))
+        let safeFPS = max(fps, 1.0)
+        // Extrapolate master audio clock with the active playback rate slope (capped to avoid runaway during stalls)
+        let boundedElapsed = min(max(elapsedSinceClockUpdate, 0), 0.25)
+        let desire = clockTimeSeconds + boundedElapsed * rate - videoDelay
+        let diff = nextVideoTime - desire
+
+        let frameDuration = 1.0 / safeFPS
+        // Hold frame until within half a source frame of the rate-scaled target clock
+        if diff >= frameDuration * 0.5 {
+            delayCount = 0
+            return (diff, .remain)
+        }
+
+        // Scale late tolerance by playback rate so high-speed decode bursts never trigger false drops/flushes
+        let lateTolerance = -max(4.0 * frameDuration, 0.08 * rate)
+        if diff < lateTolerance {
+            delayCount += 1
+            let gopThreshold = -max(1.25 * rate, 1.25)
+            let flushThreshold = -max(1.5 * rate, 1.5)
+            let seekThreshold = -max(8.0 * rate, 8.0)
+
+            if frameCount <= 1 {
+                if diff < gopThreshold, delayCount % 12 == 0 {
+                    return (diff, .dropGOPPacket)
+                } else if delayCount % 5 == 0 {
+                    return (diff, .dropNextFrame)
+                } else {
+                    return (diff, .next)
+                }
+            } else {
+                if diff < seekThreshold, delayCount % 100 == 0 {
+                    return (diff, .seek)
+                }
+                if diff < flushThreshold, delayCount % 15 == 0 {
+                    return (diff, .flush)
+                }
+                if delayCount % 2 == 0 {
+                    return (diff, .dropNextFrame)
+                } else {
+                    return (diff, .next)
+                }
+            }
+        } else {
+            delayCount = 0
+            return (diff, .next)
+        }
+    }
+}
+
+#if canImport(KSPlayer)
+/// Custom `KSOptions` subclass providing rate-aware A/V clock synchronization and dynamic decoded frame buffers.
+private final class LgerkinoKSOptions: KSOptions {
+    private let rateLock = NSLock()
+    private var _activePlaybackRate: Float = 1.0
+    private var _delayCount: Int = 0
+
+    var activePlaybackRate: Float {
+        get {
+            rateLock.lock()
+            defer { rateLock.unlock() }
+            return _activePlaybackRate
+        }
+        set {
+            rateLock.lock()
+            _activePlaybackRate = min(max(newValue, 0.5), 3.0)
+            rateLock.unlock()
+        }
+    }
+
+    override func videoFrameMaxCount(fps: Float, naturalSize: CGSize, isLive: Bool) -> UInt8 {
+        let policy = PlaybackThermalPolicy.resolve(isLive: isLive, playbackRate: activePlaybackRate)
+        if isLive {
+            return policy.videoFrameQueueCapacity
+        }
+        // Keep 4K decoded frame count memory-safe while still giving 1080p/2K/4K plenty of headroom at 2x–3x
+        if naturalSize.width >= 3800 {
+            return min(policy.videoFrameQueueCapacity, 20)
+        }
+        return policy.videoFrameQueueCapacity
+    }
+
+    override func videoClockSync(main: KSClock, nextVideoTime: TimeInterval, fps: Double, frameCount: Int) -> (Double, ClockProcessType) {
+        let elapsed = CACurrentMediaTime() - main.lastMediaTime
+        let (diff, decision) = PlaybackClockSyncEngine.evaluate(
+            clockTimeSeconds: main.time.seconds,
+            elapsedSinceClockUpdate: elapsed,
+            videoDelay: videoDelay,
+            nextVideoTime: nextVideoTime,
+            fps: fps,
+            playbackRate: activePlaybackRate,
+            frameCount: frameCount,
+            delayCount: &_delayCount
+        )
+        switch decision {
+        case .remain: return (diff, .remain)
+        case .next: return (diff, .next)
+        case .dropNextFrame: return (diff, .dropNextFrame)
+        case .flush: return (diff, .flush)
+        case .seek: return (diff, .seek)
+        case .dropGOPPacket: return (diff, .dropGOPPacket)
+        }
+    }
+}
+#endif
 
 /// Dual-engine playback coordinator supporting:
 /// - KSPlayer (`KSAVPlayer` VideoToolbox HDR + `KSMEPlayer` FFmpeg fallback) when linked
@@ -113,6 +370,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
 
     #if canImport(KSPlayer)
     private var ksLayer: KSPlayerLayer?
+    private var ksOptions: LgerkinoKSOptions?
     #endif
 
     // Native AVPlayer fallback (also used when KSPlayer is not linked in lightweight tests)
@@ -509,10 +767,10 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     public func play() {
         #if canImport(KSPlayer)
         ksLayer?.play()
-        ksLayer?.player.playbackRate = effectiveRate
+        applyRateToBackend(effectiveRate)
         #else
         avPlayer?.play()
-        avPlayer?.rate = effectiveRate
+        applyRateToBackend(effectiveRate)
         #endif
         isPlaying = true
         updateNowPlayingInfo()
@@ -614,11 +872,26 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     }
 
     private func applyRateToBackend(_ rate: Float) {
+        let clamped = min(max(rate, 0.5), 3.0)
+        let isLive = currentRequest?.isLive ?? false
+        let policy = PlaybackThermalPolicy.resolve(isLive: isLive, playbackRate: clamped)
+
         #if canImport(KSPlayer)
-        ksLayer?.player.playbackRate = rate
+        ksOptions?.activePlaybackRate = clamped
+        ksOptions?.preferredForwardBufferDuration = policy.preferredForwardBufferDuration
+        ksOptions?.maxBufferDuration = policy.maxBufferDuration
+        if let av = ksLayer?.player as? KSAVPlayer {
+            av.player.automaticallyWaitsToMinimizeStalling = !isLive
+            av.player.currentItem?.audioTimePitchAlgorithm = clamped > 2.0 ? .spectral : .timeDomain
+            av.player.currentItem?.preferredForwardBufferDuration = policy.preferredForwardBufferDuration
+        }
+        ksLayer?.player.playbackRate = clamped
         #else
+        avPlayer?.automaticallyWaitsToMinimizeStalling = !isLive
+        avPlayer?.currentItem?.audioTimePitchAlgorithm = clamped > 2.0 ? .spectral : .timeDomain
+        avPlayer?.currentItem?.preferredForwardBufferDuration = policy.preferredForwardBufferDuration
         if isPlaying {
-            avPlayer?.rate = rate
+            avPlayer?.rate = clamped
         }
         #endif
     }
@@ -770,14 +1043,25 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
 
     #if canImport(KSPlayer)
     private func loadWithKSPlayer(request: PlaybackMediaRequest) {
-        // Apply Lgerkino thermal-safe dynamic buffer limits (normal 15s/30s, thermal-throttled 10s/18s) & HW decode priority.
-        let thermalPolicy = PlaybackThermalPolicy.resolve(isLive: request.isLive)
+        // Apply Lgerkino thermal-safe, rate-aware dynamic buffer limits & VideoToolbox HW decode priority.
+        let thermalPolicy = PlaybackThermalPolicy.resolve(isLive: request.isLive, playbackRate: playbackRate)
         KSOptions.hardwareDecode = thermalPolicy.preferHardwareDecode
         KSOptions.preferredForwardBufferDuration = thermalPolicy.preferredForwardBufferDuration
         KSOptions.maxBufferDuration = thermalPolicy.maxBufferDuration
         KSOptions.canStartPictureInPictureAutomaticallyFromInline = autoEnterPiP
+        // CRITICAL: Disable KSPlayer's 1x source-FPS CADisplayLink lock so 1.5x–3.0x speed renders smoothly at 60Hz/120Hz ProMotion!
+        KSOptions.preferredFrame = false
+        // Use AVAudioEngine + AVAudioUnitTimePitch for zero-glitch continuous pitch-preserving variable speed in KSMEPlayer
+        KSOptions.audioPlayerType = AudioEnginePlayer.self
 
-        switch request.preferredEngine {
+        let effectiveEngine = PlaybackEngineRouter.resolveEffectiveEngine(
+            url: request.url,
+            headers: request.headers,
+            routeName: request.vodContext?.routeName ?? request.subtitle,
+            preference: request.preferredEngine
+        )
+
+        switch effectiveEngine {
         case .auto:
             KSOptions.firstPlayerType = KSAVPlayer.self
             KSOptions.secondPlayerType = KSMEPlayer.self
@@ -789,7 +1073,8 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
             KSOptions.secondPlayerType = KSAVPlayer.self
         }
 
-        let options = KSOptions()
+        let options = LgerkinoKSOptions()
+        options.activePlaybackRate = playbackRate
         options.hardwareDecode = thermalPolicy.preferHardwareDecode
         options.preferredForwardBufferDuration = thermalPolicy.preferredForwardBufferDuration
         options.maxBufferDuration = thermalPolicy.maxBufferDuration
@@ -798,21 +1083,61 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         options.startPlayRate = playbackRate
         options.registerRemoteControll = true
         options.isAccurateSeek = true
+        options.isSecondOpen = true
         options.nobuffer = request.isLive
 
-        let isLocalLoopbackProxy = request.url.host == "127.0.0.1" || request.url.host == "localhost"
+        // Production-grade FFmpeg network resilience & range seeking for cloud-drive (Quark/UC/Alipan/115) & proxy streams
+        let hostLower = (request.url.host ?? "").lowercased()
+        let isBaiduHost = hostLower.contains("baidu.com") || hostLower.contains("baidupcs.com")
+        options.formatContextOptions["reconnect"] = 1
+        options.formatContextOptions["reconnect_streamed"] = 1
+        options.formatContextOptions["reconnect_delay_max"] = 5
+        options.formatContextOptions["reconnect_on_network_error"] = 1
+        options.formatContextOptions["rw_timeout"] = 15_000_000
+        if !request.isLive {
+            options.formatContextOptions["seekable"] = 1
+        }
+        if !isBaiduHost {
+            options.formatContextOptions["multiple_requests"] = 1
+            options.formatContextOptions["http_persistent"] = 1
+        }
+
+        let isLocalLoopbackProxy = hostLower == "127.0.0.1" || hostLower == "localhost"
         if !isLocalLoopbackProxy && !request.headers.isEmpty {
             var extraHeaders: [String: String] = [:]
+            var cookieHeaderValue: String?
+            var userAgentValue: String?
+
             for (k, v) in request.headers {
                 let lower = k.lowercased()
                 if lower == "user-agent" {
-                    options.userAgent = v
-                } else if lower == "referer" {
-                    options.referer = v
+                    userAgentValue = v
+                } else if lower == "cookie" {
+                    cookieHeaderValue = v
                 } else {
+                    // Pass Referer / Origin / Authorization via appendHeader so BOTH AVPlayer and FFmpeg
+                    // receive clean headers (avoids KSPlayer 2.3.4's `options.referer` double-prefix issue).
                     extraHeaders[k] = v
                 }
             }
+
+            if let ua = userAgentValue, !ua.isEmpty {
+                options.userAgent = ua
+                // Also propagate User-Agent to AVURLAsset HTTP headers so KSAVPlayer doesn't send default CoreMedia UA
+                var avHeaders = options.avOptions["AVURLAssetHTTPHeaderFieldsKey"] as? [String: String] ?? [:]
+                avHeaders["User-Agent"] = ua
+                options.avOptions["AVURLAssetHTTPHeaderFieldsKey"] = avHeaders
+            }
+
+            if let rawCookie = cookieHeaderValue, !rawCookie.isEmpty {
+                let parsedCookies = PlaybackEngineRouter.parseHTTPCookies(from: rawCookie, for: request.url)
+                if !parsedCookies.isEmpty {
+                    options.setCookie(parsedCookies)
+                } else {
+                    extraHeaders["Cookie"] = rawCookie
+                }
+            }
+
             if !extraHeaders.isEmpty {
                 options.appendHeader(extraHeaders)
             }
@@ -823,9 +1148,14 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
             options.formatContextOptions["allowed_extensions"] = "ALL"
         }
 
+        self.ksOptions = options
         let layer = KSPlayerLayer(url: request.url, isAutoPlay: true, options: options, delegate: self)
         layer.player.allowsExternalPlayback = true
         layer.player.usesExternalPlaybackWhileExternalScreenIsActive = true
+        if let av = layer.player as? KSAVPlayer {
+            av.player.automaticallyWaitsToMinimizeStalling = !request.isLive
+            av.player.currentItem?.audioTimePitchAlgorithm = playbackRate > 2.0 ? .spectral : .timeDomain
+        }
         self.ksLayer = layer
         self.applyAspectModeToBackend()
         self.isPiPPossible = AVPictureInPictureController.isPictureInPictureSupported()
@@ -843,12 +1173,14 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         let assetOptions: [String: Any] = (isLocalLoopbackProxy || request.headers.isEmpty)
             ? [:]
             : ["AVURLAssetHTTPHeaderFieldsKey": request.headers]
-        let thermalPolicy = PlaybackThermalPolicy.resolve(isLive: request.isLive)
+        let thermalPolicy = PlaybackThermalPolicy.resolve(isLive: request.isLive, playbackRate: playbackRate)
         let asset = AVURLAsset(url: request.url, options: assetOptions)
         let item = AVPlayerItem(asset: asset)
         item.preferredForwardBufferDuration = thermalPolicy.preferredForwardBufferDuration
+        item.audioTimePitchAlgorithm = playbackRate > 2.0 ? .spectral : .timeDomain
 
         let player = AVPlayer(playerItem: item)
+        player.automaticallyWaitsToMinimizeStalling = !request.isLive
         player.allowsExternalPlayback = true
         player.usesExternalPlaybackWhileExternalScreenIsActive = true
         self.avPlayer = player
@@ -938,6 +1270,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         ksLayer?.delegate = nil
         ksLayer?.stop()
         ksLayer = nil
+        ksOptions = nil
         #endif
 
         if let observer = avTimeObserver {
@@ -1192,6 +1525,7 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
             isBuffering = false
             duration = layer.player.duration
             applyAspectModeToBackend()
+            applyRateToBackend(effectiveRate)
             refreshTracks()
             surfaceRevision &+= 1
             if let req = currentRequest,
@@ -1208,6 +1542,9 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
             isBuffering = false
             isPlaying = true
             applyAspectModeToBackend()
+            if let av = layer.player as? KSAVPlayer {
+                av.player.currentItem?.audioTimePitchAlgorithm = effectiveRate > 2.0 ? .spectral : .timeDomain
+            }
             updateNowPlayingInfo()
         case .paused:
             isPlaying = false
@@ -1224,12 +1561,21 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
     }
 
     public func player(layer: KSPlayerLayer, currentTime: TimeInterval, totalTime: TimeInterval) {
-        self.currentTime = currentTime
-        if totalTime.isFinite && totalTime > 0 {
+        // Throttle redundant @Published mutations from KSPlayerLayer's 10Hz timer so SwiftUI doesn't
+        // trigger unnecessary layout passes on the main thread during high-speed / 120Hz playback.
+        if abs(currentTime - self.currentTime) >= 0.2 || currentTime < self.currentTime {
+            self.currentTime = currentTime
+        }
+        if totalTime.isFinite && totalTime > 0 && abs(totalTime - self.duration) >= 0.5 {
             self.duration = totalTime
         }
-        self.bufferedTime = layer.player.playableTime
-        self.isPiPActive = layer.isPipActive
+        let playable = layer.player.playableTime
+        if playable.isFinite && abs(playable - self.bufferedTime) >= 0.5 {
+            self.bufferedTime = playable
+        }
+        if self.isPiPActive != layer.isPipActive {
+            self.isPiPActive = layer.isPipActive
+        }
 
         emitProgressCheckpoint(force: false)
         evaluateAutoOutroSkip(currentTime: currentTime)

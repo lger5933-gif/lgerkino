@@ -210,4 +210,139 @@ final class Phase6BugfixTests: XCTestCase {
         XCTAssertEqual(container.activeSite?.id, "sub-2::wogg")
         XCTAssertTrue(store.subscriptions.first(where: { $0.id == "sub-2" })?.enabled == true)
     }
+
+    // MARK: - v1.6.2 Quark Original Quality & Pro Variable-Speed Playback
+
+    func testCloudDriveMergeCookiePairsRefreshesPuusWithoutLosingPus() {
+        let base = "__pus=abc123; __puus=old_token; kps=xyz"
+        let merged = CloudDriveService.mergeCookiePairs(base: base, updates: ["__puus": "fresh_puus_999", "extra": "1"])
+        XCTAssertTrue(merged.contains("__pus=abc123"))
+        XCTAssertTrue(merged.contains("__puus=fresh_puus_999"))
+        XCTAssertFalse(merged.contains("old_token"))
+        XCTAssertTrue(merged.contains("kps=xyz"))
+        XCTAssertTrue(merged.contains("extra=1"))
+    }
+
+    func testParsePlayURLPreservesRelativeProxyOriginalQualityBeforeTranscode() {
+        let site = makeCatVodSite(baseUrl: "http://192.168.1.100:19988")
+        let res = TVBoxClient.parsePlayURLResponse(
+            json: [
+                "url": ["原画", "/proxy/quark/raw?id=42", "超清", "https://v.quark.cn/transcode.m3u8"]
+            ],
+            fallbackURL: "token",
+            site: site
+        )
+        XCTAssertEqual(res.url, "http://192.168.1.100:19988/proxy/quark/raw?id=42")
+    }
+
+    func testEnsureCloudDrivePlaybackHeadersAddsQuarkAndUCReferer() {
+        let quarkHeaders = TVBoxClient.ensureCloudDrivePlaybackHeaders(
+            for: "https://dl-pc-zb.quark.cn/download/movie.mkv",
+            headers: ["Cookie": "__puus=abc"]
+        )
+        XCTAssertEqual(quarkHeaders["Referer"], "https://pan.quark.cn/")
+        XCTAssertEqual(quarkHeaders["Cookie"], "__puus=abc")
+
+        let ucHeaders = TVBoxClient.ensureCloudDrivePlaybackHeaders(
+            for: "https://dl-pc.uc.cn/download/movie.mp4",
+            headers: [:]
+        )
+        XCTAssertEqual(ucHeaders["Referer"], "https://drive.uc.cn/")
+
+        let existingReferer = TVBoxClient.ensureCloudDrivePlaybackHeaders(
+            for: "https://dl-pc-zb.quark.cn/download/movie.mkv",
+            headers: ["referer": "https://custom.quark.cn/"]
+        )
+        XCTAssertNil(existingReferer["Referer"])
+        XCTAssertEqual(existingReferer["referer"], "https://custom.quark.cn/")
+    }
+
+    func testPlaybackEngineRouterRoutesQuarkMKVCookieAndProxyToFFmpeg() {
+        let quarkURL = URL(string: "https://dl-pc-zb.quark.cn/download/12345")!
+        XCTAssertEqual(
+            PlaybackEngineRouter.resolveEffectiveEngine(url: quarkURL, headers: [:], routeName: "夸克原画", preference: .auto),
+            .ffmpeg
+        )
+
+        let mkvURL = URL(string: "https://cdn.example.com/movie.mkv")!
+        XCTAssertEqual(
+            PlaybackEngineRouter.resolveEffectiveEngine(url: mkvURL, headers: [:], preference: .auto),
+            .ffmpeg
+        )
+
+        let localProxy = URL(string: "http://127.0.0.1:45678/proxy/quark/123")!
+        XCTAssertEqual(
+            PlaybackEngineRouter.resolveEffectiveEngine(url: localProxy, headers: [:], preference: .auto),
+            .ffmpeg
+        )
+
+        let cookieMP4 = URL(string: "https://cdn.example.com/video.mp4")!
+        XCTAssertEqual(
+            PlaybackEngineRouter.resolveEffectiveEngine(url: cookieMP4, headers: ["Cookie": "a=1"], preference: .auto),
+            .ffmpeg
+        )
+
+        let plainHLS = URL(string: "https://cdn.example.com/master.m3u8")!
+        XCTAssertEqual(
+            PlaybackEngineRouter.resolveEffectiveEngine(url: plainHLS, headers: [:], preference: .auto),
+            .auto
+        )
+        // Explicit user override is always respected
+        XCTAssertEqual(
+            PlaybackEngineRouter.resolveEffectiveEngine(url: quarkURL, headers: [:], preference: .avPlayer),
+            .avPlayer
+        )
+
+        let cookies = PlaybackEngineRouter.parseHTTPCookies(from: "__pus=1; __puus=2", for: quarkURL)
+        XCTAssertEqual(cookies.count, 2)
+        XCTAssertEqual(cookies.first?.domain, ".quark.cn")
+    }
+
+    func testThermalPolicyScalesBufferAndFrameQueueWithPlaybackRate() {
+        let rate1x = PlaybackThermalPolicy.resolve(isLive: false, playbackRate: 1.0, thermalState: .nominal, isLowPowerMode: false)
+        let rate2x = PlaybackThermalPolicy.resolve(isLive: false, playbackRate: 2.0, thermalState: .nominal, isLowPowerMode: false)
+        let rate3x = PlaybackThermalPolicy.resolve(isLive: false, playbackRate: 3.0, thermalState: .nominal, isLowPowerMode: false)
+
+        XCTAssertEqual(rate1x.preferredForwardBufferDuration, 15.0, accuracy: 0.01)
+        XCTAssertGreaterThan(rate2x.preferredForwardBufferDuration, rate1x.preferredForwardBufferDuration)
+        XCTAssertGreaterThanOrEqual(rate3x.preferredForwardBufferDuration, rate2x.preferredForwardBufferDuration)
+        XCTAssertGreaterThan(rate2x.videoFrameQueueCapacity, rate1x.videoFrameQueueCapacity)
+
+        let hot3x = PlaybackThermalPolicy.resolve(isLive: false, playbackRate: 3.0, thermalState: .serious, isLowPowerMode: false)
+        XCTAssertLessThan(hot3x.preferredForwardBufferDuration, rate3x.preferredForwardBufferDuration)
+        XCTAssertLessThan(hot3x.videoFrameQueueCapacity, rate2x.videoFrameQueueCapacity)
+    }
+
+    func testRateAwareVideoClockSyncExtrapolatesAtActiveSpeedWithoutFalseFlush() {
+        var delayCount = 0
+        // At 2.5x speed, 0.04s wall-clock elapsed advances media clock by 0.10s (10.0 -> 10.10).
+        // A frame at 10.105s is within 0.5 frame duration (24fps -> ~0.02s), so it should render (.next).
+        let (diff1, decision1) = PlaybackClockSyncEngine.evaluate(
+            clockTimeSeconds: 10.0,
+            elapsedSinceClockUpdate: 0.04,
+            videoDelay: 0,
+            nextVideoTime: 10.105,
+            fps: 24.0,
+            playbackRate: 2.5,
+            frameCount: 12,
+            delayCount: &delayCount
+        )
+        XCTAssertEqual(diff1, 0.005, accuracy: 0.001)
+        XCTAssertEqual(decision1, .next)
+        XCTAssertEqual(delayCount, 0)
+
+        // A frame 0.15s behind at 2.5x is within the 0.20s high-speed tolerance (0.08 * 2.5 = 0.20),
+        // so it should still present cleanly without dropping or flushing!
+        let (_, decision2) = PlaybackClockSyncEngine.evaluate(
+            clockTimeSeconds: 10.0,
+            elapsedSinceClockUpdate: 0.0,
+            videoDelay: 0,
+            nextVideoTime: 9.85,
+            fps: 24.0,
+            playbackRate: 2.5,
+            frameCount: 12,
+            delayCount: &delayCount
+        )
+        XCTAssertEqual(decision2, .next)
+    }
 }

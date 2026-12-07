@@ -1943,11 +1943,26 @@ public actor TVBoxClient {
         var parsed = Self.parsePlayURLResponse(json: json, fallbackURL: id, site: site)
         let resolvedDanmu = (parsed.danmu?.isEmpty == false) ? parsed.danmu : output.danmuURL
 
-        // If the spider returned a relative `/proxy/...` path, resolve it against the active local NodeMobile worker port
+        // If the spider returned a relative `/proxy/...` or `proxy://...` path, resolve it against the active local NodeMobile worker port
         if parsed.url.isEmpty {
             let rawCandidate = Self.extractPlayURL(from: (json["url"] ?? (json["data"] as? [String: Any])?["url"]))
-            if rawCandidate.hasPrefix("/"),
-               let fullLocal = await EmbeddedCatPawRuntime.shared.resolveRelativeProxyURL(rawCandidate, bundleURL: coords.bundleURL) {
+            let resolvedPath: String?
+            if rawCandidate.hasPrefix("/") {
+                resolvedPath = rawCandidate
+            } else if rawCandidate.lowercased().hasPrefix("proxy://") {
+                let remainder = String(rawCandidate.dropFirst("proxy://".count))
+                if remainder.hasPrefix("/") {
+                    resolvedPath = remainder
+                } else if remainder.hasPrefix("?") {
+                    resolvedPath = "/proxy\(remainder)"
+                } else {
+                    resolvedPath = "/proxy?\(remainder)"
+                }
+            } else {
+                resolvedPath = nil
+            }
+            if let resolvedPath,
+               let fullLocal = await EmbeddedCatPawRuntime.shared.resolveRelativeProxyURL(resolvedPath, bundleURL: coords.bundleURL) {
                 parsed = PlayUrlResult(
                     url: Self.percentEncodeUnsafeURLCharacters(fullLocal),
                     headers: parsed.headers,
@@ -1970,6 +1985,7 @@ public actor TVBoxClient {
             for (k, v) in direct.headers {
                 mergedHeaders[k] = v
             }
+            mergedHeaders = Self.ensureCloudDrivePlaybackHeaders(for: direct.url, headers: mergedHeaders)
             parsed = PlayUrlResult(
                 url: Self.percentEncodeUnsafeURLCharacters(direct.url),
                 headers: mergedHeaders.isEmpty ? nil : mergedHeaders,
@@ -1988,15 +2004,18 @@ public actor TVBoxClient {
                 parse: parsed.parse,
                 jx: parsed.jx
             )
-        } else if resolvedDanmu != parsed.danmu {
-            parsed = PlayUrlResult(
-                url: parsed.url,
-                headers: parsed.headers,
-                danmu: resolvedDanmu,
-                subtitles: parsed.subtitles,
-                parse: parsed.parse,
-                jx: parsed.jx
-            )
+        } else {
+            let enrichedHeaders = Self.ensureCloudDrivePlaybackHeaders(for: parsed.url, headers: parsed.headers ?? [:])
+            if resolvedDanmu != parsed.danmu || enrichedHeaders != (parsed.headers ?? [:]) {
+                parsed = PlayUrlResult(
+                    url: parsed.url,
+                    headers: enrichedHeaders.isEmpty ? nil : enrichedHeaders,
+                    danmu: resolvedDanmu,
+                    subtitles: parsed.subtitles,
+                    parse: parsed.parse,
+                    jx: parsed.jx
+                )
+            }
         }
 
         if parsed.url.isEmpty {
@@ -2569,6 +2588,21 @@ public actor TVBoxClient {
         return nil
     }
 
+    /// Ensures direct Quark/UC cloud-drive CDN URLs always carry required `Referer` headers when omitted by spiders.
+    public static func ensureCloudDrivePlaybackHeaders(for urlString: String, headers: [String: String]) -> [String: String] {
+        let lower = urlString.lowercased()
+        let isQuark = lower.contains(".quark.cn") || lower.contains("quark.cn/")
+        let isUC = lower.contains(".uc.cn") || lower.contains("uc.cn/")
+        guard isQuark || isUC else { return headers }
+
+        var result = headers
+        let hasReferer = result.keys.contains { $0.lowercased() == "referer" }
+        if !hasReferer {
+            result["Referer"] = isQuark ? "https://pan.quark.cn/" : "https://drive.uc.cn/"
+        }
+        return result
+    }
+
     private static func extractPlayURL(from rawValue: Any?) -> String {
         if let arr = rawValue as? [Any] {
             var candidates: [String] = []
@@ -2581,17 +2615,15 @@ public actor TVBoxClient {
                     candidates.append(u)
                 }
             }
-            if let firstHTTP = candidates.first(where: {
+            // Preserve spider priority order (e.g. ["原画", "/proxy/quark/...", "超清", "https://..."])
+            // so a relative `/proxy/...` 原画 stream is never skipped in favor of a lower-quality https transcode.
+            if let firstPlayable = candidates.first(where: {
                 let l = $0.lowercased()
-                return l.hasPrefix("http://") || l.hasPrefix("https://") || l.contains("$http://") || l.contains("$https://")
+                return l.hasPrefix("http://") || l.hasPrefix("https://")
+                    || l.contains("$http://") || l.contains("$https://")
+                    || l.hasPrefix("/proxy") || l.hasPrefix("proxy://") || l.hasPrefix("/")
             }) {
-                return firstHTTP
-            }
-            if let firstProxy = candidates.first(where: {
-                let l = $0.lowercased()
-                return l.hasPrefix("/proxy") || l.hasPrefix("proxy://") || l.hasPrefix("/")
-            }) {
-                return firstProxy
+                return firstPlayable
             }
             if candidates.count >= 2 {
                 return candidates[1]
