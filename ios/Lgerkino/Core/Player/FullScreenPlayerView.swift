@@ -292,7 +292,8 @@ public struct FullScreenPlayerView: View {
                     flag: ctx.routeName,
                     rawEpisodeURL: token
                 )
-                guard let url = URL(string: resolved.url), !resolved.url.isEmpty else {
+                guard let url = TVBoxClient.playableURL(from: resolved.url, site: site),
+                      !resolved.url.isEmpty else {
                     throw TVBoxClientError.playURLNotFound
                 }
                 return (url, resolved.headers ?? [:])

@@ -307,6 +307,7 @@ public enum TVBoxClientError: Error, LocalizedError, Equatable {
     case httpError(siteName: String, statusCode: Int, detail: String)
     case decodeFailed(String)
     case playURLNotFound
+    case playURLFailed(String)
 
     public var errorDescription: String? {
         switch self {
@@ -322,6 +323,8 @@ public enum TVBoxClientError: Error, LocalizedError, Equatable {
             return "片源数据解析失败：\(reason)"
         case .playURLNotFound:
             return "未获取到可用的播放流地址，请尝试切换其他线路"
+        case .playURLFailed(let reason):
+            return "播放地址解析失败：\(reason)"
         }
     }
 }
@@ -1338,19 +1341,32 @@ public actor TVBoxClient {
             }
         }
 
-        // T4 sites (`apiType == 4`) often expose `?play=<id>&flag=<flag>`
-        if site.apiType == 4 && !Self.isDirectMediaURL(trimmed) {
-            if let t4Result = try? await fetchT4PlayURL(site: site, flag: flag, id: trimmed),
-               !t4Result.url.isEmpty {
-                if CloudShareLink.parse(urlString: t4Result.url) != nil {
-                    return try await cloudDriveService.resolvePlayURL(rawURL: t4Result.url, config: cloudDriveConfigProvider())
+        // T4 (`apiType == 4`), HTTP spiders (`apiType == 3`), or non-HTTP episode tokens
+        // often expose `?play=<id>&flag=<flag>` on the site endpoint.
+        let isHTTPURL = trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://")
+        if (site.apiType == 4 || site.apiType == 3 || !isHTTPURL) && !Self.isDirectMediaURL(trimmed) {
+            do {
+                let t4Result = try await fetchT4PlayURL(site: site, flag: flag, id: trimmed)
+                if !t4Result.url.isEmpty {
+                    if CloudShareLink.parse(urlString: t4Result.url) != nil {
+                        return try await cloudDriveService.resolvePlayURL(rawURL: t4Result.url, config: cloudDriveConfigProvider())
+                    }
+                    return t4Result
                 }
-                return t4Result
+            } catch {
+                if !isHTTPURL {
+                    throw error
+                }
             }
         }
 
+        guard let normalized = Self.normalizePlayableURLString(trimmed, site: site),
+              Self.playableURL(from: normalized, site: site) != nil else {
+            throw TVBoxClientError.playURLNotFound
+        }
+
         return PlayUrlResult(
-            url: trimmed,
+            url: normalized,
             headers: ["User-Agent": Self.defaultUserAgent]
         )
     }
@@ -1546,15 +1562,30 @@ public actor TVBoxClient {
     }
 
     private func fetchT4PlayURL(site: SiteConfig, flag: String, id: String) async throws -> PlayUrlResult {
+        var params: [String: String] = ["play": id, "flag": flag]
+        if let extStr = site.ext?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !extStr.isEmpty,
+           extStr.count < 2048,
+           !site.api.contains("extend="),
+           !site.api.contains("ext=") {
+            params["extend"] = extStr
+        }
         let (data, _) = try await queryTVBoxRaw(
             site: site,
-            params: ["play": id, "flag": flag],
-            timeout: 12
+            params: params,
+            timeout: 25
         )
         guard let json = Self.parseJSONObject(data) else {
             throw TVBoxClientError.playURLNotFound
         }
-        return Self.parsePlayURLResponse(json: json, fallbackURL: id)
+        let parsed = Self.parsePlayURLResponse(json: json, fallbackURL: id, site: site)
+        if parsed.url.isEmpty {
+            if let msg = Self.extractServerErrorMessage(from: json) {
+                throw TVBoxClientError.playURLFailed(msg)
+            }
+            throw TVBoxClientError.playURLNotFound
+        }
+        return parsed
     }
 
     private func searchTVBox(site: SiteConfig, keyword: String, page: Int) async throws -> [VodItem] {
@@ -1751,13 +1782,33 @@ public actor TVBoxClient {
     }
 
     private func fetchCatVodPlayURL(site: SiteConfig, flag: String, id: String) async throws -> PlayUrlResult {
-        let json = try await postCatVodSpider(
+        var json = try await postCatVodSpider(
             site: site,
             action: "play",
             body: ["flag": flag, "id": id, "flags": [flag]],
-            timeout: 14
+            timeout: 25
         )
-        return Self.parsePlayURLResponse(json: json, fallbackURL: id)
+        var parsed = Self.parsePlayURLResponse(json: json, fallbackURL: id, site: site)
+
+        if parsed.url.isEmpty {
+            await ensureCatVodInitialized(site: site, force: true)
+            json = try await postCatVodSpider(
+                site: site,
+                action: "play",
+                body: ["flag": flag, "id": id, "flags": [flag]],
+                timeout: 25,
+                allowRetry: false
+            )
+            parsed = Self.parsePlayURLResponse(json: json, fallbackURL: id, site: site)
+        }
+
+        if parsed.url.isEmpty {
+            if let msg = Self.extractServerErrorMessage(from: json) {
+                throw TVBoxClientError.playURLFailed(msg)
+            }
+            throw TVBoxClientError.playURLNotFound
+        }
+        return parsed
     }
 
     private func searchCatVod(site: SiteConfig, keyword: String, page: Int) async throws -> [VodItem] {
@@ -1886,11 +1937,32 @@ public actor TVBoxClient {
             route: coords.route,
             method: "play",
             body: ["flag": flag, "id": id, "flags": [flag]],
-            timeout: 20
+            timeout: 25
         )
         let json = Self.parseJSONObject(output.data) ?? [:]
-        var parsed = Self.parsePlayURLResponse(json: json, fallbackURL: id)
+        var parsed = Self.parsePlayURLResponse(json: json, fallbackURL: id, site: site)
         let resolvedDanmu = (parsed.danmu?.isEmpty == false) ? parsed.danmu : output.danmuURL
+
+        // If the spider returned a relative `/proxy/...` path, resolve it against the active local NodeMobile worker port
+        if parsed.url.isEmpty {
+            let rawCandidate = Self.extractPlayURL(from: (json["url"] ?? (json["data"] as? [String: Any])?["url"]))
+            if rawCandidate.hasPrefix("/"),
+               let fullLocal = await EmbeddedCatPawRuntime.shared.resolveRelativeProxyURL(rawCandidate, bundleURL: coords.bundleURL) {
+                parsed = PlayUrlResult(
+                    url: Self.percentEncodeUnsafeURLCharacters(fullLocal),
+                    headers: parsed.headers,
+                    danmu: resolvedDanmu,
+                    subtitles: parsed.subtitles,
+                    parse: parsed.parse,
+                    jx: parsed.jx
+                )
+            }
+        }
+
+        // If the CatPawOpen spider returned a cloud share link, resolve via on-device CloudDriveService
+        if CloudShareLink.parse(urlString: parsed.url) != nil {
+            return try await cloudDriveService.resolvePlayURL(rawURL: parsed.url, config: cloudDriveConfigProvider())
+        }
 
         // Prefer direct cloud CDN URL embedded in `/proxy/...?pst=...` to avoid buffering 4K streams through mobile Node heap
         if let direct = CatPawBundleHelper.extractDirectMediaFromProxyURL(parsed.url) {
@@ -1899,7 +1971,7 @@ public actor TVBoxClient {
                 mergedHeaders[k] = v
             }
             parsed = PlayUrlResult(
-                url: direct.url,
+                url: Self.percentEncodeUnsafeURLCharacters(direct.url),
                 headers: mergedHeaders.isEmpty ? nil : mergedHeaders,
                 danmu: resolvedDanmu,
                 subtitles: parsed.subtitles,
@@ -1909,7 +1981,7 @@ public actor TVBoxClient {
         } else if parsed.url.hasPrefix("http://127.0.0.1:") || parsed.url.hasPrefix("http://localhost:") {
             let relocated = await EmbeddedCatPawRuntime.shared.relocateLoopbackURLIfNeeded(parsed.url)
             parsed = PlayUrlResult(
-                url: relocated,
+                url: Self.percentEncodeUnsafeURLCharacters(relocated),
                 headers: parsed.headers,
                 danmu: resolvedDanmu,
                 subtitles: parsed.subtitles,
@@ -1925,6 +1997,16 @@ public actor TVBoxClient {
                 parse: parsed.parse,
                 jx: parsed.jx
             )
+        }
+
+        if parsed.url.isEmpty {
+            if CloudPanPlayToken.parse(id) != nil || CloudShareLink.parse(urlString: id) != nil {
+                return try await cloudDriveService.resolvePlayURL(rawURL: id, config: cloudDriveConfigProvider())
+            }
+            if let msg = Self.extractServerErrorMessage(from: json) {
+                throw TVBoxClientError.playURLFailed(msg)
+            }
+            throw TVBoxClientError.playURLNotFound
         }
 
         return parsed
@@ -2316,60 +2398,291 @@ public actor TVBoxClient {
         return prefix.hasPrefix("<?xml") || prefix.hasPrefix("<rss") || prefix.hasPrefix("<list")
     }
 
-    private static func isDirectMediaURL(_ raw: String) -> Bool {
+    public static func isDirectMediaURL(_ raw: String) -> Bool {
         let lower = raw.lowercased()
         guard lower.hasPrefix("http://") || lower.hasPrefix("https://") else { return false }
         let exts = [".m3u8", ".mp4", ".flv", ".mkv", ".ts", ".mov", ".mpd"]
         return exts.contains { lower.contains($0) }
     }
 
-    private static func parsePlayURLResponse(json: [String: Any], fallbackURL: String) -> PlayUrlResult {
-        var resolvedUrl = ""
-        if let arr = json["url"] as? [Any] {
-            let strings = arr.compactMap { $0 as? String }
-            if let firstHTTP = strings.first(where: { $0.lowercased().hasPrefix("http://") || $0.lowercased().hasPrefix("https://") }) {
-                resolvedUrl = firstHTTP
-            } else if strings.count >= 2 {
-                resolvedUrl = strings[1]
-            } else {
-                resolvedUrl = strings.first ?? ""
-            }
-        } else if let str = json["url"] as? String {
-            resolvedUrl = str
+    /// Safely converts a spider/cloud-drive URL string (which may contain unescaped `[4.3GB]`, Chinese filenames,
+    /// spaces, relative `/proxy/...` paths, `proxy://...` schemes, `label$url` prefixes, or desktop `127.0.0.1`
+    /// proxy hosts) into a valid Foundation `URL`.
+    public static func playableURL(from raw: String, site: SiteConfig? = nil) -> URL? {
+        guard let normalized = normalizePlayableURLString(raw, site: site), !normalized.isEmpty else {
+            return nil
         }
-        if resolvedUrl.isEmpty && (fallbackURL.lowercased().hasPrefix("http://") || fallbackURL.lowercased().hasPrefix("https://")) {
-            resolvedUrl = fallbackURL
+        if let direct = URL(string: normalized), isSupportedPlaybackScheme(direct.scheme) {
+            return direct
         }
+        let encoded = percentEncodeUnsafeURLCharacters(normalized)
+        guard let safe = URL(string: encoded), isSupportedPlaybackScheme(safe.scheme) else {
+            return nil
+        }
+        return safe
+    }
 
-        var headers: [String: String]?
-        if let h = json["headers"] as? [String: String] {
-            headers = h
-        } else if let h = json["header"] as? [String: String] {
-            headers = h
-        } else if let hStr = json["header"] as? String,
-                  let hData = hStr.data(using: .utf8),
-                  let hObj = try? JSONSerialization.jsonObject(with: hData) as? [String: String] {
-            headers = hObj
-        }
+    /// Normalizes a raw play URL string against the site's origin and encodes unsafe characters without double-encoding.
+    public static func normalizePlayableURLString(_ raw: String, site: SiteConfig? = nil) -> String? {
+        var candidate = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !candidate.isEmpty else { return nil }
 
-        var subtitles: [SubtitleSourceItem] = []
-        if let subs = json["subs"] as? [[String: Any]] {
-            for s in subs {
-                if let u = s["url"] as? String, !u.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    subtitles.append(SubtitleSourceItem(url: u.trimmingCharacters(in: .whitespacesAndNewlines), name: s["name"] as? String))
+        // Strip `清晰度$https://...` or `#`-separated multi-quality string if present
+        if candidate.contains("$") {
+            let entries = candidate.components(separatedBy: "#")
+            for entry in entries {
+                if let sep = entry.range(of: "$") {
+                    let after = String(entry[sep.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let lowerAfter = after.lowercased()
+                    if lowerAfter.hasPrefix("http://") || lowerAfter.hasPrefix("https://")
+                        || lowerAfter.hasPrefix("/") || lowerAfter.hasPrefix("proxy://") {
+                        candidate = after
+                        break
+                    }
                 }
             }
-        } else if let subt = json["subt"] as? String, subt.lowercased().hasPrefix("http") {
-            subtitles.append(SubtitleSourceItem(url: subt.trimmingCharacters(in: .whitespacesAndNewlines), name: "片源字幕"))
         }
+
+        let isEmbeddedCatPaw = site?.apiType == 14
+        let origin = isEmbeddedCatPaw ? nil : siteOriginBase(for: site)
+        let lower = candidate.lowercased()
+
+        // Resolve `proxy://do=quark&...` against remote CatVod / T4 origin
+        if lower.hasPrefix("proxy://"), let origin {
+            let remainder = String(candidate.dropFirst("proxy://".count))
+            if remainder.hasPrefix("/") {
+                candidate = "\(origin)\(remainder)"
+            } else if remainder.hasPrefix("?") {
+                candidate = "\(origin)/proxy\(remainder)"
+            } else {
+                candidate = "\(origin)/proxy?\(remainder)"
+            }
+        } else if candidate.hasPrefix("//") {
+            candidate = "https:\(candidate)"
+        } else if candidate.hasPrefix("/"), let origin {
+            candidate = "\(origin)\(candidate)"
+        }
+
+        // Rewrite `127.0.0.1` / `localhost` / `0.0.0.0` proxy URLs returned by a remote LAN CatVodNode/T4 server
+        // (never rewrite for on-device `apiType == 14` CatPawOpen workers, which legitimately run on 127.0.0.1)
+        if !isEmbeddedCatPaw,
+           let origin,
+           let originComps = URLComponents(string: origin),
+           let originHost = originComps.host, !originHost.isEmpty,
+           !LocalStore.isLoopbackAddress(originHost) {
+            candidate = rewriteLoopbackHostIfNeeded(candidate, targetHost: originHost, fallbackPort: originComps.port)
+        }
+
+        let safe = percentEncodeUnsafeURLCharacters(candidate)
+        guard let parsed = URL(string: safe), isSupportedPlaybackScheme(parsed.scheme) else {
+            return nil
+        }
+        return safe
+    }
+
+    private static func isSupportedPlaybackScheme(_ scheme: String?) -> Bool {
+        guard let s = scheme?.lowercased() else { return false }
+        return s == "http" || s == "https" || s == "rtmp" || s == "rtsp" || s == "file"
+    }
+
+    private static func siteOriginBase(for site: SiteConfig?) -> String? {
+        guard let site else { return nil }
+        let candidates = [site.baseUrl, site.api].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        for raw in candidates where raw.lowercased().hasPrefix("http://") || raw.lowercased().hasPrefix("https://") {
+            if let comps = URLComponents(string: raw),
+               let scheme = comps.scheme,
+               let host = comps.host, !host.isEmpty {
+                if let port = comps.port {
+                    return "\(scheme)://\(host):\(port)"
+                }
+                return "\(scheme)://\(host)"
+            }
+        }
+        return nil
+    }
+
+    private static func rewriteLoopbackHostIfNeeded(_ urlString: String, targetHost: String, fallbackPort: Int?) -> String {
+        let encoded = percentEncodeUnsafeURLCharacters(urlString)
+        guard var comps = URLComponents(string: encoded),
+              let host = comps.host?.lowercased(),
+              (host == "127.0.0.1" || host == "localhost" || host == "0.0.0.0" || host == "::1") else {
+            return urlString
+        }
+        comps.host = targetHost
+        if comps.port == nil, let fallbackPort {
+            comps.port = fallbackPort
+        }
+        return comps.string ?? urlString
+    }
+
+    /// Percent-encodes characters that make `URL(string:)` return `nil` (spaces, Chinese/UTF-8, `[`, `]`, `|`, `{`, `}`, etc.)
+    /// while preserving structural URL delimiters and existing `%XX` sequences.
+    public static func percentEncodeUnsafeURLCharacters(_ input: String) -> String {
+        let bytes = Array(input.utf8)
+        let n = bytes.count
+        var out = ""
+        out.reserveCapacity(n + 16)
+
+        func isHex(_ b: UInt8) -> Bool {
+            (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46) || (b >= 0x61 && b <= 0x66)
+        }
+
+        var i = 0
+        while i < n {
+            let b = bytes[i]
+            if b == 0x25, i + 2 < n, isHex(bytes[i + 1]), isHex(bytes[i + 2]) {
+                out.append(Character(UnicodeScalar(b)))
+                out.append(Character(UnicodeScalar(bytes[i + 1])))
+                out.append(Character(UnicodeScalar(bytes[i + 2])))
+                i += 3
+                continue
+            }
+
+            let isAllowedASCII: Bool =
+                (b >= 0x41 && b <= 0x5A)
+                || (b >= 0x61 && b <= 0x7A)
+                || (b >= 0x30 && b <= 0x39)
+                || b == 0x2D || b == 0x2E || b == 0x5F || b == 0x7E
+                || b == 0x3A || b == 0x2F || b == 0x3F || b == 0x23 || b == 0x40
+                || b == 0x21 || b == 0x24 || b == 0x26 || b == 0x27 || b == 0x28 || b == 0x29
+                || b == 0x2A || b == 0x2B || b == 0x2C || b == 0x3B || b == 0x3D
+
+            if isAllowedASCII {
+                out.append(Character(UnicodeScalar(b)))
+            } else {
+                out.append(String(format: "%%%02X", b))
+            }
+            i += 1
+        }
+        return out
+    }
+
+    private static func extractServerErrorMessage(from json: [String: Any]) -> String? {
+        let payload = (json["data"] as? [String: Any]) ?? json
+        for key in ["msg", "message", "error", "err"] {
+            if let s = nonEmptyString(payload[key]) ?? nonEmptyString(json[key]),
+               s.lowercased() != "ok",
+               s.lowercased() != "success" {
+                return s
+            }
+        }
+        return nil
+    }
+
+    private static func extractPlayURL(from rawValue: Any?) -> String {
+        if let arr = rawValue as? [Any] {
+            var candidates: [String] = []
+            for element in arr {
+                if let s = element as? String {
+                    let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty { candidates.append(trimmed) }
+                } else if let dict = element as? [String: Any],
+                          let u = nonEmptyString(dict["url"]) {
+                    candidates.append(u)
+                }
+            }
+            if let firstHTTP = candidates.first(where: {
+                let l = $0.lowercased()
+                return l.hasPrefix("http://") || l.hasPrefix("https://") || l.contains("$http://") || l.contains("$https://")
+            }) {
+                return firstHTTP
+            }
+            if let firstProxy = candidates.first(where: {
+                let l = $0.lowercased()
+                return l.hasPrefix("/proxy") || l.hasPrefix("proxy://") || l.hasPrefix("/")
+            }) {
+                return firstProxy
+            }
+            if candidates.count >= 2 {
+                return candidates[1]
+            }
+            return candidates.first ?? ""
+        } else if let str = rawValue as? String {
+            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("["),
+               let data = trimmed.data(using: .utf8),
+               let nestedArr = try? JSONSerialization.jsonObject(with: data) as? [Any] {
+                return extractPlayURL(from: nestedArr)
+            }
+            return trimmed
+        } else if let dict = rawValue as? [String: Any], let u = nonEmptyString(dict["url"]) {
+            return u
+        }
+        return ""
+    }
+
+    private static func extractHeaders(from rawValue: Any?) -> [String: String]? {
+        if let dict = rawValue as? [String: String] {
+            return dict.isEmpty ? nil : dict
+        }
+        if let dict = rawValue as? [String: Any] {
+            var mapped: [String: String] = [:]
+            for (k, v) in dict {
+                if let s = stringValue(v), !s.isEmpty {
+                    mapped[k] = s
+                }
+            }
+            return mapped.isEmpty ? nil : mapped
+        }
+        if let str = rawValue as? String,
+           let data = str.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            return extractHeaders(from: obj)
+        }
+        return nil
+    }
+
+    public static func parsePlayURLResponse(
+        json: [String: Any],
+        fallbackURL: String,
+        site: SiteConfig? = nil
+    ) -> PlayUrlResult {
+        let payload: [String: Any]
+        if json["url"] == nil, let nested = json["data"] as? [String: Any] {
+            payload = nested
+        } else {
+            payload = json
+        }
+
+        var rawUrl = extractPlayURL(from: payload["url"])
+        if rawUrl.isEmpty,
+           (fallbackURL.lowercased().hasPrefix("http://") || fallbackURL.lowercased().hasPrefix("https://")) {
+            rawUrl = fallbackURL
+        }
+
+        let resolvedUrl = normalizePlayableURLString(rawUrl, site: site) ?? ""
+
+        let headers = extractHeaders(from: payload["headers"])
+            ?? extractHeaders(from: payload["header"])
+            ?? extractHeaders(from: json["headers"])
+            ?? extractHeaders(from: json["header"])
+
+        var subtitles: [SubtitleSourceItem] = []
+        if let subs = (payload["subs"] as? [[String: Any]]) ?? (json["subs"] as? [[String: Any]]) {
+            for s in subs {
+                if let u = s["url"] as? String,
+                   let norm = normalizePlayableURLString(u, site: site) {
+                    subtitles.append(SubtitleSourceItem(url: norm, name: s["name"] as? String))
+                }
+            }
+        } else if let subt = (payload["subt"] as? String) ?? (json["subt"] as? String),
+                  let norm = normalizePlayableURLString(subt, site: site) {
+            subtitles.append(SubtitleSourceItem(url: norm, name: "片源字幕"))
+        }
+
+        let rawDanmu = stringValue(payload["danmu"])
+            ?? stringValue(payload["danmaku"])
+            ?? stringValue(json["danmu"])
+            ?? stringValue(json["danmaku"])
+        let normalizedDanmu = rawDanmu.flatMap { normalizePlayableURLString($0, site: site) ?? $0 }
 
         return PlayUrlResult(
             url: resolvedUrl,
             headers: headers,
-            danmu: stringValue(json["danmu"]) ?? stringValue(json["danmaku"]),
+            danmu: normalizedDanmu,
             subtitles: subtitles.isEmpty ? nil : subtitles,
-            parse: intValue(json["parse"]),
-            jx: intValue(json["jx"])
+            parse: intValue(payload["parse"]) ?? intValue(json["parse"]),
+            jx: intValue(payload["jx"]) ?? intValue(json["jx"])
         )
     }
 

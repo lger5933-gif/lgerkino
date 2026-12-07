@@ -161,7 +161,7 @@ public enum CatPawBundleHelper {
 
     /// Decodes direct upstream cloud media URL & headers embedded in `/proxy/...?...&pst=<base64url>` proxy links.
     public static func extractDirectMediaFromProxyURL(_ rawURL: String) -> (url: String, headers: [String: String])? {
-        guard let url = URL(string: rawURL),
+        guard let url = TVBoxClient.playableURL(from: rawURL),
               url.path.contains("/proxy/"),
               let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let pst = comps.queryItems?.first(where: { $0.name == "pst" })?.value,
@@ -179,7 +179,7 @@ public enum CatPawBundleHelper {
         guard let data = Data(base64Encoded: b64),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let target = (obj["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              let targetURL = URL(string: target),
+              let targetURL = TVBoxClient.playableURL(from: target),
               let scheme = targetURL.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else {
             return nil
@@ -190,10 +190,12 @@ public enum CatPawBundleHelper {
             for (k, v) in rawHeaders {
                 if let s = v as? String, !s.isEmpty {
                     headers[k] = s
+                } else if let n = v as? NSNumber {
+                    headers[k] = n.stringValue
                 }
             }
         }
-        return (target, headers)
+        return (targetURL.absoluteString, headers)
     }
 
     /// Extracts a local CatPawOpen `/website` configuration page URL from `baseset` category/detail text.
@@ -460,6 +462,19 @@ public actor EmbeddedCatPawRuntime {
         }
         lastWebsiteURLByBundle[target.absoluteString] = webURL
         return webURL
+    }
+
+    /// Resolves a relative `/proxy/...` path returned by an on-device CatPawOpen spider to its active local worker URL.
+    public func resolveRelativeProxyURL(_ relativePath: String, bundleURL: URL) async -> String? {
+        let trimmed = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/") else { return nil }
+        guard Self.isFrameworkPresent else { return nil }
+        guard let (cached, _) = try? await ensureBundleDownloaded(from: bundleURL, forceRedownload: false),
+              let port = try? await ensureWorkerPort(for: cached, bundleURL: bundleURL),
+              port > 0 else {
+            return nil
+        }
+        return "http://127.0.0.1:\(port)\(trimmed)"
     }
 
     /// Rewrites a loopback `/proxy/...` URL if iOS reclaimed sockets while backgrounded and the worker moved to a new port.

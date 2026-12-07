@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Obsidian frosted-glass site switcher sheet supporting Recent Sites, instant filtering,
-/// subscription grouping, and quick navigation to Source Management.
+/// Obsidian frosted-glass subscription & site switcher sheet.
+/// Lets the user directly switch between subscriptions (订阅配置) and pick a single VOD site
+/// (e.g. 玩偶4K) without popping up any search bar or keyboard.
 struct SitePickerSheet: View {
     @EnvironmentObject private var container: AppContainer
     @Environment(\.dismiss) private var dismiss
@@ -9,10 +10,50 @@ struct SitePickerSheet: View {
     let onOpenSourceManager: () -> Void
     var onOpenConfigCenter: (() -> Void)? = nil
 
-    @State private var searchText: String = ""
+    @State private var selectedSubscriptionId: String?
+
+    private var subscriptionsWithSites: [SubscriptionItem] {
+        container.store.subscriptions.filter { sub in
+            !(container.store.document.cachedSites[sub.id] ?? []).isEmpty
+        }
+    }
 
     private var allVisibleSites: [SiteConfig] {
         container.store.mergedSites(includeHidden: false)
+    }
+
+    private var activeSubscriptionId: String? {
+        if let selectedSubscriptionId {
+            return selectedSubscriptionId
+        }
+        return container.activeSite?.subscriptionId ?? subscriptionsWithSites.first?.id
+    }
+
+    private var displayedSites: [SiteConfig] {
+        guard let subId = activeSubscriptionId else {
+            return allVisibleSites
+        }
+        let raw = container.store.document.cachedSites[subId] ?? []
+        let sub = container.store.subscriptions.first(where: { $0.id == subId })
+        let subRuntime = sub?.runtimeUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        let resolved: [SiteConfig] = raw.compactMap { site in
+            var copy = site
+            if let pref = container.store.document.sitePreferences[site.id] {
+                copy.hidden = pref.hidden
+                copy.order = pref.order
+            }
+            if sub?.type == .catvod, !subRuntime.isEmpty {
+                copy.baseUrl = subRuntime
+            } else if (copy.baseUrl ?? "").isEmpty, !subRuntime.isEmpty {
+                copy.baseUrl = subRuntime
+            }
+            return copy.hidden ? nil : copy
+        }
+        return resolved.sorted { lhs, rhs in
+            if lhs.order != rhs.order { return lhs.order < rhs.order }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
     }
 
     private var recentSites: [SiteConfig] {
@@ -20,43 +61,33 @@ struct SitePickerSheet: View {
         return container.store.recentSiteIds.compactMap { byId[$0] }
     }
 
-    private var filteredSites: [SiteConfig] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return allVisibleSites }
-        return allVisibleSites.filter {
-            $0.name.lowercased().contains(q)
-                || $0.subscriptionName.lowercased().contains(q)
-                || $0.key.lowercased().contains(q)
-        }
-    }
-
     var body: some View {
         NavigationStack {
             ZStack {
                 ObsidianBackdrop(accentIntensity: 0.7)
 
-                VStack(spacing: 14) {
-                    searchBar
-                        .padding(.horizontal, 16)
-                        .padding(.top, 8)
-
-                    if allVisibleSites.isEmpty {
-                        emptyState
-                    } else {
-                        ScrollView(showsIndicators: false) {
-                            VStack(alignment: .leading, spacing: 18) {
-                                if searchText.isEmpty && !recentSites.isEmpty {
-                                    recentSection
-                                }
-                                allSitesSection
+                if allVisibleSites.isEmpty && subscriptionsWithSites.isEmpty {
+                    emptyState
+                } else {
+                    ScrollView(showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 18) {
+                            if subscriptionsWithSites.count > 1 {
+                                subscriptionSwitcherSection
                             }
-                            .padding(.horizontal, 16)
-                            .padding(.bottom, 28)
+
+                            if !recentSites.isEmpty {
+                                recentSection
+                            }
+
+                            sitesSection
                         }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 10)
+                        .padding(.bottom, 28)
                     }
                 }
             }
-            .navigationTitle("切换点播站点")
+            .navigationTitle("切换点播源")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -82,39 +113,63 @@ struct SitePickerSheet: View {
                             onOpenSourceManager()
                         }
                     } label: {
-                        Label("管理源", systemImage: "slider.horizontal.3")
+                        Label("管理订阅", systemImage: "slider.horizontal.3")
                             .font(.system(size: 13.5, weight: .medium))
                             .foregroundStyle(KinoTheme.Palette.amberBright)
                     }
+                }
+            }
+            .onAppear {
+                if selectedSubscriptionId == nil {
+                    selectedSubscriptionId = container.activeSite?.subscriptionId ?? subscriptionsWithSites.first?.id
                 }
             }
         }
         .preferredColorScheme(.dark)
     }
 
-    private var searchBar: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(KinoTheme.Palette.textSecondary)
-            TextField("搜索站点名称或订阅...", text: $searchText)
-                .font(KinoTheme.Typography.body)
-                .foregroundStyle(KinoTheme.Palette.textPrimary)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-            if !searchText.isEmpty {
-                Button {
-                    searchText = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(KinoTheme.Palette.textTertiary)
+    // MARK: - Subscription Config Switcher
+
+    private var subscriptionSwitcherSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            KinoSectionHeader("订阅配置", badge: "\(subscriptionsWithSites.count) 组")
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(subscriptionsWithSites) { sub in
+                        let isSelected = activeSubscriptionId == sub.id
+                        let isCurrentActiveSub = container.activeSite?.subscriptionId == sub.id
+                        Button {
+                            KinoHaptics.shared.selection()
+                            withAnimation(KinoTheme.Motion.standard) {
+                                selectedSubscriptionId = sub.id
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(isCurrentActiveSub ? KinoTheme.Palette.onlineGreen : (sub.enabled ? KinoTheme.Palette.amber : KinoTheme.Palette.textTertiary))
+                                    .frame(width: 6, height: 6)
+                                Text(sub.name)
+                                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                                    .foregroundStyle(isSelected ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 8)
+                            .kinoGlassCard(
+                                cornerRadius: KinoTheme.Radius.pill,
+                                tintOpacity: isSelected ? 0.86 : 0.68,
+                                highlighted: isSelected
+                            )
+                        }
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+                    }
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.78)
     }
+
+    // MARK: - Recent Sites
 
     private var recentSection: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -154,12 +209,18 @@ struct SitePickerSheet: View {
         }
     }
 
-    private var allSitesSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            KinoSectionHeader("全部可用站点", badge: "\(filteredSites.count) 站")
+    // MARK: - Sites for Selected Subscription
+
+    private var sitesSection: some View {
+        let activeSubName = subscriptionsWithSites.first(where: { $0.id == activeSubscriptionId })?.name
+        return VStack(alignment: .leading, spacing: 10) {
+            KinoSectionHeader(
+                activeSubName ?? "可用站点",
+                badge: "\(displayedSites.count) 站"
+            )
 
             LazyVStack(spacing: 8) {
-                ForEach(filteredSites) { site in
+                ForEach(displayedSites) { site in
                     let isSelected = container.activeSite?.id == site.id
                     Button {
                         container.selectSite(site)

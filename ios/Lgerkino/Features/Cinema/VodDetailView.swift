@@ -659,10 +659,13 @@ struct VodDetailView: View {
         let route = routes[routeIndex]
         let episode = route.episodes[episodeIndex]
         let needsLazyToken = site.subscriptionType == .catvod
+            || site.apiType == 3
             || site.apiType == 4
             || site.apiType == 10
             || site.apiType == 11
             || site.apiType == 13
+            || site.apiType == 14
+            || !TVBoxClient.isDirectMediaURL(episode.url)
             || CloudPanPlayToken.parse(episode.url) != nil
             || CloudShareLink.parse(urlString: episode.url) != nil
 
@@ -677,13 +680,14 @@ struct VodDetailView: View {
                     flag: route.name,
                     rawEpisodeURL: episode.url
                 )
-                guard let finalURL = URL(string: resolved.url), !resolved.url.isEmpty else {
+                guard let finalURL = TVBoxClient.playableURL(from: resolved.url, site: site),
+                      !resolved.url.isEmpty else {
                     throw TVBoxClientError.playURLNotFound
                 }
 
                 // Map all episodes in this route so HUD episode picker & auto-next work seamlessly
                 let playbackEpisodes: [PlaybackEpisode] = route.episodes.map { ep in
-                    let epURL = URL(string: ep.url) ?? finalURL
+                    let epURL = TVBoxClient.playableURL(from: ep.url, site: site) ?? finalURL
                     return PlaybackEpisode(
                         id: "\(route.name)-\(ep.index)",
                         title: ep.name,

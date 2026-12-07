@@ -27,6 +27,7 @@ struct CinemaView: View {
     @State private var isLoadingMore: Bool = false
     @State private var fromCacheBadge: Bool = false
     @State private var errorMessage: String?
+    @State private var loadedSiteId: String?
 
     @State private var showingSitePicker: Bool = false
     @State private var showingSourceManager: Bool = false
@@ -235,7 +236,9 @@ struct CinemaView: View {
             // Site selector capsule
             Button {
                 KinoHaptics.shared.tap()
-                if container.store.mergedSites(includeHidden: false).isEmpty {
+                let hasAnySites = !container.store.mergedSites(includeHidden: false).isEmpty
+                    || container.store.document.cachedSites.values.contains(where: { !$0.isEmpty })
+                if !hasAnySites {
                     showingSourceManager = true
                 } else {
                     showingSitePicker = true
@@ -962,29 +965,42 @@ struct CinemaView: View {
 
     private func reloadActiveSite(forceRefresh: Bool) async {
         guard let site = container.activeSite else {
+            loadedSiteId = nil
             categories = []
+            filtersByType = [:]
             homeItems = []
             categoryItems = []
             errorMessage = nil
             return
         }
 
+        let switchedSite = loadedSiteId != site.id
+        loadedSiteId = site.id
         selectedCategoryId = "__HOME__"
         activeFilters = [:]
         showFilterPanel = false
         errorMessage = nil
         heroIndex = 0
 
-        // Step 1: Instant SWR cached display if available
+        // Step 1: Instant SWR cached display if available; otherwise clear stale items from any previously selected site
         if !forceRefresh, let cached = await container.tvboxClient.cachedHome(for: site.id) {
             categories = cached.categories
             filtersByType = cached.filters
             homeItems = cached.list
+            categoryItems = []
             fromCacheBadge = true
             isRefreshingSWR = true
+            isLoading = false
         } else {
+            if switchedSite || homeItems.isEmpty {
+                categories = []
+                filtersByType = [:]
+                homeItems = []
+                categoryItems = []
+            }
             isLoading = true
             fromCacheBadge = false
+            isRefreshingSWR = false
         }
 
         // Step 2: Background / foreground live fetch

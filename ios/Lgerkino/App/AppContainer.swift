@@ -278,8 +278,35 @@ public final class AppContainer: ObservableObject {
 
     public func selectSite(_ site: SiteConfig) {
         KinoHaptics.shared.selection()
+        if let sub = store.subscriptions.first(where: { $0.id == site.subscriptionId }), !sub.enabled {
+            var enabledSub = sub
+            enabledSub.enabled = true
+            store.upsertSubscription(enabledSub)
+        }
         activeSite = site
         store.selectActiveSite(site.id)
+    }
+
+    /// Switches the active Cinema view to a specific subscription by enabling it (if needed)
+    /// and selecting its best reachable non-utility site.
+    @discardableResult
+    public func selectSubscription(_ subscriptionId: String) -> SiteConfig? {
+        if let sub = store.subscriptions.first(where: { $0.id == subscriptionId }), !sub.enabled {
+            var enabledSub = sub
+            enabledSub.enabled = true
+            store.upsertSubscription(enabledSub)
+        }
+        let subSites = store.mergedSites(includeHidden: false).filter { $0.subscriptionId == subscriptionId }
+        guard !subSites.isEmpty else { return nil }
+        let reachable = subSites.filter { LocalStore.isSiteLikelyReachable($0) }
+        let target = reachable.first(where: { !$0.isUtilityStub })
+            ?? reachable.first
+            ?? subSites.first(where: { !$0.isUtilityStub })
+            ?? subSites.first
+        if let target {
+            selectSite(target)
+        }
+        return target
     }
 
     public func presentPlayer(request: PlaybackMediaRequest) {

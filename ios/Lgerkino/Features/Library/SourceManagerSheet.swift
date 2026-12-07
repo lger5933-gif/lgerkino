@@ -273,6 +273,7 @@ struct SourceManagerSheet: View {
         let isExpanded = expandedSubId == sub.id
         let isInline = sub.url.lowercased().hasPrefix("local://")
         let isCatPaw = CatPawBundleHelper.isCatPawSubscriptionURL(sub.url)
+        let isActiveSub = container.activeSite?.subscriptionId == sub.id
         let deadSitesCount = sites.filter { site in
             if let h = healthBySiteId[site.id] { return !h.ok }
             return false
@@ -289,6 +290,9 @@ struct SourceManagerSheet: View {
                             isInline ? "本地批量" : (isCatPaw ? "猫源引擎" : (sub.type == .catvod ? "CATVOD" : "直连源")),
                             tone: (isCatPaw || sub.type == .catvod) ? .amber : .online
                         )
+                        if isActiveSub {
+                            KinoTelemetryBadge("当前使用", tone: .online, showDot: true)
+                        }
                     }
 
                     Text(isInline ? "本机粘贴/文件导入的直连片源（支持手机/平板同步）" : (sub.type == .catvod ? (sub.runtimeUrl ?? sub.url) : sub.url))
@@ -334,6 +338,21 @@ struct SourceManagerSheet: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
+                    if !sites.isEmpty && !isActiveSub {
+                        Button {
+                            if container.selectSubscription(sub.id) != nil {
+                                dismiss()
+                            }
+                        } label: {
+                            Text("切换使用")
+                                .font(KinoTheme.Typography.metaMedium)
+                                .foregroundStyle(Color(hex: 0x0B0C10))
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(KinoTheme.Palette.amberButtonGradient, in: Capsule(style: .continuous))
+                        }
+                    }
+
                     if !isInline {
                         Button {
                             Task { await refreshOne(sub) }
