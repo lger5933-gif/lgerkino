@@ -239,7 +239,7 @@ public final class DiscoverCatalogService: ObservableObject {
 
     // MARK: - Bangumi API
 
-    public static func fetchBangumiCalendar(session: URLSession = .shared) async throws -> BangumiCalendarWeek {
+    public nonisolated static func fetchBangumiCalendar(session: URLSession = .shared) async throws -> BangumiCalendarWeek {
         guard let url = URL(string: "https://api.bgm.tv/calendar") else {
             throw URLError(.badURL)
         }
@@ -253,7 +253,7 @@ public final class DiscoverCatalogService: ObservableObject {
         return try decodeBangumiCalendar(data: data)
     }
 
-    public static func decodeBangumiCalendar(data: Data, now: Date = Date()) throws -> BangumiCalendarWeek {
+    public nonisolated static func decodeBangumiCalendar(data: Data, now: Date = Date()) throws -> BangumiCalendarWeek {
         guard let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
             throw URLError(.cannotParseResponse)
         }
@@ -333,7 +333,7 @@ public final class DiscoverCatalogService: ObservableObject {
         return BangumiCalendarWeek(fetchedAt: now, days: days)
     }
 
-    public static func fetchBangumiSubjectDetail(
+    public nonisolated static func fetchBangumiSubjectDetail(
         id: Int,
         fallbackItem: DiscoverItem,
         session: URLSession = .shared
@@ -386,7 +386,7 @@ public final class DiscoverCatalogService: ObservableObject {
 
     // MARK: - Douban Rexxar Catalog API
 
-    public static func fetchDoubanCollection(
+    public nonisolated static func fetchDoubanCollection(
         feed: DoubanFeed,
         start: Int = 0,
         count: Int = 24,
@@ -410,7 +410,7 @@ public final class DiscoverCatalogService: ObservableObject {
         return try decodeDoubanCollection(data: data)
     }
 
-    public static func decodeDoubanCollection(data: Data) throws -> [DiscoverItem] {
+    public nonisolated static func decodeDoubanCollection(data: Data) throws -> [DiscoverItem] {
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let rows = root["subject_collection_items"] as? [[String: Any]] else {
             throw URLError(.cannotParseResponse)
@@ -471,7 +471,7 @@ public final class DiscoverCatalogService: ObservableObject {
         }
     }
 
-    public static func searchDouban(query: String, session: URLSession = .shared) async throws -> [DiscoverItem] {
+    public nonisolated static func searchDouban(query: String, session: URLSession = .shared) async throws -> [DiscoverItem] {
         var comps = URLComponents(string: "https://m.douban.com/rexxar/api/v2/search")!
         comps.queryItems = [
             URLQueryItem(name: "q", value: query),
@@ -521,7 +521,7 @@ public final class DiscoverCatalogService: ObservableObject {
         }
     }
 
-    public static func fetchDoubanDetail(
+    public nonisolated static func fetchDoubanDetail(
         id: String,
         fallbackItem: DiscoverItem,
         session: URLSession = .shared
@@ -541,7 +541,7 @@ public final class DiscoverCatalogService: ObservableObject {
         return try decodeDoubanDetail(data: data, fallbackItem: fallbackItem)
     }
 
-    public static func decodeDoubanDetail(data: Data, fallbackItem: DiscoverItem) throws -> DiscoverDetailMetadata {
+    public nonisolated static func decodeDoubanDetail(data: Data, fallbackItem: DiscoverItem) throws -> DiscoverDetailMetadata {
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw URLError(.cannotParseResponse)
         }
@@ -605,7 +605,7 @@ public final class DiscoverCatalogService: ObservableObject {
 
     // MARK: - Helpers & Disk SWR Cache
 
-    private static func parseDoubanGenres(from cardSubtitle: String) -> [String] {
+    private nonisolated static func parseDoubanGenres(from cardSubtitle: String) -> [String] {
         // Example: "2026 / 罗马尼亚 法国 / 剧情 惊悚 / 导演 / 主演"
         let segments = cardSubtitle.split(separator: "/").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard segments.count >= 3 else { return [] }
@@ -615,7 +615,7 @@ public final class DiscoverCatalogService: ObservableObject {
             .filter { !$0.isEmpty }
     }
 
-    public static func upgradeToHTTPS(_ raw: String) -> String {
+    public nonisolated static func upgradeToHTTPS(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("http://") {
             return "https://" + trimmed.dropFirst("http://".count)
