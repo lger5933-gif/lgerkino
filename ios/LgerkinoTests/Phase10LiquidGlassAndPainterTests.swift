@@ -112,9 +112,10 @@ final class Phase10LiquidGlassAndPainterTests: XCTestCase {
             cid: 67890,
             title: "野钓大物实录",
             cover: "https://example.com/bili.jpg",
-            ownerName: "探钓山河",
             durationSeconds: 3002,
-            pubdate: 1_700_000_300
+            authorName: "探钓山河",
+            pubDate: 1_700_000_300,
+            progressSeconds: 500
         )
 
         let merged = WatchNowAggregator.mergeUpNext(

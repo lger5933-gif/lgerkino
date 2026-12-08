@@ -77,17 +77,18 @@ public enum WatchNowAggregator {
         }
 
         for card in biliHistory {
-            let viewAtMs = Double(card.pubdate > 1_000_000_000_000 ? card.pubdate : card.pubdate * 1000)
+            let viewAtMs = card.pubDate > 1_000_000_000_000 ? card.pubDate : card.pubDate * 1000
             let dur = Double(max(0, card.durationSeconds))
+            let pos = Double(max(0, card.progressSeconds ?? 0))
             entries.append(
                 WatchNowEntry(
                     id: "bili:\(card.bvid)",
                     kind: .bilibili,
                     title: card.title,
-                    episodeLabel: card.ownerName.isEmpty ? "Bilibili" : card.ownerName,
+                    episodeLabel: card.authorName.isEmpty ? "Bilibili" : card.authorName,
                     sourceName: "哔哩哔哩",
                     posterURL: card.cover,
-                    position: 0,
+                    position: pos,
                     duration: dur,
                     updatedAt: viewAtMs > 0 ? viewAtMs : 1,
                     vodHistoryItem: nil,
@@ -586,7 +587,7 @@ struct WatchNowView: View {
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                                     .fill(Color.black.opacity(0.28))
                                 KinoPosterImage(
-                                    urlString: liveFav.channelLogo ?? "",
+                                    urlString: liveFav.logo ?? "",
                                     cornerRadius: 12,
                                     placeholderIcon: "dot.radiowaves.left.and.right",
                                     maxPixelSize: 320,
