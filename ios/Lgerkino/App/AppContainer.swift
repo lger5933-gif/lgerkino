@@ -56,7 +56,7 @@ public struct DeviceTelemetry: Equatable, Sendable {
 /// Root dependency injection container and shared reactive UI state for Lgerkino.
 @MainActor
 public final class AppContainer: ObservableObject {
-    @Published public var selectedTab: AppTab = .cinema
+    @Published public var selectedTab: AppTab = .watchNow
     @Published public var activePlaybackRequest: PlaybackMediaRequest?
     @Published public var activeSite: SiteConfig?
     @Published public var storeRevision: Int = 0
@@ -95,6 +95,17 @@ public final class AppContainer: ObservableObject {
     @Published public var glassTheme: KinoGlassTheme {
         didSet {
             userDefaults.set(glassTheme.rawValue, forKey: DefaultsKey.glassTheme)
+        }
+    }
+    @Published public var accentPalette: KinoAccentPalette {
+        didSet {
+            userDefaults.set(accentPalette.rawValue, forKey: DefaultsKey.accentPalette)
+        }
+    }
+    @Published public var dockTabs: [AppTab] {
+        didSet {
+            let raw = dockTabs.map(\.rawValue)
+            userDefaults.set(raw, forKey: DefaultsKey.dockTabs)
         }
     }
     @Published public var isCinemaAggregatedMode: Bool {
@@ -148,6 +159,8 @@ public final class AppContainer: ObservableObject {
         static let rememberSpeed = "lgerkino.pref.rememberSpeed"
         static let autoPlayNext = "lgerkino.pref.autoPlayNext"
         static let glassTheme = "lgerkino.pref.glassTheme"
+        static let accentPalette = "lgerkino.pref.accentPalette"
+        static let dockTabs = "lgerkino.pref.dockTabs"
         static let cinemaAggregatedMode = "lgerkino.pref.cinemaAggregatedMode"
     }
 
@@ -191,6 +204,10 @@ public final class AppContainer: ObservableObject {
         let storedRememberSpeed = userDefaults.object(forKey: DefaultsKey.rememberSpeed) as? Bool ?? true
         let storedAutoPlayNext = userDefaults.object(forKey: DefaultsKey.autoPlayNext) as? Bool ?? true
         let storedGlassTheme = (userDefaults.string(forKey: DefaultsKey.glassTheme)).flatMap(KinoGlassTheme.init(rawValue:)) ?? .obsidian
+        let storedAccentPalette = (userDefaults.string(forKey: DefaultsKey.accentPalette)).flatMap(KinoAccentPalette.init(rawValue:)) ?? .rosePink
+        let storedDockRaw = userDefaults.stringArray(forKey: DefaultsKey.dockTabs) ?? []
+        let parsedDock = storedDockRaw.compactMap(AppTab.init(rawValue:))
+        let resolvedDock = Self.normalizedDockTabs(parsedDock)
         let storedAggregated = userDefaults.object(forKey: DefaultsKey.cinemaAggregatedMode) as? Bool ?? true
 
         self.hapticsEnabled = storedHaptics
@@ -199,6 +216,8 @@ public final class AppContainer: ObservableObject {
         self.rememberSpeedAcrossEpisodes = storedRememberSpeed
         self.autoPlayNextEpisode = storedAutoPlayNext
         self.glassTheme = storedGlassTheme
+        self.accentPalette = storedAccentPalette
+        self.dockTabs = resolvedDock
         self.isCinemaAggregatedMode = storedAggregated
         self.telemetry = DeviceTelemetry.current()
         self.activeSite = resolvedStore.preferredActiveSite()
@@ -303,6 +322,34 @@ public final class AppContainer: ObservableObject {
     public func toggleGlassTheme() {
         KinoHaptics.shared.selection()
         glassTheme = (glassTheme == .obsidian) ? .translucent : .obsidian
+    }
+
+    public func replaceDockSlot(at index: Int, with tab: AppTab) {
+        guard dockTabs.indices.contains(index) else { return }
+        var updated = dockTabs
+        if let existingIdx = updated.firstIndex(of: tab) {
+            updated.swapAt(existingIdx, index)
+        } else {
+            updated[index] = tab
+        }
+        dockTabs = updated
+        KinoHaptics.shared.selection()
+    }
+
+    public func resetDockTabs() {
+        dockTabs = AppTab.defaultDockTabs
+        KinoHaptics.shared.selection()
+    }
+
+    private static func normalizedDockTabs(_ candidates: [AppTab]) -> [AppTab] {
+        var unique: [AppTab] = []
+        for tab in candidates where !unique.contains(tab) {
+            unique.append(tab)
+        }
+        guard unique.count == 5 else {
+            return AppTab.defaultDockTabs
+        }
+        return unique
     }
 
     /// Switches the active Cinema view to a specific subscription by enabling it (if needed)

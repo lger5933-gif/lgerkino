@@ -8,9 +8,10 @@ struct AdaptiveRootView: View {
     @EnvironmentObject private var container: AppContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.kinoGlassTheme) private var glassTheme
+    @Environment(\.kinoAccentPalette) private var accentPalette
 
     @State private var isSidebarCompactRail: Bool = false
-    @State private var visitedTabs: Set<AppTab> = [.cinema]
+    @State private var visitedTabs: Set<AppTab> = [.watchNow]
     @State private var popToRootCounters: [AppTab: Int] = [:]
     @Namespace private var dockNamespace
     @Namespace private var sidebarNamespace
@@ -50,11 +51,11 @@ struct AdaptiveRootView: View {
         .background {
             // Hardware keyboard shortcuts for iPad Magic Keyboard
             Group {
-                Button("") { selectOrPop(.cinema) }.keyboardShortcut("1", modifiers: .command)
-                Button("") { selectOrPop(.live) }.keyboardShortcut("2", modifiers: .command)
-                Button("") { selectOrPop(.bilibili) }.keyboardShortcut("3", modifiers: .command)
-                Button("") { selectOrPop(.search) }.keyboardShortcut("4", modifiers: .command)
-                Button("") { selectOrPop(.library) }.keyboardShortcut("5", modifiers: .command)
+                Button("") { if container.dockTabs.indices.contains(0) { selectOrPop(container.dockTabs[0]) } }.keyboardShortcut("1", modifiers: .command)
+                Button("") { if container.dockTabs.indices.contains(1) { selectOrPop(container.dockTabs[1]) } }.keyboardShortcut("2", modifiers: .command)
+                Button("") { if container.dockTabs.indices.contains(2) { selectOrPop(container.dockTabs[2]) } }.keyboardShortcut("3", modifiers: .command)
+                Button("") { if container.dockTabs.indices.contains(3) { selectOrPop(container.dockTabs[3]) } }.keyboardShortcut("4", modifiers: .command)
+                Button("") { if container.dockTabs.indices.contains(4) { selectOrPop(container.dockTabs[4]) } }.keyboardShortcut("5", modifiers: .command)
                 Button("") { selectOrPop(.search) }.keyboardShortcut("f", modifiers: .command)
             }
             .opacity(0)
@@ -65,6 +66,7 @@ struct AdaptiveRootView: View {
             FullScreenPlayerView(request: request)
                 .environmentObject(container)
                 .environment(\.kinoGlassTheme, container.glassTheme)
+                .environment(\.kinoAccentPalette, container.accentPalette)
         }
     }
 
@@ -103,6 +105,10 @@ struct AdaptiveRootView: View {
     @ViewBuilder
     private func tabRootView(for tab: AppTab, popCounter: Int) -> some View {
         switch tab {
+        case .watchNow:
+            WatchNowView(popToRootTrigger: popCounter)
+        case .discover:
+            CinemaView(popToRootTrigger: popCounter)
         case .cinema:
             CinemaView(popToRootTrigger: popCounter)
         case .live:
@@ -112,7 +118,7 @@ struct AdaptiveRootView: View {
         case .search:
             SearchView(popToRootTrigger: popCounter)
         case .library:
-            LibraryView()
+            MoreHubView(popToRootTrigger: popCounter)
         }
     }
 
@@ -125,15 +131,17 @@ struct AdaptiveRootView: View {
 
             if container.isRootTabBarVisible {
                 FloatingGlassDock(
+                    tabs: container.dockTabs,
                     selectedTab: container.selectedTab,
+                    accentPalette: container.accentPalette,
                     namespace: dockNamespace,
                     isWideIsland: isCenteredIsland,
                     onSelect: { tab in
                         selectOrPop(tab)
                     }
                 )
-                .frame(maxWidth: isCenteredIsland ? 396 : .infinity)
-                .padding(.horizontal, isCenteredIsland ? 0 : 18)
+                .frame(maxWidth: isCenteredIsland ? 420 : .infinity)
+                .padding(.horizontal, isCenteredIsland ? 0 : 16)
                 .padding(.bottom, isCenteredIsland ? 10 : 4)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -218,7 +226,7 @@ struct AdaptiveRootView: View {
             // Navigation items
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 5) {
-                    ForEach(AppTab.allCases) { tab in
+                    ForEach(container.dockTabs) { tab in
                         iPadSidebarRow(tab: tab)
                     }
                 }
@@ -310,10 +318,10 @@ struct AdaptiveRootView: View {
                     VStack(spacing: 3.5) {
                         Image(systemName: isSelected ? tab.selectedSystemImage : tab.systemImage)
                             .font(.system(size: 16.5, weight: isSelected ? .semibold : .regular))
-                            .foregroundStyle(isSelected ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary)
+                            .foregroundStyle(isSelected ? accentPalette.bright : KinoTheme.Palette.textSecondary)
                         Text(tab.title)
                             .font(.system(size: 9.5, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textTertiary)
+                            .foregroundStyle(isSelected ? accentPalette.bright : KinoTheme.Palette.textTertiary)
                             .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity)
@@ -322,7 +330,7 @@ struct AdaptiveRootView: View {
                     HStack(spacing: 11) {
                         Image(systemName: isSelected ? tab.selectedSystemImage : tab.systemImage)
                             .font(.system(size: 15.5, weight: isSelected ? .semibold : .regular))
-                            .foregroundStyle(isSelected ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary)
+                            .foregroundStyle(isSelected ? accentPalette.bright : KinoTheme.Palette.textSecondary)
                             .frame(width: 22)
 
                         Text(tab.title)
@@ -342,14 +350,14 @@ struct AdaptiveRootView: View {
                         .fill(
                             isTranslucent
                                 ? Color.white.opacity(0.14)
-                                : KinoTheme.Palette.amberGlow.opacity(0.82)
+                                : accentPalette.glow.opacity(0.88)
                         )
                         .overlay {
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .strokeBorder(
                                     LinearGradient(
                                         colors: [
-                                            KinoTheme.Palette.amberBright.opacity(isTranslucent ? 0.62 : 0.48),
+                                            accentPalette.bright.opacity(isTranslucent ? 0.62 : 0.48),
                                             Color.white.opacity(isTranslucent ? 0.24 : 0.08)
                                         ],
                                         startPoint: .topLeading,
@@ -367,99 +375,70 @@ struct AdaptiveRootView: View {
     }
 }
 
-// MARK: - Silky Floating Frosted Glass Dock
+// MARK: - Silky Floating Liquid Glass Dock
 
 private struct FloatingGlassDock: View {
     @Environment(\.kinoGlassTheme) private var glassTheme
 
+    let tabs: [AppTab]
     let selectedTab: AppTab
+    let accentPalette: KinoAccentPalette
     let namespace: Namespace.ID
     var isWideIsland: Bool = false
     let onSelect: (AppTab) -> Void
 
     var body: some View {
         let isTranslucent = glassTheme == .translucent
-        HStack(spacing: isWideIsland ? 6 : 2) {
-            ForEach(AppTab.allCases) { tab in
-                let isSelected = selectedTab == tab
-                Button {
-                    onSelect(tab)
-                } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: isSelected ? tab.selectedSystemImage : tab.systemImage)
-                            .font(.system(size: 16.5, weight: isSelected ? .semibold : .regular))
-                            .scaleEffect(isSelected ? 1.10 : 1.0)
-                            .animation(KinoTheme.Motion.bouncy, value: isSelected)
-                            .frame(height: 19)
+        KinoGlassGroup(spacing: 6) {
+            HStack(spacing: isWideIsland ? 6 : 2) {
+                ForEach(tabs) { tab in
+                    let isSelected = selectedTab == tab
+                    Button {
+                        onSelect(tab)
+                    } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: isSelected ? tab.selectedSystemImage : tab.systemImage)
+                                .font(.system(size: 16.5, weight: isSelected ? .semibold : .regular))
+                                .scaleEffect(isSelected ? 1.10 : 1.0)
+                                .animation(KinoTheme.Motion.bouncy, value: isSelected)
+                                .frame(height: 19)
 
-                        Text(tab.title)
-                            .font(.system(size: 9.5, weight: isSelected ? .semibold : .medium))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(isSelected ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary.opacity(0.86))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 46)
-                    .overlay(alignment: .bottom) {
-                        if isSelected {
-                            Capsule(style: .continuous)
-                                .fill(KinoTheme.Palette.amberBright)
-                                .frame(width: 14, height: 2.2)
-                                .padding(.bottom, 2)
-                                .matchedGeometryEffect(id: "dockDot", in: namespace)
+                            Text(tab.title)
+                                .font(.system(size: 9.5, weight: isSelected ? .semibold : .medium))
+                                .lineLimit(1)
                         }
-                    }
-                    .background {
-                        if isSelected {
-                            Capsule(style: .continuous)
-                                .fill(
-                                    isTranslucent
-                                        ? Color.white.opacity(0.16)
-                                        : KinoTheme.Palette.amber.opacity(0.14)
-                                )
-                                .overlay {
-                                    Capsule(style: .continuous)
-                                        .strokeBorder(
-                                            KinoTheme.Palette.amberBright.opacity(isTranslucent ? 0.50 : 0.34),
-                                            lineWidth: 0.6
-                                        )
-                                }
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 3)
-                                .matchedGeometryEffect(id: "dockPill", in: namespace)
+                        .foregroundStyle(isSelected ? accentPalette.bright : KinoTheme.Palette.textSecondary.opacity(0.88))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 48)
+                        .background {
+                            if isSelected {
+                                Capsule(style: .continuous)
+                                    .fill(
+                                        isTranslucent
+                                            ? Color.white.opacity(0.18)
+                                            : accentPalette.primary.opacity(0.18)
+                                    )
+                                    .overlay {
+                                        Capsule(style: .continuous)
+                                            .strokeBorder(
+                                                accentPalette.bright.opacity(isTranslucent ? 0.55 : 0.38),
+                                                lineWidth: 0.65
+                                            )
+                                    }
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 3)
+                                    .matchedGeometryEffect(id: "dockPill", in: namespace)
+                            }
                         }
+                        .contentShape(Rectangle())
                     }
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background {
-            ZStack {
-                Capsule(style: .continuous)
-                    .fill(.ultraThinMaterial)
-                Capsule(style: .continuous)
-                    .fill(
-                        isTranslucent
-                            ? Color.white.opacity(0.10)
-                            : Color(hex: 0x090C12).opacity(0.56)
-                    )
-                Capsule(style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(isTranslucent ? 0.18 : 0.09),
-                                Color.clear
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                Capsule(style: .continuous)
-                    .strokeBorder(KinoTheme.Palette.glassRim(for: glassTheme), lineWidth: isTranslucent ? 0.8 : 0.65)
-            }
-            .shadow(color: Color.black.opacity(isTranslucent ? 0.30 : 0.55), radius: 20, x: 0, y: 10)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .kinoLiquidGlass(interactive: true, in: Capsule(style: .continuous))
+            .shadow(color: Color.black.opacity(isTranslucent ? 0.28 : 0.50), radius: 22, x: 0, y: 10)
         }
     }
 }

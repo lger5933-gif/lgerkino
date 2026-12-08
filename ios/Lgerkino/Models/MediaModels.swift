@@ -2,7 +2,9 @@ import Foundation
 
 // MARK: - Primary Navigation Destinations
 
-public enum AppTab: String, CaseIterable, Identifiable, Hashable, Sendable {
+public enum AppTab: String, CaseIterable, Identifiable, Hashable, Codable, Sendable {
+    case watchNow
+    case discover
     case cinema
     case live
     case bilibili
@@ -11,43 +13,54 @@ public enum AppTab: String, CaseIterable, Identifiable, Hashable, Sendable {
 
     public var id: String { rawValue }
 
+    /// Default 5-slot Yingxia floating dock layout: 现在观看 · 发现 · 直播 · 全局搜索 · 更多
+    public static let defaultDockTabs: [AppTab] = [.watchNow, .discover, .live, .search, .library]
+
     public var title: String {
         switch self {
+        case .watchNow: return "现在观看"
+        case .discover: return "发现"
         case .cinema: return "影院"
         case .live: return "直播"
         case .bilibili: return "Bilibili"
         case .search: return "搜索"
-        case .library: return "我的"
+        case .library: return "更多"
         }
     }
 
     public var subtitle: String {
         switch self {
+        case .watchNow: return "待播清单 · 续播 · 收藏"
+        case .discover: return "片库 · 榜单 · 放送表"
         case .cinema: return "TVBox · CatVod · T4"
         case .live: return "IPTV · Angel Live"
         case .bilibili: return "纯净 4K · 无广告"
         case .search: return "全源并发聚合"
-        case .library: return "历史 · 插件 · 同步"
+        case .library: return "片源 · 网盘 · 外观 · 同步"
         }
     }
 
     public var systemImage: String {
         switch self {
+        case .watchNow: return "play.circle"
+        case .discover: return "sparkles.tv"
         case .cinema: return "film.stack"
         case .live: return "dot.radiowaves.left.and.right"
         case .bilibili: return "play.tv"
         case .search: return "magnifyingglass"
-        case .library: return "person.crop.circle"
+        case .library: return "ellipsis.circle"
         }
     }
 
     public var selectedSystemImage: String {
         switch self {
+        case .watchNow: return "play.circle.fill"
+        case .discover: return "sparkles.tv.fill"
         case .cinema: return "film.stack.fill"
         case .live: return "dot.radiowaves.left.and.right"
         case .bilibili: return "play.tv.fill"
         case .search: return "magnifyingglass"
-        case .library: return "person.crop.circle.fill"
+        case .library: return "ellipsis.circle.fill"
         }
     }
 }

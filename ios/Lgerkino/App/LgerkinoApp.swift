@@ -45,8 +45,9 @@ struct LgerkinoApp: App {
                 .environmentObject(container.bilibiliClient)
                 .environmentObject(container.searchAggregator)
                 .environment(\.kinoGlassTheme, container.glassTheme)
+                .environment(\.kinoAccentPalette, container.accentPalette)
                 .preferredColorScheme(.dark)
-                .tint(KinoTheme.Palette.amber)
+                .tint(KinoTheme.Palette.accent(for: container.accentPalette))
                 .onChange(of: scenePhase) { newPhase in
                     if newPhase == .background {
                         container.handleBackgroundTransition()

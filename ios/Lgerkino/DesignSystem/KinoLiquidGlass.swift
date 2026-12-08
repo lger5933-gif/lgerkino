@@ -1,0 +1,184 @@
+import SwiftUI
+
+// MARK: - iOS 26 Native Liquid Glass Container & Modifiers (with iOS 16-18 Frosted Glass Fallback)
+
+/// Groups adjacent Liquid Glass elements so they optically merge on iOS 26+ via `GlassEffectContainer`.
+public struct KinoGlassGroup<Content: View>: View {
+    public var spacing: CGFloat?
+    @ViewBuilder public var content: Content
+
+    public init(spacing: CGFloat? = nil, @ViewBuilder content: () -> Content) {
+        self.spacing = spacing
+        self.content = content()
+    }
+
+    public var body: some View {
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) {
+                content
+            }
+        } else {
+            content
+        }
+    }
+}
+
+public extension View {
+    /// Applies native iOS 26 `.glassEffect` when available, falling back to high-saturation frosted glass on iOS 16-18.
+    @ViewBuilder
+    func kinoLiquidGlass<S: Shape>(
+        tint: Color? = nil,
+        interactive: Bool = false,
+        in shape: S
+    ) -> some View {
+        if #available(iOS 26.0, *) {
+            self.glassEffect(
+                KinoGlassBuilder.makeGlass(tint: tint, interactive: interactive),
+                in: shape
+            )
+        } else {
+            self.background {
+                ZStack {
+                    shape.fill(.ultraThinMaterial)
+                    if let tint {
+                        shape.fill(tint.opacity(0.24))
+                    } else {
+                        shape.fill(Color.white.opacity(0.06))
+                    }
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(0.32),
+                                Color.white.opacity(0.10),
+                                Color.white.opacity(0.18)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.65
+                    )
+                }
+            }
+            .clipShape(shape)
+        }
+    }
+
+    /// Unified capsule chrome group (e.g. top-right filter/search capsule or player control pill).
+    func kinoChromeCapsuleGroup(padding: CGFloat = 4, tint: Color? = nil) -> some View {
+        self.padding(padding)
+            .kinoLiquidGlass(tint: tint, interactive: true, in: Capsule(style: .continuous))
+    }
+}
+
+@available(iOS 26.0, *)
+private enum KinoGlassBuilder {
+    static func makeGlass(tint: Color?, interactive: Bool) -> Glass {
+        var glass = Glass.regular
+        if let tint {
+            glass = glass.tint(tint)
+        }
+        if interactive {
+            glass = glass.interactive()
+        }
+        return glass
+    }
+}
+
+// MARK: - Circular Action Plate Button (48x48pt WatchPage Style)
+
+/// Circular 48x48pt Liquid Glass action button with bottom count/label (mirrors Yingxia WatchPage action plates).
+public struct KinoWatchPlateButton: View {
+    public let systemImage: String
+    public let label: String
+    public var isActive: Bool = false
+    public var activeTint: Color = Color(hex: 0xFF4D88)
+    public var inkColor: Color = .white
+    public let action: () -> Void
+
+    public init(
+        systemImage: String,
+        label: String,
+        isActive: Bool = false,
+        activeTint: Color = Color(hex: 0xFF4D88),
+        inkColor: Color = .white,
+        action: @escaping () -> Void
+    ) {
+        self.systemImage = systemImage
+        self.label = label
+        self.isActive = isActive
+        self.activeTint = activeTint
+        self.inkColor = inkColor
+        self.action = action
+    }
+
+    public var body: some View {
+        Button {
+            KinoHaptics.shared.tap()
+            action()
+        } label: {
+            VStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(isActive ? activeTint : inkColor)
+                    .frame(width: 48, height: 48)
+                    .kinoLiquidGlass(
+                        tint: isActive ? activeTint.opacity(0.45) : nil,
+                        interactive: true,
+                        in: Circle()
+                    )
+
+                Text(label)
+                    .font(.system(size: 11, weight: .medium, design: .rounded).monospacedDigit())
+                    .foregroundStyle(isActive ? activeTint : inkColor.opacity(0.82))
+                    .lineLimit(1)
+            }
+        }
+        .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
+    }
+}
+
+// MARK: - Prominent Liquid Glass Capsule CTA Button
+
+/// High-contrast accent-tinted Liquid Glass capsule button for hero "Continue / Play" actions.
+public struct KinoCapsulePlayButton: View {
+    public let title: String
+    public var systemImage: String = "play.fill"
+    public var accentColor: Color
+    public let action: () -> Void
+
+    public init(
+        title: String,
+        systemImage: String = "play.fill",
+        accentColor: Color,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.systemImage = systemImage
+        self.accentColor = accentColor
+        self.action = action
+    }
+
+    public var body: some View {
+        Button {
+            KinoHaptics.shared.tap()
+            action()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 14, weight: .bold))
+                Text(title)
+                    .font(.system(size: 15.5, weight: .semibold, design: .rounded))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 28)
+            .padding(.vertical, 13)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(accentColor.opacity(0.86))
+            )
+            .kinoLiquidGlass(tint: accentColor, interactive: true, in: Capsule(style: .continuous))
+            .shadow(color: accentColor.opacity(0.35), radius: 14, x: 0, y: 6)
+        }
+        .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+    }
+}

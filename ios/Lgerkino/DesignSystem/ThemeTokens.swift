@@ -59,10 +59,82 @@ private struct KinoGlassThemeKey: EnvironmentKey {
     static let defaultValue: KinoGlassTheme = .obsidian
 }
 
+// MARK: - Multi-Theme Accent Palette (Yingxia Rose Pink Default + 5 Curated Palettes)
+
+public enum KinoAccentPalette: String, CaseIterable, Identifiable, Codable, Sendable {
+    case rosePink
+    case classicSlate
+    case ocean
+    case violet
+    case mint
+    case amber
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .rosePink: return "樱花玫瑰"
+        case .classicSlate: return "经典极夜"
+        case .ocean: return "深海蓝"
+        case .violet: return "紫罗兰"
+        case .mint: return "薄荷青"
+        case .amber: return "琥珀金"
+        }
+    }
+
+    public var primaryHex: UInt32 {
+        switch self {
+        case .rosePink: return 0xFF4D88
+        case .classicSlate: return 0x7A99C2
+        case .ocean: return 0x3B82F6
+        case .violet: return 0x8B5CF6
+        case .mint: return 0x10B981
+        case .amber: return 0xE5A95C
+        }
+    }
+
+    public var brightHex: UInt32 {
+        switch self {
+        case .rosePink: return 0xFF7AA8
+        case .classicSlate: return 0x9FBBE0
+        case .ocean: return 0x60A5FA
+        case .violet: return 0xA78BFA
+        case .mint: return 0x34D399
+        case .amber: return 0xF4C482
+        }
+    }
+
+    public var deepHex: UInt32 {
+        switch self {
+        case .rosePink: return 0xD12A64
+        case .classicSlate: return 0x52719A
+        case .ocean: return 0x2563EB
+        case .violet: return 0x6D28D9
+        case .mint: return 0x059669
+        case .amber: return 0xB87D38
+        }
+    }
+
+    public var primary: Color { Color(hex: primaryHex) }
+    public var bright: Color { Color(hex: brightHex) }
+    public var deep: Color { Color(hex: deepHex) }
+    public var glow: Color { Color(hex: primaryHex, opacity: 0.18) }
+    public var stroke: Color { Color(hex: primaryHex, opacity: 0.42) }
+}
+
+private struct KinoAccentPaletteKey: EnvironmentKey {
+    static let defaultValue: KinoAccentPalette = .rosePink
+}
+
 public extension EnvironmentValues {
     var kinoGlassTheme: KinoGlassTheme {
         get { self[KinoGlassThemeKey.self] }
         set { self[KinoGlassThemeKey.self] = newValue }
+    }
+
+    var kinoAccentPalette: KinoAccentPalette {
+        get { self[KinoAccentPaletteKey.self] }
+        set { self[KinoAccentPaletteKey.self] = newValue }
     }
 }
 
@@ -147,6 +219,19 @@ public enum KinoTheme {
             endPoint: .bottomTrailing
         )
 
+        /// Dynamic accent helpers for multi-theme support
+        public static func accent(for palette: KinoAccentPalette) -> Color { palette.primary }
+        public static func accentBright(for palette: KinoAccentPalette) -> Color { palette.bright }
+        public static func accentGlow(for palette: KinoAccentPalette) -> Color { palette.glow }
+        public static func accentStroke(for palette: KinoAccentPalette) -> Color { palette.stroke }
+        public static func accentButtonGradient(for palette: KinoAccentPalette) -> LinearGradient {
+            LinearGradient(
+                colors: [palette.bright, palette.primary, palette.deep],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        }
+
         /// Obsidian ambient top sheen
         public static let ambientBackdropGradient = RadialGradient(
             colors: [
@@ -171,8 +256,11 @@ public enum KinoTheme {
         public static let meta = Font.system(size: 12, weight: .regular, design: .default)
         public static let metaMedium = Font.system(size: 12, weight: .medium, design: .default)
         public static let micro = Font.system(size: 10.5, weight: .semibold, design: .default)
-        public static let telemetry = Font.system(size: 11.5, weight: .medium, design: .default).monospacedDigit()
-        public static let telemetryLarge = Font.system(size: 20, weight: .semibold, design: .default).monospacedDigit()
+        public static let telemetry = Font.system(size: 11.5, weight: .medium, design: .rounded).monospacedDigit()
+        public static let telemetryLarge = Font.system(size: 20, weight: .semibold, design: .rounded).monospacedDigit()
+        public static let heroDisplay = Font.system(size: 32, weight: .bold, design: .default)
+        public static let ratingBadge = Font.system(size: 11.5, weight: .semibold, design: .rounded).monospacedDigit()
+        public static let progressMetric = Font.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit()
     }
 
     // MARK: Geometry & Spacing

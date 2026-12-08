@@ -90,7 +90,7 @@ final class Phase0CoreTests: XCTestCase {
         defer { suite.removePersistentDomain(forName: suiteName) }
 
         let container = AppContainer(userDefaults: suite, keychain: KeychainStore(service: suiteName))
-        XCTAssertEqual(container.selectedTab, .cinema)
+        XCTAssertEqual(container.selectedTab, .watchNow)
         XCTAssertEqual(container.preferredHoldSpeed, 2.0)
 
         container.selectTab(.bilibili)

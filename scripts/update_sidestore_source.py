@@ -14,11 +14,11 @@ from typing import Any
 
 
 APP_DESCRIPTION = (
-    "Lgerkino 是一款专为 iPhone 与 iPad（iOS 16+）打造的纯原生聚合影院客户端：\n"
+    "Lgerkino 2.0 是一款专为 iPhone 与 iPad（iOS 16+ / iOS 26 Liquid Glass）打造的纯原生聚合影院客户端：\n"
+    "• 映匣级液态玻璃视觉重构：支持 iOS 26 原生 Liquid Glass 折射材质、通顶全出血封面动态取色画布、6 套精选主题色系（默认樱花玫瑰粉）与自定义 5 槽位底栏\n"
+    "• 全新「现在观看」沉浸式首屏：跨源合并 VOD 点播、Bilibili 4K 与网盘观影进度的待播清单巨幕轮播，一键续播\n"
     "• 手机本地直跑猫源（.js.md5）：内置 NodeMobile（无 JIT Node.js 26 运行时），直接解析运行 CatPawOpen 全站点及自带「配置|中心 (/website)」网页\n"
-    "• 映匣式「片源与配置中心」：影院顶栏与「我的」首屏一键直达，支持网页内置一键登录夸克/UC/阿里/百度/115/天翼/移动/123网盘及局域网扫码推送\n"
-    "• 全格式点播兼容：支持 CatPawOpen (.js.md5)、TVBox 单仓/多仓/加密源、玩偶等网盘影视站、MoonTV JSON、苹果CMS、AppYS、T4 与异步 JS 爬虫\n"
-    "• 手机 ↔ 平板无缝同步：局域网直连、GitHub 私有 Gist 与 WebDAV 双向同步订阅源、网盘挂载配置、观看历史与收藏"
+    "• 全格式点播与双端同步：支持 TVBox 单仓/多仓/加密源、夸克等网盘直连、AngelLive 直播、120Hz 弹幕，以及局域网/Gist/WebDAV 双向同步"
 )
 
 
@@ -119,7 +119,7 @@ def build_source_json(
         ),
         "iconURL": icon_url,
         "website": website,
-        "tintColor": "#E5A00D",
+        "tintColor": "#FF4D88",
         "featuredApps": [meta["bundleIdentifier"]],
         "apps": [
             {
@@ -129,7 +129,7 @@ def build_source_json(
                 "subtitle": "iPhone & iPad 纯原生聚合影院 · 直播 · 弹幕 · Bilibili",
                 "localizedDescription": APP_DESCRIPTION,
                 "iconURL": icon_url,
-                "tintColor": "#E5A00D",
+                "tintColor": "#FF4D88",
                 "category": "entertainment",
                 "screenshotURLs": [],
                 "versions": versions,
