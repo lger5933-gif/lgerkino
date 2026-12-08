@@ -263,9 +263,20 @@ public final class BiliLocalMediaServer: @unchecked Sendable {
         let durlTarget: ProxiedMediaTarget?
     }
 
+    private struct CachedRangeEntry {
+        let data: Data
+        let header: String
+        var accessTick: UInt64
+    }
+
     private let stateLock = NSLock()
+    private let cacheLock = NSLock()
     private let serverQueue = DispatchQueue(label: "com.lgerkino.bili-media-proxy", qos: .userInitiated)
     private var sessions: [String: SessionEntry] = [:]
+    private var segmentCache: [String: CachedRangeEntry] = [:]
+    private var segmentCacheBytes: Int = 0
+    private var segmentCacheTick: UInt64 = 0
+    private let maxSegmentCacheBytes: Int = 14 * 1024 * 1024
     private let upstreamSession: URLSession
 
     #if canImport(Network)
@@ -277,9 +288,9 @@ public final class BiliLocalMediaServer: @unchecked Sendable {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.httpShouldSetCookies = false
         cfg.httpCookieAcceptPolicy = .never
-        cfg.timeoutIntervalForRequest = 15
+        cfg.timeoutIntervalForRequest = 14
         cfg.timeoutIntervalForResource = 180
-        cfg.httpMaximumConnectionsPerHost = 6
+        cfg.httpMaximumConnectionsPerHost = 12
         self.upstreamSession = URLSession(configuration: cfg)
     }
 
@@ -662,19 +673,19 @@ public final class BiliLocalMediaServer: @unchecked Sendable {
             }
         case "stream/video.m4s":
             if let target = entry.videoTarget {
-                proxyUpstream(target: target, headers: entry.headers, method: method, rangeHeader: reqHeaders["range"], on: connection)
+                proxyUpstream(cachePrefix: "\(entry.id)::v", target: target, headers: entry.headers, method: method, rangeHeader: reqHeaders["range"], on: connection)
             } else {
                 sendSimpleResponse(on: connection, status: "404 Not Found", contentType: "text/plain", body: Data())
             }
         case "stream/audio.m4s":
             if let target = entry.audioTarget {
-                proxyUpstream(target: target, headers: entry.headers, method: method, rangeHeader: reqHeaders["range"], on: connection)
+                proxyUpstream(cachePrefix: "\(entry.id)::a", target: target, headers: entry.headers, method: method, rangeHeader: reqHeaders["range"], on: connection)
             } else {
                 sendSimpleResponse(on: connection, status: "404 Not Found", contentType: "text/plain", body: Data())
             }
         case "stream/durl.mp4", "stream/durl.flv":
             if let target = entry.durlTarget {
-                proxyUpstream(target: target, headers: entry.headers, method: method, rangeHeader: reqHeaders["range"], on: connection)
+                proxyUpstream(cachePrefix: "\(entry.id)::d", target: target, headers: entry.headers, method: method, rangeHeader: reqHeaders["range"], on: connection)
             } else {
                 sendSimpleResponse(on: connection, status: "404 Not Found", contentType: "text/plain", body: Data())
             }
@@ -704,7 +715,46 @@ public final class BiliLocalMediaServer: @unchecked Sendable {
         })
     }
 
+    private func lookupCachedSegment(key: String) -> (header: String, data: Data)? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        guard var hit = segmentCache[key] else { return nil }
+        segmentCacheTick &+= 1
+        hit.accessTick = segmentCacheTick
+        segmentCache[key] = hit
+        return (hit.header, hit.data)
+    }
+
+    private func storeCachedSegment(key: String, header: String, data: Data) {
+        guard !data.isEmpty, data.count <= 3 * 1024 * 1024 else { return }
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        if let old = segmentCache[key] {
+            segmentCacheBytes -= old.data.count
+        }
+        segmentCacheTick &+= 1
+        segmentCache[key] = CachedRangeEntry(data: data, header: header, accessTick: segmentCacheTick)
+        segmentCacheBytes += data.count
+
+        if segmentCacheBytes > maxSegmentCacheBytes {
+            let sorted = segmentCache.sorted { $0.value.accessTick < $1.value.accessTick }
+            for (k, v) in sorted {
+                guard segmentCacheBytes > (maxSegmentCacheBytes * 3) / 4 else { break }
+                segmentCache.removeValue(forKey: k)
+                segmentCacheBytes -= v.data.count
+            }
+        }
+    }
+
+    public func clearSegmentCache() {
+        cacheLock.lock()
+        segmentCache.removeAll()
+        segmentCacheBytes = 0
+        cacheLock.unlock()
+    }
+
     private func proxyUpstream(
+        cachePrefix: String,
         target: ProxiedMediaTarget,
         headers: [String: String],
         method: String,
@@ -715,6 +765,18 @@ public final class BiliLocalMediaServer: @unchecked Sendable {
             guard let self else {
                 connection.cancel()
                 return
+            }
+
+            // Instant 0ms RAM cache hit for repeated init/sidx/scrubbing byte ranges
+            if method == "GET", let rangeHeader, Self.isSmallByteRange(rangeHeader) {
+                let cacheKey = "\(cachePrefix)::\(rangeHeader)"
+                if let cached = self.lookupCachedSegment(key: cacheKey) {
+                    var payload = Data(cached.header.utf8)
+                    payload.append(cached.data)
+                    _ = await self.sendAsync(data: payload, isComplete: true, on: connection)
+                    connection.cancel()
+                    return
+                }
             }
 
             let candidates = target.allCandidateURLs
@@ -746,7 +808,7 @@ public final class BiliLocalMediaServer: @unchecked Sendable {
                         return
                     }
 
-                    // For small HLS fMP4 byte-range segments (e.g. initRange / sidx / 2-6s segments <= 6MB),
+                    // For small HLS fMP4 byte-range segments (e.g. initRange / sidx / 2-6s segments <= 8MB),
                     // `URLSession.data(for:)` transfers directly in native C/CFNetwork buffers at full wire speed.
                     if let rangeHeader, Self.isSmallByteRange(rangeHeader) {
                         let (data, resp) = try await self.upstreamSession.data(for: req)
@@ -758,6 +820,7 @@ public final class BiliLocalMediaServer: @unchecked Sendable {
                             fallbackContentType: target.contentType,
                             fallbackContentLength: data.count
                         )
+                        self.storeCachedSegment(key: "\(cachePrefix)::\(rangeHeader)", header: respHeader, data: data)
                         var payload = Data(respHeader.utf8)
                         payload.append(data)
                         _ = await self.sendAsync(data: payload, isComplete: true, on: connection)

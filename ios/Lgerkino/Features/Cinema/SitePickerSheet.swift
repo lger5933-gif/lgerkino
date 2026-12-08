@@ -151,15 +151,11 @@ struct SitePickerSheet: View {
                         in: RoundedRectangle(cornerRadius: 9, style: .continuous)
                     )
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("全部聚合")
-                        .font(KinoTheme.Typography.cardTitle)
-                        .foregroundStyle(isAggregated ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary)
-                    Text("合并 \(prioritizedCount) 个片源，进入影片可直接切换播放源")
-                        .font(KinoTheme.Typography.meta)
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-                        .lineLimit(1)
-                }
+                Text("全部聚合")
+                    .font(KinoTheme.Typography.cardTitle)
+                    .foregroundStyle(isAggregated ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary)
+
+                KinoTelemetryBadge("\(prioritizedCount) 源", tone: isAggregated ? .amber : .neutral)
 
                 Spacer(minLength: 8)
 

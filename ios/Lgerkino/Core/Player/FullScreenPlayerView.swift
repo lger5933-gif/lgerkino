@@ -44,12 +44,12 @@ public struct FullScreenPlayerView: View {
                         .animation(KinoTheme.Motion.standard, value: coordinator.aspectMode)
                     #endif
 
-                    // 2. Hardware-Adaptive 120Hz/60Hz Danmu Canvas
+                    // 2. Hardware-Adaptive 120Hz/60Hz Danmu Canvas (zero SwiftUI 5Hz redraws via live timeProvider)
                     #if canImport(UIKit)
                     DanmuRendererView(
                         engine: danmuEngine,
-                        currentTime: coordinator.currentTime,
-                        isPlaying: coordinator.isPlaying
+                        isPlaying: coordinator.isPlaying,
+                        timeProvider: { [weak coordinator] in coordinator?.currentTime ?? 0 }
                     )
                     .frame(width: screenGeo.size.width, height: screenGeo.size.height)
                     #endif
@@ -109,6 +109,10 @@ public struct FullScreenPlayerView: View {
             coordinator.load(request: request)
             triggerDanmuForRequest(request)
             scheduleAutoHide()
+        }
+        .onChange(of: showTelemetryOverlay) { active in
+            coordinator.isTelemetryActive = active
+            danmuEngine.shouldPublishRenderStats = active
         }
         .onChange(of: danmuEngine.settings) { updatedSettings in
             if updatedSettings != container.store.danmuSettings {

@@ -17,9 +17,14 @@ public final class OrientationManager: ObservableObject {
     private init() {}
 
     public func toggleLandscapeLock() {
-        isLandscapeLocked.toggle()
+        toggleOrientation(currentlyLandscape: isLandscapeLocked)
+    }
+
+    public func toggleOrientation(currentlyLandscape: Bool) {
+        let targetLandscape = !currentlyLandscape
+        isLandscapeLocked = targetLandscape
         #if canImport(UIKit)
-        if isLandscapeLocked {
+        if targetLandscape {
             requestOrientation(.landscapeRight)
         } else {
             supportedMask = UIDevice.current.userInterfaceIdiom == .pad ? .all : .allButUpsideDown

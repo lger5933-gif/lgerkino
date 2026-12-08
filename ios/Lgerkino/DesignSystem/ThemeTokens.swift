@@ -196,14 +196,18 @@ public enum KinoTheme {
 
     // MARK: Motion Physics
     public enum Motion {
-        /// Primary restrained damping spring (`response: 0.32, dampingFraction: 0.86`)
-        public static let standard = Animation.spring(response: 0.32, dampingFraction: 0.86)
+        /// Ultra-snappy zero-lag response for controls, HUD toggles & drawers
+        public static let snappy = Animation.spring(response: 0.20, dampingFraction: 0.86)
+        /// Playful tactile spring for likes, badges, play/pause pulses & icon pops
+        public static let bouncy = Animation.spring(response: 0.28, dampingFraction: 0.62)
+        /// Primary restrained damping spring (`response: 0.30, dampingFraction: 0.86`)
+        public static let standard = Animation.spring(response: 0.30, dampingFraction: 0.86)
         /// Matched-geometry tab & filter pill glide
-        public static let pillGlide = Animation.spring(response: 0.34, dampingFraction: 0.84)
-        /// Tactile micro-press rebound
-        public static let press = Animation.spring(response: 0.22, dampingFraction: 0.80)
+        public static let pillGlide = Animation.spring(response: 0.28, dampingFraction: 0.82)
+        /// Crisp instant tactile micro-press rebound
+        public static let press = Animation.spring(response: 0.14, dampingFraction: 0.78)
         /// Slow cinematic ambient reveal
-        public static let cinemaFade = Animation.easeOut(duration: 0.38)
+        public static let cinemaFade = Animation.easeOut(duration: 0.32)
     }
 }
 

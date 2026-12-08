@@ -19,6 +19,7 @@ public enum BiliDetailTarget: Identifiable, Hashable, Sendable {
 /// Features Wbi DASH 4K/HDR playback launch, 分P/合集/番剧选集 switching, and restrained Like/Coin/Favorite + Long-Press Triple Combo.
 struct BilibiliDetailView: View {
     @EnvironmentObject private var container: AppContainer
+    @EnvironmentObject private var bili: BilibiliClient
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     let initialTarget: BiliDetailTarget
@@ -51,8 +52,6 @@ struct BilibiliDetailView: View {
         self.initialTarget = target
         self._currentTarget = State(initialValue: target)
     }
-
-    private var bili: BilibiliClient { container.bilibiliClient }
 
     private var activeCollection: [BiliVideoPart] {
         detail?.playableCollection ?? []
@@ -148,6 +147,9 @@ struct BilibiliDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showingAuthSheet) {
             BilibiliAuthSheet()
+                .environmentObject(container)
+                .environmentObject(bili)
+                .environment(\.kinoGlassTheme, container.glassTheme)
         }
         .task(id: currentTarget.id) {
             await loadTarget(currentTarget)
@@ -205,7 +207,7 @@ struct BilibiliDetailView: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    KinoTelemetryBadge(detail?.isBangumi == true ? "番剧 · DASH" : "WBI · 4K HDR DASH", tone: .amber, showDot: true)
+                    KinoTelemetryBadge(detail?.isBangumi == true ? "番剧" : "4K", tone: .amber, showDot: true)
                     if let part = selectedPart, activeCollection.count > 1 {
                         KinoTelemetryBadge(part.title, tone: .neutral)
                     }
@@ -350,7 +352,7 @@ struct BilibiliDetailView: View {
 
     private var qualityPreferenceBar: some View {
         VStack(alignment: .leading, spacing: 8) {
-            KinoSectionHeader("起播画质偏好", badge: bili.isAuthenticated ? "按账号权限自适应" : "游客最高 720P/1080P")
+            KinoSectionHeader("画质")
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(qualityChoices, id: \.qn) { option in

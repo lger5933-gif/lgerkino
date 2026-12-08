@@ -206,25 +206,14 @@ public final class AppContainer: ObservableObject {
         KinoHaptics.shared.isEnabled = storedHaptics
         KinoHaptics.shared.prepare()
 
-        // Forward LocalStore & BilibiliClient updates cleanly so views observing AppContainer refresh reactively
+        // Forward LocalStore updates cleanly (BilibiliClient & SearchAggregator are observed directly by their own views
+        // to avoid broadcasting unrelated high-frequency UI redraws across all 5 persistent tabs).
         resolvedStore.$document
             .sink { [weak self] doc in
                 guard let self else { return }
                 self.cloudConfigBox.write(doc.cloudDriveConfig ?? CloudDriveMountConfig())
                 self.storeRevision &+= 1
                 self.reconcileActiveSite()
-            }
-            .store(in: &cancellables)
-
-        biliClient.objectWillChange
-            .sink { [weak self] _ in
-                self?.objectWillChange.send()
-            }
-            .store(in: &cancellables)
-
-        aggregator.objectWillChange
-            .sink { [weak self] _ in
-                self?.objectWillChange.send()
             }
             .store(in: &cancellables)
 
@@ -350,6 +339,8 @@ public final class AppContainer: ObservableObject {
         angelLiveManager.releaseIdleRuntimes(olderThan: hasActivePlayback ? 45 : 0)
         if !hasActivePlayback {
             liveDanmuService.disconnect()
+            CloudStreamAcceleratorServer.shared.purgeAllCaches()
+            BiliLocalMediaServer.shared.clearSegmentCache()
         }
         Self.pruneTemporaryDashManifests(olderThan: 3600)
     }
@@ -358,6 +349,8 @@ public final class AppContainer: ObservableObject {
     public func performFullMemoryAndCacheCleanup() {
         KinoImageCache.shared.clearCache()
         vodSourceAggregator.clearCache()
+        CloudStreamAcceleratorServer.shared.purgeAllCaches()
+        BiliLocalMediaServer.shared.clearSegmentCache()
         angelLiveManager.releaseIdleRuntimes(olderThan: 0)
         Self.pruneTemporaryDashManifests(olderThan: 0)
         URLCache.shared.removeAllCachedResponses()

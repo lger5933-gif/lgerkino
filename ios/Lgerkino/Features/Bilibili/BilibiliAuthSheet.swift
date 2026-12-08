@@ -11,6 +11,7 @@ import UIKit
 /// 3. Automatic Keychain persistence & live synchronization to Angel Live Bilibili plugin
 struct BilibiliAuthSheet: View {
     @EnvironmentObject private var container: AppContainer
+    @EnvironmentObject private var bili: BilibiliClient
     @Environment(\.dismiss) private var dismiss
 
     enum AuthMode: String, CaseIterable, Identifiable {
@@ -30,8 +31,6 @@ struct BilibiliAuthSheet: View {
     @State private var bannerMessage: String?
     @State private var bannerIsError = false
     @Namespace private var modeNamespace
-
-    private var bili: BilibiliClient { container.bilibiliClient }
 
     var body: some View {
         NavigationStack {

@@ -97,7 +97,7 @@ struct AdaptiveRootView: View {
                 }
             }
         }
-        .animation(.easeOut(duration: 0.16), value: container.selectedTab)
+        .animation(.easeOut(duration: 0.12), value: container.selectedTab)
     }
 
     @ViewBuilder
@@ -388,7 +388,9 @@ private struct FloatingGlassDock: View {
                     VStack(spacing: 3) {
                         Image(systemName: isSelected ? tab.selectedSystemImage : tab.systemImage)
                             .font(.system(size: 16.5, weight: isSelected ? .semibold : .regular))
-                            .scaleEffect(isSelected ? 1.06 : 1.0)
+                            .scaleEffect(isSelected ? 1.12 : 1.0)
+                            .shadow(color: isSelected ? KinoTheme.Palette.amber.opacity(0.45) : .clear, radius: 6)
+                            .animation(KinoTheme.Motion.bouncy, value: isSelected)
                             .frame(height: 19)
 
                         Text(tab.title)

@@ -248,13 +248,13 @@ public extension View {
     }
 }
 
-// MARK: - Tactile Button Style
+// MARK: - Tactile Zero-Delay Button Style
 
 public struct KinoPressButtonStyle: ButtonStyle {
-    public var scale: CGFloat = 0.968
+    public var scale: CGFloat = 0.962
     public var triggerHaptic: Bool = true
 
-    public init(scale: CGFloat = 0.968, triggerHaptic: Bool = true) {
+    public init(scale: CGFloat = 0.962, triggerHaptic: Bool = true) {
         self.scale = scale
         self.triggerHaptic = triggerHaptic
     }
@@ -262,15 +262,151 @@ public struct KinoPressButtonStyle: ButtonStyle {
     public func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? scale : 1.0)
-            .opacity(configuration.isPressed ? 0.90 : 1.0)
+            .opacity(configuration.isPressed ? 0.88 : 1.0)
             .animation(KinoTheme.Motion.press, value: configuration.isPressed)
             .onChange(of: configuration.isPressed) { pressed in
                 if pressed && triggerHaptic {
-                    Task { @MainActor in
+                    MainActor.assumeIsolated {
                         KinoHaptics.shared.tap()
                     }
                 }
             }
+    }
+}
+
+// MARK: - Micro-Animations (Orbital Spinner, Breathing Live Dot, Playing Wave, Shimmer)
+
+/// Minimalist rotating Warm Amber orbital spinner for ultra-clean buffering states.
+public struct KinoOrbitSpinner: View {
+    public var size: CGFloat = 18
+    public var lineWidth: CGFloat = 2.2
+    @State private var rotating = false
+
+    public init(size: CGFloat = 18, lineWidth: CGFloat = 2.2) {
+        self.size = size
+        self.lineWidth = lineWidth
+    }
+
+    public var body: some View {
+        ZStack {
+            Circle()
+                .stroke(Color.white.opacity(0.14), lineWidth: lineWidth)
+            Circle()
+                .trim(from: 0.08, to: 0.72)
+                .stroke(
+                    AngularGradient(
+                        colors: [KinoTheme.Palette.amber.opacity(0.05), KinoTheme.Palette.amber, KinoTheme.Palette.amberBright],
+                        center: .center
+                    ),
+                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+                )
+                .rotationEffect(.degrees(rotating ? 360 : 0))
+        }
+        .frame(width: size, height: size)
+        .onAppear {
+            withAnimation(.linear(duration: 0.85).repeatForever(autoreverses: false)) {
+                rotating = true
+            }
+        }
+    }
+}
+
+/// Breathing status dot with subtle halo pulse for LIVE & active stream indicators.
+public struct KinoPulseDot: View {
+    public var color: Color = KinoTheme.Palette.liveRed
+    public var size: CGFloat = 6
+    @State private var pulsing = false
+
+    public init(color: Color = KinoTheme.Palette.liveRed, size: CGFloat = 6) {
+        self.color = color
+        self.size = size
+    }
+
+    public var body: some View {
+        ZStack {
+            Circle()
+                .fill(color.opacity(0.45))
+                .frame(width: size, height: size)
+                .scaleEffect(pulsing ? 2.1 : 1.0)
+                .opacity(pulsing ? 0.0 : 0.75)
+            Circle()
+                .fill(color)
+                .frame(width: size, height: size)
+        }
+        .frame(width: size * 1.6, height: size * 1.6)
+        .onAppear {
+            withAnimation(.easeOut(duration: 1.4).repeatForever(autoreverses: false)) {
+                pulsing = true
+            }
+        }
+    }
+}
+
+/// Animated 3-bar cinema equalizer wave indicating active playback.
+public struct KinoPlayingWaveView: View {
+    public var color: Color = KinoTheme.Palette.amberBright
+    public var height: CGFloat = 11
+    @State private var animate = false
+
+    public init(color: Color = KinoTheme.Palette.amberBright, height: CGFloat = 11) {
+        self.color = color
+        self.height = height
+    }
+
+    public var body: some View {
+        HStack(alignment: .bottom, spacing: 1.8) {
+            Capsule(style: .continuous)
+                .fill(color)
+                .frame(width: 2.2, height: animate ? height : height * 0.35)
+                .animation(.easeInOut(duration: 0.42).repeatForever(autoreverses: true), value: animate)
+            Capsule(style: .continuous)
+                .fill(color)
+                .frame(width: 2.2, height: animate ? height * 0.45 : height)
+                .animation(.easeInOut(duration: 0.36).repeatForever(autoreverses: true).delay(0.12), value: animate)
+            Capsule(style: .continuous)
+                .fill(color)
+                .frame(width: 2.2, height: animate ? height * 0.85 : height * 0.28)
+                .animation(.easeInOut(duration: 0.48).repeatForever(autoreverses: true).delay(0.22), value: animate)
+        }
+        .frame(height: height, alignment: .bottom)
+        .onAppear { animate = true }
+    }
+}
+
+/// GPU-lightweight diagonal shimmer sweep for loading skeletons.
+public struct KinoShimmerModifier: ViewModifier {
+    @State private var phase: CGFloat = -0.8
+
+    public func body(content: Content) -> some View {
+        content
+            .overlay {
+                GeometryReader { geo in
+                    LinearGradient(
+                        colors: [
+                            Color.clear,
+                            Color.white.opacity(0.09),
+                            Color.clear
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    .frame(width: max(geo.size.width * 0.8, 60))
+                    .offset(x: phase * geo.size.width)
+                }
+                .clipped()
+                .allowsHitTesting(false)
+            }
+            .onAppear {
+                withAnimation(.linear(duration: 1.35).repeatForever(autoreverses: false)) {
+                    phase = 1.4
+                }
+            }
+    }
+}
+
+public extension View {
+    func kinoShimmer() -> some View {
+        modifier(KinoShimmerModifier())
     }
 }
 
@@ -612,6 +748,7 @@ public struct KinoSectionHeader: View {
 
 public struct KinoBrandMark: View {
     public var size: CGFloat = 30
+    @State private var emberPulse = false
 
     public init(size: CGFloat = 30) {
         self.size = size
@@ -638,7 +775,7 @@ public struct KinoBrandMark: View {
                 .inset(by: size * 0.17)
                 .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6)
 
-            // Minimal angled retro cigarette silhouette + warm amber ember
+            // Minimal angled retro cigarette silhouette + softly breathing warm amber ember
             HStack(spacing: 0) {
                 Capsule(style: .continuous)
                     .fill(Color(hex: 0xB6834D))
@@ -649,12 +786,21 @@ public struct KinoBrandMark: View {
                 Circle()
                     .fill(KinoTheme.Palette.amberBright)
                     .frame(width: size * 0.15, height: size * 0.15)
-                    .shadow(color: KinoTheme.Palette.amber.opacity(0.9), radius: size * 0.14)
+                    .shadow(
+                        color: KinoTheme.Palette.amber.opacity(emberPulse ? 1.0 : 0.55),
+                        radius: emberPulse ? size * 0.20 : size * 0.10
+                    )
+                    .scaleEffect(emberPulse ? 1.12 : 0.94)
             }
             .rotationEffect(.degrees(-32))
         }
         .frame(width: size, height: size)
         .shadow(color: Color.black.opacity(0.45), radius: 8, x: 0, y: 4)
+        .onAppear {
+            withAnimation(.easeInOut(duration: 2.2).repeatForever(autoreverses: true)) {
+                emberPulse = true
+            }
+        }
     }
 }
 

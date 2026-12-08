@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import MediaPlayer
 import SwiftUI
 #if canImport(UIKit)
@@ -14,6 +15,7 @@ public enum PlayerGestureFeedback: Equatable {
     case seek(target: TimeInterval, delta: TimeInterval, duration: TimeInterval)
     case holdSpeed(Float)
     case playPausePulse(isPlaying: Bool)
+    case quickSkip(delta: Int, burstId: Int)
 }
 
 // MARK: - Full-Featured Infuse x Bilibili Gesture Overlay
@@ -26,6 +28,7 @@ public struct PlayerGestureOverlayView: View {
 
     @State private var feedback: PlayerGestureFeedback = .none
     @State private var pulseDismissTask: Task<Void, Never>?
+    @State private var skipBurstCounter: Int = 0
 
     public init(
         coordinator: PlayerCoordinator,
@@ -48,26 +51,40 @@ public struct PlayerGestureOverlayView: View {
                 currentTimeProvider: { coordinator.currentTime },
                 durationProvider: { coordinator.duration },
                 onSingleTap: {
-                    withAnimation(KinoTheme.Motion.standard) {
+                    withAnimation(KinoTheme.Motion.snappy) {
                         isHUDVisible.toggle()
                     }
                     onUserInteraction()
                 },
-                onDoubleTap: {
-                    KinoHaptics.shared.tap()
-                    coordinator.togglePlayPause()
-                    triggerPlayPausePulse(isPlaying: coordinator.isPlaying)
-                    onUserInteraction()
+                onDoubleTapAtZone: { zone in
+                    let isLive = coordinator.currentRequest?.isLive ?? false
+                    switch zone {
+                    case .left where !isLive:
+                        KinoHaptics.shared.soft()
+                        coordinator.seekBy(delta: -10)
+                        triggerQuickSkipFeedback(delta: -10)
+                        onUserInteraction()
+                    case .right where !isLive:
+                        KinoHaptics.shared.soft()
+                        coordinator.seekBy(delta: 10)
+                        triggerQuickSkipFeedback(delta: 10)
+                        onUserInteraction()
+                    default:
+                        KinoHaptics.shared.tap()
+                        coordinator.togglePlayPause()
+                        triggerPlayPausePulse(isPlaying: coordinator.isPlaying)
+                        onUserInteraction()
+                    }
                 },
                 onHoldSpeedBegin: {
                     coordinator.beginHoldSpeed()
-                    withAnimation(KinoTheme.Motion.standard) {
+                    withAnimation(KinoTheme.Motion.snappy) {
                         feedback = .holdSpeed(coordinator.activeHoldSpeed)
                     }
                 },
                 onHoldSpeedEnd: {
                     coordinator.endHoldSpeed()
-                    withAnimation(KinoTheme.Motion.standard) {
+                    withAnimation(KinoTheme.Motion.snappy) {
                         feedback = .none
                     }
                 },
@@ -83,13 +100,13 @@ public struct PlayerGestureOverlayView: View {
                 onSeekCommit: { target in
                     coordinator.seek(to: target, autoPlay: coordinator.isPlaying)
                     KinoHaptics.shared.soft()
-                    withAnimation(KinoTheme.Motion.standard) {
+                    withAnimation(KinoTheme.Motion.snappy) {
                         feedback = .none
                     }
                     onUserInteraction()
                 },
                 onGestureEnd: {
-                    withAnimation(KinoTheme.Motion.standard) {
+                    withAnimation(KinoTheme.Motion.snappy) {
                         if case .holdSpeed = feedback { return }
                         feedback = .none
                     }
@@ -112,15 +129,13 @@ public struct PlayerGestureOverlayView: View {
         case .holdSpeed(let rate):
             VStack {
                 HStack(spacing: 8) {
-                    Image(systemName: "forward.fill")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(KinoTheme.Palette.amberBright)
-                    Text(String(format: "%.1fx 倍速快进中", rate))
-                        .font(KinoTheme.Typography.telemetry)
+                    HoldSpeedChevronWave()
+                    Text(String(format: "%.1fx", rate))
+                        .font(.system(size: 13.5, weight: .bold).monospacedDigit())
                         .foregroundStyle(KinoTheme.Palette.textPrimary)
                 }
                 .padding(.horizontal, 16)
-                .padding(.vertical, 9)
+                .padding(.vertical, 8)
                 .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.78, highlighted: true)
                 .padding(.top, 26)
                 Spacer()
@@ -129,14 +144,14 @@ public struct PlayerGestureOverlayView: View {
 
         case .seek(let target, let delta, let total):
             VStack {
-                VStack(spacing: 4) {
-                    HStack(spacing: 8) {
+                VStack(spacing: 3) {
+                    HStack(spacing: 6) {
                         Text(PlayerTimeFormatter.format(target))
                             .font(.system(size: 18, weight: .semibold).monospacedDigit())
                             .foregroundStyle(KinoTheme.Palette.textPrimary)
                         if total > 0 {
                             Text("/ \(PlayerTimeFormatter.format(total))")
-                                .font(.system(size: 14, weight: .medium).monospacedDigit())
+                                .font(.system(size: 13.5, weight: .medium).monospacedDigit())
                                 .foregroundStyle(KinoTheme.Palette.textSecondary)
                         }
                     }
@@ -150,11 +165,11 @@ public struct PlayerGestureOverlayView: View {
                 .padding(.top, 28)
                 Spacer()
             }
-            .transition(.opacity)
+            .transition(.opacity.combined(with: .scale(scale: 0.94)))
 
         case .brightness(let value):
             meterCapsule(icon: value > 0.5 ? "sun.max.fill" : "sun.min.fill", label: "亮度", value: value)
-                .transition(.opacity)
+                .transition(.opacity.combined(with: .scale(scale: 0.94)))
 
         case .volume(let value):
             meterCapsule(
@@ -162,15 +177,34 @@ public struct PlayerGestureOverlayView: View {
                 label: "音量",
                 value: value
             )
-            .transition(.opacity)
+            .transition(.opacity.combined(with: .scale(scale: 0.94)))
 
         case .playPausePulse(let playing):
             Image(systemName: playing ? "play.fill" : "pause.fill")
-                .font(.system(size: 28, weight: .semibold))
+                .font(.system(size: 26, weight: .semibold))
                 .foregroundStyle(KinoTheme.Palette.amberBright)
-                .frame(width: 68, height: 68)
-                .kinoGlassCard(cornerRadius: 34, tintOpacity: 0.78, highlighted: true)
-                .transition(.scale(scale: 0.82).combined(with: .opacity))
+                .frame(width: 66, height: 66)
+                .kinoGlassCard(cornerRadius: 33, tintOpacity: 0.78, highlighted: true)
+                .transition(.scale(scale: 0.78).combined(with: .opacity))
+
+        case .quickSkip(let delta, let burstId):
+            HStack {
+                if delta > 0 { Spacer() }
+                VStack(spacing: 5) {
+                    Image(systemName: delta < 0 ? "gobackward.10" : "goforward.10")
+                        .font(.system(size: 24, weight: .semibold))
+                        .foregroundStyle(KinoTheme.Palette.amberBright)
+                    Text(delta < 0 ? "-10s" : "+10s")
+                        .font(.system(size: 12, weight: .bold).monospacedDigit())
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                }
+                .frame(width: 78, height: 78)
+                .kinoGlassCard(cornerRadius: 39, tintOpacity: 0.76, highlighted: true)
+                .padding(.horizontal, 36)
+                .id(burstId)
+                if delta < 0 { Spacer() }
+            }
+            .transition(.scale(scale: 0.76).combined(with: .opacity))
         }
     }
 
@@ -205,14 +239,32 @@ public struct PlayerGestureOverlayView: View {
 
     private func triggerPlayPausePulse(isPlaying: Bool) {
         pulseDismissTask?.cancel()
-        withAnimation(KinoTheme.Motion.press) {
+        withAnimation(KinoTheme.Motion.bouncy) {
             feedback = .playPausePulse(isPlaying: isPlaying)
+        }
+        pulseDismissTask = Task {
+            try? await Task.sleep(nanoseconds: 460_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(KinoTheme.Motion.snappy) {
+                if case .playPausePulse = feedback {
+                    feedback = .none
+                }
+            }
+        }
+    }
+
+    private func triggerQuickSkipFeedback(delta: Int) {
+        pulseDismissTask?.cancel()
+        skipBurstCounter &+= 1
+        let id = skipBurstCounter
+        withAnimation(KinoTheme.Motion.bouncy) {
+            feedback = .quickSkip(delta: delta, burstId: id)
         }
         pulseDismissTask = Task {
             try? await Task.sleep(nanoseconds: 520_000_000)
             guard !Task.isCancelled else { return }
-            withAnimation(KinoTheme.Motion.standard) {
-                if case .playPausePulse = feedback {
+            withAnimation(KinoTheme.Motion.snappy) {
+                if case .quickSkip(_, let currentId) = feedback, currentId == id {
                     feedback = .none
                 }
             }
@@ -220,9 +272,36 @@ public struct PlayerGestureOverlayView: View {
     }
 }
 
-// MARK: - Zero-Conflict UIKit Gesture Capture Surface
+private struct HoldSpeedChevronWave: View {
+    @State private var phase: Int = 0
+    private let timer = Timer.publish(every: 0.18, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        HStack(spacing: 1) {
+            ForEach(0..<3, id: \.self) { idx in
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .heavy))
+                    .foregroundStyle(KinoTheme.Palette.amberBright)
+                    .opacity(phase == idx ? 1.0 : 0.28)
+                    .scaleEffect(phase == idx ? 1.12 : 0.92)
+            }
+        }
+        .animation(.easeOut(duration: 0.16), value: phase)
+        .onReceive(timer) { _ in
+            phase = (phase + 1) % 3
+        }
+    }
+}
+
+// MARK: - Zero-Conflict Low-Latency UIKit Gesture Capture Surface
 
 #if canImport(UIKit)
+private enum PlayerTapZone {
+    case left
+    case center
+    case right
+}
+
 private struct UIKitPlayerGestureSurface: UIViewRepresentable {
     var isLocked: Bool
     var isLive: Bool
@@ -230,7 +309,7 @@ private struct UIKitPlayerGestureSurface: UIViewRepresentable {
     var durationProvider: () -> TimeInterval
 
     var onSingleTap: () -> Void
-    var onDoubleTap: () -> Void
+    var onDoubleTapAtZone: (PlayerTapZone) -> Void
     var onHoldSpeedBegin: () -> Void
     var onHoldSpeedEnd: () -> Void
     var onBrightnessChange: (Float) -> Void
@@ -254,23 +333,20 @@ private struct UIKitPlayerGestureSurface: UIViewRepresentable {
         view.addSubview(volumeView)
         context.coordinator.volumeView = volumeView
 
-        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
-        doubleTap.numberOfTapsRequired = 2
-
-        let singleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleSingleTap(_:)))
-        singleTap.numberOfTapsRequired = 1
-        singleTap.require(toFail: doubleTap)
+        // Single fast tap recognizer with manual 200ms double-tap window (nearly 2x faster than UIKit's 350ms require(toFail:))
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
+        tap.numberOfTapsRequired = 1
+        tap.cancelsTouchesInView = false
 
         let longPress = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
-        longPress.minimumPressDuration = 0.36
+        longPress.minimumPressDuration = 0.34
         longPress.allowableMovement = 24
 
         let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
         pan.maximumNumberOfTouches = 1
         pan.delegate = context.coordinator
 
-        view.addGestureRecognizer(singleTap)
-        view.addGestureRecognizer(doubleTap)
+        view.addGestureRecognizer(tap)
         view.addGestureRecognizer(longPress)
         view.addGestureRecognizer(pan)
 
@@ -297,6 +373,9 @@ private struct UIKitPlayerGestureSurface: UIViewRepresentable {
         private var startVolume: Float = 0.5
         private var startSeekTime: TimeInterval = 0
         private var previewTargetTime: TimeInterval = 0
+        private var pendingSingleTapWork: DispatchWorkItem?
+        private var lastTapTimestamp: CFTimeInterval = 0
+        private var lastTapPoint: CGPoint = .zero
 
         init(parent: UIKitPlayerGestureSurface) {
             self.parent = parent
@@ -306,20 +385,59 @@ private struct UIKitPlayerGestureSurface: UIViewRepresentable {
             volumeView?.subviews.compactMap { $0 as? UISlider }.first
         }
 
-        @objc func handleSingleTap(_ gesture: UITapGestureRecognizer) {
-            parent.onSingleTap()
-        }
+        @objc func handleTap(_ gesture: UITapGestureRecognizer) {
+            guard let view = gesture.view else { return }
+            let now = CACurrentMediaTime()
+            let point = gesture.location(in: view)
 
-        @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
-            guard !parent.isLocked else {
+            // When locked, single tap immediately toggles lock pill with zero delay
+            if parent.isLocked {
+                pendingSingleTapWork?.cancel()
+                pendingSingleTapWork = nil
+                lastTapTimestamp = 0
                 parent.onSingleTap()
                 return
             }
-            parent.onDoubleTap()
+
+            let dt = now - lastTapTimestamp
+            let dist = hypot(point.x - lastTapPoint.x, point.y - lastTapPoint.y)
+
+            if dt <= 0.22 && dist <= 72 {
+                // Fast double-tap detected!
+                pendingSingleTapWork?.cancel()
+                pendingSingleTapWork = nil
+                lastTapTimestamp = 0
+
+                let width = max(view.bounds.width, 1)
+                let relX = point.x / width
+                let zone: PlayerTapZone
+                if relX < 0.30 {
+                    zone = .left
+                } else if relX > 0.70 {
+                    zone = .right
+                } else {
+                    zone = .center
+                }
+                parent.onDoubleTapAtZone(zone)
+            } else {
+                lastTapTimestamp = now
+                lastTapPoint = point
+                pendingSingleTapWork?.cancel()
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.pendingSingleTapWork = nil
+                    self.lastTapTimestamp = 0
+                    self.parent.onSingleTap()
+                }
+                pendingSingleTapWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.20, execute: work)
+            }
         }
 
         @objc func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
             guard !parent.isLocked, !parent.isLive else { return }
+            pendingSingleTapWork?.cancel()
+            pendingSingleTapWork = nil
             switch gesture.state {
             case .began:
                 parent.onHoldSpeedBegin()
@@ -332,6 +450,8 @@ private struct UIKitPlayerGestureSurface: UIViewRepresentable {
 
         @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
             guard !parent.isLocked, let view = gesture.view else { return }
+            pendingSingleTapWork?.cancel()
+            pendingSingleTapWork = nil
             let translation = gesture.translation(in: view)
 
             switch gesture.state {

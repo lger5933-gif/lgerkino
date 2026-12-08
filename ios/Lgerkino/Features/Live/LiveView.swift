@@ -321,23 +321,19 @@ struct LiveView: View {
         if followedStreamers.isEmpty {
             VStack(spacing: 14) {
                 Image(systemName: "heart")
-                    .font(.system(size: 30, weight: .light))
+                    .font(.system(size: 28, weight: .light))
                     .foregroundStyle(KinoTheme.Palette.amber.opacity(0.85))
-                Text("暂无关注主播")
+                Text("暂无关注")
                     .font(KinoTheme.Typography.sectionTitle)
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
-                Text("在平台直播或播放器中点按心形即可关注，随时一键直达观看")
-                    .font(KinoTheme.Typography.meta)
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
-                    .multilineTextAlignment(.center)
-                KinoAmberButton("浏览平台直播", icon: "dot.radiowaves.left.and.right") {
+                KinoAmberButton("浏览平台", icon: "dot.radiowaves.left.and.right") {
                     withAnimation(KinoTheme.Motion.pillGlide) {
                         mode = .platforms
                     }
                 }
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 36)
+            .padding(.vertical, 34)
             .padding(.horizontal, 20)
             .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.65)
         } else {
@@ -711,9 +707,11 @@ struct LiveView: View {
                             RoundedRectangle(cornerRadius: KinoTheme.Radius.small, style: .continuous)
                                 .fill(KinoTheme.Palette.surfaceElevated.opacity(0.65))
                                 .aspectRatio(16 / 9, contentMode: .fit)
+                                .kinoShimmer()
                             RoundedRectangle(cornerRadius: 4)
                                 .fill(Color.white.opacity(0.08))
                                 .frame(height: 14)
+                                .kinoShimmer()
                             RoundedRectangle(cornerRadius: 4)
                                 .fill(Color.white.opacity(0.04))
                                 .frame(width: 90, height: 11)
@@ -775,9 +773,7 @@ struct LiveView: View {
                     VStack {
                         HStack {
                             HStack(spacing: 4) {
-                                Circle()
-                                    .fill(KinoTheme.Palette.liveRed)
-                                    .frame(width: 5.5, height: 5.5)
+                                KinoPulseDot(color: KinoTheme.Palette.liveRed, size: 5)
                                 Text("LIVE")
                                     .font(.system(size: 9.5, weight: .bold).monospacedDigit())
                                     .foregroundStyle(KinoTheme.Palette.textPrimary)

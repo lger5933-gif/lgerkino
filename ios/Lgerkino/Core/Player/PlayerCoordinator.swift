@@ -115,9 +115,29 @@ public enum PlaybackEngineRouter {
         let pathLower = url.path.lowercased()
         let absLower = url.absoluteString.lowercased()
         let ext = url.pathExtension.lowercased()
+        let isLoopback = (host == "127.0.0.1" || host == "localhost")
+
+        // 0. Local Bilibili loopback HLS/MP4 proxy (`http://127.0.0.1:<port>/bili/...`)
+        //    BiliLocalMediaServer injects Referer/UA/Cookie internally, so never let request.headers["Cookie"]
+        //    hijack Bilibili fMP4 HLS away from native VideoToolbox AVPlayer!
+        if isLoopback && pathLower.hasPrefix("/bili/") {
+            if ext == "flv" || ext == "mpd" {
+                return .ffmpeg
+            }
+            return .auto
+        }
+
+        // 0b. Local multi-threaded CloudStreamAcceleratorServer proxy (`http://127.0.0.1:<port>/cloud/...`)
+        //     Native MP4/MOV/M4V fly on AVPlayer (VideoToolbox + instant seek); MKV/FLV/TS/WebM use FFmpeg.
+        if isLoopback && pathLower.hasPrefix("/cloud/") {
+            if ext == "mp4" || ext == "mov" || ext == "m4v" {
+                return .auto
+            }
+            return .ffmpeg
+        }
 
         // 1. Local CatPawOpen proxy streams (e.g. http://127.0.0.1:<port>/proxy/...)
-        if (host == "127.0.0.1" || host == "localhost"), pathLower.contains("/proxy/") {
+        if isLoopback, pathLower.contains("/proxy/") {
             return .ffmpeg
         }
 
@@ -131,8 +151,8 @@ public enum PlaybackEngineRouter {
             return .ffmpeg
         }
 
-        // 4. Streams carrying Cookie authentication headers (AVURLAsset drops/mishandles cookies across 302 redirects)
-        if headers.keys.contains(where: { $0.lowercased() == "cookie" }) {
+        // 4. Direct remote streams carrying Cookie authentication headers (AVURLAsset drops/mishandles cookies across 302 redirects)
+        if !isLoopback && headers.keys.contains(where: { $0.lowercased() == "cookie" }) {
             return .ffmpeg
         }
 
@@ -313,6 +333,20 @@ private final class LgerkinoKSOptions: KSOptions {
 }
 #endif
 
+/// Isolated high-frequency playback timeline state so 5Hz scrubber updates never force full HUD/Player redraws.
+@MainActor
+public final class PlayerTimelineState: ObservableObject {
+    @Published public var currentTime: TimeInterval = 0
+    @Published public var duration: TimeInterval = 0
+    @Published public var bufferedTime: TimeInterval = 0
+
+    public func reset(currentTime: TimeInterval = 0) {
+        self.currentTime = currentTime
+        self.duration = 0
+        self.bufferedTime = 0
+    }
+}
+
 /// Dual-engine playback coordinator supporting:
 /// - KSPlayer (`KSAVPlayer` VideoToolbox HDR + `KSMEPlayer` FFmpeg fallback) when linked
 /// - Native `AVPlayer` + `AVPictureInPictureController` fallback with full header/track/NowPlaying support
@@ -322,16 +356,21 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     @Published public private(set) var currentRequest: PlaybackMediaRequest?
     @Published public private(set) var isPlaying: Bool = false
     @Published public private(set) var isBuffering: Bool = false
-    @Published public private(set) var currentTime: TimeInterval = 0
-    @Published public private(set) var duration: TimeInterval = 0
-    @Published public private(set) var bufferedTime: TimeInterval = 0
     @Published public private(set) var errorMessage: String?
+
+    /// Non-`@Published` time cursors mirrored into `timelineState` so 5Hz time ticks never cause full HUD button lag.
+    public private(set) var currentTime: TimeInterval = 0
+    public private(set) var duration: TimeInterval = 0
+    public private(set) var bufferedTime: TimeInterval = 0
+    public let timelineState = PlayerTimelineState()
 
     @Published public var playbackRate: Float = 1.0
     @Published public private(set) var isHoldSpeedActive: Bool = false
     @Published public private(set) var activeHoldSpeed: Float = 2.0
     @Published public var aspectMode: VideoAspectMode = .fit
     @Published public var enginePreference: PlayerEnginePreference = .auto
+    @Published public private(set) var activeEngineLabel: String = "AVPlayer"
+    @Published public private(set) var bufferingSpeedText: String?
     @Published public private(set) var isPiPActive: Bool = false
     @Published public private(set) var isPiPPossible: Bool = false
 
@@ -339,6 +378,15 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     @Published public private(set) var subtitleTracks: [PlaybackTrackOption] = []
     @Published public private(set) var metrics: PlayerRealtimeMetrics = .empty
     @Published public var toastBanner: String?
+
+    /// Only publish heavy 1Hz telemetry metrics when telemetry overlay is actually displayed.
+    public var isTelemetryActive: Bool = false {
+        didSet {
+            if isTelemetryActive {
+                sampleTelemetry()
+            }
+        }
+    }
 
     /// Version counter incremented whenever the underlying video view changes so SwiftUI remounts cleanly.
     @Published public private(set) var surfaceRevision: Int = 0
@@ -361,6 +409,9 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     private var telemetryTimer: Timer?
     private var toastDismissTask: Task<Void, Never>?
     private var episodeResolveTask: Task<Void, Never>?
+    private var streamPrepareTask: Task<Void, Never>?
+    private var activeLoadGeneration: Int = 0
+    private var isUsingCloudAccelerator: Bool = false
     private var didRegisterRemoteCommands = false
     private var didApplyIntroSkip = false
     private var didApplyOutroSkip = false
@@ -397,6 +448,11 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     // MARK: - Load & Lifecycle
 
     public func load(request: PlaybackMediaRequest) {
+        streamPrepareTask?.cancel()
+        streamPrepareTask = nil
+        activeLoadGeneration &+= 1
+        let loadGen = activeLoadGeneration
+
         teardownCurrentBackend()
 
         currentRequest = request
@@ -406,8 +462,11 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         currentTime = request.startTime
         duration = 0
         bufferedTime = 0
+        timelineState.reset(currentTime: request.startTime)
         isBuffering = true
         isPlaying = false
+        bufferingSpeedText = nil
+        isUsingCloudAccelerator = false
         didApplyIntroSkip = false
         didApplyOutroSkip = false
         if request.id != previousRequestId {
@@ -420,6 +479,52 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
 
         configureAudioSession()
 
+        let shouldAccelerate = CloudStreamAccelerationPolicy.shouldAccelerate(
+            url: request.url,
+            isLive: request.isLive,
+            routeName: request.vodContext?.routeName ?? request.subtitle
+        )
+
+        if shouldAccelerate {
+            streamPrepareTask = Task { [weak self] in
+                guard let self else { return }
+                let accelURL = await CloudStreamAcceleratorServer.shared.registerStream(
+                    url: request.url,
+                    headers: request.headers
+                )
+                guard !Task.isCancelled, self.activeLoadGeneration == loadGen else { return }
+                if let accelURL {
+                    self.isUsingCloudAccelerator = true
+                    let acceleratedRequest = PlaybackMediaRequest(
+                        id: request.id,
+                        title: request.title,
+                        subtitle: request.subtitle,
+                        url: accelURL,
+                        headers: [:],
+                        isLive: request.isLive,
+                        startTime: request.startTime,
+                        introSkipSeconds: request.introSkipSeconds,
+                        outroSkipSeconds: request.outroSkipSeconds,
+                        initialPlaybackRate: request.initialPlaybackRate,
+                        preferredEngine: request.preferredEngine,
+                        danmuKeyword: request.danmuKeyword,
+                        episodes: request.episodes,
+                        currentEpisodeIndex: request.currentEpisodeIndex,
+                        vodContext: request.vodContext,
+                        liveContext: request.liveContext,
+                        bilibiliContext: request.bilibiliContext
+                    )
+                    self.mountBackend(for: acceleratedRequest)
+                } else {
+                    self.mountBackend(for: request)
+                }
+            }
+        } else {
+            mountBackend(for: request)
+        }
+    }
+
+    private func mountBackend(for request: PlaybackMediaRequest) {
         #if canImport(KSPlayer)
         loadWithKSPlayer(request: request)
         #else
@@ -742,6 +847,8 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
 
     public func shutdown() {
         emitProgressCheckpoint(force: true)
+        streamPrepareTask?.cancel()
+        streamPrepareTask = nil
         episodeResolveTask?.cancel()
         episodeResolveTask = nil
         telemetryTimer?.invalidate()
@@ -803,6 +910,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
             clamped = max(time, 0)
         }
         currentTime = clamped
+        timelineState.currentTime = clamped
 
         #if canImport(KSPlayer)
         ksLayer?.seek(time: clamped, autoPlay: autoPlay) { [weak self] _ in
@@ -1065,44 +1173,60 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         case .auto:
             KSOptions.firstPlayerType = KSAVPlayer.self
             KSOptions.secondPlayerType = KSMEPlayer.self
+            activeEngineLabel = "AVPlayer"
         case .avPlayer:
             KSOptions.firstPlayerType = KSAVPlayer.self
             KSOptions.secondPlayerType = nil
+            activeEngineLabel = "AVPlayer"
         case .ffmpeg:
             KSOptions.firstPlayerType = KSMEPlayer.self
             KSOptions.secondPlayerType = KSAVPlayer.self
+            activeEngineLabel = "FFmpeg"
         }
 
         let options = LgerkinoKSOptions()
         options.activePlaybackRate = playbackRate
         options.hardwareDecode = thermalPolicy.preferHardwareDecode
-        options.preferredForwardBufferDuration = thermalPolicy.preferredForwardBufferDuration
+        // Faster first-frame startup for cloud-drive & high-bitrate streams
+        options.preferredForwardBufferDuration = request.isLive ? thermalPolicy.preferredForwardBufferDuration : min(thermalPolicy.preferredForwardBufferDuration, 6.0)
         options.maxBufferDuration = thermalPolicy.maxBufferDuration
         options.canStartPictureInPictureAutomaticallyFromInline = autoEnterPiP
         options.startPlayTime = request.startTime
         options.startPlayRate = playbackRate
         options.registerRemoteControll = true
-        options.isAccurateSeek = true
+        // Fast keyframe-aligned seek for FFmpeg (eliminates multi-second decode freeze on every scrub!);
+        // native AVPlayer handles accurate seek in hardware instantaneously.
+        options.isAccurateSeek = (effectiveEngine != .ffmpeg)
         options.isSecondOpen = true
         options.nobuffer = request.isLive
 
-        // Production-grade FFmpeg network resilience & range seeking for cloud-drive (Quark/UC/Alipan/115) & proxy streams
+        // Production-grade FFmpeg network resilience & fast startup probing
         let hostLower = (request.url.host ?? "").lowercased()
-        let isBaiduHost = hostLower.contains("baidu.com") || hostLower.contains("baidupcs.com")
+        let isLocalLoopbackProxy = hostLower == "127.0.0.1" || hostLower == "localhost"
+        let isCloudCDN = hostLower.contains("quark.cn")
+            || hostLower.contains("uc.cn")
+            || hostLower.contains("baidu.com")
+            || hostLower.contains("baidupcs.com")
+            || hostLower.contains("alipan.com")
+            || hostLower.contains("aliyundrive.com")
+            || hostLower.contains("115cdn.net")
+            || hostLower.contains("123pan.")
+
         options.formatContextOptions["reconnect"] = 1
         options.formatContextOptions["reconnect_streamed"] = 1
-        options.formatContextOptions["reconnect_delay_max"] = 5
+        options.formatContextOptions["reconnect_delay_max"] = 3
         options.formatContextOptions["reconnect_on_network_error"] = 1
-        options.formatContextOptions["rw_timeout"] = 15_000_000
+        options.formatContextOptions["rw_timeout"] = 12_000_000
         if !request.isLive {
             options.formatContextOptions["seekable"] = 1
+            options.formatContextOptions["probesize"] = 2_097_152
+            options.formatContextOptions["analyzeduration"] = 1_500_000
         }
-        if !isBaiduHost {
+        // Keep-alive socket reuse in FFmpeg http.c stalls frequently on cloud CDNs & loopback proxies
+        if !isCloudCDN && !isLocalLoopbackProxy {
             options.formatContextOptions["multiple_requests"] = 1
             options.formatContextOptions["http_persistent"] = 1
         }
-
-        let isLocalLoopbackProxy = hostLower == "127.0.0.1" || hostLower == "localhost"
         if !isLocalLoopbackProxy && !request.headers.isEmpty {
             var extraHeaders: [String: String] = [:]
             var cookieHeaderValue: String?
@@ -1191,8 +1315,13 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
                 switch observed.status {
                 case .readyToPlay:
                     self.isBuffering = false
+                    self.bufferingSpeedText = nil
+                    self.activeEngineLabel = "AVPlayer"
                     let dur = observed.duration.seconds
-                    if dur.isFinite && dur > 0 { self.duration = dur }
+                    if dur.isFinite && dur > 0 {
+                        self.duration = dur
+                        self.timelineState.duration = dur
+                    }
                     if request.startTime > 0 {
                         self.seek(to: request.startTime, autoPlay: true)
                     } else if !request.isLive && request.introSkipSeconds > 0 && !self.didApplyIntroSkip {
@@ -1242,12 +1371,16 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
                 let sec = time.seconds
                 if sec.isFinite {
                     self.currentTime = sec
+                    self.timelineState.currentTime = sec
                     self.emitProgressCheckpoint(force: false)
                     self.evaluateAutoOutroSkip(currentTime: sec)
                 }
                 if let range = self.avPlayer?.currentItem?.loadedTimeRanges.first?.timeRangeValue {
                     let end = CMTimeGetSeconds(CMTimeAdd(range.start, range.duration))
-                    if end.isFinite { self.bufferedTime = end }
+                    if end.isFinite {
+                        self.bufferedTime = end
+                        self.timelineState.bufferedTime = end
+                    }
                 }
             }
         }
@@ -1355,6 +1488,23 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     }
 
     private func sampleTelemetry() {
+        // Update lightweight buffering speed readout only while actively buffering
+        if isBuffering {
+            let bps = CloudStreamAcceleratorServer.shared.currentThroughputBytesPerSec
+            if bps > 16_384 {
+                let mbps = bps / (1024 * 1024)
+                let label = mbps >= 1.0 ? String(format: "%.1f MB/s", mbps) : String(format: "%.0f KB/s", bps / 1024)
+                if bufferingSpeedText != label { bufferingSpeedText = label }
+            } else if bufferingSpeedText != nil {
+                bufferingSpeedText = nil
+            }
+        } else if bufferingSpeedText != nil {
+            bufferingSpeedText = nil
+        }
+
+        // Skip heavy 1Hz @Published metrics churn when telemetry card is hidden
+        guard isTelemetryActive else { return }
+
         var next = metrics
         #if canImport(UIKit)
         next.displayMaxFPS = UIScreen.main.maximumFramesPerSecond
@@ -1369,7 +1519,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
             next.sourceFPS = Double(player.nominalFrameRate)
             next.bufferDuration = max(0, player.playableTime - player.currentPlaybackTime)
             next.engineName = String(describing: type(of: player))
-            next.hwDecodeLabel = "VideoToolbox HW"
+            next.hwDecodeLabel = isUsingCloudAccelerator ? "6x 加速 · 硬解" : "VideoToolbox"
 
             if let info = player.dynamicInfo {
                 let totalBps = info.videoBitrate + info.audioBitrate
@@ -1397,7 +1547,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
             }
             next.bufferDuration = max(0, bufferedTime - currentTime)
             next.engineName = "AVPlayer"
-            next.hwDecodeLabel = "VideoToolbox HW"
+            next.hwDecodeLabel = "VideoToolbox"
             if let event = item.accessLog()?.events.last {
                 if event.indicatedBitrate > 0 {
                     next.bitrateKbps = Int(event.indicatedBitrate / 1000)
@@ -1407,7 +1557,9 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         }
         #endif
 
-        metrics = next
+        if metrics != next {
+            metrics = next
+        }
     }
 
     // MARK: - Audio Session & Now Playing
@@ -1523,7 +1675,10 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
             isBuffering = true
         case .readyToPlay:
             isBuffering = false
+            bufferingSpeedText = nil
             duration = layer.player.duration
+            timelineState.duration = layer.player.duration
+            activeEngineLabel = (layer.player is KSAVPlayer) ? "AVPlayer" : "FFmpeg"
             applyAspectModeToBackend()
             applyRateToBackend(effectiveRate)
             refreshTracks()
@@ -1561,17 +1716,18 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
     }
 
     public func player(layer: KSPlayerLayer, currentTime: TimeInterval, totalTime: TimeInterval) {
-        // Throttle redundant @Published mutations from KSPlayerLayer's 10Hz timer so SwiftUI doesn't
-        // trigger unnecessary layout passes on the main thread during high-speed / 120Hz playback.
         if abs(currentTime - self.currentTime) >= 0.2 || currentTime < self.currentTime {
             self.currentTime = currentTime
+            self.timelineState.currentTime = currentTime
         }
         if totalTime.isFinite && totalTime > 0 && abs(totalTime - self.duration) >= 0.5 {
             self.duration = totalTime
+            self.timelineState.duration = totalTime
         }
         let playable = layer.player.playableTime
         if playable.isFinite && abs(playable - self.bufferedTime) >= 0.5 {
             self.bufferedTime = playable
+            self.timelineState.bufferedTime = playable
         }
         if self.isPiPActive != layer.isPipActive {
             self.isPiPActive = layer.isPipActive

@@ -5,6 +5,7 @@ import SwiftUI
 /// watch later, cloud history, dedicated search, QR/Cookie Keychain auth & Angel Live cookie sharing.
 struct BilibiliView: View {
     @EnvironmentObject private var container: AppContainer
+    @EnvironmentObject private var bili: BilibiliClient
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var popToRootTrigger: Int = 0
@@ -45,8 +46,6 @@ struct BilibiliView: View {
     @State private var errorMessage: String?
     @State private var didInitialBootstrap: Bool = false
     @State private var viewportWidth: CGFloat = 393
-
-    private var bili: BilibiliClient { container.bilibiliClient }
 
     private var videoGridColumns: [GridItem] {
         let hPad = KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular)
@@ -98,12 +97,16 @@ struct BilibiliView: View {
             }
         }) {
             BilibiliAuthSheet()
+                .environmentObject(container)
+                .environmentObject(bili)
                 .environment(\.kinoGlassTheme, container.glassTheme)
         }
         .sheet(isPresented: $showingSearchSheet) {
             BilibiliSearchSheet { target in
                 navPath.append(target)
             }
+            .environmentObject(container)
+            .environmentObject(bili)
             .environment(\.kinoGlassTheme, container.glassTheme)
         }
         .task {
@@ -199,7 +202,7 @@ struct BilibiliView: View {
 
     private var guestHandshakeBanner: some View {
         HStack(spacing: 12) {
-            Text("登录后解锁 4K 画质与动态收藏")
+            Text("Bilibili 账号")
                 .font(KinoTheme.Typography.cardTitle)
                 .foregroundStyle(KinoTheme.Palette.textPrimary)
             Spacer(minLength: 4)
@@ -208,7 +211,7 @@ struct BilibiliView: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.vertical, 10)
         .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.68)
     }
 
@@ -284,16 +287,12 @@ struct BilibiliView: View {
     private func loginRequiredCard(for feed: BiliFeedTab) -> some View {
         VStack(spacing: 14) {
             Image(systemName: "person.badge.key.fill")
-                .font(.system(size: 28))
+                .font(.system(size: 26))
                 .foregroundStyle(KinoTheme.Palette.amber)
-            Text("登录 Bilibili 查看「\(feed.rawValue)」")
+            Text(feed.rawValue)
                 .font(KinoTheme.Typography.sectionTitle)
                 .foregroundStyle(KinoTheme.Palette.textPrimary)
-            Text("支持 iPad 直接扫码、单机 iPhone 保存二维码识别，或手动粘贴 Cookie 导入。")
-                .font(KinoTheme.Typography.body)
-                .foregroundStyle(KinoTheme.Palette.textSecondary)
-                .multilineTextAlignment(.center)
-            KinoAmberButton("立即扫码 / Cookie 登录", icon: "qrcode") {
+            KinoAmberButton("登录", icon: "qrcode") {
                 showingAuthSheet = true
             }
         }

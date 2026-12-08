@@ -5,6 +5,15 @@ import UIKit
 
 #if canImport(UIKit)
 final class LgerkinoAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        // Eliminate iOS UIScrollView's ~150ms touch delay so every button inside ScrollViews reacts instantaneously
+        UIScrollView.appearance().delaysContentTouches = false
+        return true
+    }
+
     @MainActor
     func application(
         _ application: UIApplication,
@@ -23,10 +32,18 @@ struct LgerkinoApp: App {
     @StateObject private var container = AppContainer()
     @Environment(\.scenePhase) private var scenePhase
 
+    init() {
+        #if canImport(UIKit)
+        UIScrollView.appearance().delaysContentTouches = false
+        #endif
+    }
+
     var body: some Scene {
         WindowGroup {
             AdaptiveRootView()
                 .environmentObject(container)
+                .environmentObject(container.bilibiliClient)
+                .environmentObject(container.searchAggregator)
                 .environment(\.kinoGlassTheme, container.glassTheme)
                 .preferredColorScheme(.dark)
                 .tint(KinoTheme.Palette.amber)

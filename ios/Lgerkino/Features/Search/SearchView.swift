@@ -6,6 +6,7 @@ import SwiftUI
 /// source exclusion management, BV-code direct jump, and iPad Split View adaptive grids.
 struct SearchView: View {
     @EnvironmentObject private var container: AppContainer
+    @EnvironmentObject private var aggregator: SearchAggregator
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var popToRootTrigger: Int = 0
@@ -24,10 +25,6 @@ struct SearchView: View {
 
     @FocusState private var isSearchFocused: Bool
     @Namespace private var scopeNamespace
-
-    private var aggregator: SearchAggregator {
-        container.searchAggregator
-    }
 
     private var visibleGroups: [SearchSourceGroup] {
         aggregator.groups(for: scope)
@@ -92,6 +89,7 @@ struct SearchView: View {
         .sheet(isPresented: $showingExclusionSheet) {
             SearchSourceExclusionSheet()
                 .environmentObject(container)
+                .environmentObject(aggregator)
                 .environment(\.kinoGlassTheme, container.glassTheme)
         }
         .alert("无法进入直播间", isPresented: Binding(
@@ -661,12 +659,7 @@ struct SearchView: View {
                 }
             }
 
-            if aggregator.recentQueries.isEmpty {
-                Text("输入片名、番剧、主播或 BV 号搜索")
-                    .font(KinoTheme.Typography.meta)
-                    .foregroundStyle(KinoTheme.Palette.textTertiary)
-                    .padding(.vertical, 6)
-            } else {
+            if !aggregator.recentQueries.isEmpty {
                 LazyVGrid(
                     columns: [GridItem(.adaptive(minimum: 118), spacing: 8)],
                     alignment: .leading,
@@ -819,11 +812,8 @@ struct SearchView: View {
 
 private struct SearchSourceExclusionSheet: View {
     @EnvironmentObject private var container: AppContainer
+    @EnvironmentObject private var aggregator: SearchAggregator
     @Environment(\.dismiss) private var dismiss
-
-    private var aggregator: SearchAggregator {
-        container.searchAggregator
-    }
 
     var body: some View {
         let descriptors = aggregator.allConfigurableSources()
@@ -832,10 +822,6 @@ private struct SearchSourceExclusionSheet: View {
         NavigationStack {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
-                    Text("关闭慢站或低相关度站点后，聚合搜索将自动跳过这些源，显著提升响应速度并降低耗电。")
-                        .font(KinoTheme.Typography.meta)
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-
                     ForEach([GlobalSearchScope.bilibili, .live, .vod], id: \.self) { groupScope in
                         if let items = grouped[groupScope], !items.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {

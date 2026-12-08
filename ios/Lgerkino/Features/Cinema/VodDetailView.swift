@@ -39,6 +39,7 @@ struct VodDetailView: View {
     @State private var showingConfigCenter: Bool = false
     @State private var catPawWebsiteURL: IdentifiedURL?
     @State private var didTrackDetailPush: Bool = false
+    @State private var favoritePop: Bool = false
 
     init(item: VodItem, initialAlternatives: [VodItem] = []) {
         self.item = item
@@ -303,12 +304,19 @@ struct VodDetailView: View {
                 Button {
                     KinoHaptics.shared.tap()
                     let target = detail?.asVodItem ?? currentItem
-                    _ = container.store.toggleFavorite(from: target)
+                    let nowFav = container.store.toggleFavorite(from: target)
+                    if nowFav {
+                        withAnimation(KinoTheme.Motion.bouncy) { favoritePop = true }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                            withAnimation(KinoTheme.Motion.snappy) { favoritePop = false }
+                        }
+                    }
                 } label: {
                     VStack(spacing: 3) {
                         Image(systemName: isFavorited ? "star.fill" : "star")
                             .font(.system(size: 15.5, weight: .semibold))
                             .foregroundStyle(isFavorited ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary)
+                            .scaleEffect(favoritePop ? 1.32 : 1.0)
                         Text(isFavorited ? "已藏" : "收藏")
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(isFavorited ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary)
@@ -316,7 +324,7 @@ struct VodDetailView: View {
                     .frame(width: 64, height: 48)
                     .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.72, highlighted: isFavorited)
                 }
-                .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
+                .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
 
                 Button {
                     KinoHaptics.shared.tap()
@@ -661,11 +669,9 @@ struct VodDetailView: View {
                     Button {
                         startPlayback(routeIndex: selectedRouteIndex, episodeIndex: ep.index)
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
                             if isLastWatched {
-                                Image(systemName: "play.fill")
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(KinoTheme.Palette.amberBright)
+                                KinoPlayingWaveView(height: 10)
                             }
                             Text(ep.name)
                                 .font(.system(size: 12.5, weight: isLastWatched ? .semibold : .medium))

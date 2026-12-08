@@ -125,4 +125,95 @@ final class Phase9PolishAndAggregationTests: XCTestCase {
         XCTAssertEqual(reloaded.glassTheme, .translucent)
         XCTAssertFalse(reloaded.isCinemaAggregatedMode)
     }
+
+    // MARK: - v1.8.0 Quark Parallel Accelerator & Bilibili Engine Routing
+
+    func testCloudStreamAcceleratorRangeParsingAndPrefetchPlanning() {
+        let bounded = CloudByteRangeRequest.parse("bytes=1024-4095")
+        XCTAssertEqual(bounded, CloudByteRangeRequest(start: 1024, end: 4095))
+
+        let openEnded = CloudByteRangeRequest.parse("bytes=65536-")
+        XCTAssertEqual(openEnded, CloudByteRangeRequest(start: 65536, end: nil))
+
+        XCTAssertNil(CloudByteRangeRequest.parse("bytes=-500"))
+        XCTAssertNil(CloudByteRangeRequest.parse("invalid"))
+
+        XCTAssertEqual(
+            CloudStreamAccelerationPolicy.parseTotalLength(fromContentRange: "bytes 0-1048575/524288000"),
+            524_288_000
+        )
+        XCTAssertNil(CloudStreamAccelerationPolicy.parseTotalLength(fromContentRange: "bytes 0-1023/*"))
+
+        let plan = CloudStreamAccelerationPolicy.planPrefetchChunkIndices(
+            fromOffset: 1_536 * 1024,
+            totalLength: 10 * 1_536 * 1024,
+            chunkSize: 1_536 * 1024,
+            windowCount: 6
+        )
+        XCTAssertEqual(plan, [1, 2, 3, 4, 5, 6])
+
+        let tailPlan = CloudStreamAccelerationPolicy.planPrefetchChunkIndices(
+            fromOffset: 8 * 1_536 * 1024,
+            totalLength: 10 * 1_536 * 1024,
+            chunkSize: 1_536 * 1024,
+            windowCount: 6
+        )
+        XCTAssertEqual(tailPlan, [8, 9])
+    }
+
+    func testCloudStreamAccelerationPolicyTargetsQuarkDirectFilesOnly() {
+        let quarkDirect = URL(string: "https://dl-pc-zb.pds.quark.cn/download/abc?filename=movie.mkv")!
+        XCTAssertTrue(CloudStreamAccelerationPolicy.shouldAccelerate(url: quarkDirect, isLive: false))
+        XCTAssertEqual(CloudStreamAccelerationPolicy.inferredExtension(from: quarkDirect), "mkv")
+
+        let quarkHLS = URL(string: "https://v.quark.cn/transcode/index.m3u8")!
+        XCTAssertFalse(CloudStreamAccelerationPolicy.shouldAccelerate(url: quarkHLS, isLive: false))
+
+        let baiduDirect = URL(string: "https://d.pcs.baidu.com/file/movie.mp4")!
+        XCTAssertFalse(CloudStreamAccelerationPolicy.shouldAccelerate(url: baiduDirect, isLive: false))
+
+        let localBili = URL(string: "http://127.0.0.1:49152/bili/sess123/master.m3u8")!
+        XCTAssertFalse(CloudStreamAccelerationPolicy.shouldAccelerate(url: localBili, isLive: false))
+        XCTAssertFalse(CloudStreamAccelerationPolicy.shouldAccelerate(url: quarkDirect, isLive: true))
+    }
+
+    func testPlaybackEngineRouterKeepsBilibiliLoopbackHLSOnNativeAutoEvenWithCookie() {
+        let biliHLS = URL(string: "http://127.0.0.1:52341/bili/abcdef0123456789/master.m3u8")!
+        XCTAssertEqual(
+            PlaybackEngineRouter.resolveEffectiveEngine(
+                url: biliHLS,
+                headers: ["Cookie": "SESSDATA=secret; bili_jct=csrf", "Referer": "https://www.bilibili.com"],
+                preference: .auto
+            ),
+            .auto
+        )
+
+        let biliMP4 = URL(string: "http://127.0.0.1:52341/bili/abcdef0123456789/stream/durl.mp4")!
+        XCTAssertEqual(
+            PlaybackEngineRouter.resolveEffectiveEngine(
+                url: biliMP4,
+                headers: ["Cookie": "SESSDATA=secret"],
+                preference: .auto
+            ),
+            .auto
+        )
+
+        let biliFLV = URL(string: "http://127.0.0.1:52341/bili/abcdef0123456789/stream/durl.flv")!
+        XCTAssertEqual(
+            PlaybackEngineRouter.resolveEffectiveEngine(url: biliFLV, headers: [:], preference: .auto),
+            .ffmpeg
+        )
+
+        let cloudMP4 = URL(string: "http://127.0.0.1:52342/cloud/sess/stream.mp4")!
+        XCTAssertEqual(
+            PlaybackEngineRouter.resolveEffectiveEngine(url: cloudMP4, headers: [:], preference: .auto),
+            .auto
+        )
+
+        let cloudMKV = URL(string: "http://127.0.0.1:52342/cloud/sess/stream.mkv")!
+        XCTAssertEqual(
+            PlaybackEngineRouter.resolveEffectiveEngine(url: cloudMKV, headers: [:], preference: .auto),
+            .ffmpeg
+        )
+    }
 }

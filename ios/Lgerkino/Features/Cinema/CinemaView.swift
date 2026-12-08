@@ -422,6 +422,9 @@ struct CinemaView: View {
                 .allowsHitTesting(false)
         }
         .shadow(color: Color.black.opacity(0.38), radius: 20, x: 0, y: 10)
+        .id(item.id)
+        .transition(.opacity.combined(with: .scale(scale: 0.985)))
+        .animation(KinoTheme.Motion.standard, value: heroIndex)
     }
 
     private func heroMetaLine(_ item: VodItem) -> String? {
@@ -878,9 +881,11 @@ struct CinemaView: View {
                     RoundedRectangle(cornerRadius: KinoTheme.Radius.small, style: .continuous)
                         .fill(KinoTheme.Palette.surfaceElevated.opacity(0.65))
                         .aspectRatio(2 / 3, contentMode: .fit)
+                        .kinoShimmer()
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .fill(Color.white.opacity(0.08))
                         .frame(height: 11)
+                        .kinoShimmer()
                     RoundedRectangle(cornerRadius: 3, style: .continuous)
                         .fill(Color.white.opacity(0.04))
                         .frame(width: 48, height: 8)

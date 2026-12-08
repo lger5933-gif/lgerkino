@@ -387,13 +387,13 @@ public actor CloudDriveService {
         let referer = isUC ? "https://drive.uc.cn/" : "https://pan.quark.cn/"
         let ua = isUC ? Self.ucUA : Self.pcUA
 
-        // Ensure we have a transfer folder in user's drive
+        // Ensure we have a transfer folder in user's drive (never block startup on old-file cleanup)
         let folderName = cred.transferFolderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "Lgerkino"
             : cred.transferFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
         let folderFid = try await ensureQuarkOrUCTempFolder(
             apiBase: apiBase, pr: pr, referer: referer, ua: ua,
-            cookie: cookie, folderName: folderName, clearOldFiles: cred.autoCleanTempFiles
+            cookie: cookie, folderName: folderName
         )
 
         // Save shared file into transfer folder
@@ -429,11 +429,12 @@ public actor CloudDriveService {
             throw CloudDriveError.serverError(msg)
         }
 
-        // Poll task until saved_fids are ready (up to ~6 seconds)
+        // Fast adaptive poll until saved_fids are ready (120ms -> 220ms -> 350ms, up to ~4s)
         var savedFid = ""
-        for attempt in 0..<10 {
+        for attempt in 0..<12 {
             if attempt > 0 {
-                try? await Task.sleep(nanoseconds: 500_000_000)
+                let delayNs: UInt64 = attempt <= 2 ? 120_000_000 : (attempt <= 5 ? 220_000_000 : 350_000_000)
+                try? await Task.sleep(nanoseconds: delayNs)
             }
             guard let taskURL = URL(string: "\(apiBase)/task?pr=\(pr)&fr=pc&task_id=\(taskId)&retry_index=\(attempt)") else {
                 continue
@@ -460,6 +461,22 @@ public actor CloudDriveService {
 
         guard !savedFid.isEmpty else {
             throw CloudDriveError.serverError("转存任务超时，请稍后重试")
+        }
+
+        // Clean up older temporary transfers asynchronously AFTER playback URL resolution starts (excluding current file)
+        if cred.autoCleanTempFiles && folderFid != "0" {
+            let activeFid = savedFid
+            Task.detached(priority: .utility) { [weak self] in
+                await self?.clearQuarkOrUCFolder(
+                    apiBase: apiBase,
+                    pr: pr,
+                    referer: referer,
+                    ua: ua,
+                    cookie: cookie,
+                    folderFid: folderFid,
+                    excludeFid: activeFid
+                )
+            }
         }
 
         let origin = isUC ? "https://drive.uc.cn" : "https://pan.quark.cn"
@@ -505,14 +522,10 @@ public actor CloudDriveService {
         referer: String,
         ua: String,
         cookie: String,
-        folderName: String,
-        clearOldFiles: Bool
+        folderName: String
     ) async throws -> String {
         let cacheKey = "\(apiBase)::\(folderName)::\(cookie.prefix(24))"
         if let cachedFid = tempFolderCache[cacheKey] {
-            if clearOldFiles {
-                await clearQuarkOrUCFolder(apiBase: apiBase, pr: pr, referer: referer, ua: ua, cookie: cookie, folderFid: cachedFid)
-            }
             return cachedFid
         }
 
@@ -531,9 +544,6 @@ public actor CloudDriveService {
                     let fid = Self.stringValue(item["fid"]) ?? ""
                     if isDir && name == folderName && !fid.isEmpty {
                         tempFolderCache[cacheKey] = fid
-                        if clearOldFiles {
-                            await clearQuarkOrUCFolder(apiBase: apiBase, pr: pr, referer: referer, ua: ua, cookie: cookie, folderFid: fid)
-                        }
                         return fid
                     }
                 }
@@ -566,7 +576,8 @@ public actor CloudDriveService {
         referer: String,
         ua: String,
         cookie: String,
-        folderFid: String
+        folderFid: String,
+        excludeFid: String? = nil
     ) async {
         guard let listURL = URL(string: "\(apiBase)/file/sort?pr=\(pr)&fr=pc&pdir_fid=\(folderFid)&_page=1&_size=50") else { return }
         var listReq = URLRequest(url: listURL, timeoutInterval: 6)
@@ -577,7 +588,7 @@ public actor CloudDriveService {
         guard let (data, _) = try? await session.data(for: listReq),
               let json = Self.jsonDict(data),
               let list = (json["data"] as? [String: Any])?["list"] as? [[String: Any]] else { return }
-        let fids = list.compactMap { Self.stringValue($0["fid"]) }.filter { !$0.isEmpty }
+        let fids = list.compactMap { Self.stringValue($0["fid"]) }.filter { !$0.isEmpty && $0 != excludeFid }
         guard fids.count >= 5, let delURL = URL(string: "\(apiBase)/file/delete?pr=\(pr)&fr=pc") else { return }
 
         var delReq = URLRequest(url: delURL, timeoutInterval: 6)
@@ -586,7 +597,7 @@ public actor CloudDriveService {
         delReq.setValue(cookie, forHTTPHeaderField: "Cookie")
         delReq.setValue(referer, forHTTPHeaderField: "Referer")
         delReq.setValue(ua, forHTTPHeaderField: "User-Agent")
-        let body: [String: Any] = ["action_type": 2, "filelist": fids, "exclude_fids": []]
+        let body: [String: Any] = ["action_type": 2, "filelist": fids, "exclude_fids": excludeFid.map { [$0] } ?? []]
         delReq.httpBody = try? JSONSerialization.data(withJSONObject: body)
         _ = try? await session.data(for: delReq)
     }

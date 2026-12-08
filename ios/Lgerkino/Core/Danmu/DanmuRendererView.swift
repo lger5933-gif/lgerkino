@@ -99,11 +99,18 @@ public struct DanmuRendererView: UIViewRepresentable {
     @ObservedObject var engine: DanmuEngine
     var currentTime: TimeInterval
     var isPlaying: Bool
+    var timeProvider: (() -> TimeInterval)?
 
-    public init(engine: DanmuEngine, currentTime: TimeInterval, isPlaying: Bool) {
+    public init(
+        engine: DanmuEngine,
+        currentTime: TimeInterval = 0,
+        isPlaying: Bool,
+        timeProvider: (() -> TimeInterval)? = nil
+    ) {
         self.engine = engine
         self.currentTime = currentTime
         self.isPlaying = isPlaying
+        self.timeProvider = timeProvider
     }
 
     public func makeUIView(context: Context) -> DanmuCanvasUIView {
@@ -111,14 +118,16 @@ public struct DanmuRendererView: UIViewRepresentable {
         canvas.backgroundColor = .clear
         canvas.isUserInteractionEnabled = false
         canvas.clipsToBounds = true
+        canvas.playbackTimeProvider = timeProvider
         canvas.bind(engine: engine)
         return canvas
     }
 
     public func updateUIView(_ uiView: DanmuCanvasUIView, context: Context) {
+        uiView.playbackTimeProvider = timeProvider
         uiView.updateState(
             settings: engine.settings,
-            playbackTime: currentTime,
+            playbackTime: timeProvider?() ?? currentTime,
             isPlaying: isPlaying
         )
     }
@@ -158,6 +167,7 @@ public final class DanmuCanvasUIView: UIView {
     }
 
     private weak var engine: DanmuEngine?
+    public var playbackTimeProvider: (() -> TimeInterval)?
     private var cancellables: Set<AnyCancellable> = []
 
     private var displayLink: CADisplayLink?
@@ -377,6 +387,15 @@ public final class DanmuCanvasUIView: UIView {
         }
 
         if isPlaying {
+            if let provider = playbackTimeProvider {
+                let latest = provider()
+                let delta = latest - lastPlaybackTime
+                if delta < -1.5 || delta > 2.5 {
+                    resetForSeek(to: latest)
+                }
+                playbackTime = latest
+                lastPlaybackTime = latest
+            }
             drainTimelineBullets()
             advanceActiveBullets(dt: dt, now: now)
         } else if activeBullets.isEmpty {

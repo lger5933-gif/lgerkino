@@ -345,9 +345,13 @@ public final class DanmuEngine: ObservableObject {
         }
     }
 
+    /// Only publish render stats to SwiftUI when telemetry overlay or danmu panel is visible (zero HUD redraw churn).
+    public var shouldPublishRenderStats: Bool = false
+
     internal func reportRenderStats(active: Int, dropped: Int) {
-        if activeBulletCount != active { activeBulletCount = active }
         rendererDroppedCount = dropped
+        guard shouldPublishRenderStats else { return }
+        if activeBulletCount != active { activeBulletCount = active }
         let totalDropped = rendererDroppedCount + realtimeRateLimiter.droppedCount
         if droppedForBackpressureCount != totalDropped {
             droppedForBackpressureCount = totalDropped

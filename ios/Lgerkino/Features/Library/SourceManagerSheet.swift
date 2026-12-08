@@ -177,61 +177,40 @@ struct SourceManagerSheet: View {
 
     private var legacyLoopbackCleanupCard: some View {
         let count = container.store.localLoopbackCatVodSubscriptions.count
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "trash.slash.circle.fill")
-                    .foregroundStyle(KinoTheme.Palette.amberBright)
-                Text("检测到 \(count) 个旧版电脑端 127.0.0.1 订阅")
-                    .font(KinoTheme.Typography.cardTitle)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
-            }
-
-            Text("此类订阅依赖电脑本地运行的 127.0.0.1 服务。现已完全脱离电脑，建议一键清理并改用下方移动端直连订阅，或在「配置中心」直接挂载网盘。")
-                .font(KinoTheme.Typography.meta)
-                .foregroundStyle(KinoTheme.Palette.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: 10) {
-                KinoAmberButton("一键清理失效源", icon: "trash") {
-                    let removed = container.store.removeAllLoopbackCatVodSubscriptions()
-                    KinoHaptics.shared.success()
-                    withAnimation {
-                        bannerIsError = false
-                        bannerMessage = "已清理 \(removed) 个旧版电脑端 127.0.0.1 订阅，并记录同步删除标记"
-                    }
-                }
-
-                KinoGlassButton("去配置中心", icon: "externaldrive.badge.checkmark") {
-                    configCenterInitialTab = .cloudDrives
-                    showingConfigCenter = true
+        return HStack(spacing: 10) {
+            Image(systemName: "trash.slash.circle.fill")
+                .foregroundStyle(KinoTheme.Palette.amberBright)
+            Text("\(count) 个旧版 127.0.0.1 订阅")
+                .font(KinoTheme.Typography.cardTitle)
+                .foregroundStyle(KinoTheme.Palette.textPrimary)
+            Spacer()
+            KinoAmberButton("清理", icon: "trash") {
+                let removed = container.store.removeAllLoopbackCatVodSubscriptions()
+                KinoHaptics.shared.success()
+                withAnimation {
+                    bannerIsError = false
+                    bannerMessage = "已清理 \(removed) 个失效订阅"
                 }
             }
         }
-        .padding(15)
+        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.84, highlighted: true)
     }
 
     private var summaryHeaderCard: some View {
         let visibleSites = container.store.mergedSites(includeHidden: false)
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                KinoTelemetryBadge("本地直连 · 脱离电脑", tone: .amber, showDot: true)
-                Spacer()
-                KinoTelemetryBadge("\(visibleSites.count) 站点可用", tone: visibleSites.isEmpty ? .neutral : .online)
+                KinoSectionHeader("订阅源", badge: "\(visibleSites.count) 站")
             }
 
-            Text("支持 TVBox 单仓/多仓/加密源、网盘影视站（玩偶/木偶/蜡笔等）、Alist/WebDAV、MoonTV JSON、苹果CMS、AppYS、T4 与 JS 源；可直接在「配置中心」网页一键登录网盘或开启局域网网页推送。")
-                .font(KinoTheme.Typography.meta)
-                .foregroundStyle(KinoTheme.Palette.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: 10) {
-                KinoAmberButton("添加 / 粘贴片源", icon: "plus") {
+            HStack(spacing: 8) {
+                KinoAmberButton("添加", icon: "plus") {
                     editingSubscription = nil
                     showingAddForm = true
                 }
-                KinoGlassButton("导入文件", icon: "doc.badge.plus") {
+                KinoGlassButton("导入", icon: "doc.badge.plus") {
                     showingFileImporter = true
                 }
                 if !container.store.subscriptions.isEmpty {
@@ -241,12 +220,12 @@ struct SourceManagerSheet: View {
                 }
             }
 
-            HStack(spacing: 10) {
-                KinoGlassButton("网盘配置中心", icon: "externaldrive.badge.checkmark") {
+            HStack(spacing: 8) {
+                KinoGlassButton("配置中心", icon: "externaldrive.badge.checkmark") {
                     configCenterInitialTab = .cloudDrives
                     showingConfigCenter = true
                 }
-                KinoGlassButton("扫码网页推送", icon: "qrcode") {
+                KinoGlassButton("网页推送", icon: "qrcode") {
                     configCenterInitialTab = .lanWebConfig
                     showingConfigCenter = true
                 }

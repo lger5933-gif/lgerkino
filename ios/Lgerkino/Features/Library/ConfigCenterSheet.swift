@@ -100,21 +100,13 @@ struct ConfigCenterSheet: View {
                         }
 
                         if let bundleURL = activeCatPawBundleURL {
-                            VStack(alignment: .leading, spacing: 10) {
-                                HStack(spacing: 8) {
-                                    KinoTelemetryBadge("CATPAWOPEN 猫源内置配置页", tone: .amber, showDot: true)
-                                    Spacer()
-                                    KinoTelemetryBadge("/website", tone: .online)
-                                }
-                                Text("检测到已订阅猫源脚本（.js.md5），可直接在本机打开猫源自带的「配置中心」网页进行扫码登录、网盘设置与弹幕配置。")
-                                    .font(KinoTheme.Typography.meta)
-                                    .foregroundStyle(KinoTheme.Palette.textSecondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                KinoAmberButton("打开猫源内置配置页面 (/website)", icon: "globe") {
+                            HStack(spacing: 12) {
+                                KinoTelemetryBadge("猫源配置", tone: .amber, showDot: true)
+                                Spacer()
+                                KinoAmberButton("打开 /website", icon: "globe") {
                                     catPawWebsiteBundleURL = bundleURL
                                     showingCatPawWebsite = true
                                 }
-                                .frame(maxWidth: .infinity)
                             }
                             .padding(14)
                             .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.84, highlighted: true)
@@ -254,22 +246,14 @@ struct ConfigCenterSheet: View {
     private var cloudDrivesSection: some View {
         let cfg = container.store.cloudDriveConfig
         return VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    KinoTelemetryBadge("网页一键登录 · 无需电脑", tone: .amber, showDot: true)
-                    Spacer()
-                    KinoTelemetryBadge(
-                        "\(cfg.configuredProvidersCount) / \(CloudDriveProvider.allCases.count) 已登录",
-                        tone: cfg.configuredProvidersCount > 0 ? .online : .neutral
-                    )
-                }
-                Text("直接点「网页登录」在官方页面登录夸克、UC、阿里云盘、百度、115 等网盘，登录完成后自动提取凭证并保存；也可在下方手动粘贴或用「网页配置」从其他设备推送。")
-                    .font(KinoTheme.Typography.meta)
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                KinoSectionHeader("网盘账号")
+                Spacer()
+                KinoTelemetryBadge(
+                    "\(cfg.configuredProvidersCount)/\(CloudDriveProvider.allCases.count)",
+                    tone: cfg.configuredProvidersCount > 0 ? .online : .neutral
+                )
             }
-            .padding(14)
-            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.74)
 
             // Yingxia-style Cloud Drive Accounts list with direct Web Sign-In button per provider
             VStack(spacing: 0) {
@@ -358,10 +342,12 @@ struct ConfigCenterSheet: View {
                         KinoTelemetryBadge("已登录", tone: .online)
                     }
                 }
-                Text(saved.statusMessage?.isEmpty == false ? (saved.statusMessage ?? "") : (isReady ? "已保存本地凭证 · 点击可调整画质或重新登录" : "未登录 · 点击右侧网页登录"))
-                    .font(KinoTheme.Typography.micro)
-                    .foregroundStyle(isReady ? KinoTheme.Palette.onlineGreen.opacity(0.9) : KinoTheme.Palette.textTertiary)
-                    .lineLimit(1)
+                if let msg = saved.statusMessage, !msg.isEmpty {
+                    Text(msg)
+                        .font(KinoTheme.Typography.micro)
+                        .foregroundStyle(KinoTheme.Palette.onlineGreen.opacity(0.9))
+                        .lineLimit(1)
+                }
             }
 
             Spacer(minLength: 6)
@@ -449,11 +435,6 @@ struct ConfigCenterSheet: View {
                 KinoTelemetryBadge(saved.isConfigured ? "已挂载" : "未配置", tone: saved.isConfigured ? .online : .neutral, showDot: saved.isConfigured)
             }
 
-            Text(provider.helpHint)
-                .font(KinoTheme.Typography.meta)
-                .foregroundStyle(KinoTheme.Palette.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-
             if let status = saved.statusMessage, !status.isEmpty {
                 HStack(spacing: 6) {
                     Circle().fill(KinoTheme.Palette.onlineGreen).frame(width: 6, height: 6)
@@ -537,17 +518,10 @@ struct ConfigCenterSheet: View {
                     }
                 }
 
-                Toggle(isOn: $editingCredential.autoCleanTempFiles) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("自动清理播放转存缓存")
-                            .font(KinoTheme.Typography.cardTitle)
-                            .foregroundStyle(KinoTheme.Palette.textPrimary)
-                        Text("避免临时转存文件占满网盘空间")
-                            .font(KinoTheme.Typography.meta)
-                            .foregroundStyle(KinoTheme.Palette.textSecondary)
-                    }
-                }
-                .tint(KinoTheme.Palette.amber)
+                Toggle("自动清理转存缓存", isOn: $editingCredential.autoCleanTempFiles)
+                    .font(KinoTheme.Typography.cardTitle)
+                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    .tint(KinoTheme.Palette.amber)
             }
 
             HStack(spacing: 10) {
@@ -584,37 +558,25 @@ struct ConfigCenterSheet: View {
     private var mountedLibrariesSection: some View {
         let drives = container.store.cloudDriveConfig.mountedDrives
         return VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    KinoTelemetryBadge("Alist / OpenList / WebDAV", tone: .amber, showDot: true)
-                    Spacer()
-                    KinoTelemetryBadge("\(drives.filter(\.enabled).count) 个挂载", tone: drives.isEmpty ? .neutral : .online)
-                }
-                Text("直接挂载你的 Alist / OpenList 或 WebDAV 网盘（支持坚果云、115/夸克 WebDAV、NAS 等）。挂载后自动作为独立片库出现在「影院」顶部站点切换，点开即可 4K 原画播放。")
-                    .font(KinoTheme.Typography.meta)
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                KinoAmberButton("添加本地网盘挂载", icon: "externaldrive.badge.plus") {
+            HStack {
+                KinoTelemetryBadge("Alist / WebDAV", tone: .amber, showDot: true)
+                Spacer()
+                KinoAmberButton("添加挂载", icon: "externaldrive.badge.plus") {
                     editingMount = nil
                     showingMountEditor = true
                 }
             }
-            .padding(16)
+            .padding(14)
             .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.76)
 
             if drives.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "externaldrive.connected.to.line.below")
-                        .font(.system(size: 28, weight: .light))
+                        .font(.system(size: 26, weight: .light))
                         .foregroundStyle(KinoTheme.Palette.amber.opacity(0.8))
-                    Text("暂未挂载 Alist / WebDAV 片库")
+                    Text("暂未挂载片库")
                         .font(KinoTheme.Typography.cardTitle)
                         .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    Text("添加后可在 iPhone 和 iPad 上直接浏览网盘目录并硬解播放，支持双端自动同步。")
-                        .font(KinoTheme.Typography.meta)
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-                        .multilineTextAlignment(.center)
                 }
                 .padding(24)
                 .frame(maxWidth: .infinity)
@@ -766,7 +728,7 @@ struct ConfigCenterSheet: View {
 
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    KinoTelemetryBadge("本地 HTTP 配置页面", tone: .amber, showDot: true)
+                    KinoTelemetryBadge("局域网网页配置", tone: .amber, showDot: true)
                     Spacer()
                     switch lanWebServer.state {
                     case .listening:
@@ -777,11 +739,6 @@ struct ConfigCenterSheet: View {
                         KinoTelemetryBadge("已停止", tone: .neutral)
                     }
                 }
-
-                Text("用另一台手机扫码，或在电脑 / 本机 Safari 打开下方地址，即可在浏览器配置页面中一键推送订阅链接、网盘 Cookie、Alist/WebDAV 或 config.json。")
-                    .font(KinoTheme.Typography.meta)
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
 
                 switch lanWebServer.state {
                 case .starting:

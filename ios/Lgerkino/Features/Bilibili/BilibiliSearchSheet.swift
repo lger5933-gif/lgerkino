@@ -3,6 +3,7 @@ import SwiftUI
 /// Dedicated Bilibili search sheet supporting Video / Bangumi / UP User scopes and Wbi sort ordering.
 struct BilibiliSearchSheet: View {
     @EnvironmentObject private var container: AppContainer
+    @EnvironmentObject private var bili: BilibiliClient
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -18,8 +19,6 @@ struct BilibiliSearchSheet: View {
     @State private var isSearching = false
     @State private var errorMessage: String?
     @Namespace private var scopeNamespace
-
-    private var bili: BilibiliClient { container.bilibiliClient }
 
     private var gridColumns: [GridItem] {
         let count = horizontalSizeClass == .regular ? 3 : 2
