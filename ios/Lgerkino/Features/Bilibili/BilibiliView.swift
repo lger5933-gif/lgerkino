@@ -7,8 +7,11 @@ struct BilibiliView: View {
     @EnvironmentObject private var container: AppContainer
     @EnvironmentObject private var bili: BilibiliClient
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dismiss) private var dismiss
 
     var popToRootTrigger: Int = 0
+    var isEmbedded: Bool = false
+    var onOpenDetail: ((BiliDetailTarget) -> Void)? = nil
 
     @State private var navPath: [BiliDetailTarget] = []
     @State private var activeFeed: BiliFeedTab = .recommend
@@ -60,30 +63,16 @@ struct BilibiliView: View {
     }
 
     var body: some View {
-        NavigationStack(path: $navPath) {
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
-                    topBar
-                    feedFilterBar
-
-                    if !bili.isAuthenticated {
-                        guestHandshakeBanner
-                    }
-
-                    activeFeedContent
+        Group {
+            if isEmbedded {
+                bilibiliScrollBody
+            } else {
+                NavigationStack(path: $navPath) {
+                    bilibiliScrollBody
+                        .navigationDestination(for: BiliDetailTarget.self) { target in
+                            BilibiliDetailView(target: target)
+                        }
                 }
-                .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
-                .padding(.top, 10)
-                .padding(.bottom, horizontalSizeClass == .regular ? 36 : KinoTheme.Spacing.floatingDockClearance)
-            }
-            .readViewportWidth($viewportWidth)
-            .refreshable {
-                await loadFeed(activeFeed, reset: true)
-            }
-            .background(ObsidianBackdrop(accentIntensity: 0.7))
-            .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: BiliDetailTarget.self) { target in
-                BilibiliDetailView(target: target)
             }
         }
         .onChange(of: popToRootTrigger) { _ in
@@ -103,7 +92,7 @@ struct BilibiliView: View {
         }
         .sheet(isPresented: $showingSearchSheet) {
             BilibiliSearchSheet { target in
-                navPath.append(target)
+                pushBiliDetail(target)
             }
             .environmentObject(container)
             .environmentObject(bili)
@@ -117,10 +106,56 @@ struct BilibiliView: View {
         }
     }
 
+    private var bilibiliScrollBody: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
+                topBar
+                feedFilterBar
+
+                if !bili.isAuthenticated {
+                    guestHandshakeBanner
+                }
+
+                activeFeedContent
+            }
+            .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
+            .padding(.top, 10)
+            .padding(.bottom, horizontalSizeClass == .regular ? 36 : KinoTheme.Spacing.floatingDockClearance)
+        }
+        .readViewportWidth($viewportWidth)
+        .refreshable {
+            await loadFeed(activeFeed, reset: true)
+        }
+        .background(ObsidianBackdrop(accentIntensity: 0.7))
+        .toolbar(.hidden, for: .navigationBar)
+    }
+
+    private func pushBiliDetail(_ target: BiliDetailTarget) {
+        if let onOpenDetail {
+            onOpenDetail(target)
+        } else {
+            navPath.append(target)
+        }
+    }
+
     // MARK: - Top Bar
 
     private var topBar: some View {
         HStack(spacing: 10) {
+            if isEmbedded {
+                Button {
+                    KinoHaptics.shared.tap()
+                    dismiss()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        .frame(width: 34, height: 34)
+                        .kinoLiquidGlass(interactive: true, in: Circle())
+                }
+                .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
+            }
+
             Text("Bilibili")
                 .font(KinoTheme.Typography.pageTitle)
                 .foregroundStyle(KinoTheme.Palette.textPrimary)
@@ -363,7 +398,7 @@ struct BilibiliView: View {
                         ForEach(followedBangumi) { item in
                             Button {
                                 KinoHaptics.shared.tap()
-                                navPath.append(.bangumi(seasonId: item.seasonId, epId: item.epId, title: item.title, cover: item.cover))
+                                pushBiliDetail(.bangumi(seasonId: item.seasonId, epId: item.epId, title: item.title, cover: item.cover))
                             } label: {
                                 BilibiliBangumiGridCard(card: item)
                             }
@@ -379,7 +414,7 @@ struct BilibiliView: View {
                     ForEach(popularBangumi) { item in
                         Button {
                             KinoHaptics.shared.tap()
-                            navPath.append(.bangumi(seasonId: item.seasonId, epId: item.epId, title: item.title, cover: item.cover))
+                            pushBiliDetail(.bangumi(seasonId: item.seasonId, epId: item.epId, title: item.title, cover: item.cover))
                         } label: {
                             BilibiliBangumiGridCard(card: item)
                         }
@@ -456,9 +491,9 @@ struct BilibiliView: View {
 
     private func openCard(_ card: BiliVideoCard) {
         if card.isBangumi {
-            navPath.append(.bangumi(seasonId: card.seasonId, epId: card.epId, title: card.title, cover: card.cover))
+            pushBiliDetail(.bangumi(seasonId: card.seasonId, epId: card.epId, title: card.title, cover: card.cover))
         } else {
-            navPath.append(.video(bvid: card.bvid, initialCard: card))
+            pushBiliDetail(.video(bvid: card.bvid, initialCard: card))
         }
     }
 

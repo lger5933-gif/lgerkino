@@ -6,6 +6,7 @@ import SwiftUI
 /// Rendered via `.drawingGroup(opaque: true)` into a single GPU texture — mounted ONCE at the root shell.
 public struct ObsidianBackdrop: View {
     @Environment(\.kinoGlassTheme) private var glassTheme
+    @Environment(\.kinoAccentPalette) private var accentPalette
     public var accentIntensity: Double = 1.0
 
     public init(accentIntensity: Double = 1.0) {
@@ -23,6 +24,7 @@ public struct ObsidianBackdrop: View {
         .drawingGroup(opaque: true)
         .ignoresSafeArea()
         .animation(.easeInOut(duration: 0.35), value: glassTheme)
+        .animation(.easeInOut(duration: 0.35), value: accentPalette)
     }
 
     private var obsidianBackdrop: some View {
@@ -77,11 +79,12 @@ public struct ObsidianBackdrop: View {
 
     private var translucentBackdrop: some View {
         ZStack {
+            // Airy, luminous frosted-sky atmospheric gradient matching WatchNow & Discover translucent aesthetic
             LinearGradient(
                 colors: [
-                    Color(hex: 0x0F1624),
-                    Color(hex: 0x152033),
-                    Color(hex: 0x0C1320)
+                    Color(hex: 0x2F4E7A),
+                    Color(hex: 0x3D6394),
+                    Color(hex: 0x264166)
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
@@ -89,33 +92,33 @@ public struct ObsidianBackdrop: View {
 
             RadialGradient(
                 colors: [
-                    Color(hex: 0x5B92CC, opacity: 0.26 * accentIntensity),
-                    Color(hex: 0x2F527E, opacity: 0.10 * accentIntensity),
+                    accentPalette.bright.opacity(0.32 * accentIntensity),
+                    accentPalette.primary.opacity(0.14 * accentIntensity),
                     Color.clear
                 ],
-                center: UnitPoint(x: 0.12, y: 0.08),
+                center: UnitPoint(x: 0.14, y: 0.06),
                 startRadius: 16,
-                endRadius: 500
+                endRadius: 520
             )
 
             RadialGradient(
                 colors: [
-                    Color(hex: 0xE6B97A, opacity: 0.18 * accentIntensity),
+                    Color(hex: 0x7AB8F5, opacity: 0.28 * accentIntensity),
                     Color.clear
                 ],
-                center: UnitPoint(x: 0.88, y: 0.10),
+                center: UnitPoint(x: 0.86, y: 0.14),
                 startRadius: 12,
-                endRadius: 420
+                endRadius: 460
             )
 
             RadialGradient(
                 colors: [
-                    Color(hex: 0x456DA8, opacity: 0.22 * accentIntensity),
+                    accentPalette.primary.opacity(0.20 * accentIntensity),
                     Color.clear
                 ],
-                center: UnitPoint(x: 0.30, y: 0.95),
+                center: UnitPoint(x: 0.35, y: 0.94),
                 startRadius: 16,
-                endRadius: 440
+                endRadius: 480
             )
         }
     }
@@ -149,14 +152,14 @@ public struct KinoGlassModifier: ViewModifier {
 
                     if isTranslucent {
                         shape.fill(
-                            Color(hex: highlighted ? 0x202D44 : 0x162134)
-                                .opacity(liveBlur ? (highlighted ? 0.24 : 0.16) : (highlighted ? 0.82 : 0.72))
+                            Color.white
+                                .opacity(liveBlur ? (highlighted ? 0.22 : 0.14) : (highlighted ? 0.22 : 0.13))
                         )
                         shape.fill(
                             LinearGradient(
                                 colors: [
-                                    Color.white.opacity(highlighted ? 0.18 : 0.12),
-                                    Color.white.opacity(0.03),
+                                    Color.white.opacity(highlighted ? 0.22 : 0.16),
+                                    Color.white.opacity(0.04),
                                     Color.clear
                                 ],
                                 startPoint: .top,
@@ -164,7 +167,7 @@ public struct KinoGlassModifier: ViewModifier {
                             )
                         )
                         if highlighted {
-                            shape.fill(KinoTheme.Palette.amber.opacity(0.14))
+                            shape.fill(KinoTheme.Palette.amber.opacity(0.16))
                         }
                     } else {
                         shape.fill(

@@ -21,6 +21,8 @@ struct BilibiliDetailView: View {
     @EnvironmentObject private var container: AppContainer
     @EnvironmentObject private var bili: BilibiliClient
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.kinoAccentPalette) private var accentPalette
 
     let initialTarget: BiliDetailTarget
 
@@ -38,6 +40,30 @@ struct BilibiliDetailView: View {
     @State private var showingAuthSheet = false
     @State private var isPressingTriple = false
     @State private var didTrackDetailPush = false
+
+    // Phase C Yingxia WatchPage State
+    @StateObject private var inlineSession = InlineWatchSession()
+    @State private var coverPaint: KinoCoverPaint?
+    @State private var creatorCard: BiliCreatorCard?
+    @State private var isFollowingCreator: Bool = false
+    @State private var isTogglingFollow: Bool = false
+    @State private var commentsPreview: [BiliCommentItem] = []
+    @State private var totalCommentsCount: Int = 0
+    @State private var showingCommentsSheet: Bool = false
+    @State private var showingCreatorSpace: Bool = false
+    @State private var isCachingOffline: Bool = false
+
+    private var canvasColor: Color {
+        coverPaint?.color ?? KinoTheme.Palette.canvas
+    }
+
+    private var primaryInk: Color {
+        coverPaint?.primaryInk ?? KinoTheme.Palette.textPrimary
+    }
+
+    private var secondaryInk: Color {
+        coverPaint?.secondaryInk ?? KinoTheme.Palette.textSecondary
+    }
 
     private let qualityChoices: [(qn: Int, label: String)] = [
         (127, "8K/杜比优先"),
@@ -64,14 +90,16 @@ struct BilibiliDetailView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            ObsidianBackdrop(accentIntensity: 0.72)
+            canvasColor
+                .ignoresSafeArea()
+                .animation(.easeInOut(duration: 0.36), value: coverPaint?.red)
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
                     if horizontalSizeClass == .regular, !isLoading, errorMessage == nil, let detail {
                         HStack(alignment: .top, spacing: 20) {
-                            heroCoverSection
-                                .frame(maxWidth: 480)
+                            inlinePlayerOrHeroSection
+                                .frame(maxWidth: 520)
                             VStack(alignment: .leading, spacing: 12) {
                                 titleAndOwnerCard(detail)
                                 interactionBar(detail)
@@ -80,15 +108,15 @@ struct BilibiliDetailView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     } else {
-                        heroCoverSection
+                        inlinePlayerOrHeroSection
                     }
 
                     if isLoading {
                         HStack(spacing: 10) {
-                            ProgressView().tint(KinoTheme.Palette.amber)
+                            ProgressView().tint(accentPalette.primary)
                             Text("正在加载 Bilibili 详情…")
                                 .font(KinoTheme.Typography.meta)
-                                .foregroundStyle(KinoTheme.Palette.textSecondary)
+                                .foregroundStyle(secondaryInk)
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 36)
@@ -96,10 +124,10 @@ struct BilibiliDetailView: View {
                         VStack(spacing: 12) {
                             Image(systemName: "exclamationmark.triangle")
                                 .font(.system(size: 24))
-                                .foregroundStyle(KinoTheme.Palette.amber)
+                                .foregroundStyle(accentPalette.primary)
                             Text(errorMessage)
                                 .font(KinoTheme.Typography.body)
-                                .foregroundStyle(KinoTheme.Palette.textSecondary)
+                                .foregroundStyle(secondaryInk)
                                 .multilineTextAlignment(.center)
                             KinoGlassButton("重新加载", icon: "arrow.clockwise") {
                                 Task { await loadTarget(currentTarget) }
@@ -107,7 +135,7 @@ struct BilibiliDetailView: View {
                         }
                         .frame(maxWidth: .infinity)
                         .padding(22)
-                        .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.74)
+                        .kinoLiquidGlass(interactive: false, in: RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous))
                     } else if let detail {
                         if horizontalSizeClass != .regular {
                             titleAndOwnerCard(detail)
@@ -117,6 +145,7 @@ struct BilibiliDetailView: View {
                         if activeCollection.count > 1 {
                             collectionSection(detail)
                         }
+                        commentsPreviewCard(detail)
                         if !detail.desc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             descriptionCard(detail.desc)
                         }
@@ -135,10 +164,10 @@ struct BilibiliDetailView: View {
             if let feedbackToast {
                 Text(feedbackToast)
                     .font(KinoTheme.Typography.metaMedium)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    .foregroundStyle(.white)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.86, highlighted: true)
+                    .kinoLiquidGlass(tint: accentPalette.primary, interactive: false, in: Capsule(style: .continuous))
                     .padding(.top, 10)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
@@ -151,6 +180,37 @@ struct BilibiliDetailView: View {
                 .environmentObject(bili)
                 .environment(\.kinoGlassTheme, container.glassTheme)
         }
+        .sheet(isPresented: $showingCommentsSheet) {
+            if let detail {
+                BilibiliCommentsSheet(
+                    aid: detail.aid,
+                    initialTotalCount: totalCommentsCount,
+                    initialComments: commentsPreview
+                )
+                .environmentObject(bili)
+                .environment(\.kinoGlassTheme, container.glassTheme)
+                .environment(\.kinoAccentPalette, container.accentPalette)
+            }
+        }
+        .sheet(isPresented: $showingCreatorSpace) {
+            if let detail {
+                NavigationStack {
+                    BilibiliCreatorSpaceView(
+                        mid: detail.ownerMid,
+                        initialName: detail.ownerName,
+                        initialFace: detail.ownerFace,
+                        onSelectVideo: { nextTarget in
+                            showingCreatorSpace = false
+                            currentTarget = nextTarget
+                        }
+                    )
+                    .environmentObject(container)
+                    .environmentObject(bili)
+                    .environment(\.kinoGlassTheme, container.glassTheme)
+                    .environment(\.kinoAccentPalette, container.accentPalette)
+                }
+            }
+        }
         .task(id: currentTarget.id) {
             await loadTarget(currentTarget)
         }
@@ -161,9 +221,29 @@ struct BilibiliDetailView: View {
             }
         }
         .onDisappear {
+            inlineSession.teardown()
             if didTrackDetailPush {
                 didTrackDetailPush = false
                 container.popDetailView()
+            }
+        }
+    }
+
+    private var inlinePlayerOrHeroSection: some View {
+        Group {
+            if inlineSession.player != nil {
+                InlineWatchPlayerView(
+                    session: inlineSession,
+                    posterURL: heroCoverURL,
+                    title: heroTitle,
+                    onBack: { dismiss() },
+                    onExpandFullscreen: { resumeSec in
+                        Task { await launchPlayback(partIndex: selectedPartIndex, startPosition: resumeSec) }
+                    }
+                )
+                .clipShape(RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous))
+            } else {
+                heroCoverSection
             }
         }
     }
@@ -239,113 +319,235 @@ struct BilibiliDetailView: View {
         }
     }
 
-    // MARK: - Title, UP Owner & Telemetry
+    // MARK: - Title, UP Owner & Telemetry (Screenshot 1 Creator Card + Follow Button)
 
     private func titleAndOwnerCard(_ detail: BiliVideoDetail) -> some View {
-        HStack(spacing: 12) {
-            if !detail.ownerFace.isEmpty {
-                KinoPosterImage(urlString: detail.ownerFace, cornerRadius: 20, placeholderIcon: "person.circle")
-                    .frame(width: 40, height: 40)
-                    .clipShape(Circle())
-            } else {
-                Image(systemName: "play.tv.fill")
-                    .font(.system(size: 16))
-                    .foregroundStyle(KinoTheme.Palette.amber)
-                    .frame(width: 40, height: 40)
-                    .background(KinoTheme.Palette.amberGlow, in: Circle())
-            }
+        VStack(alignment: .leading, spacing: 12) {
+            Text(detail.title)
+                .font(.system(size: 18, weight: .bold))
+                .foregroundStyle(primaryInk)
+                .fixedSize(horizontal: false, vertical: true)
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(detail.ownerName.isEmpty ? "Bilibili 创作者" : detail.ownerName)
-                    .font(KinoTheme.Typography.cardTitle)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
-                HStack(spacing: 10) {
-                    Label(BiliNumberFormatter.compact(detail.viewCount), systemImage: "play.circle")
-                    Label(BiliNumberFormatter.compact(detail.danmuCount), systemImage: "captions.bubble")
-                    if !detail.bvid.isEmpty {
-                        Text(detail.bvid)
+            HStack(spacing: 8) {
+                Text("\(BiliNumberFormatter.compact(detail.viewCount)) 次播放")
+                Text("·")
+                Text("\(BiliNumberFormatter.compact(detail.danmuCount)) 条弹幕")
+                if !detail.bvid.isEmpty {
+                    Text("·")
+                    Text(detail.bvid)
+                }
+            }
+            .font(.system(size: 12, weight: .medium, design: .rounded).monospacedDigit())
+            .foregroundStyle(secondaryInk)
+
+            HStack(spacing: 12) {
+                Button {
+                    KinoHaptics.shared.tap()
+                    if detail.ownerMid > 0 { showingCreatorSpace = true }
+                } label: {
+                    HStack(spacing: 10) {
+                        if !detail.ownerFace.isEmpty {
+                            KinoPosterImage(urlString: detail.ownerFace, cornerRadius: 21, placeholderIcon: "person.circle")
+                                .frame(width: 42, height: 42)
+                                .clipShape(Circle())
+                        } else {
+                            Image(systemName: "play.tv.fill")
+                                .font(.system(size: 16))
+                                .foregroundStyle(accentPalette.primary)
+                                .frame(width: 42, height: 42)
+                                .background(accentPalette.glow, in: Circle())
+                        }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(detail.ownerName.isEmpty ? "Bilibili 创作者" : detail.ownerName)
+                                    .font(.system(size: 14.5, weight: .semibold))
+                                    .foregroundStyle(primaryInk)
+                                    .lineLimit(1)
+
+                                if creatorCard?.isLive == true {
+                                    Text("直播中")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color(hex: 0xFB7299), in: Capsule(style: .continuous))
+                                }
+                            }
+
+                            if let card = creatorCard {
+                                Text("\(card.formattedFans) 粉丝 · \(card.archiveCount) 个视频")
+                                    .font(.system(size: 11.5, weight: .medium, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(secondaryInk)
+                            } else {
+                                Text("点击查看 UP 主空间")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(secondaryInk)
+                            }
+                        }
                     }
                 }
-                .font(KinoTheme.Typography.telemetry)
-                .foregroundStyle(KinoTheme.Palette.textSecondary)
-            }
+                .buttonStyle(.plain)
 
-            Spacer()
+                Spacer(minLength: 6)
+
+                if detail.ownerMid > 0 {
+                    Button {
+                        Task { await handleToggleFollow(mid: detail.ownerMid) }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: isFollowingCreator ? "checkmark" : "plus")
+                                .font(.system(size: 11.5, weight: .bold))
+                            Text(isFollowingCreator ? "已关注" : "关注")
+                                .font(.system(size: 12.5, weight: .semibold))
+                        }
+                        .foregroundStyle(isFollowingCreator ? primaryInk : .white)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 7.5)
+                        .kinoLiquidGlass(
+                            tint: isFollowingCreator ? nil : accentPalette.primary,
+                            interactive: true,
+                            in: Capsule(style: .continuous)
+                        )
+                    }
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
+                    .disabled(isTogglingFollow)
+                }
+            }
+            .padding(12)
+            .kinoLiquidGlass(interactive: false, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
-        .padding(14)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.72)
     }
 
-    // MARK: - Restrained Like / Coin / Favorite / Long-Press Triple Combo Bar
+    // MARK: - 5 Circular Liquid Glass Action Plates (Screenshot 1)
 
     private func interactionBar(_ detail: BiliVideoDetail) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                // Like button with long-press 一键三连
-                Button {
+        KinoGlassGroup(spacing: 10) {
+            HStack(spacing: 0) {
+                KinoWatchPlateButton(
+                    systemImage: actionState.liked ? "hand.thumbsup.fill" : "hand.thumbsup",
+                    label: BiliNumberFormatter.compact(detail.likeCount + (actionState.liked ? 1 : 0)),
+                    isActive: actionState.liked || isPressingTriple,
+                    activeTint: accentPalette.primary,
+                    inkColor: primaryInk
+                ) {
                     Task { await handleLike(detail) }
-                } label: {
-                    interactionPillContent(
-                        icon: actionState.liked ? "hand.thumbsup.fill" : "hand.thumbsup",
-                        title: BiliNumberFormatter.compact(detail.likeCount + (actionState.liked ? 1 : 0)),
-                        subtitle: "长按三连",
-                        active: actionState.liked || isPressingTriple
-                    )
                 }
-                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                 .simultaneousGesture(
                     LongPressGesture(minimumDuration: 0.55)
-                        .onChanged { _ in
-                            isPressingTriple = true
-                        }
+                        .onChanged { _ in isPressingTriple = true }
                         .onEnded { _ in
                             isPressingTriple = false
                             Task { await handleTripleCombo(detail) }
                         }
                 )
+                .frame(maxWidth: .infinity)
 
-                Button {
+                KinoWatchPlateButton(
+                    systemImage: actionState.coinCount > 0 ? "bitcoinsign.circle.fill" : "bitcoinsign.circle",
+                    label: actionState.coinCount > 0 ? "已投币" : BiliNumberFormatter.compact(detail.coinCount),
+                    isActive: actionState.coinCount > 0,
+                    activeTint: accentPalette.primary,
+                    inkColor: primaryInk
+                ) {
                     Task { await handleCoin(detail) }
-                } label: {
-                    interactionPillContent(
-                        icon: actionState.coinCount > 0 ? "bitcoinsign.circle.fill" : "bitcoinsign.circle",
-                        title: BiliNumberFormatter.compact(detail.coinCount + Int64(actionState.coinCount)),
-                        subtitle: actionState.coinCount > 0 ? "已投 \(actionState.coinCount) 币" : "投币",
-                        active: actionState.coinCount > 0
-                    )
                 }
-                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
+                .frame(maxWidth: .infinity)
 
-                Button {
+                KinoWatchPlateButton(
+                    systemImage: actionState.favorited ? "star.fill" : "star",
+                    label: actionState.favorited ? "已收藏" : BiliNumberFormatter.compact(detail.favoriteCount),
+                    isActive: actionState.favorited,
+                    activeTint: accentPalette.primary,
+                    inkColor: primaryInk
+                ) {
                     Task { await handleFavorite(detail) }
-                } label: {
-                    interactionPillContent(
-                        icon: actionState.favorited ? "star.fill" : "star",
-                        title: BiliNumberFormatter.compact(detail.favoriteCount + (actionState.favorited ? 1 : 0)),
-                        subtitle: actionState.favorited ? "已收藏" : "收藏",
-                        active: actionState.favorited
-                    )
                 }
-                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
+                .frame(maxWidth: .infinity)
+
+                KinoWatchPlateButton(
+                    systemImage: isCachingOffline ? "arrow.down.circle.fill" : "arrow.down.to.line",
+                    label: isCachingOffline ? "缓存中" : "缓存",
+                    isActive: isCachingOffline,
+                    activeTint: accentPalette.primary,
+                    inkColor: primaryInk
+                ) {
+                    Task { await handleOfflineCache(detail) }
+                }
+                .frame(maxWidth: .infinity)
+
+                KinoWatchPlateButton(
+                    systemImage: inlineSession.player != nil ? "arrow.up.left.and.arrow.down.right" : "play.rectangle.on.rectangle",
+                    label: inlineSession.player != nil ? "全屏" : "内嵌播",
+                    isActive: inlineSession.player != nil,
+                    activeTint: accentPalette.primary,
+                    inkColor: primaryInk
+                ) {
+                    Task {
+                        if inlineSession.player != nil {
+                            let pos = inlineSession.currentTime
+                            inlineSession.pause()
+                            await launchPlayback(partIndex: selectedPartIndex, startPosition: pos)
+                        } else {
+                            await startInlinePlayback(partIndex: selectedPartIndex)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity)
             }
         }
     }
 
-    private func interactionPillContent(icon: String, title: String, subtitle: String, active: Bool) -> some View {
-        VStack(spacing: 4) {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(active ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary)
-            Text(title)
-                .font(KinoTheme.Typography.telemetry)
-                .foregroundStyle(active ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary)
-            Text(subtitle)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(active ? KinoTheme.Palette.amber : KinoTheme.Palette.textTertiary)
+    // MARK: - Comments Preview Card (Screenshot 1 "评论 720 >")
+
+    private func commentsPreviewCard(_ detail: BiliVideoDetail) -> some View {
+        Button {
+            KinoHaptics.shared.tap()
+            showingCommentsSheet = true
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("评论")
+                        .font(.system(size: 14.5, weight: .bold))
+                        .foregroundStyle(primaryInk)
+                    Text("\(totalCommentsCount)")
+                        .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(secondaryInk)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(secondaryInk)
+                }
+
+                if let top = commentsPreview.first {
+                    HStack(alignment: .top, spacing: 8) {
+                        KinoPosterImage(
+                            urlString: top.authorFace,
+                            cornerRadius: 12,
+                            placeholderIcon: "person.crop.circle.fill",
+                            maxPixelSize: 64,
+                            showBorder: false
+                        )
+                        .frame(width: 24, height: 24)
+                        .clipShape(Circle())
+
+                        Text("\(top.authorName)：\(top.content)")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(primaryInk.opacity(0.88))
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                } else {
+                    Text("点击查看全部热门评论与楼中楼回复")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(secondaryInk)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .kinoLiquidGlass(interactive: true, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 10)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.72, highlighted: active)
+        .buttonStyle(KinoPressButtonStyle(scale: 0.98, triggerHaptic: false))
     }
 
     // MARK: - Preferred Quality Selector
@@ -496,11 +698,27 @@ struct BilibiliDetailView: View {
             self.detail = loaded
             self.isLoading = false
 
+            // Extract dynamic cover color for Screenshot 1 canvas
+            Task {
+                self.coverPaint = await KinoCoverPainter.shared.paint(for: loaded.cover)
+            }
+
             if !loaded.bvid.isEmpty {
                 async let stateFetch = bili.fetchUserActionState(aid: loaded.aid, bvid: loaded.bvid)
                 async let relatedFetch = bili.fetchRelatedVideos(bvid: loaded.bvid)
+                async let creatorFetch: BiliCreatorCard? = loaded.ownerMid > 0 ? (try? await bili.fetchCreatorCard(mid: loaded.ownerMid)) : nil
+                async let commentsFetch: BiliCommentsPage? = loaded.aid > 0 ? (try? await bili.fetchVideoComments(aid: loaded.aid, sortMode: .hot, cursor: 0)) : nil
+
                 self.actionState = await stateFetch
                 self.relatedVideos = (try? await relatedFetch) ?? []
+                if let card = await creatorFetch {
+                    self.creatorCard = card
+                    self.isFollowingCreator = card.isFollowing
+                }
+                if let commentsPage = await commentsFetch {
+                    self.commentsPreview = commentsPage.items
+                    self.totalCommentsCount = commentsPage.totalCount
+                }
             }
         } catch {
             self.errorMessage = error.localizedDescription
@@ -508,7 +726,91 @@ struct BilibiliDetailView: View {
         }
     }
 
-    private func launchPlayback(partIndex: Int) async {
+    private func startInlinePlayback(partIndex: Int) async {
+        guard let detail else { return }
+        let collection = detail.playableCollection
+        let targetPart = collection.indices.contains(partIndex)
+            ? collection[partIndex]
+            : BiliVideoPart(index: 0, bvid: detail.bvid, aid: detail.aid, cid: detail.cid, title: "正片", durationSeconds: detail.durationSeconds)
+
+        isResolvingPlay = true
+        defer { isResolvingPlay = false }
+
+        do {
+            let bundle = try await bili.resolvePlayback(
+                aid: targetPart.aid,
+                bvid: targetPart.bvid,
+                cid: targetPart.cid,
+                epId: targetPart.epId,
+                isBangumi: detail.isBangumi,
+                preferredQn: preferredQn
+            )
+            guard let streamURL = bundle.playbackURL else {
+                showToast("未解析到有效播放地址")
+                return
+            }
+            inlineSession.load(url: streamURL, headers: bundle.headers, startPosition: 0, autoPlay: true)
+        } catch {
+            showToast("内嵌起播失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func handleToggleFollow(mid: Int64) async {
+        guard bili.isAuthenticated else {
+            showingAuthSheet = true
+            return
+        }
+        isTogglingFollow = true
+        defer { isTogglingFollow = false }
+        let targetFollow = !isFollowingCreator
+        do {
+            try await bili.modifyCreatorRelation(mid: mid, follow: targetFollow)
+            isFollowingCreator = targetFollow
+            KinoHaptics.shared.tap()
+            showToast(targetFollow ? "已关注 UP 主" : "已取消关注")
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    private func handleOfflineCache(_ detail: BiliVideoDetail) async {
+        guard !isCachingOffline else { return }
+        let collection = detail.playableCollection
+        let targetPart = collection.indices.contains(selectedPartIndex)
+            ? collection[selectedPartIndex]
+            : BiliVideoPart(index: 0, bvid: detail.bvid, aid: detail.aid, cid: detail.cid, title: "正片", durationSeconds: detail.durationSeconds)
+
+        isCachingOffline = true
+        defer { isCachingOffline = false }
+
+        do {
+            let bundle = try await bili.resolvePlayback(
+                aid: targetPart.aid,
+                bvid: targetPart.bvid,
+                cid: targetPart.cid,
+                epId: targetPart.epId,
+                isBangumi: detail.isBangumi,
+                preferredQn: preferredQn
+            )
+            guard let streamURL = bundle.playbackURL else {
+                showToast("无法获取可缓存的视频流")
+                return
+            }
+            OfflineDownloadManager.shared.enqueue(
+                title: detail.title,
+                subtitle: targetPart.title,
+                posterURL: detail.cover,
+                url: streamURL,
+                headers: bundle.headers,
+                kind: .bilibili
+            )
+            showToast("已加入离线缓存队列")
+        } catch {
+            showToast("缓存失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func launchPlayback(partIndex: Int, startPosition: TimeInterval = 0) async {
         guard let detail else { return }
         let collection = detail.playableCollection
         let targetPart: BiliVideoPart
@@ -580,7 +882,7 @@ struct BilibiliDetailView: View {
                 url: streamURL,
                 headers: bundle.headers,
                 isLive: false,
-                startTime: 0,
+                startTime: startPosition,
                 preferredEngine: bundle.recommendedEngine,
                 episodes: episodes,
                 currentEpisodeIndex: min(max(partIndex, 0), max(episodes.count - 1, 0)),

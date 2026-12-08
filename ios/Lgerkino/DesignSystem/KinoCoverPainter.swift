@@ -387,11 +387,14 @@ public struct KinoFullBleedBackdrop: View {
         ZStack {
             if !isOffScreen {
                 if let paint {
-                    Image(decorative: paint.image, scale: 1.0, orientation: .up)
-                        .resizable()
-                        .scaledToFill()
+                    Color.clear
                         .frame(maxWidth: .infinity)
                         .frame(height: height + stretch)
+                        .overlay {
+                            Image(decorative: paint.image, scale: 1.0, orientation: .up)
+                                .resizable()
+                                .scaledToFill()
+                        }
                         .clipped()
                         .transition(.opacity.animation(.easeOut(duration: 0.28)))
                 } else {

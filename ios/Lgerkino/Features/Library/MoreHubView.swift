@@ -12,6 +12,10 @@ struct MoreHubView: View {
     private enum Route: Hashable {
         case cinema
         case bilibili
+        case vodDetail(VodDetailRoute)
+        case biliDetail(BiliDetailTarget)
+        case offlineDownloads
+        case cloudFiles
     }
 
     @State private var navPath: [Route] = []
@@ -55,9 +59,21 @@ struct MoreHubView: View {
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .cinema:
-                    CinemaView()
+                    CinemaView(isEmbedded: true) { payload in
+                        navPath.append(.vodDetail(payload))
+                    }
                 case .bilibili:
-                    BilibiliView()
+                    BilibiliView(isEmbedded: true) { target in
+                        navPath.append(.biliDetail(target))
+                    }
+                case .vodDetail(let payload):
+                    VodDetailView(item: payload.item, initialAlternatives: payload.initialAlternatives)
+                case .biliDetail(let target):
+                    BilibiliDetailView(target: target)
+                case .offlineDownloads:
+                    OfflineDownloadsView()
+                case .cloudFiles:
+                    CloudFilesBrowserView()
                 }
             }
             .onChange(of: popToRootTrigger) { _ in
@@ -161,6 +177,24 @@ struct MoreHubView: View {
                 tint: Color(hex: 0xFB7299)
             ) {
                 navPath.append(.bilibili)
+            }
+
+            portalCard(
+                icon: "folder.badge.person.crop",
+                title: "网盘文件",
+                subtitle: "Alist · WebDAV 直览",
+                tint: Color(hex: 0x38BDF8)
+            ) {
+                navPath.append(.cloudFiles)
+            }
+
+            portalCard(
+                icon: "arrow.down.circle.fill",
+                title: "离线缓存",
+                subtitle: "\(OfflineDownloadManager.shared.records.count) 个任务 · 导出",
+                tint: Color(hex: 0xA78BFA)
+            ) {
+                navPath.append(.offlineDownloads)
             }
 
             portalCard(

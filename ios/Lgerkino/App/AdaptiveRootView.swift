@@ -407,7 +407,7 @@ private struct FloatingGlassDock: View {
                                 .font(.system(size: 9.5, weight: isSelected ? .semibold : .medium))
                                 .lineLimit(1)
                         }
-                        .foregroundStyle(isSelected ? accentPalette.bright : KinoTheme.Palette.textSecondary.opacity(0.88))
+                        .foregroundStyle(isSelected ? accentPalette.bright : Color.white.opacity(0.88))
                         .frame(maxWidth: .infinity)
                         .frame(height: 48)
                         .background {
@@ -415,14 +415,14 @@ private struct FloatingGlassDock: View {
                                 Capsule(style: .continuous)
                                     .fill(
                                         isTranslucent
-                                            ? Color.white.opacity(0.18)
-                                            : accentPalette.primary.opacity(0.18)
+                                            ? Color.white.opacity(0.22)
+                                            : accentPalette.primary.opacity(0.22)
                                     )
                                     .overlay {
                                         Capsule(style: .continuous)
                                             .strokeBorder(
-                                                accentPalette.bright.opacity(isTranslucent ? 0.55 : 0.38),
-                                                lineWidth: 0.65
+                                                accentPalette.bright.opacity(isTranslucent ? 0.60 : 0.42),
+                                                lineWidth: 0.7
                                             )
                                     }
                                     .padding(.horizontal, 4)
@@ -437,8 +437,12 @@ private struct FloatingGlassDock: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .kinoLiquidGlass(interactive: true, in: Capsule(style: .continuous))
-            .shadow(color: Color.black.opacity(isTranslucent ? 0.28 : 0.50), radius: 22, x: 0, y: 10)
+            .kinoLiquidGlass(
+                tint: Color(hex: 0x0B101C).opacity(isTranslucent ? 0.30 : 0.48),
+                interactive: true,
+                in: Capsule(style: .continuous)
+            )
+            .shadow(color: Color.black.opacity(isTranslucent ? 0.22 : 0.48), radius: 22, x: 0, y: 10)
         }
     }
 }

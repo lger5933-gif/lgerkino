@@ -14,12 +14,12 @@ from typing import Any
 
 
 APP_DESCRIPTION = (
-    "Lgerkino 2.1 是一款专为 iPhone 与 iPad（iOS 16+ / iOS 26 Liquid Glass）打造的纯原生聚合影院客户端：\n"
-    "• 全新「发现」独立元数据中心：开箱直连豆瓣热门榜单与 Bangumi 每日番剧放送表（可选 TMDB / OMDb 解锁 8 站矢量评分徽章条），点击影视自动并发搜遍全站片源\n"
-    "• 映匣级液态玻璃视觉重构：支持 iOS 26 原生 Liquid Glass 折射材质、通顶全出血封面动态取色画布、6 套精选主题色系（默认樱花玫瑰粉）与自定义 5 槽位底栏\n"
-    "• 全新「现在观看」沉浸式首屏：跨源合并 VOD 点播、Bilibili 4K 与网盘观影进度的待播清单巨幕轮播，一键续播\n"
-    "• 手机本地直跑猫源（.js.md5）：内置 NodeMobile（无 JIT Node.js 26 运行时），直接解析运行 CatPawOpen 全站点及自带「配置|中心 (/website)」网页\n"
-    "• 全格式点播与双端同步：支持 TVBox 单仓/多仓/加密源、夸克等网盘直连、AngelLive 直播、120Hz 弹幕，以及局域网/Gist/WebDAV 双向同步"
+    "Lgerkino 2.3 是一款专为 iPhone 与 iPad（iOS 16+ / iOS 26 Liquid Glass）打造的纯原生聚合影院客户端：\n"
+    "• 闪退修复与全局通透质感统一：彻底修复片源货架/播放源/Bilibili 专区跳转闪退，修复发现页右上角胶囊定位与现在观看横幅裁切，统一全局通透液态玻璃画布\n"
+    "• 内嵌式 16:9 直播详情页 & B站社区完全体：支持顶部液态玻璃 5 合 1 胶囊 HUD、无缝展开横屏全屏、封面动态取色画布、UP 主关注与个人空间、5 枚圆形玻璃动作盘与热评楼中楼抽屉\n"
+    "• 硬核播放增强：内置 HLS 采集站插播广告净网过滤代理、断流自动换源容灾，以及 .srt/.vtt/.ass 外挂字幕解析与样式调节\n"
+    "• 离线缓存、网盘直览与开发者热重载：支持 MP4/HLS/B站视频与离线弹幕缓存导出、Alist/WebDAV 网盘文件夹直连浏览器，以及局域网 yingxia serve CLI 热重载兼容\n"
+    "• 全站聚合与双端同步：发现页豆瓣/Bangumi/TMDB 8 站矢量评分徽章、内置 NodeMobile 直跑猫源 (.js.md5)、AngelLive 直播与 LAN/Gist/WebDAV 双向同步"
 )
 
 

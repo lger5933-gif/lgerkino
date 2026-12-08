@@ -136,7 +136,7 @@ struct DiscoverView: View {
                 .ignoresSafeArea(edges: .top)
 
                 floatingTopControls
-                    .padding(.top, horizontalSizeClass == .regular ? 18 : 54)
+                    .padding(.top, horizontalSizeClass == .regular ? 14 : 6)
                     .padding(.trailing, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
             }
             .readViewportWidth($viewportWidth)

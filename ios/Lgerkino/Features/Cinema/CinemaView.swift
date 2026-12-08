@@ -9,8 +9,11 @@ import SwiftUI
 struct CinemaView: View {
     @EnvironmentObject private var container: AppContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dismiss) private var dismiss
 
     var popToRootTrigger: Int = 0
+    var isEmbedded: Bool = false
+    var onOpenDetail: ((VodDetailRoute) -> Void)? = nil
 
     @State private var navPath: [VodDetailRoute] = []
 
@@ -135,54 +138,16 @@ struct CinemaView: View {
     }
 
     var body: some View {
-        NavigationStack(path: $navPath) {
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
-                    topBar
-
-                    if !isAggregatedActive,
-                       let active = container.activeSite,
-                       CatPawBundleHelper.isConfigCenterSite(active) || detectedCatPawWebsiteURL != nil {
-                        catPawConfigBannerCard(site: active, directURL: detectedCatPawWebsiteURL)
-                    }
-
-                    if !container.store.localLoopbackCatVodSubscriptions.isEmpty,
-                       let active = container.activeSite,
-                       active.subscriptionType == .catvod,
-                       LocalStore.isLoopbackAddress(active.baseUrl) {
-                        loopbackCatVodAlertStrip
-                    }
-
-                    if container.activeSite == nil && prioritizedSites.isEmpty {
-                        emptySiteCard
-                    } else if !heroCandidates.isEmpty {
-                        heroSpotlightCarousel
-                    }
-
-                    continueWatchingSection
-
-                    if container.activeSite != nil || !prioritizedSites.isEmpty {
-                        if isAggregatedActive {
-                            aggregatedSourceFilterBar
-                            aggregatedPosterSection
-                        } else {
-                            categoryAndFilterSection
-                            singleSitePosterSection
+        Group {
+            if isEmbedded {
+                cinemaScrollBody
+            } else {
+                NavigationStack(path: $navPath) {
+                    cinemaScrollBody
+                        .navigationDestination(for: VodDetailRoute.self) { route in
+                            VodDetailView(item: route.item, initialAlternatives: route.initialAlternatives)
                         }
-                    }
                 }
-                .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
-                .padding(.top, 10)
-                .padding(.bottom, horizontalSizeClass == .regular ? 36 : KinoTheme.Spacing.floatingDockClearance)
-            }
-            .readViewportWidth($viewportWidth)
-            .refreshable {
-                await reloadContent(forceRefresh: true)
-            }
-            .background(ObsidianBackdrop())
-            .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: VodDetailRoute.self) { route in
-                VodDetailView(item: route.item, initialAlternatives: route.initialAlternatives)
             }
         }
         .onChange(of: popToRootTrigger) { _ in
@@ -238,12 +203,82 @@ struct CinemaView: View {
         }
     }
 
+    // MARK: - Extracted Cinema Scroll Body (Supports Standalone Tab & Embedded Push)
+
+    private var cinemaScrollBody: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
+                topBar
+
+                if !isAggregatedActive,
+                   let active = container.activeSite,
+                   CatPawBundleHelper.isConfigCenterSite(active) || detectedCatPawWebsiteURL != nil {
+                    catPawConfigBannerCard(site: active, directURL: detectedCatPawWebsiteURL)
+                }
+
+                if !container.store.localLoopbackCatVodSubscriptions.isEmpty,
+                   let active = container.activeSite,
+                   active.subscriptionType == .catvod,
+                   LocalStore.isLoopbackAddress(active.baseUrl) {
+                    loopbackCatVodAlertStrip
+                }
+
+                if container.activeSite == nil && prioritizedSites.isEmpty {
+                    emptySiteCard
+                } else if !heroCandidates.isEmpty {
+                    heroSpotlightCarousel
+                }
+
+                continueWatchingSection
+
+                if container.activeSite != nil || !prioritizedSites.isEmpty {
+                    if isAggregatedActive {
+                        aggregatedSourceFilterBar
+                        aggregatedPosterSection
+                    } else {
+                        categoryAndFilterSection
+                        singleSitePosterSection
+                    }
+                }
+            }
+            .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
+            .padding(.top, 10)
+            .padding(.bottom, horizontalSizeClass == .regular ? 36 : KinoTheme.Spacing.floatingDockClearance)
+        }
+        .readViewportWidth($viewportWidth)
+        .refreshable {
+            await reloadContent(forceRefresh: true)
+        }
+        .background(ObsidianBackdrop())
+        .toolbar(.hidden, for: .navigationBar)
+    }
+
+    private func pushVodDetail(_ route: VodDetailRoute) {
+        if let onOpenDetail {
+            onOpenDetail(route)
+        } else {
+            navPath.append(route)
+        }
+    }
+
     // MARK: - Minimal Top Bar
 
     private var topBar: some View {
         let mountedCount = container.store.cloudDriveConfig.totalMountedCount
         return HStack(spacing: 10) {
-            if horizontalSizeClass != .regular {
+            if isEmbedded {
+                Button {
+                    KinoHaptics.shared.tap()
+                    dismiss()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        .frame(width: 34, height: 34)
+                        .kinoLiquidGlass(interactive: true, in: Circle())
+                }
+                .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
+            } else if horizontalSizeClass != .regular {
                 KinoBrandMark(size: 30)
             }
 
@@ -558,7 +593,7 @@ struct CinemaView: View {
 
         return Button {
             KinoHaptics.shared.tap()
-            navPath.append(VodDetailRoute(item: hist.asVodItem))
+            pushVodDetail(VodDetailRoute(item: hist.asVodItem))
         } label: {
             ZStack(alignment: .bottomLeading) {
                 KinoPosterImage(
@@ -915,7 +950,7 @@ struct CinemaView: View {
             )
             return
         }
-        navPath.append(VodDetailRoute(item: vod, initialAlternatives: alternatives))
+        pushVodDetail(VodDetailRoute(item: vod, initialAlternatives: alternatives))
     }
 
     private func catPawConfigBannerCard(site: SiteConfig, directURL: URL?) -> some View {

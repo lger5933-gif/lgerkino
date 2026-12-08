@@ -1,0 +1,465 @@
+import AVFoundation
+import AVKit
+import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
+
+// MARK: - Inline 16:9 Watch Player Controller (Shared Session Ready)
+
+@MainActor
+public final class InlineWatchSession: ObservableObject {
+    @Published public var player: AVPlayer?
+    @Published public var isPlaying: Bool = false
+    @Published public var isBuffering: Bool = false
+    @Published public var currentTime: TimeInterval = 0
+    @Published public var duration: TimeInterval = 0
+    @Published public var playbackRate: Float = 1.0
+    @Published public var isDanmuEnabled: Bool = true
+    @Published public var recoveryState: PlaybackDropRecoveryState = .idle
+    @Published public var errorMessage: String?
+
+    private var timeObserverToken: Any?
+    private var statusObservation: NSKeyValueObservation?
+    private var activeURL: URL?
+
+    public init() {}
+
+    deinit {
+        if let token = timeObserverToken, let p = player {
+            p.removeTimeObserver(token)
+        }
+    }
+
+    public func load(
+        url: URL,
+        headers: [String: String] = [:],
+        startPosition: TimeInterval = 0,
+        autoPlay: Bool = true
+    ) {
+        if activeURL == url && player != nil {
+            if autoPlay { play() }
+            return
+        }
+
+        teardown()
+        activeURL = url
+        isBuffering = true
+        errorMessage = nil
+
+        var options: [String: Any] = [:]
+        if !headers.isEmpty {
+            options["AVURLAssetHTTPHeaderFieldsKey"] = headers
+        }
+        let asset = AVURLAsset(url: url, options: options)
+        let item = AVPlayerItem(asset: asset)
+        let avPlayer = AVPlayer(playerItem: item)
+        avPlayer.automaticallyWaitsToMinimizeStalling = true
+
+        statusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                switch observed.status {
+                case .readyToPlay:
+                    self.isBuffering = false
+                    let dur = observed.duration.seconds
+                    if dur.isFinite && dur > 0 { self.duration = dur }
+                    if startPosition > 1 {
+                        let target = CMTime(seconds: startPosition, preferredTimescale: 600)
+                        await avPlayer.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+                    }
+                    if autoPlay {
+                        avPlayer.rate = self.playbackRate
+                        self.isPlaying = true
+                    }
+                case .failed:
+                    self.isBuffering = false
+                    self.isPlaying = false
+                    self.errorMessage = observed.error?.localizedDescription ?? "内嵌播放失败"
+                default:
+                    break
+                }
+            }
+        }
+
+        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+        timeObserverToken = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] cmTime in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let sec = cmTime.seconds
+                if sec.isFinite && sec >= 0 { self.currentTime = sec }
+                if let dur = avPlayer.currentItem?.duration.seconds, dur.isFinite, dur > 0 {
+                    self.duration = dur
+                }
+                self.isPlaying = avPlayer.rate > 0.01
+            }
+        }
+
+        self.player = avPlayer
+    }
+
+    public func play() {
+        player?.rate = playbackRate
+        isPlaying = true
+    }
+
+    public func pause() {
+        player?.pause()
+        isPlaying = false
+    }
+
+    public func togglePlayPause() {
+        if isPlaying { pause() } else { play() }
+    }
+
+    public func seek(to seconds: TimeInterval) {
+        let clamped = max(0, min(seconds, max(duration, seconds)))
+        let target = CMTime(seconds: clamped, preferredTimescale: 600)
+        player?.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+        currentTime = clamped
+    }
+
+    public func skip(by delta: TimeInterval) {
+        seek(to: currentTime + delta)
+    }
+
+    public func cyclePlaybackRate() {
+        let steps: [Float] = [1.0, 1.25, 1.5, 2.0, 0.75]
+        if let idx = steps.firstIndex(where: { abs($0 - playbackRate) < 0.05 }) {
+            playbackRate = steps[(idx + 1) % steps.count]
+        } else {
+            playbackRate = 1.0
+        }
+        if isPlaying {
+            player?.rate = playbackRate
+        }
+    }
+
+    public func teardown() {
+        if let token = timeObserverToken, let p = player {
+            p.removeTimeObserver(token)
+        }
+        timeObserverToken = nil
+        statusObservation?.invalidate()
+        statusObservation = nil
+        player?.pause()
+        player = nil
+        isPlaying = false
+        isBuffering = false
+        activeURL = nil
+    }
+}
+
+// MARK: - AVPlayerLayer UIViewRepresentable (Zero Chrome)
+
+#if canImport(UIKit)
+private struct InlineAVPlayerSurface: UIViewRepresentable {
+    let player: AVPlayer?
+
+    func makeUIView(context: Context) -> PlayerLayerHostView {
+        let v = PlayerLayerHostView()
+        v.backgroundColor = .black
+        v.playerLayer.videoGravity = .resizeAspect
+        v.playerLayer.player = player
+        return v
+    }
+
+    func updateUIView(_ uiView: PlayerLayerHostView, context: Context) {
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player
+        }
+    }
+
+    final class PlayerLayerHostView: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    }
+}
+#endif
+
+// MARK: - Yingxia Screenshot 1 Inline 16:9 Watch Player View
+
+/// Top-pinned 16:9 inline live player with Screenshot 1's Liquid Glass HUD:
+/// - Top-left: circular Liquid Glass `<` back button
+/// - Top-right: 5-in-1 unified Liquid Glass capsule `[AirPlay | PiP | Danmu | Subtitles | Settings]`
+/// - Center: 3 circular Liquid Glass transport buttons `[↺10] [▶/⏸] [↻10]`
+/// - Bottom: time pill + scrub bar + speed pill + `⤢` seamless fullscreen button
+struct InlineWatchPlayerView: View {
+    @ObservedObject var session: InlineWatchSession
+    @ObservedObject var subtitleManager: ExternalSubtitleManager = .shared
+    @Environment(\.kinoAccentPalette) private var accentPalette
+
+    let posterURL: String
+    let title: String
+    let onBack: () -> Void
+    let onExpandFullscreen: (TimeInterval) -> Void
+    var onOpenSubtitlePicker: (() -> Void)? = nil
+    var onOpenSettings: (() -> Void)? = nil
+
+    @State private var showHUD: Bool = true
+    @State private var isScrubbing: Bool = false
+    @State private var scrubValue: TimeInterval = 0
+    @State private var hudHideTask: Task<Void, Never>?
+
+    var body: some View {
+        ZStack {
+            Color.black
+
+            if let player = session.player {
+                #if canImport(UIKit)
+                InlineAVPlayerSurface(player: player)
+                #endif
+            } else {
+                KinoPosterImage(
+                    urlString: posterURL,
+                    cornerRadius: 0,
+                    maxPixelSize: 900,
+                    showBorder: false
+                )
+            }
+
+            ExternalSubtitleOverlayView(manager: subtitleManager, currentTime: session.currentTime)
+
+            if session.isBuffering {
+                KinoBreathingDotsView(color: .white)
+            }
+
+            if case .recovering(_, let toSource, _, _) = session.recoveryState {
+                VStack(spacing: 8) {
+                    KinoBreathingDotsView(color: accentPalette.bright)
+                    Text("当前线路不可用，正在为您切换至 \(toSource)…")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.65), in: Capsule(style: .continuous))
+                }
+            }
+
+            // Tap surface to toggle HUD
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(.easeInOut(duration: 0.22)) {
+                        showHUD.toggle()
+                    }
+                    if showHUD { scheduleHUDAutoHide() }
+                }
+
+            if showHUD {
+                hudOverlay
+                    .transition(.opacity)
+            }
+        }
+        .aspectRatio(16 / 9, contentMode: .fit)
+        .clipped()
+        .onAppear {
+            scheduleHUDAutoHide()
+        }
+        .onDisappear {
+            hudHideTask?.cancel()
+        }
+    }
+
+    private var hudOverlay: some View {
+        VStack(spacing: 0) {
+            // Top bar: Back + 5-in-1 Liquid Glass Chrome Capsule
+            HStack {
+                Button {
+                    KinoHaptics.shared.tap()
+                    onBack()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .kinoLiquidGlass(tint: Color.black.opacity(0.35), interactive: true, in: Circle())
+                }
+                .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
+
+                Spacer()
+
+                KinoGlassGroup(spacing: 4) {
+                    HStack(spacing: 2) {
+                        hudIconButton("airplayvideo") {
+                            scheduleHUDAutoHide()
+                        }
+                        hudIconButton("pip.enter") {
+                            scheduleHUDAutoHide()
+                        }
+                        hudIconButton(
+                            session.isDanmuEnabled ? "captions.bubble.fill" : "captions.bubble",
+                            tint: session.isDanmuEnabled ? accentPalette.bright : .white
+                        ) {
+                            session.isDanmuEnabled.toggle()
+                            scheduleHUDAutoHide()
+                        }
+                        hudIconButton(
+                            subtitleManager.activeTrackName != nil ? "text.bubble.fill" : "text.bubble",
+                            tint: subtitleManager.activeTrackName != nil ? accentPalette.bright : .white
+                        ) {
+                            onOpenSubtitlePicker?()
+                        }
+                        hudIconButton("gearshape") {
+                            onOpenSettings?()
+                        }
+                    }
+                    .kinoChromeCapsuleGroup(padding: 3, tint: Color.black.opacity(0.32))
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+
+            Spacer()
+
+            // Center 3 circular Liquid Glass transport buttons [↺10] [▶/⏸] [↻10]
+            HStack(spacing: 26) {
+                Button {
+                    KinoHaptics.shared.tap()
+                    session.skip(by: -10)
+                    scheduleHUDAutoHide()
+                } label: {
+                    Image(systemName: "gobackward.10")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .kinoLiquidGlass(tint: Color.black.opacity(0.32), interactive: true, in: Circle())
+                }
+                .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
+
+                Button {
+                    KinoHaptics.shared.tap()
+                    session.togglePlayPause()
+                    scheduleHUDAutoHide()
+                } label: {
+                    Image(systemName: session.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 54, height: 54)
+                        .kinoLiquidGlass(tint: Color.black.opacity(0.36), interactive: true, in: Circle())
+                }
+                .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
+
+                Button {
+                    KinoHaptics.shared.tap()
+                    session.skip(by: 10)
+                    scheduleHUDAutoHide()
+                } label: {
+                    Image(systemName: "goforward.10")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .kinoLiquidGlass(tint: Color.black.opacity(0.32), interactive: true, in: Circle())
+                }
+                .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
+            }
+
+            Spacer()
+
+            // Bottom time pill + scrub slider + speed + fullscreen expand
+            VStack(spacing: 6) {
+                HStack(spacing: 8) {
+                    Text("\(formatClock(isScrubbing ? scrubValue : session.currentTime)) / \(formatClock(session.duration))")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Color.black.opacity(0.48), in: Capsule(style: .continuous))
+
+                    Spacer()
+
+                    Button {
+                        KinoHaptics.shared.selection()
+                        session.cyclePlaybackRate()
+                        scheduleHUDAutoHide()
+                    } label: {
+                        Text(String(format: "%.2gx", session.playbackRate))
+                            .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .kinoLiquidGlass(tint: Color.black.opacity(0.34), interactive: true, in: Capsule(style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        KinoHaptics.shared.tap()
+                        let pos = session.currentTime
+                        session.pause()
+                        onExpandFullscreen(pos)
+                    } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 30, height: 30)
+                            .kinoLiquidGlass(tint: Color.black.opacity(0.34), interactive: true, in: Circle())
+                    }
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
+                }
+
+                Slider(
+                    value: Binding(
+                        get: { isScrubbing ? scrubValue : session.currentTime },
+                        set: { newVal in
+                            isScrubbing = true
+                            scrubValue = newVal
+                        }
+                    ),
+                    in: 0...max(1, session.duration),
+                    onEditingChanged: { editing in
+                        if !editing {
+                            session.seek(to: scrubValue)
+                            isScrubbing = false
+                            scheduleHUDAutoHide()
+                        }
+                    }
+                )
+                .tint(accentPalette.primary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+            .background(
+                LinearGradient(
+                    colors: [Color.clear, Color.black.opacity(0.62)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+        }
+    }
+
+    private func hudIconButton(_ systemImage: String, tint: Color = .white, action: @escaping () -> Void) -> some View {
+        Button {
+            KinoHaptics.shared.tap()
+            action()
+        } label: {
+            Image(systemName: systemImage)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 32, height: 30)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func scheduleHUDAutoHide() {
+        hudHideTask?.cancel()
+        hudHideTask = Task {
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled, session.isPlaying, !isScrubbing else { return }
+            withAnimation(.easeInOut(duration: 0.25)) {
+                showHUD = false
+            }
+        }
+    }
+
+    private func formatClock(_ seconds: TimeInterval) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "0:00" }
+        let total = Int(seconds.rounded())
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
+        return String(format: "%d:%02d", m, s)
+    }
+}

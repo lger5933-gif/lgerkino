@@ -120,6 +120,8 @@ struct WatchNowView: View {
         case biliDetail(BiliDetailTarget)
         case cinema
         case bilibili
+        case offlineDownloads
+        case cloudFiles
     }
 
     @State private var navPath: [Route] = []
@@ -208,9 +210,17 @@ struct WatchNowView: View {
                 case .biliDetail(let target):
                     BilibiliDetailView(target: target)
                 case .cinema:
-                    CinemaView()
+                    CinemaView(isEmbedded: true) { payload in
+                        navPath.append(.vodDetail(payload))
+                    }
                 case .bilibili:
-                    BilibiliView()
+                    BilibiliView(isEmbedded: true) { target in
+                        navPath.append(.biliDetail(target))
+                    }
+                case .offlineDownloads:
+                    OfflineDownloadsView()
+                case .cloudFiles:
+                    CloudFilesBrowserView()
                 }
             }
             .sheet(isPresented: $showingConfigCenter) {
@@ -652,6 +662,24 @@ struct WatchNowView: View {
                     }
 
                     shortcutEntryCard(
+                        icon: "folder.badge.person.crop",
+                        title: "网盘文件",
+                        subtitle: "Alist · WebDAV",
+                        tint: Color(hex: 0x38BDF8)
+                    ) {
+                        navPath.append(.cloudFiles)
+                    }
+
+                    shortcutEntryCard(
+                        icon: "arrow.down.circle.fill",
+                        title: "离线缓存",
+                        subtitle: "离线观看 · 导出",
+                        tint: Color(hex: 0xA78BFA)
+                    ) {
+                        navPath.append(.offlineDownloads)
+                    }
+
+                    shortcutEntryCard(
                         icon: "externaldrive.connected.to.line.below.fill",
                         title: "配置中心",
                         subtitle: "网盘 · 猫源 · 同步",
@@ -669,6 +697,7 @@ struct WatchNowView: View {
                         ForEach(sites.prefix(12)) { site in
                             Button {
                                 KinoHaptics.shared.selection()
+                                container.isCinemaAggregatedMode = false
                                 container.selectSite(site)
                                 navPath.append(.cinema)
                             } label: {
