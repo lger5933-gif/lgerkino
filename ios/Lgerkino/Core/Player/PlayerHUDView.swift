@@ -158,7 +158,7 @@ struct PlayerHUDView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.76)
+                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.80, liveBlur: true)
                     .allowsHitTesting(false)
                     .transition(.scale(scale: 0.90).combined(with: .opacity))
                 }
@@ -256,7 +256,7 @@ struct PlayerHUDView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
                     .frame(width: 38, height: 38)
-                    .kinoGlassCard(cornerRadius: 19, tintOpacity: 0.58)
+                    .kinoGlassCard(cornerRadius: 19, tintOpacity: 0.66, liveBlur: true)
             }
             .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
             .fixedSize()
@@ -1468,7 +1468,7 @@ struct PlayerHUDView: View {
     }
 }
 
-// MARK: - Isolated High-Frequency Scrubber Subview (Zero HUD Button Re-Renders)
+// MARK: - 120Hz Zero-Drop Scrubber Subview (Zero Live Blur, Zero Shadow Thrash, Throttled Auto-Hide)
 
 private struct PlayerScrubberRow: View {
     @ObservedObject var timeline: PlayerTimelineState
@@ -1478,12 +1478,14 @@ private struct PlayerScrubberRow: View {
     @State private var isDragging = false
     @State private var dragTime: TimeInterval = 0
     @State private var dragStartOrigin: TimeInterval = 0
+    @State private var lastInteractPing: TimeInterval = 0
 
     var body: some View {
         let total = max(timeline.duration, 1)
         let activeTime = isDragging ? dragTime : timeline.currentTime
         let playFraction = CGFloat(min(max(activeTime / total, 0), 1))
         let bufferFraction = CGFloat(min(max(timeline.bufferedTime / total, 0), 1))
+        let trackHeight: CGFloat = isDragging ? 5.5 : 3.2
 
         HStack(spacing: 9) {
             Text(PlayerTimeFormatter.format(activeTime))
@@ -1493,32 +1495,41 @@ private struct PlayerScrubberRow: View {
 
             GeometryReader { geo in
                 let width = max(geo.size.width, 1)
-                let thumbX = max(0, min(width - 14, width * playFraction - 7))
+                let thumbDiameter: CGFloat = isDragging ? 15 : 10.5
+                let thumbX = max(0, min(width - thumbDiameter, width * playFraction - thumbDiameter * 0.5))
 
                 ZStack(alignment: .leading) {
                     Capsule(style: .continuous)
                         .fill(Color.white.opacity(0.16))
-                        .frame(height: isDragging ? 5.5 : 3.5)
+                        .frame(height: trackHeight)
 
                     Capsule(style: .continuous)
-                        .fill(Color.white.opacity(0.32))
-                        .frame(width: width * bufferFraction, height: isDragging ? 5.5 : 3.5)
+                        .fill(Color.white.opacity(0.30))
+                        .frame(width: width * bufferFraction, height: trackHeight)
 
                     Capsule(style: .continuous)
                         .fill(KinoTheme.Palette.amberButtonGradient)
-                        .frame(width: max(4, width * playFraction), height: isDragging ? 5.5 : 3.5)
-                        .shadow(color: KinoTheme.Palette.amber.opacity(0.55), radius: 5)
+                        .frame(width: max(4, width * playFraction), height: trackHeight)
 
-                    Circle()
-                        .fill(KinoTheme.Palette.amberBright)
-                        .frame(width: isDragging ? 16 : 11, height: isDragging ? 16 : 11)
-                        .shadow(color: KinoTheme.Palette.amber.opacity(0.85), radius: 6)
-                        .offset(x: thumbX)
+                    // Soft GPU-free glow halo behind active scrub thumb
+                    ZStack {
+                        if isDragging {
+                            Circle()
+                                .fill(KinoTheme.Palette.amber.opacity(0.32))
+                                .frame(width: 24, height: 24)
+                        }
+                        Circle()
+                            .fill(KinoTheme.Palette.amberBright)
+                            .frame(width: thumbDiameter, height: thumbDiameter)
+                    }
+                    .frame(width: thumbDiameter, height: thumbDiameter)
+                    .offset(x: thumbX)
                 }
                 .frame(maxHeight: .infinity)
+                .animation(.easeOut(duration: 0.12), value: isDragging)
                 .overlay(alignment: .topLeading) {
                     if isDragging {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
                             Text(PlayerTimeFormatter.format(dragTime))
                                 .font(.system(size: 11.5, weight: .bold).monospacedDigit())
                                 .foregroundStyle(KinoTheme.Palette.textPrimary)
@@ -1526,34 +1537,42 @@ private struct PlayerScrubberRow: View {
                                 .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(KinoTheme.Palette.amberBright)
                         }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.88, highlighted: true)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4.5)
+                        .background {
+                            Capsule(style: .continuous)
+                                .fill(Color(hex: 0x0B0E16).opacity(0.92))
+                                .overlay {
+                                    Capsule(style: .continuous)
+                                        .strokeBorder(KinoTheme.Palette.amberStroke, lineWidth: 0.7)
+                                }
+                        }
                         .fixedSize()
-                        .offset(x: max(0, min(width - 104, thumbX - 42)), y: -32)
-                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                        .offset(x: max(0, min(width - 108, thumbX - 44)), y: -32)
+                        .allowsHitTesting(false)
                     }
                 }
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
+                            let now = Date().timeIntervalSinceReferenceDate
                             if !isDragging {
                                 dragStartOrigin = timeline.currentTime
-                                withAnimation(KinoTheme.Motion.press) {
-                                    isDragging = true
-                                }
+                                isDragging = true
+                                lastInteractPing = now
+                                onScrubInteract()
+                            } else if now - lastInteractPing > 0.55 {
+                                lastInteractPing = now
+                                onScrubInteract()
                             }
                             let pct = min(max(value.location.x / width, 0), 1)
                             dragTime = Double(pct) * timeline.duration
-                            onScrubInteract()
                         }
                         .onEnded { value in
                             let pct = min(max(value.location.x / width, 0), 1)
                             let target = Double(pct) * timeline.duration
-                            withAnimation(KinoTheme.Motion.press) {
-                                isDragging = false
-                            }
+                            isDragging = false
                             onSeekCommit(target)
                         }
                 )
@@ -1565,7 +1584,6 @@ private struct PlayerScrubberRow: View {
                 .foregroundStyle(KinoTheme.Palette.textSecondary)
                 .frame(minWidth: 38, alignment: .trailing)
         }
-        .animation(KinoTheme.Motion.press, value: isDragging)
     }
 }
 

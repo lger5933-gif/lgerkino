@@ -1187,8 +1187,14 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         let options = LgerkinoKSOptions()
         options.activePlaybackRate = playbackRate
         options.hardwareDecode = thermalPolicy.preferHardwareDecode
-        // Faster first-frame startup for cloud-drive & high-bitrate streams
-        options.preferredForwardBufferDuration = request.isLive ? thermalPolicy.preferredForwardBufferDuration : min(thermalPolicy.preferredForwardBufferDuration, 6.0)
+        let hostLower = (request.url.host ?? "").lowercased()
+        let isLocalLoopbackProxy = hostLower == "127.0.0.1" || hostLower == "localhost"
+        let isAcceleratedCloud = isLocalLoopbackProxy && request.url.path.lowercased().hasPrefix("/cloud/")
+        // Fast first-frame startup: accelerated cloud streams already hold a 5 MB rolling RAM buffer,
+        // so start decoding as soon as 2.5s are queued instead of stalling for 6s+!
+        options.preferredForwardBufferDuration = request.isLive
+            ? thermalPolicy.preferredForwardBufferDuration
+            : (isAcceleratedCloud ? 2.5 : min(thermalPolicy.preferredForwardBufferDuration, 5.0))
         options.maxBufferDuration = thermalPolicy.maxBufferDuration
         options.canStartPictureInPictureAutomaticallyFromInline = autoEnterPiP
         options.startPlayTime = request.startTime
@@ -1201,8 +1207,6 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         options.nobuffer = request.isLive
 
         // Production-grade FFmpeg network resilience & fast startup probing
-        let hostLower = (request.url.host ?? "").lowercased()
-        let isLocalLoopbackProxy = hostLower == "127.0.0.1" || hostLower == "localhost"
         let isCloudCDN = hostLower.contains("quark.cn")
             || hostLower.contains("uc.cn")
             || hostLower.contains("baidu.com")
@@ -1219,8 +1223,8 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         options.formatContextOptions["rw_timeout"] = 12_000_000
         if !request.isLive {
             options.formatContextOptions["seekable"] = 1
-            options.formatContextOptions["probesize"] = 2_097_152
-            options.formatContextOptions["analyzeduration"] = 1_500_000
+            options.formatContextOptions["probesize"] = isAcceleratedCloud ? 1_048_576 : 2_097_152
+            options.formatContextOptions["analyzeduration"] = isAcceleratedCloud ? 1_000_000 : 1_500_000
         }
         // Keep-alive socket reuse in FFmpeg http.c stalls frequently on cloud CDNs & loopback proxies
         if !isCloudCDN && !isLocalLoopbackProxy {

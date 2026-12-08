@@ -273,8 +273,7 @@ public struct PlayerGestureOverlayView: View {
 }
 
 private struct HoldSpeedChevronWave: View {
-    @State private var phase: Int = 0
-    private let timer = Timer.publish(every: 0.18, on: .main, in: .common).autoconnect()
+    @State private var pulse = false
 
     var body: some View {
         HStack(spacing: 1) {
@@ -282,14 +281,16 @@ private struct HoldSpeedChevronWave: View {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 10, weight: .heavy))
                     .foregroundStyle(KinoTheme.Palette.amberBright)
-                    .opacity(phase == idx ? 1.0 : 0.28)
-                    .scaleEffect(phase == idx ? 1.12 : 0.92)
+                    .opacity(pulse ? 1.0 : 0.25)
+                    .animation(
+                        .easeInOut(duration: 0.42)
+                            .repeatForever(autoreverses: true)
+                            .delay(Double(idx) * 0.14),
+                        value: pulse
+                    )
             }
         }
-        .animation(.easeOut(duration: 0.16), value: phase)
-        .onReceive(timer) { _ in
-            phase = (phase + 1) % 3
-        }
+        .onAppear { pulse = true }
     }
 }
 
@@ -373,6 +374,8 @@ private struct UIKitPlayerGestureSurface: UIViewRepresentable {
         private var startVolume: Float = 0.5
         private var startSeekTime: TimeInterval = 0
         private var previewTargetTime: TimeInterval = 0
+        private var lastReportedPercent: Int = -1
+        private var lastReportedSeekSecond: Int = -1
         private var pendingSingleTapWork: DispatchWorkItem?
         private var lastTapTimestamp: CFTimeInterval = 0
         private var lastTapPoint: CGPoint = .zero
@@ -461,6 +464,8 @@ private struct UIKitPlayerGestureSurface: UIViewRepresentable {
                 startVolume = systemVolumeSlider?.value ?? AVAudioSession.sharedInstance().outputVolume
                 startSeekTime = parent.currentTimeProvider()
                 previewTargetTime = startSeekTime
+                lastReportedPercent = -1
+                lastReportedSeekSecond = -1
 
             case .changed:
                 if activeAxis == .undecided {
@@ -480,13 +485,21 @@ private struct UIKitPlayerGestureSurface: UIViewRepresentable {
                     let sensitivity = max(view.bounds.height * 0.55, 180)
                     let next = min(max(startBrightness - Float(translation.y / sensitivity), 0), 1)
                     UIScreen.main.brightness = CGFloat(next)
-                    parent.onBrightnessChange(next)
+                    let pct = Int((next * 100).rounded())
+                    if pct != lastReportedPercent {
+                        lastReportedPercent = pct
+                        parent.onBrightnessChange(next)
+                    }
 
                 case .volume:
                     let sensitivity = max(view.bounds.height * 0.55, 180)
                     let next = min(max(startVolume - Float(translation.y / sensitivity), 0), 1)
                     systemVolumeSlider?.value = next
-                    parent.onVolumeChange(next)
+                    let pct = Int((next * 100).rounded())
+                    if pct != lastReportedPercent {
+                        lastReportedPercent = pct
+                        parent.onVolumeChange(next)
+                    }
 
                 case .seek:
                     let duration = parent.durationProvider()
@@ -497,7 +510,11 @@ private struct UIKitPlayerGestureSurface: UIViewRepresentable {
                         ? min(max(startSeekTime + delta, 0), duration)
                         : max(startSeekTime + delta, 0)
                     previewTargetTime = target
-                    parent.onSeekPreview(target, target - startSeekTime, duration)
+                    let roundedSec = Int(target.rounded())
+                    if roundedSec != lastReportedSeekSecond {
+                        lastReportedSeekSecond = roundedSec
+                        parent.onSeekPreview(target, target - startSeekTime, duration)
+                    }
 
                 case .undecided:
                     break

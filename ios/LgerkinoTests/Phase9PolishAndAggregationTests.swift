@@ -174,6 +174,10 @@ final class Phase9PolishAndAggregationTests: XCTestCase {
 
         let localBili = URL(string: "http://127.0.0.1:49152/bili/sess123/master.m3u8")!
         XCTAssertFalse(CloudStreamAccelerationPolicy.shouldAccelerate(url: localBili, isLive: false))
+        let localCloud = URL(string: "http://127.0.0.1:49152/cloud/sess123/stream.mp4")!
+        XCTAssertFalse(CloudStreamAccelerationPolicy.shouldAccelerate(url: localCloud, isLive: false))
+        let localCatPawQuarkProxy = URL(string: "http://127.0.0.1:51234/proxy/quark/file/abc123")!
+        XCTAssertTrue(CloudStreamAccelerationPolicy.shouldAccelerate(url: localCatPawQuarkProxy, isLive: false))
         XCTAssertFalse(CloudStreamAccelerationPolicy.shouldAccelerate(url: quarkDirect, isLive: true))
     }
 

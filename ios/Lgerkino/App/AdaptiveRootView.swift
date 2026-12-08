@@ -23,7 +23,7 @@ struct AdaptiveRootView: View {
             )
 
             ZStack {
-                ObsidianBackdrop()
+                KinoTheme.Palette.canvas.ignoresSafeArea()
 
                 if useSidebar {
                     iPadGlassSplitShell(windowWidth: geo.size.width)
@@ -388,8 +388,7 @@ private struct FloatingGlassDock: View {
                     VStack(spacing: 3) {
                         Image(systemName: isSelected ? tab.selectedSystemImage : tab.systemImage)
                             .font(.system(size: 16.5, weight: isSelected ? .semibold : .regular))
-                            .scaleEffect(isSelected ? 1.12 : 1.0)
-                            .shadow(color: isSelected ? KinoTheme.Palette.amber.opacity(0.45) : .clear, radius: 6)
+                            .scaleEffect(isSelected ? 1.10 : 1.0)
                             .animation(KinoTheme.Motion.bouncy, value: isSelected)
                             .frame(height: 19)
 
@@ -397,21 +396,30 @@ private struct FloatingGlassDock: View {
                             .font(.system(size: 9.5, weight: isSelected ? .semibold : .medium))
                             .lineLimit(1)
                     }
-                    .foregroundStyle(isSelected ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary.opacity(0.9))
+                    .foregroundStyle(isSelected ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary.opacity(0.86))
                     .frame(maxWidth: .infinity)
-                    .frame(height: 44)
+                    .frame(height: 46)
+                    .overlay(alignment: .bottom) {
+                        if isSelected {
+                            Capsule(style: .continuous)
+                                .fill(KinoTheme.Palette.amberBright)
+                                .frame(width: 14, height: 2.2)
+                                .padding(.bottom, 2)
+                                .matchedGeometryEffect(id: "dockDot", in: namespace)
+                        }
+                    }
                     .background {
                         if isSelected {
                             Capsule(style: .continuous)
                                 .fill(
                                     isTranslucent
                                         ? Color.white.opacity(0.16)
-                                        : KinoTheme.Palette.amber.opacity(0.16)
+                                        : KinoTheme.Palette.amber.opacity(0.14)
                                 )
                                 .overlay {
                                     Capsule(style: .continuous)
                                         .strokeBorder(
-                                            KinoTheme.Palette.amberBright.opacity(isTranslucent ? 0.55 : 0.36),
+                                            KinoTheme.Palette.amberBright.opacity(isTranslucent ? 0.50 : 0.34),
                                             lineWidth: 0.6
                                         )
                                 }

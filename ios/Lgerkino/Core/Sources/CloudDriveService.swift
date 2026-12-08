@@ -74,6 +74,8 @@ public actor CloudDriveService {
     private var alistTokenCache: [String: (token: String, expiresAt: Date)] = [:]
     // Cached transfer folder IDs for Quark/UC (`provider::cookieHash -> folderFid`)
     private var tempFolderCache: [String: String] = [:]
+    // Cached saved file IDs (`provider::shareId::fileId -> savedFid`) so re-opening / switching engines skips transfer
+    private var savedFileFidCache: [String: String] = [:]
 
     public init(session: URLSession = .shared) {
         self.session = session
@@ -387,6 +389,35 @@ public actor CloudDriveService {
         let referer = isUC ? "https://drive.uc.cn/" : "https://pan.quark.cn/"
         let ua = isUC ? Self.ucUA : Self.pcUA
 
+        let origin = isUC ? "https://drive.uc.cn" : "https://pan.quark.cn"
+        let savedCacheKey = "\(isUC ? "uc" : "quark")::\(token.shareId)::\(token.fileId)::\(cookie.prefix(16))"
+
+        func makePlayHeaders(cookieValue: String) -> [String: String] {
+            [
+                "Cookie": cookieValue,
+                "Referer": referer,
+                "Origin": origin,
+                "User-Agent": ua
+            ]
+        }
+
+        // Fast path: reuse previously transferred fid so re-opening or switching engine skips save + polling (~1s faster!)
+        if let cachedFid = savedFileFidCache[savedCacheKey], !cachedFid.isEmpty {
+            if cred.preferredQuality == "原画" || cred.preferredQuality == "4K" {
+                if let dl = try? await fetchQuarkOrUCDownloadURL(
+                    apiBase: apiBase, pr: pr, referer: referer, origin: origin, ua: ua, cookie: cookie, fid: cachedFid
+                ), !dl.url.isEmpty {
+                    return PlayUrlResult(url: dl.url, headers: makePlayHeaders(cookieValue: dl.mergedCookie))
+                }
+            }
+            if let hls = try? await fetchQuarkOrUCTranscodeURL(
+                apiBase: apiBase, pr: pr, referer: referer, origin: origin, ua: ua, cookie: cookie, fid: cachedFid
+            ), !hls.url.isEmpty {
+                return PlayUrlResult(url: hls.url, headers: makePlayHeaders(cookieValue: hls.mergedCookie))
+            }
+            savedFileFidCache.removeValue(forKey: savedCacheKey)
+        }
+
         // Ensure we have a transfer folder in user's drive (never block startup on old-file cleanup)
         let folderName = cred.transferFolderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "Lgerkino"
@@ -429,11 +460,11 @@ public actor CloudDriveService {
             throw CloudDriveError.serverError(msg)
         }
 
-        // Fast adaptive poll until saved_fids are ready (120ms -> 220ms -> 350ms, up to ~4s)
+        // Ultra-fast adaptive poll until saved_fids are ready (60ms -> 120ms -> 220ms)
         var savedFid = ""
-        for attempt in 0..<12 {
+        for attempt in 0..<14 {
             if attempt > 0 {
-                let delayNs: UInt64 = attempt <= 2 ? 120_000_000 : (attempt <= 5 ? 220_000_000 : 350_000_000)
+                let delayNs: UInt64 = attempt <= 2 ? 60_000_000 : (attempt <= 6 ? 120_000_000 : 220_000_000)
                 try? await Task.sleep(nanoseconds: delayNs)
             }
             guard let taskURL = URL(string: "\(apiBase)/task?pr=\(pr)&fr=pc&task_id=\(taskId)&retry_index=\(attempt)") else {
@@ -462,6 +493,7 @@ public actor CloudDriveService {
         guard !savedFid.isEmpty else {
             throw CloudDriveError.serverError("转存任务超时，请稍后重试")
         }
+        savedFileFidCache[savedCacheKey] = savedFid
 
         // Clean up older temporary transfers asynchronously AFTER playback URL resolution starts (excluding current file)
         if cred.autoCleanTempFiles && folderFid != "0" {
@@ -477,17 +509,6 @@ public actor CloudDriveService {
                     excludeFid: activeFid
                 )
             }
-        }
-
-        let origin = isUC ? "https://drive.uc.cn" : "https://pan.quark.cn"
-
-        func makePlayHeaders(cookieValue: String) -> [String: String] {
-            [
-                "Cookie": cookieValue,
-                "Referer": referer,
-                "Origin": origin,
-                "User-Agent": ua
-            ]
         }
 
         // Prefer direct raw download URL when user prefers 原画/4K

@@ -241,7 +241,7 @@ struct LiveView: View {
                     .foregroundStyle(KinoTheme.Palette.amberBright)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.68, highlighted: true)
+                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.68, highlighted: true, liveBlur: true)
                 }
                 .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
             }
@@ -397,9 +397,13 @@ struct LiveView: View {
                     VStack {
                         HStack {
                             HStack(spacing: 4) {
-                                Circle()
-                                    .fill(liveState == false ? KinoTheme.Palette.textTertiary : KinoTheme.Palette.liveRed)
-                                    .frame(width: 5.5, height: 5.5)
+                                if liveState == true {
+                                    KinoPulseDot(color: KinoTheme.Palette.liveRed, size: 5.5)
+                                } else {
+                                    Circle()
+                                        .fill(liveState == false ? KinoTheme.Palette.textTertiary : KinoTheme.Palette.liveRed)
+                                        .frame(width: 5.5, height: 5.5)
+                                }
                                 Text(streamer.platformName)
                                     .font(.system(size: 10, weight: .semibold))
                                     .foregroundStyle(KinoTheme.Palette.textPrimary)

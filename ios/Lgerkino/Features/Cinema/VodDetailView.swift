@@ -40,6 +40,7 @@ struct VodDetailView: View {
     @State private var catPawWebsiteURL: IdentifiedURL?
     @State private var didTrackDetailPush: Bool = false
     @State private var favoritePop: Bool = false
+    @Namespace private var routeNamespace
 
     init(item: VodItem, initialAlternatives: [VodItem] = []) {
         self.item = item
@@ -99,17 +100,20 @@ struct VodDetailView: View {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
                     heroHeader
-                    primaryActionRow
-                    multiSourceSwitcherSection
-                    routesAndEpisodesSection
-                    synopsisCard
+
+                    VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
+                        primaryActionRow
+                        multiSourceSwitcherSection
+                        routesAndEpisodesSection
+                        synopsisCard
+                    }
+                    .frame(maxWidth: 1080, alignment: .leading)
+                    .padding(.horizontal, horizontalSizeClass == .regular ? 28 : 16)
+                    .padding(.bottom, 48)
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: 1080, alignment: .leading)
-                .padding(.horizontal, horizontalSizeClass == .regular ? 28 : 16)
-                .padding(.top, 12)
-                .padding(.bottom, 48)
-                .frame(maxWidth: .infinity)
             }
+            .ignoresSafeArea(edges: .top)
 
             if isResolvingPlayURL {
                 resolvingOverlay
@@ -180,7 +184,7 @@ struct VodDetailView: View {
         showMemory.introSkipSeconds > 0 || showMemory.outroSkipSeconds > 0 || abs(showMemory.preferredSpeed - 1.0) > 0.05
     }
 
-    // MARK: - Blurred Atmosphere Poster Header
+    // MARK: - Full-Bleed Immersive Cinema Backdrop Header (Zero Scroll-Blur Jank)
 
     private var heroHeader: some View {
         let activePic = (detail?.vodPic.isEmpty == false ? detail?.vodPic : nil) ?? (currentItem.vodPic.isEmpty ? item.vodPic : currentItem.vodPic)
@@ -189,78 +193,76 @@ struct VodDetailView: View {
         let activeYear = detail?.vodYear ?? currentItem.vodYear ?? item.vodYear
         let activeArea = detail?.vodArea ?? currentItem.vodArea ?? item.vodArea
         let activeType = detail?.typeName ?? currentItem.typeName ?? item.typeName
+        let hPad: CGFloat = horizontalSizeClass == .regular ? 28 : 16
 
-        return HStack(alignment: .bottom, spacing: 16) {
-            KinoPosterImage(urlString: activePic, cornerRadius: KinoTheme.Radius.small)
-                .frame(
-                    width: horizontalSizeClass == .regular ? 128 : 100,
-                    height: horizontalSizeClass == .regular ? 188 : 148
-                )
-                .shadow(color: Color.black.opacity(0.5), radius: 14, x: 0, y: 8)
+        return ZStack(alignment: .bottomLeading) {
+            // Pre-downsampled GPU-rasterized atmospheric poster backdrop seamlessly melting into canvas
+            KinoAmbientArtwork(urlString: activePic, blurRadius: 22, opacity: 0.65)
+                .frame(maxWidth: .infinity)
+                .frame(height: horizontalSizeClass == .regular ? 344 : 306)
 
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    KinoTelemetryBadge(currentItem.siteName, tone: .amber)
-                    if let remarks = activeRemarks, !remarks.isEmpty {
-                        KinoTelemetryBadge(remarks, tone: .online)
+            LinearGradient(
+                stops: [
+                    .init(color: Color(hex: 0x050608).opacity(0.45), location: 0.0),
+                    .init(color: Color(hex: 0x050608).opacity(0.28), location: 0.32),
+                    .init(color: Color(hex: 0x050608).opacity(0.84), location: 0.78),
+                    .init(color: Color(hex: 0x050608), location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .allowsHitTesting(false)
+
+            HStack(alignment: .bottom, spacing: 16) {
+                KinoPosterImage(urlString: activePic, cornerRadius: 12, maxPixelSize: 520)
+                    .frame(
+                        width: horizontalSizeClass == .regular ? 132 : 106,
+                        height: horizontalSizeClass == .regular ? 194 : 156
+                    )
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        KinoTelemetryBadge(currentItem.siteName, tone: .amber)
+                        if let remarks = activeRemarks, !remarks.isEmpty {
+                            KinoTelemetryBadge(remarks, tone: .online)
+                        }
+                    }
+
+                    Text(activeName)
+                        .font(.system(size: horizontalSizeClass == .regular ? 26 : 21, weight: .bold))
+                        .tracking(-0.2)
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    let tags = [activeYear, activeArea, activeType].compactMap { $0 }.filter { !$0.isEmpty }
+                    if !tags.isEmpty {
+                        Text(tags.joined(separator: " · "))
+                            .font(KinoTheme.Typography.metaMedium)
+                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                    }
+
+                    if let director = detail?.vodDirector, !director.isEmpty {
+                        Text("导演 · \(director)")
+                            .font(KinoTheme.Typography.meta)
+                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                            .lineLimit(1)
+                    }
+
+                    if let actor = detail?.vodActor, !actor.isEmpty {
+                        Text(actor)
+                            .font(KinoTheme.Typography.meta)
+                            .foregroundStyle(KinoTheme.Palette.textTertiary)
+                            .lineLimit(2)
                     }
                 }
-
-                Text(activeName)
-                    .font(.system(size: horizontalSizeClass == .regular ? 24 : 20, weight: .semibold))
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                let tags = [activeYear, activeArea, activeType].compactMap { $0 }.filter { !$0.isEmpty }
-                if !tags.isEmpty {
-                    Text(tags.joined(separator: " · "))
-                        .font(KinoTheme.Typography.metaMedium)
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-                }
-
-                if let director = detail?.vodDirector, !director.isEmpty {
-                    Text("导演：\(director)")
-                        .font(KinoTheme.Typography.meta)
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-                        .lineLimit(1)
-                }
-
-                if let actor = detail?.vodActor, !actor.isEmpty {
-                    Text("主演：\(actor)")
-                        .font(KinoTheme.Typography.meta)
-                        .foregroundStyle(KinoTheme.Palette.textTertiary)
-                        .lineLimit(2)
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: 1080, alignment: .leading)
+            .padding(.horizontal, hPad)
+            .padding(.bottom, 10)
+            .frame(maxWidth: .infinity)
         }
-        .padding(18)
-        .frame(minHeight: horizontalSizeClass == .regular ? 224 : 186, alignment: .bottomLeading)
-        .background {
-            ZStack {
-                KinoPosterImage(urlString: activePic, cornerRadius: KinoTheme.Radius.large)
-                    .blur(radius: 28)
-                    .scaleEffect(1.18)
-                    .opacity(0.42)
-
-                LinearGradient(
-                    colors: [
-                        Color(hex: 0x0B0C10).opacity(0.28),
-                        Color(hex: 0x0B0C10).opacity(0.76),
-                        Color(hex: 0x090A0D).opacity(0.92)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            }
-            .allowsHitTesting(false)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous)
-                .strokeBorder(KinoTheme.Palette.glassRimGradient, lineWidth: 0.75)
-                .allowsHitTesting(false)
-        }
+        .frame(height: horizontalSizeClass == .regular ? 344 : 306, alignment: .bottom)
     }
 
     // MARK: - Primary Action Bar
@@ -292,9 +294,27 @@ struct VodDetailView: View {
                     .padding(.vertical, 11)
                     .frame(maxWidth: .infinity)
                     .background {
-                        RoundedRectangle(cornerRadius: KinoTheme.Radius.medium, style: .continuous)
-                            .fill(KinoTheme.Palette.amberButtonGradient)
-                            .shadow(color: KinoTheme.Palette.amber.opacity(0.28), radius: 12, x: 0, y: 6)
+                        ZStack(alignment: .bottomLeading) {
+                            RoundedRectangle(cornerRadius: KinoTheme.Radius.medium, style: .continuous)
+                                .fill(KinoTheme.Palette.amberButtonGradient)
+                            if let hist = watchHistory, hist.progressFraction > 0.02 {
+                                GeometryReader { g in
+                                    ZStack(alignment: .leading) {
+                                        Rectangle()
+                                            .fill(Color.black.opacity(0.18))
+                                        Rectangle()
+                                            .fill(Color.black.opacity(0.45))
+                                            .frame(width: g.size.width * hist.progressFraction)
+                                    }
+                                }
+                                .frame(height: 3)
+                            }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: KinoTheme.Radius.medium, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: KinoTheme.Radius.medium, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.32), lineWidth: 0.6)
+                        }
                     }
                 }
                 .buttonStyle(KinoPressButtonStyle())
@@ -554,7 +574,7 @@ struct VodDetailView: View {
                                 let cloudMounted = cloudProvider.map { container.store.cloudDriveConfig.isConfigured($0) }
                                 Button {
                                     KinoHaptics.shared.selection()
-                                    withAnimation(KinoTheme.Motion.standard) {
+                                    withAnimation(KinoTheme.Motion.pillGlide) {
                                         selectedRouteIndex = idx
                                         selectedRangeIndex = 0
                                     }
@@ -562,7 +582,7 @@ struct VodDetailView: View {
                                     HStack(spacing: 5) {
                                         if let cloudMounted {
                                             Circle()
-                                                .fill(cloudMounted ? KinoTheme.Palette.onlineGreen : KinoTheme.Palette.amber)
+                                                .fill(selected ? Color(hex: 0x0A0B0E) : (cloudMounted ? KinoTheme.Palette.onlineGreen : KinoTheme.Palette.amber))
                                                 .frame(width: 6, height: 6)
                                         }
                                         Text(route.name)
@@ -570,17 +590,26 @@ struct VodDetailView: View {
                                         if route.episodes.count > 1 {
                                             Text("\(route.episodes.count)")
                                                 .font(KinoTheme.Typography.micro)
-                                                .opacity(0.75)
+                                                .opacity(selected ? 0.72 : 0.75)
                                         }
                                     }
-                                    .foregroundStyle(selected ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary)
+                                    .foregroundStyle(selected ? Color(hex: 0x0A0B0E) : KinoTheme.Palette.textSecondary)
                                     .padding(.horizontal, 13)
                                     .padding(.vertical, 8)
-                                    .kinoGlassCard(
-                                        cornerRadius: KinoTheme.Radius.pill,
-                                        tintOpacity: selected ? 0.80 : 0.60,
-                                        highlighted: selected
-                                    )
+                                    .background {
+                                        if selected {
+                                            Capsule(style: .continuous)
+                                                .fill(KinoTheme.Palette.amberButtonGradient)
+                                                .matchedGeometryEffect(id: "detailRoutePill", in: routeNamespace)
+                                        } else {
+                                            Capsule(style: .continuous)
+                                                .fill(Color(hex: 0x12151E).opacity(0.84))
+                                                .overlay {
+                                                    Capsule(style: .continuous)
+                                                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.55)
+                                                }
+                                        }
+                                    }
                                 }
                                 .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
                             }

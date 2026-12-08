@@ -154,31 +154,32 @@ struct LibraryView: View {
     }
 
     private func statEntryCard(icon: String, title: String, value: String) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(KinoTheme.Palette.amber)
-                .frame(width: 36, height: 36)
-                .background(KinoTheme.Palette.amberGlow.opacity(0.7), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        KinoAmbientGlowCard(accent: KinoTheme.Palette.amber) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Image(systemName: icon)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(KinoTheme.Palette.amberBright)
+                        .frame(width: 34, height: 34)
+                        .background(KinoTheme.Palette.amberGlow.opacity(0.8), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(KinoTheme.Palette.textTertiary)
+                }
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(KinoTheme.Typography.cardTitle)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
-                Text(value)
-                    .font(KinoTheme.Typography.telemetry)
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(value)
+                        .font(.system(size: 24, weight: .bold).monospacedDigit())
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    Text(title)
+                        .font(KinoTheme.Typography.metaMedium)
+                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                }
             }
-
-            Spacer(minLength: 4)
-
-            Image(systemName: "chevron.right")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(KinoTheme.Palette.textTertiary)
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.65)
     }
 
     // MARK: - Appearance Switcher (Dark Obsidian Glass / Translucent Glass)

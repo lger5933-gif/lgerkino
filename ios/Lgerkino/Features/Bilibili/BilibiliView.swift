@@ -136,7 +136,7 @@ struct BilibiliView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
                     .frame(width: 36, height: 36)
-                    .kinoGlassCard(cornerRadius: 18, tintOpacity: 0.65)
+                    .kinoGlassCard(cornerRadius: 18, tintOpacity: 0.68, liveBlur: true)
             }
             .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
 
@@ -169,7 +169,8 @@ struct BilibiliView: View {
                 .kinoGlassCard(
                     cornerRadius: KinoTheme.Radius.pill,
                     tintOpacity: 0.68,
-                    highlighted: bili.isAuthenticated
+                    highlighted: bili.isAuthenticated,
+                    liveBlur: true
                 )
             }
             .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
@@ -222,14 +223,23 @@ struct BilibiliView: View {
         if activeFeed.requiresLogin && !bili.isAuthenticated {
             loginRequiredCard(for: activeFeed)
         } else if isLoading && isCurrentFeedEmpty {
-            HStack(spacing: 10) {
-                ProgressView().tint(KinoTheme.Palette.amber)
-                Text("正在加载 \(activeFeed.rawValue)…")
-                    .font(KinoTheme.Typography.meta)
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+            LazyVGrid(columns: videoGridColumns, spacing: 14) {
+                ForEach(0..<6, id: \.self) { _ in
+                    VStack(alignment: .leading, spacing: 8) {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(KinoTheme.Palette.surfaceElevated.opacity(0.65))
+                            .aspectRatio(16 / 9, contentMode: .fit)
+                            .kinoShimmer()
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(Color.white.opacity(0.08))
+                            .frame(height: 11)
+                            .kinoShimmer()
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(Color.white.opacity(0.05))
+                            .frame(width: 72, height: 9)
+                    }
+                }
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 52)
         } else if let errorMessage, isCurrentFeedEmpty {
             VStack(spacing: 12) {
                 Image(systemName: "wifi.exclamationmark")
