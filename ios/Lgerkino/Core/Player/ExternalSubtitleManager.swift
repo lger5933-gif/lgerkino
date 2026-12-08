@@ -103,9 +103,11 @@ public enum ExternalSubtitleParser {
 
             guard let timeLineIdx = lines.firstIndex(where: { $0.contains("-->") }) else { continue }
             let timeParts = lines[timeLineIdx].components(separatedBy: "-->")
+            let endRaw = timeParts[1].trimmingCharacters(in: .whitespaces)
+            let endToken = endRaw.components(separatedBy: .whitespaces).first ?? endRaw
             guard timeParts.count == 2,
                   let start = parseTimestamp(timeParts[0]),
-                  let end = parseTimestamp(timeParts[1].components(separatedBy: " ").first ?? timeParts[1]) else {
+                  let end = parseTimestamp(endToken) else {
                 continue
             }
 
