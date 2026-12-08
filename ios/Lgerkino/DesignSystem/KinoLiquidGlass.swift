@@ -26,7 +26,7 @@ public struct KinoGlassGroup<Content: View>: View {
 public extension View {
     /// Applies native iOS 26 `.glassEffect` when available, falling back to high-saturation frosted glass on iOS 16-18.
     @ViewBuilder
-    func kinoLiquidGlass<S: Shape>(
+    func kinoLiquidGlass<S: InsettableShape>(
         tint: Color? = nil,
         interactive: Bool = false,
         in shape: S
