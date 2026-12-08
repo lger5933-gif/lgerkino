@@ -53,10 +53,10 @@ final class Phase12InlinePlayerAndHLSSanitizerTests: XCTestCase {
     func testPlaybackDropRecoveryPlannerSelectsUntriedAlternativesAndCapsAttempts() {
         var planner = PlaybackDropRecoveryPlanner(initialSiteId: "site-a", maxAttempts: 2)
         let alts = [
-            VodItem(id: "1", siteId: "site-a", siteName: "A", vodId: "1", vodName: "Test", vodPic: ""),
-            VodItem(id: "2", siteId: "site-b", siteName: "B", vodId: "2", vodName: "Test", vodPic: ""),
-            VodItem(id: "3", siteId: "site-c", siteName: "C", vodId: "3", vodName: "Test", vodPic: ""),
-            VodItem(id: "4", siteId: "site-d", siteName: "D", vodId: "4", vodName: "Test", vodPic: "")
+            VodItem(siteId: "site-a", siteName: "A", vodId: "1", vodName: "Test", vodPic: ""),
+            VodItem(siteId: "site-b", siteName: "B", vodId: "2", vodName: "Test", vodPic: ""),
+            VodItem(siteId: "site-c", siteName: "C", vodId: "3", vodName: "Test", vodPic: ""),
+            VodItem(siteId: "site-d", siteName: "D", vodId: "4", vodName: "Test", vodPic: "")
         ]
 
         let first = planner.nextCandidate(from: alts)
