@@ -25,12 +25,6 @@ public final class InlineWatchSession: ObservableObject {
 
     public init() {}
 
-    deinit {
-        if let token = timeObserverToken, let p = player {
-            p.removeTimeObserver(token)
-        }
-    }
-
     public func load(
         url: URL,
         headers: [String: String] = [:],
