@@ -865,6 +865,32 @@ struct ConfigCenterSheet: View {
             .padding(16)
             .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.78)
 
+            // Optional TMDB / OMDb Discover metadata tokens
+            VStack(alignment: .leading, spacing: 10) {
+                KinoSectionHeader("发现页元数据与多站评分 (可选)", badge: container.tmdbToken.isEmpty ? "双擎默认" : "TMDB 已启用")
+
+                Text("默认开箱直连豆瓣榜单与 Bangumi 放送表；选填 TMDB Token 与 OMDb Key 可解锁「本周趋势」、剧照 Logo、分集简介及 IMDb / 烂番茄 / Metacritic 评分条。")
+                    .font(KinoTheme.Typography.meta)
+                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                TextField("TMDB Read Token (eyJ...) 或 API Key", text: $container.tmdbToken)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .padding(10)
+                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.small, tintOpacity: 0.78)
+
+                TextField("OMDb API Key（可选）", text: $container.omdbApiKey)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .padding(10)
+                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.small, tintOpacity: 0.78)
+            }
+            .padding(16)
+            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.78)
+
             // Paste CatVod / TVBox config.json
             VStack(alignment: .leading, spacing: 12) {
                 HStack {

@@ -14,7 +14,8 @@ from typing import Any
 
 
 APP_DESCRIPTION = (
-    "Lgerkino 2.0 是一款专为 iPhone 与 iPad（iOS 16+ / iOS 26 Liquid Glass）打造的纯原生聚合影院客户端：\n"
+    "Lgerkino 2.1 是一款专为 iPhone 与 iPad（iOS 16+ / iOS 26 Liquid Glass）打造的纯原生聚合影院客户端：\n"
+    "• 全新「发现」独立元数据中心：开箱直连豆瓣热门榜单与 Bangumi 每日番剧放送表（可选 TMDB / OMDb 解锁 8 站矢量评分徽章条），点击影视自动并发搜遍全站片源\n"
     "• 映匣级液态玻璃视觉重构：支持 iOS 26 原生 Liquid Glass 折射材质、通顶全出血封面动态取色画布、6 套精选主题色系（默认樱花玫瑰粉）与自定义 5 槽位底栏\n"
     "• 全新「现在观看」沉浸式首屏：跨源合并 VOD 点播、Bilibili 4K 与网盘观影进度的待播清单巨幕轮播，一键续播\n"
     "• 手机本地直跑猫源（.js.md5）：内置 NodeMobile（无 JIT Node.js 26 运行时），直接解析运行 CatPawOpen 全站点及自带「配置|中心 (/website)」网页\n"

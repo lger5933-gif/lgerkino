@@ -416,4 +416,148 @@ public final class VodSourceAggregator: ObservableObject {
     public func clearCache() {
         matchCache.removeAll()
     }
+
+    // MARK: - Discover Catalog Cross-Source Aggregation (with SeasonTitles Normalization)
+
+    /// Concurrently searches all reachable searchable VOD sites for a Discover title (Douban / Bangumi / TMDB),
+    /// matching against primary title, season-stripped core title, and original title.
+    public func discoverSourcesForTitle(
+        title: String,
+        originalTitle: String? = nil,
+        year: Int? = nil,
+        season: Int? = nil,
+        allSites: [SiteConfig],
+        excludedSourceIds: Set<String> = [],
+        onUpdate: @escaping @MainActor ([VodItem]) -> Void
+    ) async -> [VodItem] {
+        let candidates = SeasonTitles.searchCandidates(title: title, originalTitle: originalTitle, season: season)
+        guard let primaryKeyword = candidates.first, !primaryKeyword.isEmpty else {
+            return []
+        }
+
+        let normKey = Self.normalizeTitle(SeasonTitles.query(for: title)) + (season.map { "::s\($0)" } ?? "")
+        if let cached = matchCache[normKey], cached.expiresAt > Date() {
+            onUpdate(cached.items)
+            return cached.items
+        }
+
+        let searchableSites = Self.prioritizedAggregationSites(from: allSites, limit: 16).filter { site in
+            site.searchable && !excludedSourceIds.contains("vod::\(site.id)")
+        }
+        guard !searchableSites.isEmpty else { return [] }
+
+        let client = self.tvboxClient
+        let yearStr = year.map(String.init)
+        var bySiteId: [String: VodItem] = [:]
+        var order: [String] = []
+
+        await withTaskGroup(of: VodItem?.self) { group in
+            let maxConcurrency = 5
+            var nextIdx = 0
+
+            while nextIdx < min(maxConcurrency, searchableSites.count) {
+                let site = searchableSites[nextIdx]
+                nextIdx += 1
+                group.addTask {
+                    await Self.searchDiscoverCandidates(
+                        client: client,
+                        site: site,
+                        keywords: candidates,
+                        targetTitle: title,
+                        originalTitle: originalTitle,
+                        targetYear: yearStr,
+                        targetSeason: season
+                    )
+                }
+            }
+
+            while let matched = await group.next() {
+                if Task.isCancelled {
+                    group.cancelAll()
+                    break
+                }
+                if let matched, bySiteId[matched.siteId] == nil {
+                    bySiteId[matched.siteId] = matched
+                    order.append(matched.siteId)
+                    onUpdate(order.compactMap { bySiteId[$0] })
+                }
+                if nextIdx < searchableSites.count {
+                    let site = searchableSites[nextIdx]
+                    nextIdx += 1
+                    group.addTask {
+                        await Self.searchDiscoverCandidates(
+                            client: client,
+                            site: site,
+                            keywords: candidates,
+                            targetTitle: title,
+                            originalTitle: originalTitle,
+                            targetYear: yearStr,
+                            targetSeason: season
+                        )
+                    }
+                }
+            }
+        }
+
+        let final = order.compactMap { bySiteId[$0] }
+        if !normKey.isEmpty && !final.isEmpty {
+            matchCache[normKey] = CachedMatches(items: final, expiresAt: Date().addingTimeInterval(cacheTTL))
+        }
+        return final
+    }
+
+    nonisolated private static func searchDiscoverCandidates(
+        client: TVBoxClient,
+        site: SiteConfig,
+        keywords: [String],
+        targetTitle: String,
+        originalTitle: String?,
+        targetYear: String?,
+        targetSeason: Int?
+    ) async -> VodItem? {
+        for kw in keywords.prefix(2) {
+            if Task.isCancelled { return nil }
+            do {
+                let hits = try await SearchQueryHelpers.withTimeout(seconds: 4.5) {
+                    try await client.search(site: site, keyword: kw, page: 1)
+                }
+                let scored = hits.compactMap { cand -> (VodItem, Int)? in
+                    let parsedCand = SeasonTitles.parse(cand.vodName)
+                    let baseScorePrimary = Self.matchScore(candidate: cand, targetTitle: targetTitle, targetYear: targetYear)
+                    let baseScoreCore = Self.matchScore(
+                        candidate: VodItem(
+                            id: cand.id,
+                            siteId: cand.siteId,
+                            siteName: cand.siteName,
+                            vodId: cand.vodId,
+                            vodName: parsedCand.core,
+                            vodPic: cand.vodPic,
+                            vodYear: cand.vodYear
+                        ),
+                        targetTitle: SeasonTitles.query(for: targetTitle),
+                        targetYear: targetYear
+                    )
+                    var best = max(baseScorePrimary, baseScoreCore)
+                    if best == 0, let originalTitle, !originalTitle.isEmpty {
+                        best = Self.matchScore(candidate: cand, targetTitle: originalTitle, targetYear: targetYear)
+                    }
+                    guard best >= 65 else { return nil }
+                    if let targetSeason, targetSeason > 1 {
+                        if parsedCand.season == targetSeason {
+                            best += 15
+                        } else if let candSeason = parsedCand.season, candSeason != targetSeason {
+                            best -= 18
+                        }
+                    }
+                    return best >= 65 ? (cand, best) : nil
+                }
+                if let top = scored.max(by: { $0.1 < $1.1 })?.0 {
+                    return top
+                }
+            } catch {
+                continue
+            }
+        }
+        return nil
+    }
 }

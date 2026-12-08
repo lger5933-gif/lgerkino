@@ -108,7 +108,7 @@ struct AdaptiveRootView: View {
         case .watchNow:
             WatchNowView(popToRootTrigger: popCounter)
         case .discover:
-            CinemaView(popToRootTrigger: popCounter)
+            DiscoverView(popToRootTrigger: popCounter)
         case .cinema:
             CinemaView(popToRootTrigger: popCounter)
         case .live:

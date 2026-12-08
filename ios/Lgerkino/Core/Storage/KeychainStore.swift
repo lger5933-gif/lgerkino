@@ -9,6 +9,8 @@ public enum KeychainKey: String, Sendable {
     case webdavPassword = "lgerkino.sync.webdav.password"
     case githubGistToken = "lgerkino.sync.github.gist.token"
     case angelLiveCookiesPrefix = "lgerkino.auth.angellive."
+    case tmdbReadToken = "lgerkino.discover.tmdb.token"
+    case omdbApiKey = "lgerkino.discover.omdb.key"
 }
 
 public enum KeychainError: Error, LocalizedError, Equatable {

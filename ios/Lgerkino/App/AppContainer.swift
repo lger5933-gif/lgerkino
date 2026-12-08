@@ -113,6 +113,23 @@ public final class AppContainer: ObservableObject {
             userDefaults.set(isCinemaAggregatedMode, forKey: DefaultsKey.cinemaAggregatedMode)
         }
     }
+    @Published public var tmdbToken: String {
+        didSet {
+            try? keychain.setString(tmdbToken.trimmingCharacters(in: .whitespacesAndNewlines), for: KeychainKey.tmdbReadToken.rawValue)
+        }
+    }
+    @Published public var omdbApiKey: String {
+        didSet {
+            try? keychain.setString(omdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines), for: KeychainKey.omdbApiKey.rawValue)
+        }
+    }
+    @Published public var discoverLayout: DiscoverLayoutConfig {
+        didSet {
+            if let data = try? JSONEncoder().encode(discoverLayout) {
+                userDefaults.set(data, forKey: DefaultsKey.discoverLayout)
+            }
+        }
+    }
     @Published public var telemetry: DeviceTelemetry
 
     public let keychain: KeychainStore
@@ -127,6 +144,7 @@ public final class AppContainer: ObservableObject {
     public let bilibiliClient: BilibiliClient
     public let searchAggregator: SearchAggregator
     public let vodSourceAggregator: VodSourceAggregator
+    public let discoverService: DiscoverCatalogService
     private let userDefaults: UserDefaults
     private let cloudConfigBox: CloudDriveConfigBox
     private var cancellables: Set<AnyCancellable> = []
@@ -162,6 +180,7 @@ public final class AppContainer: ObservableObject {
         static let accentPalette = "lgerkino.pref.accentPalette"
         static let dockTabs = "lgerkino.pref.dockTabs"
         static let cinemaAggregatedMode = "lgerkino.pref.cinemaAggregatedMode"
+        static let discoverLayout = "lgerkino.pref.discoverLayout"
     }
 
     public init(
@@ -197,6 +216,7 @@ public final class AppContainer: ObservableObject {
         )
         self.searchAggregator = aggregator
         self.vodSourceAggregator = VodSourceAggregator(tvboxClient: resolvedTVBox)
+        self.discoverService = DiscoverCatalogService()
 
         let storedHaptics = userDefaults.object(forKey: DefaultsKey.hapticsEnabled) as? Bool ?? true
         let storedHoldSpeed = userDefaults.object(forKey: DefaultsKey.holdSpeed) as? Double ?? 2.0
@@ -209,6 +229,15 @@ public final class AppContainer: ObservableObject {
         let parsedDock = storedDockRaw.compactMap(AppTab.init(rawValue:))
         let resolvedDock = Self.normalizedDockTabs(parsedDock)
         let storedAggregated = userDefaults.object(forKey: DefaultsKey.cinemaAggregatedMode) as? Bool ?? true
+        let storedTMDBToken = (try? keychain.string(for: KeychainKey.tmdbReadToken.rawValue)) ?? ""
+        let storedOMDbKey = (try? keychain.string(for: KeychainKey.omdbApiKey.rawValue)) ?? ""
+        let storedDiscoverLayout: DiscoverLayoutConfig = {
+            if let data = userDefaults.data(forKey: DefaultsKey.discoverLayout),
+               let decoded = try? JSONDecoder().decode(DiscoverLayoutConfig.self, from: data) {
+                return decoded
+            }
+            return .default
+        }()
 
         self.hapticsEnabled = storedHaptics
         self.preferredHoldSpeed = storedHoldSpeed
@@ -219,6 +248,9 @@ public final class AppContainer: ObservableObject {
         self.accentPalette = storedAccentPalette
         self.dockTabs = resolvedDock
         self.isCinemaAggregatedMode = storedAggregated
+        self.tmdbToken = storedTMDBToken
+        self.omdbApiKey = storedOMDbKey
+        self.discoverLayout = storedDiscoverLayout
         self.telemetry = DeviceTelemetry.current()
         self.activeSite = resolvedStore.preferredActiveSite()
 

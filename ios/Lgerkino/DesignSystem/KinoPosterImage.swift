@@ -125,7 +125,9 @@ public final class KinoImageCache: @unchecked Sendable {
                 request.setValue(TVBoxClient.defaultUserAgent, forHTTPHeaderField: "User-Agent")
                 if let host = url.host?.lowercased() {
                     if host.contains("doubanio.com") {
-                        request.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
+                        request.setValue("https://m.douban.com/movie/", forHTTPHeaderField: "Referer")
+                    } else if host.contains("bgm.tv") {
+                        request.setValue("https://bgm.tv/", forHTTPHeaderField: "Referer")
                     } else if host.contains("hdslb.com") || host.contains("bilibili.com") {
                         request.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
                     } else if host.contains("baidu.com") {
