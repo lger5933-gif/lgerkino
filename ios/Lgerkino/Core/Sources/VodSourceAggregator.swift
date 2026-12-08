@@ -526,7 +526,6 @@ public final class VodSourceAggregator: ObservableObject {
                     let baseScorePrimary = Self.matchScore(candidate: cand, targetTitle: targetTitle, targetYear: targetYear)
                     let baseScoreCore = Self.matchScore(
                         candidate: VodItem(
-                            id: cand.id,
                             siteId: cand.siteId,
                             siteName: cand.siteName,
                             vodId: cand.vodId,

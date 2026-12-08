@@ -368,7 +368,7 @@ public enum TMDBMetadataClient {
     }
 
     public static func decodeOMDbRatings(data: Data) -> DiscoverExternalRatings? {
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               (root["Response"] as? String)?.lowercased() == "true" else {
             return nil
         }

@@ -173,9 +173,9 @@ final class Phase11DiscoverAndRatingsTests: XCTestCase {
     }
 
     func testSeasonTitlesGroupsMultiSeasonVodResults() {
-        let s1 = VodItem(id: "s1:1", siteId: "s1", siteName: "玩偶", vodId: "1", vodName: "唐朝诡事录")
-        let s2 = VodItem(id: "s1:2", siteId: "s1", siteName: "玩偶", vodId: "2", vodName: "唐朝诡事录 第二季")
-        let s3 = VodItem(id: "s1:3", siteId: "s1", siteName: "玩偶", vodId: "3", vodName: "唐朝诡事录之长安 第三季")
+        let s1 = VodItem(siteId: "s1", siteName: "玩偶", vodId: "1", vodName: "唐朝诡事录", vodPic: "")
+        let s2 = VodItem(siteId: "s1", siteName: "玩偶", vodId: "2", vodName: "唐朝诡事录 第二季", vodPic: "")
+        let s3 = VodItem(siteId: "s1", siteName: "玩偶", vodId: "3", vodName: "唐朝诡事录之长安 第三季", vodPic: "")
 
         let grouped = SeasonTitles.seasons(of: s2, among: [s1, s2, s3])
         XCTAssertEqual(grouped.map(\.season), [1, 2])
