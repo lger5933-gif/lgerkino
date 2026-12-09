@@ -378,6 +378,10 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     @Published public private(set) var subtitleTracks: [PlaybackTrackOption] = []
     @Published public private(set) var metrics: PlayerRealtimeMetrics = .empty
     @Published public var toastBanner: String?
+    @Published public var enhancementConfig: VideoEnhancementConfig = VideoEnhancementConfig()
+    #if canImport(UIKit)
+    public let videoEnhancer = VideoEnhancementController()
+    #endif
 
     /// Only publish heavy 1Hz telemetry metrics when telemetry overlay is actually displayed.
     public var isTelemetryActive: Bool = false {
@@ -532,8 +536,39 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         #endif
 
         surfaceRevision &+= 1
+        syncVideoEnhancerAttachment()
         startTelemetryTimer()
         updateNowPlayingInfo()
+    }
+
+    public func applyEnhancementConfig(_ config: VideoEnhancementConfig) {
+        enhancementConfig = config
+        ProMotionDisplayPacer.shared.setEnabled(config.proMotion120Hz)
+        ProMotionDisplayPacer.shared.setPlaybackState(
+            active: currentRequest != nil,
+            interpolating60FPS: config.smoothMotion60FPS
+        )
+        #if canImport(UIKit)
+        videoEnhancer.updateConfig(config)
+        #endif
+    }
+
+    private func syncVideoEnhancerAttachment() {
+        ProMotionDisplayPacer.shared.setEnabled(enhancementConfig.proMotion120Hz)
+        ProMotionDisplayPacer.shared.setPlaybackState(
+            active: currentRequest != nil,
+            interpolating60FPS: enhancementConfig.smoothMotion60FPS
+        )
+        #if canImport(UIKit)
+        #if canImport(KSPlayer)
+        let activeAV: AVPlayer? = (ksLayer?.player as? KSAVPlayer)?.player
+        #else
+        let activeAV: AVPlayer? = avPlayer
+        #endif
+        videoEnhancer.updateConfig(enhancementConfig)
+        videoEnhancer.setSuspended(isPiPActive)
+        videoEnhancer.attach(player: activeAV)
+        #endif
     }
 
     public func switchEngine(_ engine: PlayerEnginePreference) {
@@ -855,6 +890,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         telemetryTimer = nil
         toastDismissTask?.cancel()
         teardownCurrentBackend()
+        ProMotionDisplayPacer.shared.setPlaybackState(active: false, interpolating60FPS: false)
         clearNowPlayingInfo()
     }
 
@@ -911,6 +947,9 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         }
         currentTime = clamped
         timelineState.currentTime = clamped
+        #if canImport(UIKit)
+        videoEnhancer.notifyDiscontinuity()
+        #endif
 
         #if canImport(KSPlayer)
         ksLayer?.seek(time: clamped, autoPlay: autoPlay) { [weak self] _ in
@@ -1403,6 +1442,9 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     }
 
     private func teardownCurrentBackend() {
+        #if canImport(UIKit)
+        videoEnhancer.detach()
+        #endif
         #if canImport(KSPlayer)
         ksLayer?.delegate = nil
         ksLayer?.stop()
@@ -1512,6 +1554,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         var next = metrics
         #if canImport(UIKit)
         next.displayMaxFPS = UIScreen.main.maximumFramesPerSecond
+        next.displayActualHz = ProMotionDisplayPacer.shared.measuredHz
         #endif
 
         #if canImport(KSPlayer)
@@ -1558,6 +1601,18 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
                 }
                 next.droppedFrames = event.numberOfDroppedVideoFrames
             }
+        }
+        #endif
+
+        #if canImport(UIKit)
+        let enh = videoEnhancer.status
+        next.enhancementTag = enh.backendTag
+        if next.sourceFPS < 0.5 && enh.sourceFPS > 0.5 {
+            next.sourceFPS = enh.sourceFPS
+        }
+        next.outputFPS = (enh.active && enh.outputFPS > 0.5) ? enh.outputFPS : next.sourceFPS
+        if enh.isConvertingHDR {
+            next.hdrTag = "HLG HDR (增强)"
         }
         #endif
 
@@ -1685,6 +1740,7 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
             activeEngineLabel = (layer.player is KSAVPlayer) ? "AVPlayer" : "FFmpeg"
             applyAspectModeToBackend()
             applyRateToBackend(effectiveRate)
+            syncVideoEnhancerAttachment()
             refreshTracks()
             surfaceRevision &+= 1
             if let req = currentRequest,
@@ -1735,6 +1791,9 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
         }
         if self.isPiPActive != layer.isPipActive {
             self.isPiPActive = layer.isPipActive
+            #if canImport(UIKit)
+            self.videoEnhancer.setSuspended(layer.isPipActive)
+            #endif
         }
 
         emitProgressCheckpoint(force: false)
@@ -1784,12 +1843,18 @@ extension PlayerCoordinator: AVPictureInPictureControllerDelegate {
     public nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         Task { @MainActor in
             self.isPiPActive = true
+            #if canImport(UIKit)
+            self.videoEnhancer.setSuspended(true)
+            #endif
         }
     }
 
     public nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         Task { @MainActor in
             self.isPiPActive = false
+            #if canImport(UIKit)
+            self.videoEnhancer.setSuspended(false)
+            #endif
         }
     }
 }

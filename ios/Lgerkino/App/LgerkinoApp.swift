@@ -48,7 +48,12 @@ struct LgerkinoApp: App {
                 .environment(\.kinoAccentPalette, container.accentPalette)
                 .preferredColorScheme(.dark)
                 .tint(KinoTheme.Palette.accent(for: container.accentPalette))
+                .onAppear {
+                    ProMotionDisplayPacer.shared.setEnabled(container.proMotion120HzEnabled)
+                    ProMotionDisplayPacer.shared.setAppActive(true)
+                }
                 .onChange(of: scenePhase) { newPhase in
+                    ProMotionDisplayPacer.shared.setAppActive(newPhase == .active)
                     if newPhase == .background {
                         container.handleBackgroundTransition()
                     }

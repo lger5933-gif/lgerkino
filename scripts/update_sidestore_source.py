@@ -14,12 +14,11 @@ from typing import Any
 
 
 APP_DESCRIPTION = (
-    "Lgerkino 2.3 是一款专为 iPhone 与 iPad（iOS 16+ / iOS 26 Liquid Glass）打造的纯原生聚合影院客户端：\n"
-    "• 闪退修复与全局通透质感统一：彻底修复片源货架/播放源/Bilibili 专区跳转闪退，修复发现页右上角胶囊定位与现在观看横幅裁切，统一全局通透液态玻璃画布\n"
-    "• 内嵌式 16:9 直播详情页 & B站社区完全体：支持顶部液态玻璃 5 合 1 胶囊 HUD、无缝展开横屏全屏、封面动态取色画布、UP 主关注与个人空间、5 枚圆形玻璃动作盘与热评楼中楼抽屉\n"
-    "• 硬核播放增强：内置 HLS 采集站插播广告净网过滤代理、断流自动换源容灾，以及 .srt/.vtt/.ass 外挂字幕解析与样式调节\n"
-    "• 离线缓存、网盘直览与开发者热重载：支持 MP4/HLS/B站视频与离线弹幕缓存导出、Alist/WebDAV 网盘文件夹直连浏览器，以及局域网 yingxia serve CLI 热重载兼容\n"
-    "• 全站聚合与双端同步：发现页豆瓣/Bangumi/TMDB 8 站矢量评分徽章、内置 NodeMobile 直跑猫源 (.js.md5)、AngelLive 直播与 LAN/Gist/WebDAV 双向同步"
+    "Lgerkino 2.4 是一款专为 iPhone 与 iPad（iOS 16+ / iOS 26 Liquid Glass）打造的纯原生聚合影院客户端：\n"
+    "• 智能补帧 60fps & 原生画质增强：参考 tvbox-silicon 管线架构，内置 Apple VideoToolbox 神经引擎 / Metal GPU 60fps 动态补帧（保留静止字幕与台标原画锐度）、原生超分/CAS 清晰度增强，以及 BT.2408 SDR 转 10-bit HLG HDR 高光增强\n"
+    "• 真 120Hz ProMotion 高刷适配：新增实时 CADisplayLink 高刷驱动引擎与实测刷新率遥测，24/30/60fps 整倍刷新无 3:2 抖动，全局界面与播放器真 120Hz 丝滑响应\n"
+    "• 全屏退场防反复旋转 & 启动页自定义：彻底修复全屏横屏返回时界面反复旋转的问题，并支持在「更多」中自由选择启动默认进入发现页、直播页等页面\n"
+    "• 硬核播放与双端同步：内置 HLS 净网去广告代理、断流自动换源、外挂字幕、离线缓存、网盘直览、内置 NodeMobile 猫源、AngelLive 直播与 LAN/Gist/WebDAV 双向同步"
 )
 
 

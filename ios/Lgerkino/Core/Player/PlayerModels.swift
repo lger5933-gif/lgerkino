@@ -275,8 +275,11 @@ public struct PlayerRealtimeMetrics: Equatable, Sendable {
     public var resolution: String = "—"
     public var videoCodec: String = "—"
     public var sourceFPS: Double = 0
+    public var outputFPS: Double = 0
     public var displayMaxFPS: Int = 60
+    public var displayActualHz: Double = 60
     public var hwDecodeLabel: String = "VideoToolbox"
+    public var enhancementTag: String = ""
     public var bufferDuration: TimeInterval = 0
     public var bitrateKbps: Int = 0
     public var hdrTag: String = "SDR"
@@ -288,7 +291,11 @@ public struct PlayerRealtimeMetrics: Equatable, Sendable {
     public var compactSummary: String {
         var parts: [String] = []
         if resolution != "—" { parts.append(resolution) }
-        if sourceFPS > 0.5 { parts.append(String(format: "%.0f FPS", sourceFPS)) }
+        if outputFPS > sourceFPS + 5 {
+            parts.append(String(format: "%.0f→%.0f FPS", sourceFPS, outputFPS))
+        } else if sourceFPS > 0.5 {
+            parts.append(String(format: "%.0f FPS", sourceFPS))
+        }
         if hdrTag != "SDR" { parts.append(hdrTag) }
         if parts.isEmpty { parts.append(engineName) }
         return parts.joined(separator: " · ")

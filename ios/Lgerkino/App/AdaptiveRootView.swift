@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Dual-device adaptive root navigation architecture:
 /// - Persistent lazy-mounted per-tab views eliminate view-tree destruction during window switching.
@@ -11,14 +14,19 @@ struct AdaptiveRootView: View {
     @Environment(\.kinoAccentPalette) private var accentPalette
 
     @State private var isSidebarCompactRail: Bool = false
-    @State private var visitedTabs: Set<AppTab> = [.watchNow]
+    @State private var visitedTabs: Set<AppTab> = []
     @State private var popToRootCounters: [AppTab: Int] = [:]
     @Namespace private var dockNamespace
     @Namespace private var sidebarNamespace
 
     var body: some View {
         GeometryReader { geo in
-            let useSidebar = KinoLayoutMetrics.shouldUseSidebarShell(
+            #if canImport(UIKit)
+            let isPadIdiom = UIDevice.current.userInterfaceIdiom == .pad
+            #else
+            let isPadIdiom = false
+            #endif
+            let useSidebar = isPadIdiom && KinoLayoutMetrics.shouldUseSidebarShell(
                 isRegular: horizontalSizeClass == .regular,
                 windowWidth: geo.size.width
             )
@@ -33,7 +41,7 @@ struct AdaptiveRootView: View {
                 }
             }
             .onChange(of: geo.size.width) { newWidth in
-                if horizontalSizeClass == .regular {
+                if isPadIdiom && horizontalSizeClass == .regular {
                     let autoRail = newWidth >= 660 && newWidth < 840
                     if autoRail != isSidebarCompactRail {
                         withAnimation(KinoTheme.Motion.standard) {
@@ -42,6 +50,9 @@ struct AdaptiveRootView: View {
                     }
                 }
             }
+        }
+        .onAppear {
+            visitedTabs.insert(container.selectedTab)
         }
         .onChange(of: container.selectedTab) { tab in
             if !visitedTabs.contains(tab) {

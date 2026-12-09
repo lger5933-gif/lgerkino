@@ -56,7 +56,7 @@ public struct DeviceTelemetry: Equatable, Sendable {
 /// Root dependency injection container and shared reactive UI state for Lgerkino.
 @MainActor
 public final class AppContainer: ObservableObject {
-    @Published public var selectedTab: AppTab = .watchNow
+    @Published public var selectedTab: AppTab
     @Published public var activePlaybackRequest: PlaybackMediaRequest?
     @Published public var activeSite: SiteConfig?
     @Published public var storeRevision: Int = 0
@@ -92,6 +92,42 @@ public final class AppContainer: ObservableObject {
             userDefaults.set(autoPlayNextEpisode, forKey: DefaultsKey.autoPlayNext)
         }
     }
+    @Published public var proMotion120HzEnabled: Bool {
+        didSet {
+            userDefaults.set(proMotion120HzEnabled, forKey: DefaultsKey.proMotion120Hz)
+            ProMotionDisplayPacer.shared.setEnabled(proMotion120HzEnabled)
+        }
+    }
+    @Published public var smartFrameInterpolation60FPS: Bool {
+        didSet {
+            userDefaults.set(smartFrameInterpolation60FPS, forKey: DefaultsKey.smartFrameInterpolation60FPS)
+        }
+    }
+    @Published public var nativeQualityEnhancement: Bool {
+        didSet {
+            userDefaults.set(nativeQualityEnhancement, forKey: DefaultsKey.nativeQualityEnhancement)
+        }
+    }
+    @Published public var sdrToHDREnabled: Bool {
+        didSet {
+            userDefaults.set(sdrToHDREnabled, forKey: DefaultsKey.sdrToHDR)
+        }
+    }
+    @Published public var hdrEnhancementStrength: VideoHDRStrength {
+        didSet {
+            userDefaults.set(hdrEnhancementStrength.rawValue, forKey: DefaultsKey.hdrStrength)
+        }
+    }
+
+    public var videoEnhancementConfig: VideoEnhancementConfig {
+        VideoEnhancementConfig(
+            smoothMotion60FPS: smartFrameInterpolation60FPS,
+            nativeQualityEnhancement: nativeQualityEnhancement,
+            sdrToHDR: sdrToHDREnabled,
+            hdrStrength: hdrEnhancementStrength,
+            proMotion120Hz: proMotion120HzEnabled
+        )
+    }
     @Published public var glassTheme: KinoGlassTheme {
         didSet {
             userDefaults.set(glassTheme.rawValue, forKey: DefaultsKey.glassTheme)
@@ -106,6 +142,11 @@ public final class AppContainer: ObservableObject {
         didSet {
             let raw = dockTabs.map(\.rawValue)
             userDefaults.set(raw, forKey: DefaultsKey.dockTabs)
+        }
+    }
+    @Published public var startupTab: AppTab {
+        didSet {
+            userDefaults.set(startupTab.rawValue, forKey: DefaultsKey.startupTab)
         }
     }
     @Published public var isCinemaAggregatedMode: Bool {
@@ -176,9 +217,15 @@ public final class AppContainer: ObservableObject {
         static let autoEnterPiP = "lgerkino.pref.autoEnterPiP"
         static let rememberSpeed = "lgerkino.pref.rememberSpeed"
         static let autoPlayNext = "lgerkino.pref.autoPlayNext"
+        static let proMotion120Hz = "lgerkino.pref.proMotion120Hz"
+        static let smartFrameInterpolation60FPS = "lgerkino.pref.smartFrameInterpolation60FPS"
+        static let nativeQualityEnhancement = "lgerkino.pref.nativeQualityEnhancement"
+        static let sdrToHDR = "lgerkino.pref.sdrToHDR"
+        static let hdrStrength = "lgerkino.pref.hdrStrength"
         static let glassTheme = "lgerkino.pref.glassTheme"
         static let accentPalette = "lgerkino.pref.accentPalette"
         static let dockTabs = "lgerkino.pref.dockTabs"
+        static let startupTab = "lgerkino.pref.startupTab"
         static let cinemaAggregatedMode = "lgerkino.pref.cinemaAggregatedMode"
         static let discoverLayout = "lgerkino.pref.discoverLayout"
     }
@@ -223,11 +270,17 @@ public final class AppContainer: ObservableObject {
         let storedAutoPiP = userDefaults.object(forKey: DefaultsKey.autoEnterPiP) as? Bool ?? true
         let storedRememberSpeed = userDefaults.object(forKey: DefaultsKey.rememberSpeed) as? Bool ?? true
         let storedAutoPlayNext = userDefaults.object(forKey: DefaultsKey.autoPlayNext) as? Bool ?? true
+        let storedProMotion120Hz = userDefaults.object(forKey: DefaultsKey.proMotion120Hz) as? Bool ?? true
+        let storedSmooth60 = userDefaults.object(forKey: DefaultsKey.smartFrameInterpolation60FPS) as? Bool ?? false
+        let storedNativeQuality = userDefaults.object(forKey: DefaultsKey.nativeQualityEnhancement) as? Bool ?? false
+        let storedSDRToHDR = userDefaults.object(forKey: DefaultsKey.sdrToHDR) as? Bool ?? false
+        let storedHDRStrength = (userDefaults.string(forKey: DefaultsKey.hdrStrength)).flatMap(VideoHDRStrength.init(rawValue:)) ?? .medium
         let storedGlassTheme = (userDefaults.string(forKey: DefaultsKey.glassTheme)).flatMap(KinoGlassTheme.init(rawValue:)) ?? .obsidian
         let storedAccentPalette = (userDefaults.string(forKey: DefaultsKey.accentPalette)).flatMap(KinoAccentPalette.init(rawValue:)) ?? .rosePink
         let storedDockRaw = userDefaults.stringArray(forKey: DefaultsKey.dockTabs) ?? []
         let parsedDock = storedDockRaw.compactMap(AppTab.init(rawValue:))
         let resolvedDock = Self.normalizedDockTabs(parsedDock)
+        let storedStartupTab = (userDefaults.string(forKey: DefaultsKey.startupTab)).flatMap(AppTab.init(rawValue:)) ?? .watchNow
         let storedAggregated = userDefaults.object(forKey: DefaultsKey.cinemaAggregatedMode) as? Bool ?? true
         let storedTMDBToken = (try? keychain.string(for: KeychainKey.tmdbReadToken.rawValue)) ?? ""
         let storedOMDbKey = (try? keychain.string(for: KeychainKey.omdbApiKey.rawValue)) ?? ""
@@ -244,9 +297,16 @@ public final class AppContainer: ObservableObject {
         self.autoEnterPiP = storedAutoPiP
         self.rememberSpeedAcrossEpisodes = storedRememberSpeed
         self.autoPlayNextEpisode = storedAutoPlayNext
+        self.proMotion120HzEnabled = storedProMotion120Hz
+        self.smartFrameInterpolation60FPS = storedSmooth60
+        self.nativeQualityEnhancement = storedNativeQuality
+        self.sdrToHDREnabled = storedSDRToHDR
+        self.hdrEnhancementStrength = storedHDRStrength
         self.glassTheme = storedGlassTheme
         self.accentPalette = storedAccentPalette
         self.dockTabs = resolvedDock
+        self.startupTab = storedStartupTab
+        self.selectedTab = storedStartupTab
         self.isCinemaAggregatedMode = storedAggregated
         self.tmdbToken = storedTMDBToken
         self.omdbApiKey = storedOMDbKey
@@ -256,6 +316,7 @@ public final class AppContainer: ObservableObject {
 
         KinoHaptics.shared.isEnabled = storedHaptics
         KinoHaptics.shared.prepare()
+        ProMotionDisplayPacer.shared.setEnabled(storedProMotion120Hz)
 
         // Forward LocalStore updates cleanly (BilibiliClient & SearchAggregator are observed directly by their own views
         // to avoid broadcasting unrelated high-frequency UI redraws across all 5 persistent tabs).
@@ -370,6 +431,12 @@ public final class AppContainer: ObservableObject {
 
     public func resetDockTabs() {
         dockTabs = AppTab.defaultDockTabs
+        KinoHaptics.shared.selection()
+    }
+
+    public func setStartupTab(_ tab: AppTab) {
+        guard startupTab != tab else { return }
+        startupTab = tab
         KinoHaptics.shared.selection()
     }
 

@@ -43,6 +43,7 @@ struct MoreHubView: View {
                     hubPortalsGrid
                     quickLibraryCards
                     appearanceSection
+                    startupPageSection
                     dockCustomizerSection
                     managementCard
                     playbackPreferencesCard
@@ -401,6 +402,53 @@ struct MoreHubView: View {
         }
     }
 
+    // MARK: - Startup Page Selector
+
+    private var startupPageSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("启动页面")
+                    .font(KinoTheme.Typography.sectionTitle)
+                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                Spacer()
+                Text("默认进入：\(container.startupTab.title)")
+                    .font(KinoTheme.Typography.metaMedium)
+                    .foregroundStyle(accentPalette.bright)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(AppTab.startupTabOptions) { tab in
+                        let isSelected = container.startupTab == tab
+                        Button {
+                            withAnimation(KinoTheme.Motion.snappy) {
+                                container.setStartupTab(tab)
+                            }
+                        } label: {
+                            HStack(spacing: 7) {
+                                Image(systemName: isSelected ? tab.selectedSystemImage : tab.systemImage)
+                                    .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                                    .foregroundStyle(isSelected ? accentPalette.bright : KinoTheme.Palette.textSecondary)
+
+                                Text(tab.title)
+                                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                                    .foregroundStyle(isSelected ? accentPalette.bright : KinoTheme.Palette.textPrimary)
+                            }
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 9)
+                            .kinoLiquidGlass(
+                                tint: isSelected ? accentPalette.primary : nil,
+                                interactive: true,
+                                in: Capsule(style: .continuous)
+                            )
+                        }
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: - 5-Slot Bottom Dock Customizer
 
     private var dockCustomizerSection: some View {
@@ -517,6 +565,43 @@ struct MoreHubView: View {
                 toggleRow(icon: "forward.end.fill", title: "自动连播下一集", isOn: $container.autoPlayNextEpisode)
                 rowDivider
                 toggleRow(icon: "speedometer", title: "跨集记忆播放倍速", isOn: $container.rememberSpeedAcrossEpisodes)
+                rowDivider
+                toggleRow(icon: "waveform.path.ecg", title: "120Hz ProMotion 高刷适配", isOn: $container.proMotion120HzEnabled)
+                rowDivider
+                toggleRow(icon: "sparkles.tv", title: "智能补帧 60fps", isOn: $container.smartFrameInterpolation60FPS)
+                rowDivider
+                toggleRow(icon: "wand.and.stars", title: "原生画质增强 (超分/锐化)", isOn: $container.nativeQualityEnhancement)
+                rowDivider
+                HStack(spacing: 12) {
+                    settingsIcon("sun.max.fill")
+                    Text("SDR 转 HLG HDR")
+                        .font(KinoTheme.Typography.body)
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    Spacer()
+                    Picker(
+                        "SDR 转 HLG HDR",
+                        selection: Binding<VideoHDRStrength?>(
+                            get: { container.sdrToHDREnabled ? container.hdrEnhancementStrength : nil },
+                            set: { chosen in
+                                if let chosen {
+                                    container.hdrEnhancementStrength = chosen
+                                    container.sdrToHDREnabled = true
+                                } else {
+                                    container.sdrToHDREnabled = false
+                                }
+                            }
+                        )
+                    ) {
+                        Text("关闭").tag(VideoHDRStrength?.none)
+                        ForEach(VideoHDRStrength.allCases) { strength in
+                            Text("强度 · \(strength.title)").tag(Optional(strength))
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .tint(accentPalette.bright)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
                 rowDivider
                 toggleRow(icon: "iphone.radiowaves.left.and.right", title: "触感反馈", isOn: $container.hapticsEnabled)
                 rowDivider

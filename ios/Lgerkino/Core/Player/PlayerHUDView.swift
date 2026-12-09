@@ -14,6 +14,10 @@ struct PlayerHUDView: View {
     @ObservedObject var castManager: CastManager
     @ObservedObject var liveDanmuService: LiveDanmuService
     @ObservedObject var orientation = OrientationManager.shared
+    @ObservedObject var proMotion = ProMotionDisplayPacer.shared
+    #if canImport(UIKit)
+    @ObservedObject var videoEnhancer: VideoEnhancementController
+    #endif
 
     @Binding var isHUDVisible: Bool
     @Binding var isScreenLocked: Bool
@@ -639,7 +643,15 @@ struct PlayerHUDView: View {
             }
             telemetryLine("内核", "\(m.engineName) · \(m.hwDecodeLabel)")
             telemetryLine("画面", "\(m.resolution) · \(m.hdrTag) · \(m.videoCodec)")
-            telemetryLine("帧率", String(format: "%.1f FPS / %dHz", m.sourceFPS, m.displayMaxFPS))
+            telemetryLine(
+                "帧率",
+                m.outputFPS > m.sourceFPS + 5
+                    ? String(format: "%.1f→%.1f FPS · 实测 %.0fHz", m.sourceFPS, m.outputFPS, m.displayActualHz)
+                    : String(format: "%.1f FPS · 实测 %.0fHz", m.sourceFPS, m.displayActualHz)
+            )
+            if !m.enhancementTag.isEmpty {
+                telemetryLine("增强", m.enhancementTag)
+            }
             telemetryLine("缓冲", String(format: "%.1fs · %d kbps", m.bufferDuration, m.bitrateKbps))
             telemetryLine("弹幕", "\(danmuEngine.activeBulletCount) 活跃")
         }
@@ -1241,6 +1253,93 @@ struct PlayerHUDView: View {
                 }
             }
 
+            KinoSectionHeader("画质增强与补帧", badge: enhancementStatusBadge)
+            VStack(spacing: 10) {
+                Toggle(isOn: $container.smartFrameInterpolation60FPS) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("智能补帧 60fps")
+                            .font(KinoTheme.Typography.cardTitle)
+                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        Text("将 24/25/30fps 片源原生补帧至 60fps，字幕与静止背景保持原画锐度")
+                            .font(KinoTheme.Typography.micro)
+                            .foregroundStyle(KinoTheme.Palette.textTertiary)
+                    }
+                }
+                .tint(KinoTheme.Palette.amber)
+
+                Divider().overlay(KinoTheme.Palette.hairlineSubtle)
+
+                Toggle(isOn: $container.nativeQualityEnhancement) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("原生画质增强")
+                            .font(KinoTheme.Typography.cardTitle)
+                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        Text("Apple 视频超分辨率 / Metal 自适应锐化增强细节清晰度")
+                            .font(KinoTheme.Typography.micro)
+                            .foregroundStyle(KinoTheme.Palette.textTertiary)
+                    }
+                }
+                .tint(KinoTheme.Palette.amber)
+
+                Divider().overlay(KinoTheme.Palette.hairlineSubtle)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("SDR 转 HLG HDR")
+                            .font(KinoTheme.Typography.cardTitle)
+                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        Spacer()
+                        Text(container.sdrToHDREnabled ? "强度：\(container.hdrEnhancementStrength.title) (~\(container.hdrEnhancementStrength.peakNits) nit)" : "已关闭")
+                            .font(KinoTheme.Typography.micro)
+                            .foregroundStyle(container.sdrToHDREnabled ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textTertiary)
+                    }
+                    HStack(spacing: 6) {
+                        hdrPresetChip(title: "关闭", active: !container.sdrToHDREnabled) {
+                            container.sdrToHDREnabled = false
+                        }
+                        ForEach(VideoHDRStrength.allCases) { strength in
+                            hdrPresetChip(
+                                title: strength.title,
+                                active: container.sdrToHDREnabled && container.hdrEnhancementStrength == strength
+                            ) {
+                                container.hdrEnhancementStrength = strength
+                                container.sdrToHDREnabled = true
+                            }
+                        }
+                    }
+                }
+
+                Divider().overlay(KinoTheme.Palette.hairlineSubtle)
+
+                Toggle(isOn: $container.proMotion120HzEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("120Hz ProMotion 高刷同步")
+                            .font(KinoTheme.Typography.cardTitle)
+                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        Text(String(format: "硬件上限 %dHz · 当前实测 %.0fHz", proMotion.hardwareMaxHz, proMotion.measuredHz))
+                            .font(KinoTheme.Typography.micro)
+                            .foregroundStyle(KinoTheme.Palette.textTertiary)
+                    }
+                }
+                .tint(KinoTheme.Palette.amber)
+
+                #if canImport(UIKit)
+                if container.videoEnhancementConfig.anyFrameProcessingEnabled && !videoEnhancer.isAttachedToAVPlayer {
+                    HStack(spacing: 6) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(KinoTheme.Palette.amberBright)
+                        Text("当前为 FFmpeg 内核，补帧与原生画质增强仅在 AVPlayer 内核生效")
+                            .font(KinoTheme.Typography.micro)
+                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                #endif
+            }
+            .padding(13)
+            .kinoGlassCard(cornerRadius: 12, tintOpacity: 0.72)
+
             KinoSectionHeader("内核", badge: coordinator.enginePreference == .auto ? "自动 · \(coordinator.activeEngineLabel)" : coordinator.activeEngineLabel)
             HStack(spacing: 8) {
                 ForEach(PlayerEnginePreference.allCases) { engine in
@@ -1267,6 +1366,37 @@ struct PlayerHUDView: View {
                 .padding(13)
                 .kinoGlassCard(cornerRadius: 12, tintOpacity: 0.68)
         }
+    }
+
+    private var enhancementStatusBadge: String {
+        #if canImport(UIKit)
+        let st = videoEnhancer.status
+        if st.active {
+            if st.isSmoothing && st.outputFPS > 1 {
+                return String(format: "运行中 · %.0f FPS", st.outputFPS)
+            }
+            return st.backendTag.isEmpty ? "运行中" : st.backendTag
+        }
+        #endif
+        return VideoEnhancementCapabilities.engineCapabilityBadge
+    }
+
+    private func hdrPresetChip(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            KinoHaptics.shared.selection()
+            action()
+        } label: {
+            Text(title)
+                .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? Color(hex: 0x0B0C10) : KinoTheme.Palette.textPrimary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(active ? AnyShapeStyle(KinoTheme.Palette.amberButtonGradient) : AnyShapeStyle(KinoTheme.Palette.surfaceElevated))
+                }
+        }
+        .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
     }
 
     // MARK: - Episodes Sheet

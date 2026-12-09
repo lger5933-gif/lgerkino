@@ -16,6 +16,9 @@ public enum AppTab: String, CaseIterable, Identifiable, Hashable, Codable, Senda
     /// Default 5-slot Yingxia floating dock layout: 现在观看 · 发现 · 直播 · 全局搜索 · 更多
     public static let defaultDockTabs: [AppTab] = [.watchNow, .discover, .live, .search, .library]
 
+    /// Ordered startup page choices surfaced in settings (Watch Now, Discover, Live first).
+    public static let startupTabOptions: [AppTab] = [.watchNow, .discover, .live, .cinema, .bilibili, .search, .library]
+
     public var title: String {
         switch self {
         case .watchNow: return "现在观看"

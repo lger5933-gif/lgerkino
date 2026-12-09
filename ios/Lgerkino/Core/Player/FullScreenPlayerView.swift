@@ -22,6 +22,8 @@ public struct FullScreenPlayerView: View {
     @State private var showTelemetryOverlay: Bool = false
     @State private var autoHideTask: Task<Void, Never>?
     @State private var danmuMatchTask: Task<Void, Never>?
+    @State private var closeTask: Task<Void, Never>?
+    @State private var isClosing: Bool = false
     @State private var suspendedLiveDanmuInBackground: Bool = false
 
     public init(request: PlaybackMediaRequest) {
@@ -42,6 +44,16 @@ public struct FullScreenPlayerView: View {
                         .scaleEffect(coordinator.aspectMode == .autoCrop ? 1.12 : 1.0)
                         .clipped()
                         .animation(KinoTheme.Motion.standard, value: coordinator.aspectMode)
+
+                    VideoEnhancementSurfaceView(
+                        controller: coordinator.videoEnhancer,
+                        aspectMode: coordinator.aspectMode
+                    )
+                    .frame(width: targetSize.width, height: targetSize.height)
+                    .scaleEffect(coordinator.aspectMode == .autoCrop ? 1.12 : 1.0)
+                    .clipped()
+                    .allowsHitTesting(false)
+                    .animation(KinoTheme.Motion.standard, value: coordinator.aspectMode)
                     #endif
 
                     // 2. Hardware-Adaptive 120Hz/60Hz Danmu Canvas (zero SwiftUI 5Hz redraws via live timeProvider)
@@ -83,6 +95,22 @@ public struct FullScreenPlayerView: View {
             .ignoresSafeArea()
 
             // 4. Safe-Area-Aware Ultra-Slim Obsidian + Warm Amber Glass HUD
+            #if canImport(UIKit)
+            PlayerHUDView(
+                coordinator: coordinator,
+                danmuEngine: danmuEngine,
+                castManager: castManager,
+                liveDanmuService: container.liveDanmuService,
+                videoEnhancer: coordinator.videoEnhancer,
+                isHUDVisible: $isHUDVisible,
+                isScreenLocked: $isScreenLocked,
+                showTelemetryOverlay: $showTelemetryOverlay,
+                onClose: {
+                    closePlayer()
+                },
+                onInteraction: { scheduleAutoHide() }
+            )
+            #else
             PlayerHUDView(
                 coordinator: coordinator,
                 danmuEngine: danmuEngine,
@@ -92,13 +120,11 @@ public struct FullScreenPlayerView: View {
                 isScreenLocked: $isScreenLocked,
                 showTelemetryOverlay: $showTelemetryOverlay,
                 onClose: {
-                    container.liveDanmuService.disconnect()
-                    coordinator.shutdown()
-                    OrientationManager.shared.exitPlayerOrientation()
-                    dismiss()
+                    closePlayer()
                 },
                 onInteraction: { scheduleAutoHide() }
             )
+            #endif
         }
         .statusBarHidden(!isHUDVisible)
         .persistentSystemOverlays(isHUDVisible ? .automatic : .hidden)
@@ -110,6 +136,9 @@ public struct FullScreenPlayerView: View {
             triggerDanmuForRequest(request)
             scheduleAutoHide()
         }
+        .onChange(of: container.videoEnhancementConfig) { updatedConfig in
+            coordinator.applyEnhancementConfig(updatedConfig)
+        }
         .onChange(of: showTelemetryOverlay) { active in
             coordinator.isTelemetryActive = active
             danmuEngine.shouldPublishRenderStats = active
@@ -120,6 +149,7 @@ public struct FullScreenPlayerView: View {
             }
         }
         .onDisappear {
+            closeTask?.cancel()
             autoHideTask?.cancel()
             danmuMatchTask?.cancel()
             container.liveDanmuService.disconnect()
@@ -148,6 +178,7 @@ public struct FullScreenPlayerView: View {
         coordinator.autoEnterPiP = container.autoEnterPiP
         coordinator.preferredHoldSpeed = Float(container.preferredHoldSpeed)
         coordinator.autoPlayNextEpisode = container.autoPlayNextEpisode
+        coordinator.applyEnhancementConfig(container.videoEnhancementConfig)
         container.liveDanmuService.attach(danmuEngine: danmuEngine)
 
         // Angel Live on-demand re-signed quality switcher (Douyu / Bilibili `refreshOnSelect`)
@@ -393,6 +424,31 @@ public struct FullScreenPlayerView: View {
             return CGSize(width: fitWidth, height: fitHeight)
         }
         return containerSize
+    }
+
+    private func closePlayer() {
+        guard !isClosing else { return }
+        isClosing = true
+        autoHideTask?.cancel()
+        danmuMatchTask?.cancel()
+        container.liveDanmuService.disconnect()
+        castManager.stopDiscovery()
+        coordinator.shutdown()
+
+        if OrientationManager.shared.isPhoneCurrentlyLandscape {
+            // Rotate the full-screen black canvas back to portrait cleanly before dismissing
+            // so the underlying root shell never animates/rotates twice.
+            isHUDVisible = false
+            OrientationManager.shared.exitPlayerOrientation()
+            closeTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 260_000_000)
+                guard !Task.isCancelled else { return }
+                dismiss()
+            }
+        } else {
+            OrientationManager.shared.exitPlayerOrientation()
+            dismiss()
+        }
     }
 
     private func scheduleAutoHide() {
