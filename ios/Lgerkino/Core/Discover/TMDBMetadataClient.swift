@@ -383,7 +383,7 @@ public enum TMDBMetadataClient {
         let candidateOriginal = candidate.originalTitle.map(normalizedTitle)
 
         let titles = [query, original].compactMap { $0 }.filter { !$0.isEmpty }
-        let candidates = [candidateTitle, candidateOriginal].filter { !$0.isEmpty }
+        let candidates = [candidateTitle, candidateOriginal].compactMap { $0 }.filter { !$0.isEmpty }
         var titleScore = 0
         for lhs in titles {
             for rhs in candidates {
