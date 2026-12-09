@@ -903,7 +903,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         return true
     }
 
-    public static func hasNextEpisode(in request: PlaybackMediaRequest?) -> Bool {
+    public nonisolated static func hasNextEpisode(in request: PlaybackMediaRequest?) -> Bool {
         guard let request, !request.isLive else { return false }
         return request.episodes.indices.contains(request.currentEpisodeIndex + 1)
     }
