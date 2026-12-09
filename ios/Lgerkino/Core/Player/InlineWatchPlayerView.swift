@@ -266,10 +266,11 @@ struct InlineWatchPlayerView: View {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 34, height: 34)
-                        .kinoLiquidGlass(tint: Color.black.opacity(0.35), interactive: true, in: Circle())
+                        .frame(width: 40, height: 40)
+                        .contentShape(Circle())
+                        .kinoLiquidGlass(tint: nil, interactive: true, clear: true, in: Circle())
                 }
-                .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
+                .buttonStyle(.plain)
 
                 Spacer()
 
@@ -298,7 +299,7 @@ struct InlineWatchPlayerView: View {
                             onOpenSettings?()
                         }
                     }
-                    .kinoChromeCapsuleGroup(padding: 3, tint: Color.black.opacity(0.32))
+                    .kinoChromeCapsuleGroup(padding: 3, tint: nil, clear: true)
                 }
             }
             .padding(.horizontal, 12)
@@ -317,7 +318,7 @@ struct InlineWatchPlayerView: View {
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(.white)
                         .frame(width: 44, height: 44)
-                        .kinoLiquidGlass(tint: Color.black.opacity(0.32), interactive: true, in: Circle())
+                        .kinoLiquidGlass(tint: nil, interactive: true, clear: true, in: Circle())
                 }
                 .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
 
@@ -330,7 +331,7 @@ struct InlineWatchPlayerView: View {
                         .font(.system(size: 22, weight: .bold))
                         .foregroundStyle(.white)
                         .frame(width: 54, height: 54)
-                        .kinoLiquidGlass(tint: Color.black.opacity(0.36), interactive: true, in: Circle())
+                        .kinoLiquidGlass(tint: nil, interactive: true, clear: true, in: Circle())
                 }
                 .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
 
@@ -343,7 +344,7 @@ struct InlineWatchPlayerView: View {
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(.white)
                         .frame(width: 44, height: 44)
-                        .kinoLiquidGlass(tint: Color.black.opacity(0.32), interactive: true, in: Circle())
+                        .kinoLiquidGlass(tint: nil, interactive: true, clear: true, in: Circle())
                 }
                 .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
             }
@@ -358,7 +359,7 @@ struct InlineWatchPlayerView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
-                        .background(Color.black.opacity(0.48), in: Capsule(style: .continuous))
+                        .kinoLiquidGlass(tint: nil, interactive: false, clear: true, in: Capsule(style: .continuous))
 
                     Spacer()
 
@@ -372,7 +373,7 @@ struct InlineWatchPlayerView: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 4)
-                            .kinoLiquidGlass(tint: Color.black.opacity(0.34), interactive: true, in: Capsule(style: .continuous))
+                            .kinoLiquidGlass(tint: nil, interactive: true, clear: true, in: Capsule(style: .continuous))
                     }
                     .buttonStyle(.plain)
 
@@ -386,7 +387,7 @@ struct InlineWatchPlayerView: View {
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.white)
                             .frame(width: 30, height: 30)
-                            .kinoLiquidGlass(tint: Color.black.opacity(0.34), interactive: true, in: Circle())
+                            .kinoLiquidGlass(tint: nil, interactive: true, clear: true, in: Circle())
                     }
                     .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
                 }

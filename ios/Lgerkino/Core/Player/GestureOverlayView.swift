@@ -136,8 +136,8 @@ public struct PlayerGestureOverlayView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
-                .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.78, highlighted: true)
-                .padding(.top, 26)
+                .kinoLiquidGlass(tint: nil, interactive: false, clear: true, in: Capsule(style: .continuous))
+                .padding(.top, isHUDVisible ? 68 : 26)
                 Spacer()
             }
             .transition(.move(edge: .top).combined(with: .opacity))
@@ -161,8 +161,8 @@ public struct PlayerGestureOverlayView: View {
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 10)
-                .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.80, highlighted: true)
-                .padding(.top, 28)
+                .kinoLiquidGlass(tint: nil, interactive: false, clear: true, in: RoundedRectangle(cornerRadius: KinoTheme.Radius.medium, style: .continuous))
+                .padding(.top, isHUDVisible ? 68 : 28)
                 Spacer()
             }
             .transition(.opacity.combined(with: .scale(scale: 0.94)))
@@ -184,7 +184,7 @@ public struct PlayerGestureOverlayView: View {
                 .font(.system(size: 26, weight: .semibold))
                 .foregroundStyle(KinoTheme.Palette.amberBright)
                 .frame(width: 66, height: 66)
-                .kinoGlassCard(cornerRadius: 33, tintOpacity: 0.78, highlighted: true)
+                .kinoLiquidGlass(tint: nil, interactive: false, clear: true, in: Circle())
                 .transition(.scale(scale: 0.78).combined(with: .opacity))
 
         case .quickSkip(let delta, let burstId):
@@ -199,7 +199,7 @@ public struct PlayerGestureOverlayView: View {
                         .foregroundStyle(KinoTheme.Palette.textPrimary)
                 }
                 .frame(width: 78, height: 78)
-                .kinoGlassCard(cornerRadius: 39, tintOpacity: 0.76, highlighted: true)
+                .kinoLiquidGlass(tint: nil, interactive: false, clear: true, in: Circle())
                 .padding(.horizontal, 36)
                 .id(burstId)
                 if delta < 0 { Spacer() }
@@ -233,7 +233,7 @@ public struct PlayerGestureOverlayView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.80)
+        .kinoLiquidGlass(tint: nil, interactive: false, clear: true, in: Capsule(style: .continuous))
         .accessibilityLabel("\(label) \(Int(value * 100))%")
     }
 

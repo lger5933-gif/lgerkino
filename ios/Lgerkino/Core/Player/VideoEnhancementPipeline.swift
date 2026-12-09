@@ -1196,7 +1196,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     private func evaluateFrameBudget(totalSpent: Double, smoothSpent: Double, pixels: Int) {
         let allowance = (sourceInterval ?? (1.0 / 30.0)) * 0.92
         slowFrameCount = totalSpent > allowance ? slowFrameCount + 1 : max(0, slowFrameCount - 1)
-        guard slowFrameCount > 45 else { return }
+        guard slowFrameCount > 15 else { return }
         slowFrameCount = 0
 
         if mlScalerBox != nil {
@@ -1534,6 +1534,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         var ha = [Int](repeating: 0, count: 32)
         var hb = [Int](repeating: 0, count: 32)
         var totalDiff = 0
+        var highDeltaCount = 0
         var count = 0
 
         for y in stride(from: 0, to: height, by: step) {
@@ -1542,14 +1543,19 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
                 let vb = Int(pb[y * rb + x])
                 ha[va >> 3] += 1
                 hb[vb >> 3] += 1
-                totalDiff += abs(va - vb)
+                let delta = abs(va - vb)
+                totalDiff += delta
+                if delta > 26 { highDeltaCount += 1 }
                 count += 1
             }
         }
         guard count > 0 else { return false }
         let histDiff = Double(zip(ha, hb).reduce(0) { $0 + abs($1.0 - $1.1) }) / Double(count)
         let meanDiff = Double(totalDiff) / Double(count)
-        return histDiff > 0.5 || (meanDiff > 30.0 && histDiff > 0.25)
+        let highDeltaRatio = Double(highDeltaCount) / Double(count)
+        return histDiff > 0.42
+            || (meanDiff > 24.0 && histDiff > 0.20)
+            || highDeltaRatio > 0.52
     }
 
     private static func makeScheduledSampleBuffer(
@@ -1927,6 +1933,24 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
     #include <metal_stdlib>
     using namespace metal;
 
+    static float patchSAD(texture2d<float, access::sample> prevY,
+                          texture2d<float, access::sample> nextY,
+                          sampler lin,
+                          float2 uv,
+                          float2 cand,
+                          float2 texel) {
+        float sad = 0.0;
+        for (int by = -1; by <= 1; by++) {
+            for (int bx = -1; bx <= 1; bx++) {
+                float2 patch = float2(bx * 2.5, by * 2.5) * texel;
+                float a = prevY.sample(lin, uv + patch - cand * 0.5).r;
+                float b = nextY.sample(lin, uv + patch + cand * 0.5).r;
+                sad += abs(a - b);
+            }
+        }
+        return sad;
+    }
+
     kernel void estimateMotion(texture2d<float, access::sample> prevY [[texture(0)]],
                                texture2d<float, access::sample> nextY [[texture(1)]],
                                texture2d<float, access::write> mvOut [[texture(2)]],
@@ -1952,23 +1976,18 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
             return;
         }
 
-        // Coarse-to-fine search. The motion texture is quarter resolution, so
-        // ±40 quarters covers a ±160 source-pixel 4K pan without brute-forcing
-        // the full-size image.
+        // 3-stage hierarchical search (step 8 -> step 3 -> step 1, max ±16px)
+        // with zero-motion regularization so textured outdoor crowds/foliage never
+        // jump to false distant matches and create oil-paint smears.
+        float zeroSAD = patchSAD(prevY, nextY, lin, uv, float2(0.0), texel);
         float2 bestDelta = float2(0.0);
-        float bestSAD = 1e9;
+        float bestSAD = zeroSAD * 0.94;
+
         for (int sy = -2; sy <= 2; sy++) {
             for (int sx = -2; sx <= 2; sx++) {
-                float2 cand = float2(sx * 20.0, sy * 20.0) * texel;
-                float sad = 0.0;
-                for (int by = -1; by <= 1; by++) {
-                    for (int bx = -1; bx <= 1; bx++) {
-                        float2 patch = float2(bx * 2.0, by * 2.0) * texel;
-                        float a = prevY.sample(lin, uv + patch - cand * 0.5).r;
-                        float b = nextY.sample(lin, uv + patch + cand * 0.5).r;
-                        sad += abs(a - b);
-                    }
-                }
+                if (sx == 0 && sy == 0) continue;
+                float2 cand = float2(sx * 8.0, sy * 8.0) * texel;
+                float sad = patchSAD(prevY, nextY, lin, uv, cand, texel);
                 if (sad < bestSAD) {
                     bestSAD = sad;
                     bestDelta = cand;
@@ -1976,20 +1995,25 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
             }
         }
 
-        float2 refined = bestDelta;
+        float2 midBest = bestDelta;
         for (int ry = -1; ry <= 1; ry++) {
             for (int rx = -1; rx <= 1; rx++) {
                 if (rx == 0 && ry == 0) continue;
-                float2 cand = bestDelta + float2(rx * 4.0, ry * 4.0) * texel;
-                float sad = 0.0;
-                for (int by = -1; by <= 1; by++) {
-                    for (int bx = -1; bx <= 1; bx++) {
-                        float2 patch = float2(bx * 2.0, by * 2.0) * texel;
-                        float a = prevY.sample(lin, uv + patch - cand * 0.5).r;
-                        float b = nextY.sample(lin, uv + patch + cand * 0.5).r;
-                        sad += abs(a - b);
-                    }
+                float2 cand = bestDelta + float2(rx * 3.0, ry * 3.0) * texel;
+                float sad = patchSAD(prevY, nextY, lin, uv, cand, texel);
+                if (sad < bestSAD) {
+                    bestSAD = sad;
+                    midBest = cand;
                 }
+            }
+        }
+
+        float2 refined = midBest;
+        for (int fy = -1; fy <= 1; fy++) {
+            for (int fx = -1; fx <= 1; fx++) {
+                if (fx == 0 && fy == 0) continue;
+                float2 cand = midBest + float2(fx * 1.0, fy * 1.0) * texel;
+                float sad = patchSAD(prevY, nextY, lin, uv, cand, texel);
                 if (sad < bestSAD) {
                     bestSAD = sad;
                     refined = cand;
@@ -1997,16 +2021,58 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
             }
         }
 
-        // Confidence attenuates the vector when block matching residual is high.
+        // Confidence drops sharply when block-matching residual is high or offers
+        // negligible improvement over zero motion.
         float avgErr = bestSAD / 9.0;
-        float confidence = 1.0 - smoothstep(0.045, 0.18, avgErr);
-        mvOut.write(float4(refined.x * confidence, refined.y * confidence, confidence, movingMask), gid);
+        float confidence = 1.0 - smoothstep(0.035, 0.11, avgErr);
+        mvOut.write(float4(refined.x, refined.y, confidence, movingMask), gid);
     }
 
+    // Spatial 3x3 confidence-weighted smoothing + outlier divergence rejection.
+    // Eliminates conflicting adjacent motion vectors that cause directional streaking.
+    kernel void smoothMotion(texture2d<float, access::read> mvIn [[texture(0)]],
+                             texture2d<float, access::write> mvOut [[texture(1)]],
+                             uint2 gid [[thread_position_in_grid]]) {
+        uint2 size = uint2(mvOut.get_width(), mvOut.get_height());
+        if (gid.x >= size.x || gid.y >= size.y) return;
+
+        float4 center = mvIn.read(gid);
+        if (center.a < 0.01) {
+            mvOut.write(float4(0.0), gid);
+            return;
+        }
+
+        int2 pos = int2(gid);
+        int2 last = int2(size) - 1;
+        float2 sumFlow = float2(0.0);
+        float sumWeight = 0.0;
+
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                uint2 p = uint2(clamp(pos + int2(dx, dy), int2(0), last));
+                float4 n = mvIn.read(p);
+                float w = max(0.02, n.z * n.a) * ((dx == 0 && dy == 0) ? 2.0 : 1.0);
+                sumFlow += n.xy * w;
+                sumWeight += w;
+            }
+        }
+
+        float2 avgFlow = sumFlow / max(sumWeight, 1e-4);
+        float2 diffUv = (center.xy - avgFlow) * float2(size) * 4.0;
+        float divergencePx = length(diffUv);
+        float coherence = 1.0 - smoothstep(3.0, 10.0, divergencePx);
+        float finalConf = center.z * coherence;
+        mvOut.write(float4(avgFlow.x * finalConf, avgFlow.y * finalConf, finalConf, center.a), gid);
+    }
+
+    // Luma-guided motion-compensated warp for BOTH Y (plane 0) and CbCr (plane 1).
+    // Uses prevY/nextY for occlusion & reliability so chroma never smears out of sync with luma.
     kernel void warpInterpolate(texture2d<float, access::sample> prev [[texture(0)]],
                                 texture2d<float, access::sample> next [[texture(1)]],
                                 texture2d<float, access::sample> mvField [[texture(2)]],
-                                texture2d<float, access::write> out [[texture(3)]],
+                                texture2d<float, access::sample> prevY [[texture(3)]],
+                                texture2d<float, access::sample> nextY [[texture(4)]],
+                                texture2d<float, access::write> out [[texture(5)]],
                                 constant float &phase [[buffer(0)]],
                                 uint2 gid [[thread_position_in_grid]]) {
         uint2 size = uint2(out.get_width(), out.get_height());
@@ -2015,36 +2081,44 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
         constexpr sampler lin(filter::linear, coord::normalized, address::clamp_to_edge);
         float2 uv = (float2(gid) + 0.5) / float2(size);
         float4 mv = mvField.sample(lin, uv);
+        float confidence = mv.z;
         float movingMask = mv.a;
 
         float4 realSample = phase < 0.5 ? prev.sample(lin, uv) : next.sample(lin, uv);
-        if (movingMask < 0.01) {
+        if (movingMask < 0.01 || confidence < 0.05) {
             out.write(realSample, gid);
             return;
         }
 
         float2 flow = mv.xy;
-        float4 warpedPrev = prev.sample(lin, uv - flow * phase);
-        float4 warpedNext = next.sample(lin, uv + flow * (1.0 - phase));
+        float2 uvPrev = uv - flow * phase;
+        float2 uvNext = uv + flow * (1.0 - phase);
 
-        // Occlusion-aware two-sided sampling. The side with the smaller residual
-        // gets more weight at foreground/background boundaries.
-        float spatialStatic = abs(prev.sample(lin, uv).r - next.sample(lin, uv).r);
-        float ePrev = abs(warpedPrev.r - next.sample(lin, uv).r);
-        float eNext = abs(warpedNext.r - prev.sample(lin, uv).r);
-        float sideWeight = 0.5 + clamp((eNext - ePrev) / max(0.035, ePrev + eNext), -0.30, 0.30);
-        float4 interp = mix(warpedPrev, warpedNext, sideWeight);
-
-        // Never fall back to a 50/50 blend of the original still positions.
-        // High motion-compensation error collapses sharply toward one crisp real
-        // frame, eliminating transparent double images on flashes, cuts and
-        // crossed limbs.
-        float mcError = abs(warpedPrev.r - warpedNext.r);
-        float reliability = 1.0 - smoothstep(0.055, 0.13, mcError);
+        float yPrevAtUv = prevY.sample(lin, uv).r;
+        float yNextAtUv = nextY.sample(lin, uv).r;
+        float spatialStatic = abs(yPrevAtUv - yNextAtUv);
         if (spatialStatic < 0.028) {
-            reliability = 0.0;
+            out.write(realSample, gid);
+            return;
         }
-        float weight = movingMask * reliability;
+
+        float yWarpedPrev = prevY.sample(lin, uvPrev).r;
+        float yWarpedNext = nextY.sample(lin, uvNext).r;
+        float ePrev = abs(yWarpedPrev - yNextAtUv);
+        float eNext = abs(yWarpedNext - yPrevAtUv);
+        float sideWeight = 0.5 + clamp((eNext - ePrev) / max(0.035, ePrev + eNext), -0.30, 0.30);
+
+        float mcError = abs(yWarpedPrev - yWarpedNext);
+        float reliability = 1.0 - smoothstep(0.04, 0.10, mcError);
+        float weight = clamp(movingMask * confidence * reliability, 0.0, 1.0);
+        if (weight < 0.04) {
+            out.write(realSample, gid);
+            return;
+        }
+
+        float4 warpedPrev = prev.sample(lin, uvPrev);
+        float4 warpedNext = next.sample(lin, uvNext);
+        float4 interp = mix(warpedPrev, warpedNext, sideWeight);
         out.write(mix(realSample, interp, weight), gid);
     }
     """
@@ -2052,9 +2126,11 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
     private let device: MTLDevice
     private let queue: MTLCommandQueue
     private let estimatePipeline: MTLComputePipelineState
+    private let smoothPipeline: MTLComputePipelineState
     private let warpPipeline: MTLComputePipelineState
     private let cache: CVMetalTextureCache
     private var mvTexture: MTLTexture?
+    private var mvSmoothTexture: MTLTexture?
     private var pool: (width: Int, height: Int, pool: CVPixelBufferPool)?
 
     init?() {
@@ -2062,8 +2138,10 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
               let queue = device.makeCommandQueue(),
               let lib = try? device.makeLibrary(source: Self.shader, options: nil),
               let fEst = lib.makeFunction(name: "estimateMotion"),
+              let fSmooth = lib.makeFunction(name: "smoothMotion"),
               let fWarp = lib.makeFunction(name: "warpInterpolate"),
               let pEst = try? device.makeComputePipelineState(function: fEst),
+              let pSmooth = try? device.makeComputePipelineState(function: fSmooth),
               let pWarp = try? device.makeComputePipelineState(function: fWarp) else {
             return nil
         }
@@ -2075,6 +2153,7 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
         self.device = device
         self.queue = queue
         self.estimatePipeline = pEst
+        self.smoothPipeline = pSmooth
         self.warpPipeline = pWarp
         self.cache = cache
     }
@@ -2082,10 +2161,13 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
     func interpolate(previous: CVPixelBuffer, next: CVPixelBuffer, phases: [Float]) -> [CVPixelBuffer]? {
         let width = CVPixelBufferGetWidth(previous)
         let height = CVPixelBufferGetHeight(previous)
+        let mvW = max(32, width / 4)
+        let mvH = max(32, height / 4)
         guard CVPixelBufferGetPlaneCount(previous) == 2,
               CVPixelBufferGetWidth(next) == width,
               CVPixelBufferGetHeight(next) == height,
-              let mvTex = ensureMVTexture(width: max(32, width / 4), height: max(32, height / 4)),
+              let mvTex = ensureMVTexture(width: mvW, height: mvH, smooth: false),
+              let mvSmoothTex = ensureMVTexture(width: mvW, height: mvH, smooth: true),
               let cmd = queue.makeCommandBuffer(),
               let enc = cmd.makeComputeCommandEncoder() else {
             return nil
@@ -2104,12 +2186,20 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
             nextPlanes.append(tNext)
         }
 
+        // Pass 1: Hierarchical block-matching optical flow on quarter-res grid
         enc.setComputePipelineState(estimatePipeline)
         enc.setTexture(prevPlanes[0], index: 0)
         enc.setTexture(nextPlanes[0], index: 1)
         enc.setTexture(mvTex, index: 2)
         enc.dispatchUniformGrid(width: mvTex.width, height: mvTex.height)
 
+        // Pass 2: 3x3 spatial motion-vector smoothing + divergence rejection
+        enc.setComputePipelineState(smoothPipeline)
+        enc.setTexture(mvTex, index: 0)
+        enc.setTexture(mvSmoothTex, index: 1)
+        enc.dispatchUniformGrid(width: mvSmoothTex.width, height: mvSmoothTex.height)
+
+        // Pass 3: Luma-guided motion-compensated warp for both Y and CbCr planes
         var outputs: [CVPixelBuffer] = []
         enc.setComputePipelineState(warpPipeline)
         let format = CVPixelBufferGetPixelFormatType(previous)
@@ -2125,8 +2215,10 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
                 }
                 enc.setTexture(prevPlanes[plane], index: 0)
                 enc.setTexture(nextPlanes[plane], index: 1)
-                enc.setTexture(mvTex, index: 2)
-                enc.setTexture(tOut, index: 3)
+                enc.setTexture(mvSmoothTex, index: 2)
+                enc.setTexture(prevPlanes[0], index: 3)
+                enc.setTexture(nextPlanes[0], index: 4)
+                enc.setTexture(tOut, index: 5)
                 var p = phase
                 enc.setBytes(&p, length: MemoryLayout<Float>.size, index: 0)
                 enc.dispatchUniformGrid(width: tOut.width, height: tOut.height)
@@ -2142,15 +2234,21 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
         return cmd.status == .completed ? outputs : nil
     }
 
-    private func ensureMVTexture(width: Int, height: Int) -> MTLTexture? {
-        if let mvTexture, mvTexture.width == width, mvTexture.height == height {
-            return mvTexture
+    private func ensureMVTexture(width: Int, height: Int, smooth: Bool) -> MTLTexture? {
+        let existing = smooth ? mvSmoothTexture : mvTexture
+        if let existing, existing.width == width, existing.height == height {
+            return existing
         }
         let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: width, height: height, mipmapped: false)
         desc.usage = [.shaderRead, .shaderWrite]
         desc.storageMode = .private
-        mvTexture = device.makeTexture(descriptor: desc)
-        return mvTexture
+        let created = device.makeTexture(descriptor: desc)
+        if smooth {
+            mvSmoothTexture = created
+        } else {
+            mvTexture = created
+        }
+        return created
     }
 
     private func makeTexture(_ buffer: CVPixelBuffer, plane: Int, keep: inout [CVMetalTexture]) -> MTLTexture? {

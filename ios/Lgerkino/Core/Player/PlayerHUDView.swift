@@ -100,8 +100,8 @@ struct PlayerHUDView: View {
                             .foregroundStyle(KinoTheme.Palette.textPrimary)
                             .padding(.horizontal, 13)
                             .padding(.vertical, 7)
-                            .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.84, highlighted: true)
-                            .padding(.top, isHUDVisible ? 56 : 18)
+                            .playerChromeGlass(in: Capsule(style: .continuous), interactive: false)
+                            .padding(.top, isHUDVisible ? 64 : 18)
                         Spacer()
                     }
                     .allowsHitTesting(false)
@@ -148,7 +148,7 @@ struct PlayerHUDView: View {
                         }
                     }
                     .padding(18)
-                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.88)
+                    .playerChromeGlass(in: RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous), interactive: false)
                     .transition(.scale(scale: 0.94).combined(with: .opacity))
                 } else if coordinator.isBuffering && !isHUDVisible {
                     HStack(spacing: 9) {
@@ -165,7 +165,7 @@ struct PlayerHUDView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.80, liveBlur: true)
+                    .playerChromeGlass(in: Capsule(style: .continuous), interactive: false)
                     .allowsHitTesting(false)
                     .transition(.scale(scale: 0.90).combined(with: .opacity))
                 }
@@ -184,10 +184,11 @@ struct PlayerHUDView: View {
                                 Image(systemName: "lock.fill")
                                     .font(.system(size: 16, weight: .semibold))
                                     .foregroundStyle(KinoTheme.Palette.amberBright)
-                                    .frame(width: 42, height: 42)
-                                    .kinoGlassCard(cornerRadius: 21, tintOpacity: 0.80, highlighted: true)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Circle())
+                                    .playerChromeGlass(in: Circle())
                             }
-                            .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
+                            .buttonStyle(.plain)
                             .padding(.leading, 16)
                             Spacer()
                         }
@@ -207,10 +208,11 @@ struct PlayerHUDView: View {
                                 Image(systemName: "lock.open")
                                     .font(.system(size: 15, weight: .semibold))
                                     .foregroundStyle(.white)
-                                    .frame(width: 42, height: 42)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Circle())
                                     .playerChromeGlass(in: Circle())
                             }
-                            .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
+                            .buttonStyle(.plain)
                             .padding(.leading, isLandscape ? 18 : 14)
 
                             Spacer()
@@ -282,37 +284,44 @@ struct PlayerHUDView: View {
             }
             .joined(separator: " · ")
 
-        return HStack(spacing: isLandscape ? 10 : 8) {
-            Button {
-                KinoHaptics.shared.tap()
-                onClose()
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: isLandscape ? 42 : 38, height: isLandscape ? 42 : 38)
-                    .playerChromeGlass(in: Circle())
-            }
-            .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
-            .fixedSize()
-
-            Text(title.isEmpty ? "Lgerkino" : title)
-                .font(.system(size: 15.5, weight: .semibold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .shadow(color: .black.opacity(0.65), radius: 3, y: 1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .layoutPriority(0)
-
-            angelLiveFollowButton
-
-            playerTopChromeCapsule(compact: compact, isLandscape: isLandscape)
+        return KinoGlassGroup(spacing: isLandscape ? 10 : 8) {
+            HStack(spacing: isLandscape ? 10 : 8) {
+                Button {
+                    KinoHaptics.shared.tap()
+                    onClose()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                        .playerChromeGlass(in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("返回")
                 .fixedSize()
+                .zIndex(30)
+
+                Text(title.isEmpty ? "Lgerkino" : title)
+                    .font(.system(size: 15.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .shadow(color: .black.opacity(0.65), radius: 3, y: 1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .allowsHitTesting(false)
+                    .layoutPriority(0)
+
+                angelLiveFollowButton
+
+                playerTopChromeCapsule(compact: compact, isLandscape: isLandscape)
+                    .fixedSize()
+            }
         }
         .padding(.horizontal, isLandscape ? 20 : 16)
         .padding(.top, 8)
         .frame(width: viewportWidth)
+        .zIndex(20)
     }
 
     @ViewBuilder
@@ -424,66 +433,71 @@ struct PlayerHUDView: View {
         let sideSize: CGFloat = isLandscape ? 56 : 46
         let mainSize: CGFloat = isLandscape ? 72 : 60
 
-        return HStack(spacing: isLandscape ? 36 : 26) {
-            if !isLive {
-                Button {
-                    KinoHaptics.shared.soft()
-                    withAnimation(KinoTheme.Motion.bouncy) { skipBackSpin = -28 }
-                    coordinator.seekBy(delta: -10)
-                    onInteraction()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                        withAnimation(KinoTheme.Motion.snappy) { skipBackSpin = 0 }
+        return KinoGlassGroup(spacing: isLandscape ? 36 : 26) {
+            HStack(spacing: isLandscape ? 36 : 26) {
+                if !isLive {
+                    Button {
+                        KinoHaptics.shared.soft()
+                        withAnimation(KinoTheme.Motion.bouncy) { skipBackSpin = -28 }
+                        coordinator.seekBy(delta: -10)
+                        onInteraction()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                            withAnimation(KinoTheme.Motion.snappy) { skipBackSpin = 0 }
+                        }
+                    } label: {
+                        Image(systemName: "gobackward.10")
+                            .font(.system(size: isLandscape ? 22 : 20, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .rotationEffect(.degrees(skipBackSpin))
+                            .frame(width: sideSize, height: sideSize)
+                            .contentShape(Circle())
+                            .playerChromeGlass(in: Circle())
                     }
-                } label: {
-                    Image(systemName: "gobackward.10")
-                        .font(.system(size: isLandscape ? 22 : 20, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .rotationEffect(.degrees(skipBackSpin))
-                        .frame(width: sideSize, height: sideSize)
-                        .playerChromeGlass(in: Circle())
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
-            }
 
-            Button {
-                KinoHaptics.shared.tap()
-                coordinator.togglePlayPause()
-                onInteraction()
-            } label: {
-                ZStack {
-                    if coordinator.isBuffering {
-                        KinoOrbitSpinner(size: mainSize + 14, lineWidth: 2.2)
-                    }
-                    Image(systemName: coordinator.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 28, weight: .bold))
-                        .foregroundStyle(.white)
-                        .offset(x: coordinator.isPlaying ? 0 : 2)
-                        .frame(width: mainSize, height: mainSize)
-                        .playerChromeGlass(in: Circle())
-                }
-                .frame(width: mainSize + 18, height: mainSize + 18)
-                .contentShape(Circle())
-            }
-            .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
-
-            if !isLive {
                 Button {
-                    KinoHaptics.shared.soft()
-                    withAnimation(KinoTheme.Motion.bouncy) { skipForwardSpin = 28 }
-                    coordinator.seekBy(delta: 10)
+                    KinoHaptics.shared.tap()
+                    coordinator.togglePlayPause()
                     onInteraction()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                        withAnimation(KinoTheme.Motion.snappy) { skipForwardSpin = 0 }
-                    }
                 } label: {
-                    Image(systemName: "goforward.10")
-                        .font(.system(size: isLandscape ? 22 : 20, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .rotationEffect(.degrees(skipForwardSpin))
-                        .frame(width: sideSize, height: sideSize)
-                        .playerChromeGlass(in: Circle())
+                    ZStack {
+                        if coordinator.isBuffering {
+                            KinoOrbitSpinner(size: mainSize + 14, lineWidth: 2.2)
+                        }
+                        Image(systemName: coordinator.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 28, weight: .bold))
+                            .foregroundStyle(.white)
+                            .offset(x: coordinator.isPlaying ? 0 : 2)
+                            .frame(width: mainSize, height: mainSize)
+                            .contentShape(Circle())
+                            .playerChromeGlass(in: Circle())
+                    }
+                    .frame(width: mainSize + 18, height: mainSize + 18)
+                    .contentShape(Circle())
                 }
-                .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
+                .buttonStyle(.plain)
+
+                if !isLive {
+                    Button {
+                        KinoHaptics.shared.soft()
+                        withAnimation(KinoTheme.Motion.bouncy) { skipForwardSpin = 28 }
+                        coordinator.seekBy(delta: 10)
+                        onInteraction()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                            withAnimation(KinoTheme.Motion.snappy) { skipForwardSpin = 0 }
+                        }
+                    } label: {
+                        Image(systemName: "goforward.10")
+                            .font(.system(size: isLandscape ? 22 : 20, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .rotationEffect(.degrees(skipForwardSpin))
+                            .frame(width: sideSize, height: sideSize)
+                            .contentShape(Circle())
+                            .playerChromeGlass(in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
     }
@@ -506,16 +520,19 @@ struct PlayerHUDView: View {
                 }
             }
 
-            HStack(spacing: 10) {
-                PlayerTimePillView(
-                    timeline: coordinator.timelineState,
-                    isLive: isLive,
-                    previewTime: scrubPreviewTime
-                )
+            KinoGlassGroup(spacing: isLandscape ? 10 : 6) {
+                HStack(spacing: isLandscape ? 10 : 6) {
+                    PlayerTimePillView(
+                        timeline: coordinator.timelineState,
+                        isLive: isLive,
+                        compact: !isLandscape,
+                        previewTime: scrubPreviewTime
+                    )
 
-                Spacer(minLength: 8)
+                    Spacer(minLength: 4)
 
-                playerActionCapsule(isLive: isLive)
+                    playerActionCapsule(isLive: isLive, compact: !isLandscape)
+                }
             }
 
             if !isLive {
@@ -535,8 +552,9 @@ struct PlayerHUDView: View {
         .padding(.bottom, isLandscape ? 10 : 12)
     }
 
-    private func playerActionCapsule(isLive: Bool) -> some View {
-        HStack(spacing: 0) {
+    private func playerActionCapsule(isLive: Bool, compact: Bool = false) -> some View {
+        let itemHPad: CGFloat = compact ? 9 : 12
+        return HStack(spacing: 0) {
             if !isLive {
                 Button {
                     KinoHaptics.shared.selection()
@@ -548,14 +566,17 @@ struct PlayerHUDView: View {
                     Text(abs(coordinator.playbackRate - 1.0) < 0.01
                          ? "倍速"
                          : String(format: "%.2gx", coordinator.playbackRate))
-                        .font(.system(size: 13, weight: .medium, design: .rounded).monospacedDigit())
+                        .font(.system(size: 12.5, weight: .medium, design: .rounded).monospacedDigit())
                         .foregroundStyle(abs(coordinator.playbackRate - 1.0) < 0.01
-                                         ? Color.white.opacity(0.94)
+                                         ? Color.white.opacity(0.95)
                                          : KinoTheme.Palette.amberBright)
-                        .padding(.horizontal, 13)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, itemHPad)
                         .frame(height: 36)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
+                .buttonStyle(.plain)
                 .popover(isPresented: $showSpeedPicker, arrowEdge: .bottom) {
                     speedQuickPicker
                 }
@@ -570,8 +591,11 @@ struct PlayerHUDView: View {
                     Text(liveLabel)
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(KinoTheme.Palette.amberBright)
-                        .padding(.horizontal, 11)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, itemHPad)
                         .frame(height: 36)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -585,8 +609,11 @@ struct PlayerHUDView: View {
                     Text(compactQualityLabel(biliCtx.activeQualityLabel))
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(KinoTheme.Palette.amberBright)
-                        .padding(.horizontal, 11)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, itemHPad)
                         .frame(height: 36)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -597,12 +624,18 @@ struct PlayerHUDView: View {
                     activeDrawer = .episodes
                     onInteraction()
                 } label: {
-                    Label("选集", systemImage: "rectangle.stack")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .labelStyle(.titleAndIcon)
-                        .foregroundStyle(.white.opacity(0.94))
-                        .padding(.horizontal, 11)
-                        .frame(height: 36)
+                    HStack(spacing: 4) {
+                        Image(systemName: "rectangle.stack")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("选集")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .foregroundStyle(.white.opacity(0.95))
+                    .padding(.horizontal, itemHPad)
+                    .frame(height: 36)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -615,28 +648,18 @@ struct PlayerHUDView: View {
                     onInteraction()
                 } label: {
                     Image(systemName: "forward.end.fill")
-                        .font(.system(size: 14, weight: .bold))
+                        .font(.system(size: 13.5, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: 38, height: 36)
+                        .frame(width: compact ? 34 : 38, height: 36)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
+                .buttonStyle(.plain)
                 .accessibilityLabel("下一集")
             }
         }
         .padding(.horizontal, 3)
-        .background {
-            Capsule(style: .continuous)
-                .fill(.ultraThinMaterial)
-            Capsule(style: .continuous)
-                .fill(Color.black.opacity(0.34))
-        }
-        .clipShape(Capsule(style: .continuous))
-        .overlay {
-            Capsule(style: .continuous)
-                .strokeBorder(Color.white.opacity(0.13), lineWidth: 0.65)
-        }
-        .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
+        .fixedSize(horizontal: true, vertical: false)
+        .playerChromeGlass(in: Capsule(style: .continuous))
     }
 
     private var actionDivider: some View {
@@ -1703,14 +1726,14 @@ struct PlayerHUDView: View {
 
 private extension View {
     @ViewBuilder
-    func playerChromeGlass<S: InsettableShape>(in shape: S) -> some View {
+    func playerChromeGlass<S: InsettableShape>(in shape: S, interactive: Bool = true) -> some View {
         self
             .kinoLiquidGlass(
-                tint: Color.black.opacity(0.28),
-                interactive: true,
+                tint: nil,
+                interactive: interactive,
+                clear: true,
                 in: shape
             )
-            .shadow(color: .black.opacity(0.28), radius: 10, y: 3)
     }
 }
 
@@ -1777,6 +1800,7 @@ private struct PlayerSystemStatusCluster: View {
 private struct PlayerTimePillView: View {
     @ObservedObject var timeline: PlayerTimelineState
     let isLive: Bool
+    var compact: Bool = false
     let previewTime: TimeInterval?
 
     var body: some View {
@@ -1788,23 +1812,15 @@ private struct PlayerTimePillView: View {
                     .font(.system(size: 12.5, weight: .bold, design: .rounded).monospacedDigit())
             } else {
                 Text("\(PlayerTimeFormatter.formatCompact(current)) / \(PlayerTimeFormatter.formatCompact(timeline.duration))")
-                    .font(.system(size: 13, weight: .medium, design: .rounded).monospacedDigit())
+                    .font(.system(size: compact ? 12 : 13, weight: .medium, design: .rounded).monospacedDigit())
             }
         }
-        .foregroundStyle(.white.opacity(0.95))
-        .padding(.horizontal, 14)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+        .foregroundStyle(.white.opacity(0.96))
+        .padding(.horizontal, compact ? 11 : 14)
         .frame(height: 36)
-        .background {
-            Capsule(style: .continuous)
-                .fill(.ultraThinMaterial)
-            Capsule(style: .continuous)
-                .fill(Color.black.opacity(0.32))
-        }
-        .clipShape(Capsule(style: .continuous))
-        .overlay {
-            Capsule(style: .continuous)
-                .strokeBorder(Color.white.opacity(0.13), lineWidth: 0.6)
-        }
+        .playerChromeGlass(in: Capsule(style: .continuous), interactive: false)
     }
 }
 
@@ -1871,10 +1887,7 @@ private struct PlayerCinemaScrubberBar: View {
                     .font(.system(size: 11.5, weight: .bold, design: .rounded).monospacedDigit())
                     .padding(.horizontal, 11)
                     .padding(.vertical, 5)
-                    .background(Color.black.opacity(0.76), in: Capsule())
-                    .overlay {
-                        Capsule().strokeBorder(Color.white.opacity(0.13), lineWidth: 0.6)
-                    }
+                    .playerChromeGlass(in: Capsule(style: .continuous), interactive: false)
                     .fixedSize()
                     .offset(x: max(0, min(width - 112, thumbX - 48)), y: -32)
                     .allowsHitTesting(false)

@@ -29,11 +29,12 @@ public extension View {
     func kinoLiquidGlass<S: InsettableShape>(
         tint: Color? = nil,
         interactive: Bool = false,
+        clear: Bool = false,
         in shape: S
     ) -> some View {
         if #available(iOS 26.0, *) {
             self.glassEffect(
-                KinoGlassBuilder.makeGlass(tint: tint, interactive: interactive),
+                KinoGlassBuilder.makeGlass(tint: tint, interactive: interactive, clear: clear),
                 in: shape
             )
         } else {
@@ -64,16 +65,16 @@ public extension View {
     }
 
     /// Unified capsule chrome group (e.g. top-right filter/search capsule or player control pill).
-    func kinoChromeCapsuleGroup(padding: CGFloat = 4, tint: Color? = nil) -> some View {
+    func kinoChromeCapsuleGroup(padding: CGFloat = 4, tint: Color? = nil, clear: Bool = false) -> some View {
         self.padding(padding)
-            .kinoLiquidGlass(tint: tint, interactive: true, in: Capsule(style: .continuous))
+            .kinoLiquidGlass(tint: tint, interactive: true, clear: clear, in: Capsule(style: .continuous))
     }
 }
 
 @available(iOS 26.0, *)
 private enum KinoGlassBuilder {
-    static func makeGlass(tint: Color?, interactive: Bool) -> Glass {
-        var glass = Glass.regular
+    static func makeGlass(tint: Color?, interactive: Bool, clear: Bool = false) -> Glass {
+        var glass = clear ? Glass.clear : Glass.regular
         if let tint {
             glass = glass.tint(tint)
         }

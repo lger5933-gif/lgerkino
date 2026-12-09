@@ -112,6 +112,7 @@ public struct FullScreenPlayerView: View {
                 },
                 onInteraction: { scheduleAutoHide() }
             )
+            .zIndex(10)
             #else
             PlayerHUDView(
                 coordinator: coordinator,
@@ -451,12 +452,14 @@ public struct FullScreenPlayerView: View {
             isHUDVisible = false
             OrientationManager.shared.exitPlayerOrientation()
             closeTask = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 260_000_000)
+                try? await Task.sleep(nanoseconds: 220_000_000)
                 guard !Task.isCancelled else { return }
+                container.activePlaybackRequest = nil
                 dismiss()
             }
         } else {
             OrientationManager.shared.exitPlayerOrientation()
+            container.activePlaybackRequest = nil
             dismiss()
         }
     }
