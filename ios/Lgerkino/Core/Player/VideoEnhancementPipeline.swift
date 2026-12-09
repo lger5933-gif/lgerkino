@@ -1596,12 +1596,6 @@ private final class VTMLStage: @unchecked Sendable {
         try processor.startSession(configuration: configuration)
     }
 
-    func setStatusHandler(_ handler: @escaping @Sendable (VideoEnhancementStatus) -> Void) {
-        callbackLock.lock()
-        statusHandler = handler
-        callbackLock.unlock()
-    }
-
     deinit {
         processor.endSession()
     }
