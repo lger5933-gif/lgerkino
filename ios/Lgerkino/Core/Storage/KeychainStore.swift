@@ -11,6 +11,9 @@ public enum KeychainKey: String, Sendable {
     case angelLiveCookiesPrefix = "lgerkino.auth.angellive."
     case tmdbReadToken = "lgerkino.discover.tmdb.token"
     case omdbApiKey = "lgerkino.discover.omdb.key"
+    case mdblistApiKey = "lgerkino.discover.mdblist.key"
+    case tmdbCustomBaseURL = "lgerkino.discover.tmdb.baseurl"
+    case tmdbCustomImageBaseURL = "lgerkino.discover.tmdb.imagebaseurl"
 }
 
 public enum KeychainError: Error, LocalizedError, Equatable {

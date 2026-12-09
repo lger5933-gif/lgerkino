@@ -20,6 +20,7 @@ public struct FullScreenPlayerView: View {
     @State private var isHUDVisible: Bool = true
     @State private var isScreenLocked: Bool = false
     @State private var showTelemetryOverlay: Bool = false
+    @State private var isTransientControlOpen: Bool = false
     @State private var autoHideTask: Task<Void, Never>?
     @State private var danmuMatchTask: Task<Void, Never>?
     @State private var closeTask: Task<Void, Never>?
@@ -105,6 +106,7 @@ public struct FullScreenPlayerView: View {
                 isHUDVisible: $isHUDVisible,
                 isScreenLocked: $isScreenLocked,
                 showTelemetryOverlay: $showTelemetryOverlay,
+                isTransientControlOpen: $isTransientControlOpen,
                 onClose: {
                     closePlayer()
                 },
@@ -119,6 +121,7 @@ public struct FullScreenPlayerView: View {
                 isHUDVisible: $isHUDVisible,
                 isScreenLocked: $isScreenLocked,
                 showTelemetryOverlay: $showTelemetryOverlay,
+                isTransientControlOpen: $isTransientControlOpen,
                 onClose: {
                     closePlayer()
                 },
@@ -133,6 +136,7 @@ public struct FullScreenPlayerView: View {
             configureCoordinatorBindings()
             danmuEngine.settings = container.store.danmuSettings
             coordinator.load(request: request)
+            coordinator.isTelemetryActive = isHUDVisible || showTelemetryOverlay
             triggerDanmuForRequest(request)
             scheduleAutoHide()
         }
@@ -140,13 +144,19 @@ public struct FullScreenPlayerView: View {
             coordinator.applyEnhancementConfig(updatedConfig)
         }
         .onChange(of: showTelemetryOverlay) { active in
-            coordinator.isTelemetryActive = active
+            coordinator.isTelemetryActive = active || isHUDVisible
             danmuEngine.shouldPublishRenderStats = active
+        }
+        .onChange(of: isHUDVisible) { visible in
+            coordinator.isTelemetryActive = visible || showTelemetryOverlay
         }
         .onChange(of: danmuEngine.settings) { updatedSettings in
             if updatedSettings != container.store.danmuSettings {
                 container.store.updateDanmuSettings(updatedSettings)
             }
+        }
+        .onChange(of: isTransientControlOpen) { open in
+            if !open { scheduleAutoHide() }
         }
         .onDisappear {
             closeTask?.cancel()
@@ -452,11 +462,12 @@ public struct FullScreenPlayerView: View {
     }
 
     private func scheduleAutoHide() {
+        guard !isTransientControlOpen else { return }
         autoHideTask?.cancel()
         guard isHUDVisible else { return }
         autoHideTask = Task {
             try? await Task.sleep(nanoseconds: 4_200_000_000)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !isTransientControlOpen else { return }
             if coordinator.isPlaying {
                 withAnimation(KinoTheme.Motion.standard) {
                     isHUDVisible = false

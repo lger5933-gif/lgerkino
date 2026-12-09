@@ -1,22 +1,107 @@
 import Foundation
 
+public enum TMDBTokenAuthMode: String, Sendable {
+    case apiKey
+    case bearer
+
+    public var displayName: String {
+        switch self {
+        case .apiKey: return "v3 API Key"
+        case .bearer: return "v4 Read Token"
+        }
+    }
+}
+
+public struct TMDBConnectionDiagnosis: Equatable, Sendable {
+    public let latencyMilliseconds: Int
+    public let authMode: TMDBTokenAuthMode
+    public let endpointHost: String
+
+    public init(latencyMilliseconds: Int, authMode: TMDBTokenAuthMode, endpointHost: String) {
+        self.latencyMilliseconds = latencyMilliseconds
+        self.authMode = authMode
+        self.endpointHost = endpointHost
+    }
+}
+
+public enum TMDBClientError: Error, LocalizedError, Equatable {
+    case missingCredential
+    case invalidResponse
+    case http(Int)
+    case network(String)
+    case noTMDBMatch
+
+    public var errorDescription: String? {
+        switch self {
+        case .missingCredential:
+            return "TMDB 密钥为空"
+        case .invalidResponse:
+            return "TMDB 返回了无法解析的数据"
+        case .http(401), .http(403):
+            return "HTTP 401/403 密钥无效或无访问权限"
+        case .http(let code):
+            return "TMDB HTTP \(code)"
+        case .network(let detail):
+            return "网络连接超时或不可达：\(detail)"
+        case .noTMDBMatch:
+            return "未找到可信的 TMDB 匹配"
+        }
+    }
+
+}
+
 /// Optional TMDB v3/v4 + OMDb enrichment client.
 /// Automatically detects whether the user pasted a TMDB v4 Read Access Token (JWT Bearer) or v3 API Key.
 public enum TMDBMetadataClient {
-    private static let tmdbBase = "https://api.themoviedb.org/3"
+    private static let officialBases = [
+        "https://api.tmdb.org/3",
+        "https://api.themoviedb.org/3"
+    ]
     private static let tmdbImageBase = "https://image.tmdb.org/t/p"
 
-    public static func imageURL(path: String?, size: String = "w500") -> String? {
+    public static func sanitizeToken(_ raw: String) -> String {
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let apiKeyPattern = #"(?i)(?:[?&]|^)api_key=([^&#\s]+)"#
+        if let regex = try? NSRegularExpression(pattern: apiKeyPattern),
+           let match = regex.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)),
+           let range = Range(match.range(at: 1), in: value) {
+            value = String(value[range])
+        }
+
+        value = value.trimmingCharacters(in: CharacterSet(charactersIn: "\"' \r\n\t"))
+        while value.lowercased().hasPrefix("bearer") {
+            let prefix = value.prefix(6)
+            guard prefix.lowercased() == "bearer" else { break }
+            value = String(value.dropFirst(6))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            value = value.trimmingCharacters(in: CharacterSet(charactersIn: "\"' \r\n\t"))
+        }
+        return value
+    }
+
+    public static func authMode(for token: String) -> TMDBTokenAuthMode {
+        let clean = sanitizeToken(token)
+        return clean.contains(".") || clean.count > 45 ? .bearer : .apiKey
+    }
+
+    public static func imageURL(
+        path: String?,
+        size: String = "w500",
+        imageBaseURL: String? = nil
+    ) -> String? {
         guard let path = path?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty else {
             return nil
         }
         if path.hasPrefix("http") { return path }
-        return "\(tmdbImageBase)/\(size)\(path.hasPrefix("/") ? path : "/\(path)")"
+        let base = normalizedImageBase(imageBaseURL) ?? tmdbImageBase
+        return "\(base)/\(size)\(path.hasPrefix("/") ? path : "/\(path)")"
     }
 
     public static func fetchTrending(
         token: String,
         page: Int = 1,
+        baseURL: String? = nil,
+        imageBaseURL: String? = nil,
         session: URLSession = .shared
     ) async throws -> [DiscoverItem] {
         let data = try await requestTMDB(
@@ -26,14 +111,17 @@ public enum TMDBMetadataClient {
                 URLQueryItem(name: "page", value: String(max(1, page)))
             ],
             token: token,
+            baseURL: baseURL,
             session: session
         )
-        return try decodeTMDBList(data: data, defaultMediaType: nil)
+        return try decodeTMDBList(data: data, defaultMediaType: nil, imageBaseURL: imageBaseURL)
     }
 
     public static func fetchAiringToday(
         token: String,
         page: Int = 1,
+        baseURL: String? = nil,
+        imageBaseURL: String? = nil,
         session: URLSession = .shared
     ) async throws -> [DiscoverItem] {
         let data = try await requestTMDB(
@@ -44,14 +132,17 @@ public enum TMDBMetadataClient {
                 URLQueryItem(name: "page", value: String(max(1, page)))
             ],
             token: token,
+            baseURL: baseURL,
             session: session
         )
-        return try decodeTMDBList(data: data, defaultMediaType: .tv)
+        return try decodeTMDBList(data: data, defaultMediaType: .tv, imageBaseURL: imageBaseURL)
     }
 
     public static func searchMulti(
         query: String,
         token: String,
+        baseURL: String? = nil,
+        imageBaseURL: String? = nil,
         session: URLSession = .shared
     ) async throws -> [DiscoverItem] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -64,9 +155,10 @@ public enum TMDBMetadataClient {
                 URLQueryItem(name: "include_adult", value: "false")
             ],
             token: token,
+            baseURL: baseURL,
             session: session
         )
-        return try decodeTMDBList(data: data, defaultMediaType: nil)
+        return try decodeTMDBList(data: data, defaultMediaType: nil, imageBaseURL: imageBaseURL)
     }
 
     public static func fetchDetails(
@@ -75,6 +167,8 @@ public enum TMDBMetadataClient {
         token: String,
         omdbApiKey: String? = nil,
         existingRatings: DiscoverExternalRatings? = nil,
+        baseURL: String? = nil,
+        imageBaseURL: String? = nil,
         session: URLSession = .shared
     ) async throws -> DiscoverDetailMetadata {
         let kind = (mediaType == .movie) ? "movie" : "tv"
@@ -86,10 +180,11 @@ public enum TMDBMetadataClient {
                 URLQueryItem(name: "include_image_language", value: "zh,en,ja,null")
             ],
             token: token,
+            baseURL: baseURL,
             session: session
         )
 
-        var meta = try decodeTMDBDetails(data: data, mediaType: mediaType)
+        var meta = try decodeTMDBDetails(data: data, mediaType: mediaType, imageBaseURL: imageBaseURL)
         if let omdbKey = omdbApiKey?.trimmingCharacters(in: .whitespacesAndNewlines),
            !omdbKey.isEmpty,
            let imdbId = meta.imdbId,
@@ -116,7 +211,9 @@ public enum TMDBMetadataClient {
                     imdbId: meta.imdbId,
                     ratings: merged,
                     seasons: meta.seasons,
-                    cast: meta.cast
+                    cast: meta.cast,
+                    networks: meta.networks,
+                    productionCompanies: meta.productionCompanies
                 )
             }
         }
@@ -127,15 +224,18 @@ public enum TMDBMetadataClient {
         tmdbId: Int,
         seasonNumber: Int,
         token: String,
+        baseURL: String? = nil,
+        imageBaseURL: String? = nil,
         session: URLSession = .shared
     ) async throws -> [DiscoverEpisodeInfo] {
         let data = try await requestTMDB(
             path: "/tv/\(tmdbId)/season/\(seasonNumber)",
             query: [URLQueryItem(name: "language", value: "zh-CN")],
             token: token,
+            baseURL: baseURL,
             session: session
         )
-        return try decodeTMDBSeasonEpisodes(data: data)
+        return try decodeTMDBSeasonEpisodes(data: data, imageBaseURL: imageBaseURL)
     }
 
     public static func fetchOMDbRatings(
@@ -160,45 +260,268 @@ public enum TMDBMetadataClient {
 
     // MARK: - HTTP Request Helper
 
+    public static func verifyConnection(
+        token: String,
+        baseURL: String? = nil,
+        session: URLSession = .shared
+    ) async -> Result<TMDBConnectionDiagnosis, TMDBClientError> {
+        let clean = sanitizeToken(token)
+        guard !clean.isEmpty else { return .failure(.missingCredential) }
+        let mode = authMode(for: clean)
+        var lastError: TMDBClientError = .noTMDBMatch
+
+        for endpoint in endpointPool(custom: baseURL) {
+            let started = CFAbsoluteTimeGetCurrent()
+            do {
+                _ = try await performTMDBRequest(
+                    path: "/configuration",
+                    query: [],
+                    token: clean,
+                    endpoint: endpoint,
+                    session: session
+                )
+                let elapsed = Int(((CFAbsoluteTimeGetCurrent() - started) * 1000).rounded())
+                return .success(TMDBConnectionDiagnosis(
+                    latencyMilliseconds: max(1, elapsed),
+                    authMode: mode,
+                    endpointHost: URL(string: endpoint)?.host ?? endpoint
+                ))
+            } catch let error as TMDBClientError {
+                lastError = error
+            } catch let error as URLError {
+                lastError = .network(error.localizedDescription)
+            } catch {
+                lastError = .network(error.localizedDescription)
+            }
+        }
+        return .failure(lastError)
+    }
+
+    /// Resolves a local/third-party catalog title to the highest-confidence TMDB identity.
+    public static func resolveTMDBIdentity(
+        title: String,
+        originalTitle: String? = nil,
+        year: Int? = nil,
+        mediaType: DiscoverMediaType,
+        token: String,
+        baseURL: String? = nil,
+        imageBaseURL: String? = nil,
+        session: URLSession = .shared
+    ) async throws -> DiscoverItem? {
+        let clean = sanitizeToken(token)
+        guard !clean.isEmpty else { return nil }
+
+        let parsed = SeasonTitles.parse(title)
+        let queryTitles = [title, parsed.core, originalTitle]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var uniqueQueries: [String] = []
+        for query in queryTitles where !uniqueQueries.contains(where: {
+            $0.caseInsensitiveCompare(query) == .orderedSame
+        }) {
+            uniqueQueries.append(query)
+        }
+
+        let endpoint: String
+        switch mediaType {
+        case .movie: endpoint = "/search/movie"
+        case .tv, .anime: endpoint = "/search/tv"
+        }
+
+        var best: (item: DiscoverItem, score: Int)?
+        for query in uniqueQueries {
+            var items: [DiscoverItem] = []
+            do {
+                let data = try await requestTMDB(
+                    path: endpoint,
+                    query: [
+                        URLQueryItem(name: "query", value: query),
+                        URLQueryItem(name: "language", value: "zh-CN"),
+                        URLQueryItem(name: "include_adult", value: "false")
+                    ],
+                    token: clean,
+                    baseURL: baseURL,
+                    session: session
+                )
+                items = try decodeTMDBList(
+                    data: data,
+                    defaultMediaType: mediaType,
+                    imageBaseURL: imageBaseURL
+                )
+            } catch {
+                continue
+            }
+
+            for item in items {
+                let score = matchScore(
+                    queryTitle: parsed.core,
+                    originalQuery: originalTitle,
+                    candidate: item,
+                    requestedYear: year,
+                    requestedType: mediaType
+                )
+                if score >= 55, score > (best?.score ?? -1) {
+                    best = (item, score)
+                }
+            }
+            if let best, best.score >= 90 { break }
+        }
+        return best?.item
+    }
+
+    /// Pure, unit-testable confidence score used by the cross-source bridge.
+    public static func matchScore(
+        queryTitle: String,
+        originalQuery: String?,
+        candidate: DiscoverItem,
+        requestedYear: Int?,
+        requestedType: DiscoverMediaType
+    ) -> Int {
+        let query = normalizedTitle(queryTitle)
+        let original = originalQuery.map(normalizedTitle)
+        let candidateTitle = normalizedTitle(candidate.title)
+        let candidateOriginal = candidate.originalTitle.map(normalizedTitle)
+
+        let titles = [query, original].compactMap { $0 }.filter { !$0.isEmpty }
+        let candidates = [candidateTitle, candidateOriginal].filter { !$0.isEmpty }
+        var titleScore = 0
+        for lhs in titles {
+            for rhs in candidates {
+                if lhs == rhs {
+                    titleScore = max(titleScore, 60)
+                } else if lhs.count >= 2, rhs.count >= 2,
+                          lhs.contains(rhs) || rhs.contains(lhs) {
+                    titleScore = max(titleScore, 35)
+                }
+            }
+        }
+
+        var score = titleScore
+        if let requestedYear, let candidateYear = candidate.year {
+            let delta = abs(requestedYear - candidateYear)
+            if delta == 0 { score += 30 }
+            else if delta == 1 { score += 15 }
+        }
+        let candidateType = candidate.mediaType
+        if requestedType == candidateType
+            || (requestedType == .anime && candidateType == .tv)
+            || (requestedType == .tv && candidateType == .anime) {
+            score += 15
+        }
+        return score
+    }
+
     private static func requestTMDB(
         path: String,
         query: [URLQueryItem],
         token: String,
+        baseURL: String?,
         session: URLSession
     ) async throws -> Data {
-        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = sanitizeToken(token)
         guard !trimmed.isEmpty else {
-            throw URLError(.userAuthenticationRequired)
+            throw TMDBClientError.missingCredential
         }
 
-        var comps = URLComponents(string: "\(tmdbBase)\(path)")!
+        var lastError: Error = TMDBClientError.invalidResponse
+        for endpoint in endpointPool(custom: baseURL) {
+            do {
+                return try await performTMDBRequest(
+                    path: path,
+                    query: query,
+                    token: trimmed,
+                    endpoint: endpoint,
+                    session: session
+                )
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
+    }
+
+    private static func performTMDBRequest(
+        path: String,
+        query: [URLQueryItem],
+        token: String,
+        endpoint: String,
+        session: URLSession
+    ) async throws -> Data {
+        let trimmed = sanitizeToken(token)
+        var comps = URLComponents(string: "\(endpoint)\(path)")!
         var items = query
-        let isBearer = trimmed.count > 40 || trimmed.contains(".")
-        if !isBearer {
+        let mode = authMode(for: trimmed)
+        if mode == .apiKey {
             items.append(URLQueryItem(name: "api_key", value: trimmed))
         }
         comps.queryItems = items
 
         guard let url = comps.url else {
-            throw URLError(.badURL)
+            throw TMDBClientError.invalidResponse
         }
-        var request = URLRequest(url: url, timeoutInterval: 14)
-        if isBearer {
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        if mode == .bearer {
             request.setValue("Bearer \(trimmed)", forHTTPHeaderField: "Authorization")
         }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
-        let (data, response) = try await session.data(for: request)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let error as URLError {
+            throw TMDBClientError.network(error.localizedDescription)
+        }
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            throw NSError(domain: "TMDBMetadataClient", code: code, userInfo: [NSLocalizedDescriptionKey: "TMDB HTTP \(code)"])
+            throw TMDBClientError.http(code)
         }
         return data
     }
 
+    private static func endpointPool(custom: String?) -> [String] {
+        let customBase = normalizedBase(custom).map { [$0] } ?? []
+        var seen = Set<String>()
+        return (customBase + officialBases).filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    private static func normalizedBase(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return nil }
+        if !value.lowercased().hasPrefix("http://") && !value.lowercased().hasPrefix("https://") {
+            value = "https://\(value)"
+        }
+        while value.hasSuffix("/") { value.removeLast() }
+        if !value.hasSuffix("/3") && !value.contains("/3/") {
+            value += "/3"
+        }
+        return value
+    }
+
+    private static func normalizedImageBase(_ raw: String?) -> String? {
+        guard var value = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
+            return nil
+        }
+        if !value.lowercased().hasPrefix("http://") && !value.lowercased().hasPrefix("https://") {
+            value = "https://\(value)"
+        }
+        while value.hasSuffix("/") { value.removeLast() }
+        return value.hasSuffix("/t/p") ? value : "\(value)/t/p"
+    }
+
+    private static func normalizedTitle(_ raw: String) -> String {
+        let parsed = SeasonTitles.parse(raw).core
+        return VodSourceAggregator.normalizeTitle(parsed)
+    }
+
     // MARK: - Pure Decoders (Unit-Testable)
 
-    public static func decodeTMDBList(data: Data, defaultMediaType: DiscoverMediaType?) throws -> [DiscoverItem] {
+    public static func decodeTMDBList(
+        data: Data,
+        defaultMediaType: DiscoverMediaType?,
+        imageBaseURL: String? = nil
+    ) throws -> [DiscoverItem] {
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let results = root["results"] as? [[String: Any]] else {
             return []
@@ -226,8 +549,8 @@ public enum TMDBMetadataClient {
             let releaseDate = (row["release_date"] as? String) ?? (row["first_air_date"] as? String)
             let year = releaseDate.flatMap { Int($0.prefix(4)) }
             let overview = (row["overview"] as? String) ?? ""
-            let poster = imageURL(path: row["poster_path"] as? String, size: "w500") ?? ""
-            let backdrop = imageURL(path: row["backdrop_path"] as? String, size: "w1280")
+            let poster = imageURL(path: row["poster_path"] as? String, size: "w500", imageBaseURL: imageBaseURL) ?? ""
+            let backdrop = imageURL(path: row["backdrop_path"] as? String, size: "w1280", imageBaseURL: imageBaseURL)
             let voteAvg = (row["vote_average"] as? NSNumber)?.doubleValue
             let voteCount = (row["vote_count"] as? NSNumber)?.intValue ?? 0
             let tmdbScore: DiscoverExternalRatings.Score? = (voteAvg ?? 0) > 0 && voteCount >= 5
@@ -257,7 +580,11 @@ public enum TMDBMetadataClient {
         }
     }
 
-    public static func decodeTMDBDetails(data: Data, mediaType: DiscoverMediaType) throws -> DiscoverDetailMetadata {
+    public static func decodeTMDBDetails(
+        data: Data,
+        mediaType: DiscoverMediaType,
+        imageBaseURL: String? = nil
+    ) throws -> DiscoverDetailMetadata {
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw URLError(.cannotParseResponse)
         }
@@ -279,8 +606,8 @@ public enum TMDBMetadataClient {
             ?? (root["episode_run_time"] as? [NSNumber])?.first?.intValue
         let epCount = (root["number_of_episodes"] as? NSNumber)?.intValue
 
-        let poster = imageURL(path: root["poster_path"] as? String, size: "w780")
-        let backdrop = imageURL(path: root["backdrop_path"] as? String, size: "w1280")
+        let poster = imageURL(path: root["poster_path"] as? String, size: "w780", imageBaseURL: imageBaseURL)
+        let backdrop = imageURL(path: root["backdrop_path"] as? String, size: "w1280", imageBaseURL: imageBaseURL)
 
         var logoURL: String?
         if let images = root["images"] as? [String: Any],
@@ -288,7 +615,11 @@ public enum TMDBMetadataClient {
             let preferred = logos.first(where: { ($0["iso_639_1"] as? String) == "zh" })
                 ?? logos.first(where: { ($0["iso_639_1"] as? String) == "en" })
                 ?? logos.first
-            logoURL = imageURL(path: preferred?["file_path"] as? String, size: "w500")
+            logoURL = imageURL(
+                path: preferred?["file_path"] as? String,
+                size: "w500",
+                imageBaseURL: imageBaseURL
+            )
         }
 
         let externalIds = root["external_ids"] as? [String: Any]
@@ -306,7 +637,7 @@ public enum TMDBMetadataClient {
             let eps = (s["episode_count"] as? NSNumber)?.intValue ?? 0
             let air = s["air_date"] as? String
             let sYear = air.flatMap { Int($0.prefix(4)) }
-            let sPoster = imageURL(path: s["poster_path"] as? String, size: "w342")
+            let sPoster = imageURL(path: s["poster_path"] as? String, size: "w342", imageBaseURL: imageBaseURL)
             return DiscoverSeasonSummary(number: num, name: name, episodeCount: eps, year: sYear, posterURL: sPoster)
         } ?? []
 
@@ -317,10 +648,21 @@ public enum TMDBMetadataClient {
                 guard let name = p["name"] as? String, !name.isEmpty else { return nil }
                 let pid = (p["id"] as? NSNumber)?.stringValue ?? name
                 let role = p["character"] as? String
-                let avatar = imageURL(path: p["profile_path"] as? String, size: "w185")
+                let avatar = imageURL(path: p["profile_path"] as? String, size: "w300", imageBaseURL: imageBaseURL)
                 return DiscoverPerson(id: "tmdb-p-\(pid)", name: name, role: role, avatarURL: avatar)
             }
         }
+
+        let networks = decodeStudios(
+            rows: root["networks"] as? [[String: Any]],
+            kind: .network,
+            imageBaseURL: imageBaseURL
+        )
+        let productionCompanies = decodeStudios(
+            rows: root["production_companies"] as? [[String: Any]],
+            kind: .studio,
+            imageBaseURL: imageBaseURL
+        )
 
         return DiscoverDetailMetadata(
             itemId: "tmdb:\(mediaType.rawValue):\(id)",
@@ -340,11 +682,16 @@ public enum TMDBMetadataClient {
             imdbId: imdbId,
             ratings: tmdbScore.map { DiscoverExternalRatings(tmdb: $0) },
             seasons: seasons,
-            cast: cast
+            cast: cast,
+            networks: networks,
+            productionCompanies: productionCompanies
         )
     }
 
-    public static func decodeTMDBSeasonEpisodes(data: Data) throws -> [DiscoverEpisodeInfo] {
+    public static func decodeTMDBSeasonEpisodes(
+        data: Data,
+        imageBaseURL: String? = nil
+    ) throws -> [DiscoverEpisodeInfo] {
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let eps = root["episodes"] as? [[String: Any]] else {
             return []
@@ -353,7 +700,7 @@ public enum TMDBMetadataClient {
             guard let num = (ep["episode_number"] as? NSNumber)?.intValue else { return nil }
             let name = (ep["name"] as? String) ?? "第 \(num) 集"
             let overview = (ep["overview"] as? String) ?? ""
-            let still = imageURL(path: ep["still_path"] as? String, size: "w500")
+            let still = imageURL(path: ep["still_path"] as? String, size: "w500", imageBaseURL: imageBaseURL)
             let airDate = ep["air_date"] as? String
             let runtime = (ep["runtime"] as? NSNumber)?.intValue
             return DiscoverEpisodeInfo(
@@ -413,6 +760,34 @@ public enum TMDBMetadataClient {
             metascore: metascore,
             rottenTomatoes: rt
         )
+    }
+
+    private static func decodeStudios(
+        rows: [[String: Any]]?,
+        kind: DiscoverStudioNetwork.Kind,
+        imageBaseURL: String?
+    ) -> [DiscoverStudioNetwork] {
+        rows?.compactMap { row in
+            guard let name = (row["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !name.isEmpty else {
+                return nil
+            }
+            let rawID = (row["id"] as? NSNumber)?.stringValue ?? name
+            let logo = imageURL(
+                path: row["logo_path"] as? String,
+                size: "w300",
+                imageBaseURL: imageBaseURL
+            )
+            let country = (row["origin_country"] as? String)
+                ?? ((row["origin_country"] as? [String])?.first)
+            return DiscoverStudioNetwork(
+                id: "\(kind.rawValue)-\(rawID)",
+                name: name,
+                logoURL: logo,
+                kind: kind,
+                originCountry: country
+            )
+        } ?? []
     }
 
     private static let tmdbGenreMap: [Int: String] = [

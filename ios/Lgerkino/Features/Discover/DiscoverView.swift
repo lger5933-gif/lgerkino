@@ -131,7 +131,14 @@ struct DiscoverView: View {
                     scrollOffset = min(val, heroHeight)
                 }
                 .refreshable {
-                    await discover.loadAll(tmdbToken: container.tmdbToken, forceRefresh: true)
+                    await discover.loadAll(
+                        tmdbToken: container.tmdbToken,
+                        forceRefresh: true,
+                        omdbApiKey: container.omdbApiKey,
+                        mdblistApiKey: container.mdblistApiKey,
+                        baseURL: container.tmdbCustomBaseURL,
+                        imageBaseURL: container.tmdbCustomImageBaseURL
+                    )
                 }
                 .ignoresSafeArea(edges: .top)
 
@@ -197,7 +204,14 @@ struct DiscoverView: View {
                 }
             }
             .task(id: container.tmdbToken) {
-                await discover.loadAll(tmdbToken: container.tmdbToken, forceRefresh: false)
+                await discover.loadAll(
+                    tmdbToken: container.tmdbToken,
+                    forceRefresh: false,
+                    omdbApiKey: container.omdbApiKey,
+                    mdblistApiKey: container.mdblistApiKey,
+                    baseURL: container.tmdbCustomBaseURL,
+                    imageBaseURL: container.tmdbCustomImageBaseURL
+                )
             }
         }
     }
@@ -324,12 +338,15 @@ struct DiscoverView: View {
             VStack(spacing: 8) {
                 Spacer(minLength: 0)
 
-                Text(item.title)
-                    .font(.system(size: horizontalSizeClass == .regular ? 34 : 30, weight: .bold))
-                    .foregroundStyle(primaryInk)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .padding(.horizontal, 24)
+                KinoClearLogo(
+                    urlString: item.logoURL,
+                    fallbackTitle: item.title,
+                    maxWidth: horizontalSizeClass == .regular ? 300 : 250,
+                    maxHeight: horizontalSizeClass == .regular ? 96 : 88,
+                    fallbackSize: horizontalSizeClass == .regular ? 34 : 30,
+                    ink: primaryInk
+                )
+                .padding(.horizontal, 20)
 
                 Text(heroMetaLine(for: item))
                     .font(.system(size: 12.5, weight: .medium, design: .rounded))
@@ -344,7 +361,8 @@ struct DiscoverView: View {
                         .foregroundStyle(secondaryInk)
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
-                        .padding(.horizontal, 32)
+                        .lineSpacing(2)
+                        .padding(.horizontal, 36)
                 }
 
                 let badges = DiscoverRatingValue.all(from: item.ratings)
@@ -360,24 +378,28 @@ struct DiscoverView: View {
     }
 
     private func heroMetaLine(for item: DiscoverItem) -> String {
-        var parts: [String] = [item.mediaType.displayName]
+        var parts: [String] = []
+        if !item.genres.isEmpty {
+            parts.append(item.genres.prefix(2).joined(separator: " / "))
+        }
         if let date = item.releaseDate, !date.isEmpty {
             parts.append(date)
         } else if let year = item.year {
             parts.append(String(year))
         }
-        if !item.genres.isEmpty {
-            parts.append(item.genres.prefix(2).joined(separator: " / "))
+        if parts.isEmpty {
+            parts.append(item.mediaType.displayName)
         }
         return parts.joined(separator: " · ")
     }
 
     private var heroPageDots: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             ForEach(0..<heroCandidates.count, id: \.self) { idx in
-                Capsule(style: .continuous)
-                    .fill(idx == selectedHeroIndex ? primaryInk : primaryInk.opacity(0.32))
-                    .frame(width: idx == selectedHeroIndex ? 16 : 6, height: 6)
+                Circle()
+                    .fill(idx == selectedHeroIndex ? primaryInk : primaryInk.opacity(0.30))
+                    .frame(width: 6.5, height: 6.5)
+                    .scaleEffect(idx == selectedHeroIndex ? 1.08 : 0.92)
                     .animation(KinoTheme.Motion.snappy, value: selectedHeroIndex)
             }
         }
@@ -533,7 +555,16 @@ struct DiscoverView: View {
                 .font(KinoTheme.Typography.meta)
                 .foregroundStyle(secondaryInk)
             Button("重新加载") {
-                Task { await discover.loadAll(tmdbToken: container.tmdbToken, forceRefresh: true) }
+                Task {
+                    await discover.loadAll(
+                        tmdbToken: container.tmdbToken,
+                        forceRefresh: true,
+                        omdbApiKey: container.omdbApiKey,
+                        mdblistApiKey: container.mdblistApiKey,
+                        baseURL: container.tmdbCustomBaseURL,
+                        imageBaseURL: container.tmdbCustomImageBaseURL
+                    )
+                }
             }
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(accentPalette.primary)
@@ -767,7 +798,12 @@ private struct DiscoverCatalogSearchSheet: View {
         guard !q.isEmpty else { return }
         isSearching = true
         Task {
-            let hits = await container.discoverService.searchCatalog(query: q, tmdbToken: container.tmdbToken)
+            let hits = await container.discoverService.searchCatalog(
+                query: q,
+                tmdbToken: container.tmdbToken,
+                baseURL: container.tmdbCustomBaseURL,
+                imageBaseURL: container.tmdbCustomImageBaseURL
+            )
             results = hits
             isSearching = false
         }
@@ -841,7 +877,14 @@ private struct DiscoverFilterAndTokenSheet: View {
                                         container.omdbApiKey = omdbInput
                                         savedBanner = "已保存至 Keychain"
                                         Task {
-                                            await container.discoverService.loadAll(tmdbToken: container.tmdbToken, forceRefresh: true)
+                                            await container.discoverService.loadAll(
+                                                tmdbToken: container.tmdbToken,
+                                                forceRefresh: true,
+                                                omdbApiKey: container.omdbApiKey,
+                                                mdblistApiKey: container.mdblistApiKey,
+                                                baseURL: container.tmdbCustomBaseURL,
+                                                imageBaseURL: container.tmdbCustomImageBaseURL
+                                            )
                                         }
                                     }
                                     .font(.system(size: 13.5, weight: .semibold))

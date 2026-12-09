@@ -23,6 +23,8 @@ public final class DiscoverCatalogService: ObservableObject {
     private let session: URLSession
     private let cacheDirectory: URL
     private let cacheTTL: TimeInterval = 7200 // 2 hours SWR
+    private var loadGeneration: Int = 0
+    private var activeTokenFingerprint: String = ""
 
     public init(session: URLSession? = nil, cacheDirectory: URL? = nil) {
         if let session {
@@ -48,18 +50,26 @@ public final class DiscoverCatalogService: ObservableObject {
 
     public func loadAll(
         tmdbToken: String = "",
-        forceRefresh: Bool = false
+        forceRefresh: Bool = false,
+        omdbApiKey: String = "",
+        mdblistApiKey: String = "",
+        baseURL: String = "",
+        imageBaseURL: String = ""
     ) async {
-        if !forceRefresh {
-            await hydrateFromDiskCacheIfEmpty()
+        let cleanToken = TMDBMetadataClient.sanitizeToken(tmdbToken)
+        let tokenFingerprint = Self.shortHash(cleanToken)
+        let force = forceRefresh || activeTokenFingerprint != tokenFingerprint
+        activeTokenFingerprint = tokenFingerprint
+
+        if !force {
+            await hydrateFromDiskCacheIfEmpty(tmdbToken: cleanToken)
         }
 
-        guard !isLoading else { return }
+        loadGeneration &+= 1
+        let generation = loadGeneration
         isLoading = true
         lastError = nil
-        defer { isLoading = false }
 
-        let trimmedToken = tmdbToken.trimmingCharacters(in: .whitespacesAndNewlines)
         let urlSession = self.session
 
         await withTaskGroup(of: Void.self) { group in
@@ -67,13 +77,16 @@ public final class DiscoverCatalogService: ObservableObject {
                 guard let self else { return }
                 if let week = try? await Self.fetchBangumiCalendar(session: urlSession) {
                     await MainActor.run {
+                        guard self.loadGeneration == generation else { return }
                         self.bangumiWeek = week
                         if let today = week.today() {
                             self.shelfItems[.todayAnime] = today.items
                         }
                         self.rebuildHeroItems()
                     }
-                    self.saveDiskCache(week, key: "bgm_calendar")
+                    if await MainActor.run(body: { self.loadGeneration == generation }) {
+                        self.saveDiskCache(week, key: "bgm_calendar")
+                    }
                 }
             }
 
@@ -90,43 +103,93 @@ public final class DiscoverCatalogService: ObservableObject {
                     guard let self else { return }
                     if let items = try? await Self.fetchDoubanCollection(feed: feed, start: 0, count: 24, session: urlSession), !items.isEmpty {
                         await MainActor.run {
+                            guard self.loadGeneration == generation else { return }
                             self.shelfItems[shelf] = items
                             if shelf == .doubanHotSeries, (self.shelfItems[.todaySeries] ?? []).isEmpty {
                                 self.shelfItems[.todaySeries] = items
                             }
                             self.rebuildHeroItems()
                         }
-                        self.saveDiskCache(items, key: "douban_\(feed.rawValue)")
+                        if await MainActor.run(body: { self.loadGeneration == generation }) {
+                            self.saveDiskCache(items, key: "douban_\(feed.rawValue)")
+                        }
                     }
                 }
             }
 
-            if !trimmedToken.isEmpty {
+            if !cleanToken.isEmpty {
                 group.addTask { [weak self] in
                     guard let self else { return }
-                    if let trending = try? await TMDBMetadataClient.fetchTrending(token: trimmedToken, session: urlSession), !trending.isEmpty {
+                    if let trending = try? await TMDBMetadataClient.fetchTrending(
+                        token: cleanToken,
+                        baseURL: baseURL.isEmpty ? nil : baseURL,
+                        imageBaseURL: imageBaseURL.isEmpty ? nil : imageBaseURL,
+                        session: urlSession
+                    ), !trending.isEmpty {
                         await MainActor.run {
+                            guard self.loadGeneration == generation else { return }
                             self.shelfItems[.tmdbTrending] = trending
                             self.rebuildHeroItems()
                         }
-                        self.saveDiskCache(trending, key: "tmdb_trending")
+                        if await MainActor.run(body: { self.loadGeneration == generation }) {
+                            self.saveDiskCache(trending, key: "tmdb_trending_\(tokenFingerprint)")
+                        }
                     }
                 }
                 group.addTask { [weak self] in
                     guard let self else { return }
-                    if let airing = try? await TMDBMetadataClient.fetchAiringToday(token: trimmedToken, session: urlSession), !airing.isEmpty {
+                    if let airing = try? await TMDBMetadataClient.fetchAiringToday(
+                        token: cleanToken,
+                        baseURL: baseURL.isEmpty ? nil : baseURL,
+                        imageBaseURL: imageBaseURL.isEmpty ? nil : imageBaseURL,
+                        session: urlSession
+                    ), !airing.isEmpty {
                         await MainActor.run {
+                            guard self.loadGeneration == generation else { return }
                             self.shelfItems[.todaySeries] = airing
                             self.rebuildHeroItems()
                         }
-                        self.saveDiskCache(airing, key: "tmdb_airing_today")
+                        if await MainActor.run(body: { self.loadGeneration == generation }) {
+                            self.saveDiskCache(airing, key: "tmdb_airing_today_\(tokenFingerprint)")
+                        }
                     }
                 }
             }
         }
 
+        guard loadGeneration == generation else { return }
+
+        if !heroItems.isEmpty {
+            let items = heroItems
+            let enriched = await withTaskGroup(of: (Int, DiscoverItem).self, returning: [DiscoverItem].self) { group in
+                for (index, item) in items.enumerated() {
+                    group.addTask {
+                        let value = await MultiPlatformRatingsAggregator.shared.enrich(
+                            item: item,
+                            tmdbToken: cleanToken,
+                            omdbKey: omdbApiKey,
+                            mdblistKey: mdblistApiKey,
+                            baseURL: baseURL,
+                            imageBaseURL: imageBaseURL
+                        )
+                        return (index, value)
+                    }
+                }
+                var result = items
+                for await (index, item) in group where result.indices.contains(index) {
+                    result[index] = item
+                }
+                return result
+            }
+            guard loadGeneration == generation else { return }
+            heroItems = enriched
+        }
+
         if shelfItems.isEmpty && bangumiWeek == nil {
             lastError = "元数据暂时不可达，请下拉重试或检查网络"
+        }
+        if loadGeneration == generation {
+            isLoading = false
         }
     }
 
@@ -159,7 +222,12 @@ public final class DiscoverCatalogService: ObservableObject {
 
     // MARK: - Discover Search & Detail Fetching
 
-    public func searchCatalog(query: String, tmdbToken: String = "") async -> [DiscoverItem] {
+    public func searchCatalog(
+        query: String,
+        tmdbToken: String = "",
+        baseURL: String = "",
+        imageBaseURL: String = ""
+    ) async -> [DiscoverItem] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
 
@@ -168,7 +236,13 @@ public final class DiscoverCatalogService: ObservableObject {
         async let tmdbHits: [DiscoverItem] = {
             let tok = tmdbToken.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !tok.isEmpty else { return [] }
-            return (try? await TMDBMetadataClient.searchMulti(query: trimmed, token: tok, session: urlSession)) ?? []
+            return (try? await TMDBMetadataClient.searchMulti(
+                query: trimmed,
+                token: tok,
+                baseURL: baseURL.isEmpty ? nil : baseURL,
+                imageBaseURL: imageBaseURL.isEmpty ? nil : imageBaseURL,
+                session: urlSession
+            )) ?? []
         }()
 
         // Also filter cached Bangumi calendar titles locally for instant anime hits
@@ -193,48 +267,161 @@ public final class DiscoverCatalogService: ObservableObject {
     public func fetchDetailMetadata(
         for item: DiscoverItem,
         tmdbToken: String = "",
-        omdbKey: String = ""
+        omdbKey: String = "",
+        mdblistKey: String = "",
+        baseURL: String = "",
+        imageBaseURL: String = ""
     ) async -> DiscoverDetailMetadata? {
-        let cacheKey = "detail_\(item.id)"
+        let cleanTMDB = TMDBMetadataClient.sanitizeToken(tmdbToken)
+        let ratingState = Self.shortHash("\(cleanTMDB)|\(omdbKey)|\(mdblistKey)")
+        let tmdbState = cleanTMDB.isEmpty ? 0 : 1
+        let cacheKey = "detail_v2_\(item.id)_tmdb\(tmdbState)_rate\(ratingState)"
         if let cached: DiscoverDetailMetadata = loadDiskCache(key: cacheKey, maxAge: 86400) {
             return cached
         }
 
         let urlSession = self.session
-        let trimmedTMDB = tmdbToken.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if let tmdbId = item.tmdbId, !trimmedTMDB.isEmpty {
-            if let meta = try? await TMDBMetadataClient.fetchDetails(
-                tmdbId: tmdbId,
+        var resolvedItem = item
+        if resolvedItem.tmdbId == nil, !cleanTMDB.isEmpty {
+            if let matched = try? await TMDBMetadataClient.resolveTMDBIdentity(
+                title: item.title,
+                originalTitle: item.originalTitle,
+                year: item.year,
                 mediaType: item.mediaType,
-                token: trimmedTMDB,
-                omdbApiKey: omdbKey,
-                existingRatings: item.ratings,
+                token: cleanTMDB,
+                baseURL: baseURL.isEmpty ? nil : baseURL,
+                imageBaseURL: imageBaseURL.isEmpty ? nil : imageBaseURL,
                 session: urlSession
             ) {
-                saveDiskCache(meta, key: cacheKey)
-                return meta
+                resolvedItem = item.replacing(
+                    backdropURL: matched.backdropURL,
+                    ratings: item.ratings,
+                    tmdbId: matched.tmdbId
+                )
             }
         }
 
-        switch item.sourceKind {
+        if let tmdbId = resolvedItem.tmdbId, !cleanTMDB.isEmpty {
+            if let meta = try? await TMDBMetadataClient.fetchDetails(
+                tmdbId: tmdbId,
+                mediaType: resolvedItem.mediaType,
+                token: cleanTMDB,
+                omdbApiKey: omdbKey,
+                existingRatings: resolvedItem.ratings,
+                baseURL: baseURL.isEmpty ? nil : baseURL,
+                imageBaseURL: imageBaseURL.isEmpty ? nil : imageBaseURL,
+                session: urlSession
+            ) {
+                let merged = Self.merge(detail: meta, source: resolvedItem)
+                let enriched = await MultiPlatformRatingsAggregator.shared.enrich(
+                    detail: merged,
+                    sourceItem: resolvedItem,
+                    omdbKey: omdbKey,
+                    mdblistKey: mdblistKey
+                )
+                saveDiskCache(enriched, key: cacheKey)
+                return enriched
+            }
+        }
+
+        switch resolvedItem.sourceKind {
         case .bangumi:
-            if let bgmId = item.bangumiId,
-               let meta = try? await Self.fetchBangumiSubjectDetail(id: bgmId, fallbackItem: item, session: urlSession) {
-                saveDiskCache(meta, key: cacheKey)
-                return meta
+            if let bgmId = resolvedItem.bangumiId,
+               let meta = try? await Self.fetchBangumiSubjectDetail(
+                    id: bgmId,
+                    fallbackItem: resolvedItem,
+                    session: urlSession
+               ) {
+                let people = await Self.fetchBangumiCharactersAndCast(id: bgmId, session: urlSession)
+                let withPeople = people.isEmpty ? meta : DiscoverDetailMetadata(
+                    itemId: meta.itemId,
+                    title: meta.title,
+                    originalTitle: meta.originalTitle,
+                    tagline: meta.tagline,
+                    overview: meta.overview,
+                    year: meta.year,
+                    releaseDate: meta.releaseDate,
+                    genres: meta.genres,
+                    countries: meta.countries,
+                    runtimeMinutes: meta.runtimeMinutes,
+                    episodeCount: meta.episodeCount,
+                    posterURL: meta.posterURL,
+                    backdropURL: meta.backdropURL,
+                    logoURL: meta.logoURL,
+                    imdbId: meta.imdbId,
+                    ratings: meta.ratings,
+                    seasons: meta.seasons,
+                    cast: people,
+                    networks: meta.networks,
+                    productionCompanies: meta.productionCompanies
+                )
+                let enriched = await MultiPlatformRatingsAggregator.shared.enrich(
+                    detail: withPeople,
+                    sourceItem: resolvedItem,
+                    omdbKey: omdbKey,
+                    mdblistKey: mdblistKey
+                )
+                saveDiskCache(enriched, key: cacheKey)
+                return enriched
             }
         case .douban:
-            if let doubanId = item.doubanId,
-               let meta = try? await Self.fetchDoubanDetail(id: doubanId, fallbackItem: item, session: urlSession) {
-                saveDiskCache(meta, key: cacheKey)
-                return meta
+            if let doubanId = resolvedItem.doubanId,
+               let meta = try? await Self.fetchDoubanDetail(
+                    id: doubanId,
+                    fallbackItem: resolvedItem,
+                    session: urlSession
+               ) {
+                let enriched = await MultiPlatformRatingsAggregator.shared.enrich(
+                    detail: meta,
+                    sourceItem: resolvedItem,
+                    omdbKey: omdbKey,
+                    mdblistKey: mdblistKey
+                )
+                saveDiskCache(enriched, key: cacheKey)
+                return enriched
             }
         case .tmdb:
             break
         }
 
         return nil
+    }
+
+    private nonisolated static func shortHash(_ value: String) -> String {
+        SHA256.hash(data: Data(value.utf8))
+            .prefix(6)
+            .map { String(format: "%02x", $0) }
+            .joined()
+    }
+
+    private nonisolated static func merge(
+        detail: DiscoverDetailMetadata,
+        source: DiscoverItem
+    ) -> DiscoverDetailMetadata {
+        let ratings = (source.ratings ?? DiscoverExternalRatings())
+            .merged(with: detail.ratings)
+        return DiscoverDetailMetadata(
+            itemId: source.id,
+            title: source.title.isEmpty ? detail.title : source.title,
+            originalTitle: source.originalTitle ?? detail.originalTitle,
+            tagline: detail.tagline,
+            overview: detail.overview.isEmpty ? source.overview : detail.overview,
+            year: source.year ?? detail.year,
+            releaseDate: source.releaseDate ?? detail.releaseDate,
+            genres: detail.genres.isEmpty ? source.genres : detail.genres,
+            countries: detail.countries,
+            runtimeMinutes: detail.runtimeMinutes,
+            episodeCount: detail.episodeCount,
+            posterURL: detail.posterURL ?? (source.posterURL.isEmpty ? nil : source.posterURL),
+            backdropURL: detail.backdropURL,
+            logoURL: detail.logoURL,
+            imdbId: detail.imdbId ?? source.imdbId,
+            ratings: ratings.hasValues ? ratings : nil,
+            seasons: detail.seasons,
+            cast: detail.cast,
+            networks: detail.networks,
+            productionCompanies: detail.productionCompanies
+        )
     }
 
     // MARK: - Bangumi API
@@ -382,6 +569,49 @@ public final class DiscoverCatalogService: ObservableObject {
             posterURL: poster,
             ratings: ratings
         )
+    }
+
+    public nonisolated static func fetchBangumiCharactersAndCast(
+        id: Int,
+        session: URLSession = .shared
+    ) async -> [DiscoverPerson] {
+        guard let url = URL(string: "https://api.bgm.tv/v0/subjects/\(id)/characters") else {
+            return []
+        }
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.setValue("Lgerkino/2.5 (iOS; metadata-enrichment)", forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return []
+        }
+
+        return rows.prefix(20).compactMap { row -> DiscoverPerson? in
+            guard let name = (row["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !name.isEmpty else {
+                return nil
+            }
+            let characterID = (row["id"] as? NSNumber)?.stringValue ?? name
+            let relation = (row["relation"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let characterImage = ((row["images"] as? [String: Any])?["large"] as? String)
+                ?? ((row["images"] as? [String: Any])?["common"] as? String)
+            let actors = row["actors"] as? [[String: Any]] ?? []
+            let actorNames = actors.compactMap { $0["name"] as? String }.filter { !$0.isEmpty }
+            let actorImage = actors.compactMap { actor -> String? in
+                let images = actor["images"] as? [String: Any]
+                return (images?["large"] as? String) ?? (images?["common"] as? String)
+            }.first
+            var roleParts: [String] = []
+            if let relation, !relation.isEmpty { roleParts.append(relation) }
+            if !actorNames.isEmpty { roleParts.append("CV " + actorNames.prefix(3).joined(separator: " / ")) }
+            return DiscoverPerson(
+                id: "bgm-c-\(characterID)",
+                name: name,
+                role: roleParts.isEmpty ? "角色" : roleParts.joined(separator: " · "),
+                avatarURL: upgradeToHTTPS(characterImage ?? actorImage ?? "")
+            )
+        }
     }
 
     // MARK: - Douban Rexxar Catalog API
@@ -653,7 +883,7 @@ public final class DiscoverCatalogService: ObservableObject {
         return envelope.payload
     }
 
-    private func hydrateFromDiskCacheIfEmpty() async {
+    private func hydrateFromDiskCacheIfEmpty(tmdbToken: String) async {
         if bangumiWeek == nil, let week: BangumiCalendarWeek = loadDiskCache(key: "bgm_calendar", maxAge: cacheTTL * 4) {
             bangumiWeek = week
             if let today = week.today() {
@@ -661,15 +891,22 @@ public final class DiscoverCatalogService: ObservableObject {
             }
         }
 
-        let mappings: [(String, DiscoverShelfKind)] = [
+        let tokenFingerprint = Self.shortHash(TMDBMetadataClient.sanitizeToken(tmdbToken))
+        var mappings: [(String, DiscoverShelfKind)] = [
             ("douban_\(DoubanFeed.movies.rawValue)", .doubanHotMovies),
             ("douban_\(DoubanFeed.television.rawValue)", .doubanHotSeries),
             ("douban_\(DoubanFeed.variety.rawValue)", .doubanHotVariety),
             ("douban_\(DoubanFeed.showing.rawValue)", .doubanShowing),
             ("douban_\(DoubanFeed.globalBest.rawValue)", .doubanGlobalBest),
-            ("tmdb_trending", .tmdbTrending),
-            ("tmdb_airing_today", .todaySeries)
+            ("tmdb_trending_\(tokenFingerprint)", .tmdbTrending),
+            ("tmdb_airing_today_\(tokenFingerprint)", .todaySeries)
         ]
+        if !tmdbToken.isEmpty {
+            mappings.append(contentsOf: [
+                ("tmdb_trending", .tmdbTrending),
+                ("tmdb_airing_today", .todaySeries)
+            ])
+        }
 
         for (key, shelf) in mappings where shelfItems[shelf] == nil {
             if let cached: [DiscoverItem] = loadDiskCache(key: key, maxAge: cacheTTL * 4), !cached.isEmpty {

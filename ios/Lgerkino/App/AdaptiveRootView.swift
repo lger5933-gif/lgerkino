@@ -14,6 +14,7 @@ struct AdaptiveRootView: View {
     @Environment(\.kinoAccentPalette) private var accentPalette
 
     @State private var isSidebarCompactRail: Bool = false
+    @State private var isSidebarOrbMode: Bool = false
     @State private var visitedTabs: Set<AppTab> = []
     @State private var popToRootCounters: [AppTab: Int] = [:]
     @Namespace private var dockNamespace
@@ -97,12 +98,14 @@ struct AdaptiveRootView: View {
 
     // MARK: - Persistent Multi-Tab Stage (Zero View Destruction on Switch)
 
-    private var persistentTabStage: some View {
+    private func persistentTabStage(contentWidth: CGFloat? = nil) -> some View {
         ZStack {
             ForEach(AppTab.allCases) { tab in
                 if visitedTabs.contains(tab) || container.selectedTab == tab {
                     let isActive = container.selectedTab == tab
                     tabRootView(for: tab, popCounter: popToRootCounters[tab, default: 0])
+                        .environment(\.kinoIsTabActive, isActive)
+                        .environment(\.kinoOverrideViewportWidth, isActive ? contentWidth : nil)
                         .opacity(isActive ? 1 : 0)
                         .allowsHitTesting(isActive)
                         .accessibilityHidden(!isActive)
@@ -138,7 +141,7 @@ struct AdaptiveRootView: View {
     private func compactFloatingDockShell(windowWidth: CGFloat) -> some View {
         let isCenteredIsland = windowWidth >= 500
         return ZStack(alignment: .bottom) {
-            persistentTabStage
+            persistentTabStage()
 
             if container.isRootTabBarVisible {
                 FloatingGlassDock(
@@ -164,74 +167,125 @@ struct AdaptiveRootView: View {
     // MARK: - iPad Regular Floating Glass Sidebar Shell
 
     private func iPadGlassSplitShell(windowWidth: CGFloat) -> some View {
-        let sidebarWidth: CGFloat = isSidebarCompactRail ? 72 : (windowWidth >= 1140 ? 214 : 196)
-        return HStack(spacing: 0) {
-            iPadSidebar
-                .frame(width: sidebarWidth)
-                .zIndex(2)
+        let sidebarWidth = isSidebarOrbMode
+            ? 0
+            : KinoLayoutMetrics.sidebarWidth(windowWidth: windowWidth, compact: isSidebarCompactRail)
+        let contentWidth = max(0, windowWidth - sidebarWidth)
 
-            persistentTabStage
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        return ZStack(alignment: .leading) {
+            persistentTabStage(contentWidth: contentWidth)
+                .frame(width: contentWidth)
+                .frame(maxHeight: .infinity)
+                .padding(.leading, sidebarWidth)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                // The content grid commits once to its final width. Only the
+                // sidebar's compositing layer animates through intermediate
+                // frames, so LazyVGrid never rebuilds dozens of times.
+                .transaction { transaction in
+                    transaction.animation = nil
+                }
                 .zIndex(1)
+
+            if isSidebarOrbMode {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Button {
+                            KinoHaptics.shared.selection()
+                            withAnimation(KinoTheme.Motion.standard) {
+                                isSidebarOrbMode = false
+                                isSidebarCompactRail = false
+                            }
+                        } label: {
+                            Image(systemName: "sidebar.left")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(accentPalette.bright)
+                                .frame(width: 48, height: 48)
+                                .kinoLiquidGlass(
+                                    tint: Color(hex: 0x0B101C).opacity(0.52),
+                                    interactive: true,
+                                    in: Circle()
+                                )
+                                .shadow(color: .black.opacity(0.34), radius: 14, y: 7)
+                        }
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.94))
+                        .accessibilityLabel("展开侧边栏")
+                        Spacer()
+                    }
+                    .padding(.leading, 16)
+                    .padding(.bottom, 16)
+                }
+                .zIndex(3)
+                .transition(.opacity.combined(with: .scale(scale: 0.82)))
+            } else {
+                iPadSidebar
+                    .frame(width: sidebarWidth)
+                    .frame(maxHeight: .infinity)
+                    .zIndex(2)
+                    .transition(.opacity)
+            }
         }
+        .animation(KinoTheme.Motion.standard, value: sidebarWidth)
     }
 
     private var iPadSidebar: some View {
         let isTranslucent = glassTheme == .translucent
-        return VStack(alignment: isSidebarCompactRail ? .center : .leading, spacing: 0) {
-            // Minimal Brand Header + Rail Collapse Toggle
-            if isSidebarCompactRail {
-                VStack(spacing: 12) {
-                    KinoBrandMark(size: 30)
-                    Button {
-                        KinoHaptics.shared.selection()
-                        withAnimation(KinoTheme.Motion.standard) {
-                            isSidebarCompactRail = false
-                        }
-                    } label: {
-                        Image(systemName: "sidebar.left")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(KinoTheme.Palette.textSecondary)
-                            .frame(width: 30, height: 30)
-                            .kinoGlassCard(cornerRadius: 15, tintOpacity: 0.55)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.top, 18)
-                .padding(.bottom, 14)
-            } else {
-                HStack(spacing: 10) {
-                    KinoBrandMark(size: 28)
-                    Text("Lgerkino")
-                        .font(.system(size: 16.5, weight: .semibold))
-                        .tracking(0.2)
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    Spacer(minLength: 4)
+        return VStack(alignment: .leading, spacing: 0) {
+            // One stable view tree. The label collapses through frame/opacity
+            // instead of replacing the header with a different branch.
+            HStack(spacing: isSidebarCompactRail ? 2 : 9) {
+                KinoBrandMark(size: 28)
+                    .frame(width: isSidebarCompactRail ? 28 : 40, height: 40)
 
+                Text("Lgerkino")
+                    .font(.system(size: 16.5, weight: .semibold))
+                    .tracking(0.2)
+                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    .lineLimit(1)
+                    .frame(maxWidth: isSidebarCompactRail ? 0 : .infinity, alignment: .leading)
+                    .clipped()
+                    .opacity(isSidebarCompactRail ? 0 : 1)
+
+                Button {
+                    KinoHaptics.shared.selection()
+                    withAnimation(KinoTheme.Motion.standard) {
+                        isSidebarCompactRail.toggle()
+                    }
+                } label: {
+                    Image(systemName: isSidebarCompactRail ? "sidebar.left" : "sidebar.leading")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        .frame(width: isSidebarCompactRail ? 20 : 26, height: 28)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isSidebarCompactRail ? "展开侧边栏" : "折叠侧边栏")
+
+                if !isSidebarCompactRail {
                     Button {
                         KinoHaptics.shared.selection()
                         withAnimation(KinoTheme.Motion.standard) {
-                            isSidebarCompactRail = true
+                            isSidebarOrbMode = true
                         }
                     } label: {
-                        Image(systemName: "sidebar.leading")
+                        Image(systemName: "circle.grid.2x2")
                             .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(KinoTheme.Palette.textSecondary)
-                            .frame(width: 28, height: 28)
-                            .kinoGlassCard(cornerRadius: 14, tintOpacity: 0.55)
+                            .foregroundStyle(KinoTheme.Palette.textTertiary)
+                            .frame(width: 26, height: 28)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("折叠侧边栏")
+                    .accessibilityLabel("最小化为悬浮球")
+                    .transition(.opacity)
                 }
-                .padding(.horizontal, 14)
-                .padding(.top, 18)
-                .padding(.bottom, 14)
             }
+            .padding(.leading, 10)
+            .padding(.trailing, 6)
+            .padding(.top, 16)
+            .padding(.bottom, 12)
 
             Rectangle()
                 .fill(isTranslucent ? Color.white.opacity(0.14) : KinoTheme.Palette.hairline)
                 .frame(height: 0.5)
-                .padding(.horizontal, isSidebarCompactRail ? 12 : 14)
+                .padding(.horizontal, 10)
                 .padding(.bottom, 12)
 
             // Navigation items
@@ -252,33 +306,30 @@ struct AdaptiveRootView: View {
                     container.toggleGlassTheme()
                 }
             } label: {
-                Group {
-                    if isSidebarCompactRail {
-                        Image(systemName: container.glassTheme.iconName)
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(KinoTheme.Palette.amberBright)
-                            .frame(width: 38, height: 36)
-                    } else {
-                        HStack(spacing: 8) {
-                            Image(systemName: container.glassTheme.iconName)
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(KinoTheme.Palette.amberBright)
-                            Text(container.glassTheme.displayName)
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(KinoTheme.Palette.textPrimary)
-                            Spacer()
-                            Image(systemName: "arrow.left.arrow.right")
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(KinoTheme.Palette.textTertiary)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                    }
+                HStack(spacing: 8) {
+                    Image(systemName: container.glassTheme.iconName)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(KinoTheme.Palette.amberBright)
+                        .frame(width: 38, height: 36)
+
+                    Text(container.glassTheme.displayName)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 0)
+
+                    Image(systemName: "arrow.left.arrow.right")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(KinoTheme.Palette.textTertiary)
                 }
+                .frame(maxWidth: isSidebarCompactRail ? 48 : .infinity)
+                .clipped()
+                .opacity(1)
                 .kinoGlassCard(cornerRadius: 12, tintOpacity: 0.58)
             }
             .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
-            .padding(.horizontal, isSidebarCompactRail ? 12 : 10)
+            .padding(.horizontal, 10)
             .padding(.bottom, 16)
         }
         .background {
@@ -324,37 +375,22 @@ struct AdaptiveRootView: View {
         return Button {
             selectOrPop(tab)
         } label: {
-            Group {
-                if isSidebarCompactRail {
-                    VStack(spacing: 3.5) {
-                        Image(systemName: isSelected ? tab.selectedSystemImage : tab.systemImage)
-                            .font(.system(size: 16.5, weight: isSelected ? .semibold : .regular))
-                            .foregroundStyle(isSelected ? accentPalette.bright : KinoTheme.Palette.textSecondary)
-                        Text(tab.title)
-                            .font(.system(size: 9.5, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? accentPalette.bright : KinoTheme.Palette.textTertiary)
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 9)
-                } else {
-                    HStack(spacing: 11) {
-                        Image(systemName: isSelected ? tab.selectedSystemImage : tab.systemImage)
-                            .font(.system(size: 15.5, weight: isSelected ? .semibold : .regular))
-                            .foregroundStyle(isSelected ? accentPalette.bright : KinoTheme.Palette.textSecondary)
-                            .frame(width: 22)
+            HStack(spacing: 0) {
+                Image(systemName: isSelected ? tab.selectedSystemImage : tab.systemImage)
+                    .font(.system(size: 16, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? accentPalette.bright : KinoTheme.Palette.textSecondary)
+                    .frame(width: 52, height: 42)
 
-                        Text(tab.title)
-                            .font(.system(size: 14, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? KinoTheme.Palette.textPrimary : KinoTheme.Palette.textSecondary)
-                            .lineLimit(1)
-
-                        Spacer(minLength: 4)
-                    }
-                    .padding(.vertical, 10)
-                    .padding(.horizontal, 12)
-                }
+                Text(tab.title)
+                    .font(.system(size: 14, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? KinoTheme.Palette.textPrimary : KinoTheme.Palette.textSecondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: isSidebarCompactRail ? 0 : .infinity, alignment: .leading)
+                    .padding(.leading, isSidebarCompactRail ? 0 : 4)
+                    .opacity(isSidebarCompactRail ? 0 : 1)
+                    .clipped()
             }
+            .frame(height: isSidebarCompactRail ? 54 : 42)
             .background {
                 if isSelected {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)

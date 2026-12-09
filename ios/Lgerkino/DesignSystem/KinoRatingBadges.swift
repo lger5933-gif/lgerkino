@@ -104,12 +104,19 @@ public enum KinoRatingLogoCache {
             drawCenteredGlyph("IMDb", in: rect, font: .systemFont(ofSize: h * 0.64, weight: .black), color: .black)
 
         case .tmdb:
-            let bg = UIBezierPath(roundedRect: rect, cornerRadius: h * 0.28)
+            // A layered teal mark loosely mirrors TMDB's double-row wordmark while
+            // remaining legible at the 12–14pt size used by the hero rating row.
+            let lowerRect = rect.offsetBy(dx: 0, dy: h * 0.12)
+            let lower = UIBezierPath(roundedRect: lowerRect, cornerRadius: h * 0.25)
+            UIColor(red: 0.01, green: 0.55, blue: 0.69, alpha: 0.72).setFill()
+            lower.fill()
+
+            let bg = UIBezierPath(roundedRect: rect.insetBy(dx: 0, dy: h * 0.04), cornerRadius: h * 0.25)
             if let grad = CGGradient(
                 colorsSpace: CGColorSpaceCreateDeviceRGB(),
                 colors: [
-                    UIColor(red: 0.56, green: 0.81, blue: 0.63, alpha: 1.0).cgColor,
-                    UIColor(red: 0.00, green: 0.71, blue: 0.89, alpha: 1.0).cgColor
+                    UIColor(red: 0.48, green: 0.87, blue: 0.58, alpha: 1.0).cgColor,
+                    UIColor(red: 0.00, green: 0.72, blue: 0.88, alpha: 1.0).cgColor
                 ] as CFArray,
                 locations: [0.0, 1.0]
             ) {
@@ -118,19 +125,35 @@ public enum KinoRatingLogoCache {
                 context.drawLinearGradient(grad, start: .zero, end: CGPoint(x: w, y: h), options: [])
                 context.restoreGState()
             }
-            drawCenteredGlyph("TMDB", in: rect, font: .systemFont(ofSize: h * 0.52, weight: .heavy), color: UIColor(red: 0.05, green: 0.15, blue: 0.25, alpha: 1.0))
+            drawCenteredGlyph("TMDB", in: rect.insetBy(dx: 0, dy: h * 0.04), font: .systemFont(ofSize: h * 0.50, weight: .heavy), color: UIColor(red: 0.03, green: 0.16, blue: 0.24, alpha: 1.0))
 
         case .trakt:
-            let bg = UIBezierPath(ovalIn: rect)
-            UIColor(red: 0.93, green: 0.11, blue: 0.14, alpha: 1.0).setFill()
-            bg.fill()
+            let bg = UIBezierPath(roundedRect: rect, cornerRadius: h * 0.25)
+            if let grad = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: [
+                    UIColor(red: 0.62, green: 0.26, blue: 0.78, alpha: 1.0).cgColor,
+                    UIColor(red: 0.90, green: 0.22, blue: 0.48, alpha: 1.0).cgColor
+                ] as CFArray,
+                locations: [0.0, 1.0]
+            ) {
+                context.saveGState()
+                bg.addClip()
+                context.drawLinearGradient(grad, start: .zero, end: CGPoint(x: w, y: h), options: [])
+                context.restoreGState()
+            }
+            let inset = rect.insetBy(dx: h * 0.12, dy: h * 0.12)
+            let frame = UIBezierPath(roundedRect: inset, cornerRadius: h * 0.18)
+            frame.lineWidth = max(0.8, h * 0.06)
+            UIColor.white.withAlphaComponent(0.92).setStroke()
+            frame.stroke()
             let check = UIBezierPath()
-            check.lineWidth = max(1.2, h * 0.13)
+            check.lineWidth = max(1.1, h * 0.11)
             check.lineCapStyle = .round
             check.lineJoinStyle = .round
-            check.move(to: CGPoint(x: w * 0.28, y: h * 0.52))
-            check.addLine(to: CGPoint(x: w * 0.44, y: h * 0.68))
-            check.addLine(to: CGPoint(x: w * 0.74, y: h * 0.34))
+            check.move(to: CGPoint(x: w * 0.30, y: h * 0.52))
+            check.addLine(to: CGPoint(x: w * 0.44, y: h * 0.66))
+            check.addLine(to: CGPoint(x: w * 0.71, y: h * 0.36))
             UIColor.white.setStroke()
             check.stroke()
 
@@ -160,10 +183,25 @@ public enum KinoRatingLogoCache {
 
         case .tomatometer(let fresh):
             if fresh {
+                UIColor(red: 0.22, green: 0.74, blue: 0.22, alpha: 1.0).setFill()
+                let stem = UIBezierPath()
+                stem.lineWidth = max(1.0, h * 0.10)
+                stem.lineCapStyle = .round
+                stem.move(to: CGPoint(x: w * 0.50, y: h * 0.17))
+                stem.addLine(to: CGPoint(x: w * 0.50, y: h * 0.02))
+                stem.stroke()
+
+                let leaf = UIBezierPath()
+                leaf.move(to: CGPoint(x: w * 0.49, y: h * 0.11))
+                leaf.addLine(to: CGPoint(x: w * 0.70, y: h * 0.04))
+                leaf.addLine(to: CGPoint(x: w * 0.64, y: h * 0.19))
+                leaf.close()
+                leaf.fill()
+
                 UIColor(red: 0.98, green: 0.20, blue: 0.04, alpha: 1.0).setFill()
                 UIBezierPath(ovalIn: CGRect(x: w * 0.08, y: h * 0.18, width: w * 0.84, height: h * 0.78)).fill()
-                UIColor(red: 0.22, green: 0.74, blue: 0.22, alpha: 1.0).setFill()
-                UIBezierPath(roundedRect: CGRect(x: w * 0.34, y: h * 0.04, width: w * 0.32, height: h * 0.20), cornerRadius: h * 0.08).fill()
+                UIColor.white.withAlphaComponent(0.30).setFill()
+                UIBezierPath(ovalIn: CGRect(x: w * 0.22, y: h * 0.28, width: w * 0.20, height: h * 0.16)).fill()
             } else {
                 UIColor(red: 0.04, green: 0.78, blue: 0.33, alpha: 1.0).setFill()
                 UIBezierPath(ovalIn: CGRect(x: w * 0.10, y: h * 0.16, width: w * 0.80, height: h * 0.72)).fill()
@@ -183,6 +221,17 @@ public enum KinoRatingLogoCache {
             cup.addLine(to: CGPoint(x: w * 0.26, y: h * 0.96))
             cup.close()
             cup.fill()
+
+            UIColor.white.withAlphaComponent(0.74).setStroke()
+            let stripes = UIBezierPath()
+            stripes.lineWidth = max(0.65, h * 0.045)
+            stripes.move(to: CGPoint(x: w * 0.36, y: h * 0.36))
+            stripes.addLine(to: CGPoint(x: w * 0.30, y: h * 0.92))
+            stripes.move(to: CGPoint(x: w * 0.52, y: h * 0.36))
+            stripes.addLine(to: CGPoint(x: w * 0.50, y: h * 0.94))
+            stripes.move(to: CGPoint(x: w * 0.68, y: h * 0.36))
+            stripes.addLine(to: CGPoint(x: w * 0.72, y: h * 0.92))
+            stripes.stroke()
         }
     }
 
@@ -236,7 +285,7 @@ public struct KinoRatingBadge: View {
             #endif
 
             Text(value.score)
-                .font(.system(size: size * 0.94, weight: .semibold, design: .rounded).monospacedDigit())
+                .font(.system(size: size * 0.94, weight: .bold, design: .rounded).monospacedDigit())
                 .lineLimit(1)
                 .fixedSize()
         }
@@ -284,12 +333,18 @@ public struct KinoRatingBadgeRow: View {
                 row
                     .environment(\.colorScheme, .dark)
                     .foregroundStyle(.white)
-                    .padding(.horizontal, size * 0.68)
-                    .padding(.vertical, size * 0.36)
-                    .background(Color.black.opacity(0.42), in: Capsule(style: .continuous))
+                    .padding(.horizontal, max(10, size * 0.86))
+                    .padding(.vertical, max(5.5, size * 0.46))
+                    .background {
+                        ZStack {
+                            Rectangle().fill(.ultraThinMaterial)
+                            Color.black.opacity(0.56)
+                        }
+                        .clipShape(Capsule(style: .continuous))
+                    }
                     .overlay {
                         Capsule(style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
+                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
                     }
             } else {
                 row

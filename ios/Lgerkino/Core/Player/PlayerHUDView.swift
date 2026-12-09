@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Ultra-minimalist, overflow-proof Obsidian + Warm Amber player HUD:
 /// - Strict viewport clamping guarantees Back, Play, Settings & Fullscreen buttons are ALWAYS reachable in portrait & landscape
@@ -6,9 +9,6 @@ import SwiftUI
 /// - Tactile micro-animations: orbital buffering ring with live speed, directional skip kick, heart burst & floating drag time bubble
 struct PlayerHUDView: View {
     @EnvironmentObject private var container: AppContainer
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.kinoGlassTheme) private var glassTheme
-
     @ObservedObject var coordinator: PlayerCoordinator
     @ObservedObject var danmuEngine: DanmuEngine
     @ObservedObject var castManager: CastManager
@@ -22,6 +22,7 @@ struct PlayerHUDView: View {
     @Binding var isHUDVisible: Bool
     @Binding var isScreenLocked: Bool
     @Binding var showTelemetryOverlay: Bool
+    @Binding var isTransientControlOpen: Bool
     let onClose: () -> Void
     let onInteraction: () -> Void
 
@@ -30,6 +31,8 @@ struct PlayerHUDView: View {
     @State private var skipBackSpin: Double = 0
     @State private var skipForwardSpin: Double = 0
     @State private var followHeartPop: Bool = false
+    @State private var showSpeedPicker: Bool = false
+    @State private var scrubPreviewTime: TimeInterval?
 
     private enum PlayerDrawer: String, Identifiable {
         case danmu
@@ -58,7 +61,7 @@ struct PlayerHUDView: View {
                             startPoint: .top,
                             endPoint: .bottom
                         )
-                        .frame(height: 82)
+                        .frame(height: 96)
 
                         Spacer()
 
@@ -67,7 +70,7 @@ struct PlayerHUDView: View {
                             startPoint: .top,
                             endPoint: .bottom
                         )
-                        .frame(height: coordinator.currentRequest?.isLive == true ? 92 : 116)
+                        .frame(height: 136)
                     }
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
@@ -75,14 +78,14 @@ struct PlayerHUDView: View {
                 }
 
                 // Live parameter telemetry card (top-left under top bar)
-                if showTelemetryOverlay {
+                if isHUDVisible && !isScreenLocked && (showTelemetryOverlay || isLandscape) {
                     VStack {
                         HStack {
                             telemetryFloatingCard
                             Spacer()
                         }
-                        .padding(.top, isHUDVisible ? 58 : 16)
-                        .padding(.leading, 16)
+                        .padding(.top, 62)
+                        .padding(.leading, isLandscape ? 20 : 16)
                         Spacer()
                     }
                     .allowsHitTesting(false)
@@ -147,7 +150,7 @@ struct PlayerHUDView: View {
                     .padding(18)
                     .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.88)
                     .transition(.scale(scale: 0.94).combined(with: .opacity))
-                } else if coordinator.isBuffering {
+                } else if coordinator.isBuffering && !isHUDVisible {
                     HStack(spacing: 9) {
                         KinoOrbitSpinner(size: 16, lineWidth: 2.0)
                         if let speed = coordinator.bufferingSpeedText {
@@ -202,19 +205,31 @@ struct PlayerHUDView: View {
                                 onInteraction()
                             } label: {
                                 Image(systemName: "lock.open")
-                                    .font(.system(size: 13.5, weight: .medium))
-                                    .foregroundStyle(KinoTheme.Palette.textPrimary)
-                                    .frame(width: 36, height: 36)
-                                    .kinoGlassCard(cornerRadius: 18, tintOpacity: 0.62)
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 42, height: 42)
+                                    .playerChromeGlass(in: Circle())
                             }
                             .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
-                            .padding(.leading, 14)
+                            .padding(.leading, isLandscape ? 18 : 14)
 
                             Spacer()
                         }
 
                         VStack(spacing: 0) {
-                            topBar(viewportWidth: viewportWidth)
+                            topBar(viewportWidth: viewportWidth, isLandscape: isLandscape)
+                            Spacer(minLength: 0)
+
+                            VStack(spacing: 7) {
+                                centerTransportCluster(isLandscape: isLandscape)
+                                if coordinator.isBuffering {
+                                    Text(coordinator.bufferingSpeedText ?? "缓冲中")
+                                        .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
+                                        .foregroundStyle(.white.opacity(0.88))
+                                        .shadow(color: .black.opacity(0.7), radius: 2, y: 1)
+                                }
+                            }
+
                             Spacer(minLength: 0)
 
                             if let req = coordinator.currentRequest, req.introSkipSeconds > 0 {
@@ -227,7 +242,7 @@ struct PlayerHUDView: View {
                                 }
                             }
 
-                            bottomDock(viewportWidth: viewportWidth, isLandscape: isLandscape)
+                            bottomFloatingControls(viewportWidth: viewportWidth, isLandscape: isLandscape)
                         }
                         .frame(width: viewportWidth)
                     }
@@ -240,6 +255,14 @@ struct PlayerHUDView: View {
         }
         .onChange(of: activeDrawer) { drawer in
             danmuEngine.shouldPublishRenderStats = (drawer == .danmu) || showTelemetryOverlay
+            isTransientControlOpen = drawer != nil || showSpeedPicker
+        }
+        .onChange(of: showSpeedPicker) { _ in
+            isTransientControlOpen = activeDrawer != nil || showSpeedPicker
+            if showSpeedPicker { onInteraction() }
+        }
+        .onChange(of: scrubPreviewTime) { preview in
+            isTransientControlOpen = activeDrawer != nil || showSpeedPicker || preview != nil
         }
         .sheet(item: $activeDrawer) { drawer in
             drawerContent(for: drawer)
@@ -248,120 +271,257 @@ struct PlayerHUDView: View {
         }
     }
 
-    // MARK: - Overflow-Proof Floating Glass Top Bar
+    // MARK: - Unified Cinema Top Chrome
 
-    private func topBar(viewportWidth: CGFloat) -> some View {
-        HStack(spacing: 8) {
+    private func topBar(viewportWidth: CGFloat, isLandscape: Bool) -> some View {
+        let compact = !isLandscape || viewportWidth < 520
+        let title = [coordinator.currentRequest?.title, coordinator.currentRequest?.subtitle]
+            .compactMap { value -> String? in
+                guard let value, !value.isEmpty else { return nil }
+                return value
+            }
+            .joined(separator: " · ")
+
+        return HStack(spacing: isLandscape ? 10 : 8) {
             Button {
                 KinoHaptics.shared.tap()
                 onClose()
             } label: {
-                Image(systemName: "chevron.backward")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    .frame(width: 38, height: 38)
-                    .kinoGlassCard(cornerRadius: 19, tintOpacity: 0.66, liveBlur: true)
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: isLandscape ? 42 : 38, height: isLandscape ? 42 : 38)
+                    .playerChromeGlass(in: Circle())
             }
             .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
             .fixedSize()
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text(coordinator.currentRequest?.title ?? "Lgerkino")
-                    .font(.system(size: 14.5, weight: .semibold))
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+            Text(title.isEmpty ? "Lgerkino" : title)
+                .font(.system(size: 15.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .shadow(color: .black.opacity(0.65), radius: 3, y: 1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .layoutPriority(0)
 
-                if let sub = coordinator.currentRequest?.subtitle, !sub.isEmpty {
-                    Text(sub)
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .layoutPriority(0)
+            angelLiveFollowButton
 
-            HStack(spacing: 7) {
-                // 1-Tap Follow button when watching an Angel Live streamer
-                if case .angelLive(let pluginKey, let platform, let platformName, let roomId, let userId, let anchorName, _, _, _) = coordinator.currentRequest?.liveContext {
-                    let followed = container.store.isLiveStreamerFollowed(platform: platform, roomId: roomId)
-                    Button {
-                        KinoHaptics.shared.selection()
-                        let nowFollowed = container.store.toggleFollowLiveStreamer(
-                            pluginKey: pluginKey,
-                            platform: platform,
-                            platformName: platformName,
-                            roomId: roomId,
-                            userId: userId,
-                            userName: anchorName,
-                            roomTitle: coordinator.currentRequest?.title ?? anchorName
-                        )
-                        if nowFollowed {
-                            withAnimation(KinoTheme.Motion.bouncy) { followHeartPop = true }
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
-                                withAnimation(KinoTheme.Motion.snappy) { followHeartPop = false }
-                            }
-                        }
-                        coordinator.showToast(nowFollowed ? "已关注 \(anchorName)" : "已取消关注")
-                        onInteraction()
-                    } label: {
-                        Image(systemName: followed ? "heart.fill" : "heart")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(followed ? KinoTheme.Palette.liveRed : KinoTheme.Palette.textPrimary)
-                            .scaleEffect(followHeartPop ? 1.32 : 1.0)
-                            .frame(width: 36, height: 36)
-                            .kinoGlassCard(cornerRadius: 18, tintOpacity: 0.58, highlighted: followed)
-                    }
-                    .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
-                }
-
-                // Cast (AirPlay + DLNA)
-                hudIconButton(
-                    icon: "airplayvideo",
-                    active: castManager.activeDevice != nil
-                ) {
-                    castManager.startDiscovery()
-                    activeDrawer = .cast
-                }
-
-                // Picture in Picture
-                if coordinator.isPiPPossible {
-                    hudIconButton(
-                        icon: coordinator.isPiPActive ? "pip.exit" : "pip.enter",
-                        active: coordinator.isPiPActive
-                    ) {
-                        coordinator.togglePiP()
-                    }
-                }
-
-                // Settings (Speed / Aspect / Engine / Telemetry)
-                hudIconButton(icon: "slider.horizontal.3", active: showTelemetryOverlay) {
-                    activeDrawer = .settings
-                }
-            }
-            .fixedSize()
+            playerTopChromeCapsule(compact: compact, isLandscape: isLandscape)
+                .fixedSize()
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, isLandscape ? 20 : 16)
         .padding(.top, 8)
         .frame(width: viewportWidth)
     }
 
-    // MARK: - Overflow-Proof Floating Glass Bottom Transport Dock
+    @ViewBuilder
+    private var angelLiveFollowButton: some View {
+        if case .angelLive(let pluginKey, let platform, let platformName, let roomId, let userId, let anchorName, _, _, _) = coordinator.currentRequest?.liveContext {
+            let followed = container.store.isLiveStreamerFollowed(platform: platform, roomId: roomId)
+            Button {
+                KinoHaptics.shared.selection()
+                let nowFollowed = container.store.toggleFollowLiveStreamer(
+                    pluginKey: pluginKey,
+                    platform: platform,
+                    platformName: platformName,
+                    roomId: roomId,
+                    userId: userId,
+                    userName: anchorName,
+                    roomTitle: coordinator.currentRequest?.title ?? anchorName
+                )
+                if nowFollowed {
+                    withAnimation(KinoTheme.Motion.bouncy) { followHeartPop = true }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                        withAnimation(KinoTheme.Motion.snappy) { followHeartPop = false }
+                    }
+                }
+                coordinator.showToast(nowFollowed ? "已关注 \(anchorName)" : "已取消关注")
+                onInteraction()
+            } label: {
+                Image(systemName: followed ? "heart.fill" : "heart")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(followed ? KinoTheme.Palette.liveRed : .white)
+                    .scaleEffect(followHeartPop ? 1.32 : 1.0)
+                    .frame(width: 36, height: 36)
+                    .playerChromeGlass(in: Circle())
+            }
+            .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
+        }
+    }
 
-    private func bottomDock(viewportWidth: CGFloat, isLandscape: Bool) -> some View {
+    private func playerTopChromeCapsule(compact: Bool, isLandscape: Bool) -> some View {
+        HStack(spacing: 1) {
+            if !compact {
+                PlayerSystemStatusCluster()
+                    .padding(.horizontal, 6)
+
+                Rectangle()
+                    .fill(Color.white.opacity(0.16))
+                    .frame(width: 0.5, height: 20)
+            }
+
+            playerChromeIcon("airplayvideo", active: castManager.activeDevice != nil) {
+                castManager.startDiscovery()
+                activeDrawer = .cast
+            }
+
+            if coordinator.isPiPPossible {
+                playerChromeIcon(coordinator.isPiPActive ? "pip.exit" : "pip.enter", active: coordinator.isPiPActive) {
+                    coordinator.togglePiP()
+                }
+            }
+
+            if !compact {
+                playerChromeIcon("aspectratio", active: coordinator.aspectMode != .fit) {
+                    coordinator.cycleAspectMode()
+                }
+            }
+
+            playerChromeIcon(
+                danmuEngine.settings.enabled ? "captions.bubble.fill" : "captions.bubble",
+                active: danmuEngine.settings.enabled
+            ) {
+                activeDrawer = .danmu
+            }
+
+            playerChromeIcon(
+                coordinator.subtitleTracks.isEmpty && coordinator.audioTracks.isEmpty ? "text.bubble" : "text.bubble.fill",
+                active: !coordinator.subtitleTracks.isEmpty || !coordinator.audioTracks.isEmpty
+            ) {
+                activeDrawer = .tracks
+            }
+
+            playerChromeIcon("rectangle.portrait.rotate", active: false) {
+                orientation.toggleOrientation(currentlyLandscape: isLandscape)
+            }
+
+            playerChromeIcon("gearshape.fill", active: showTelemetryOverlay) {
+                activeDrawer = .settings
+            }
+        }
+        .padding(3)
+        .playerChromeGlass(in: Capsule(style: .continuous))
+    }
+
+    private func playerChromeIcon(_ icon: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            KinoHaptics.shared.tap()
+            action()
+            onInteraction()
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(active ? KinoTheme.Palette.amberBright : Color.white.opacity(0.94))
+                .frame(width: 36, height: 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(KinoPressButtonStyle(scale: 0.90, triggerHaptic: false))
+    }
+
+    private func centerTransportCluster(isLandscape: Bool) -> some View {
         let isLive = coordinator.currentRequest?.isLive == true
-        let isTranslucent = glassTheme == .translucent
-        let dockRadius: CGFloat = isLive ? 24 : 22
-        let maxDockWidth: CGFloat = horizontalSizeClass == .regular
-            ? min(740, viewportWidth - 32)
-            : max(260, viewportWidth - (isLandscape ? 32 : 24))
+        let sideSize: CGFloat = isLandscape ? 56 : 46
+        let mainSize: CGFloat = isLandscape ? 72 : 60
 
-        return VStack(spacing: isLive ? 0 : 8) {
+        return HStack(spacing: isLandscape ? 36 : 26) {
             if !isLive {
-                PlayerScrubberRow(
+                Button {
+                    KinoHaptics.shared.soft()
+                    withAnimation(KinoTheme.Motion.bouncy) { skipBackSpin = -28 }
+                    coordinator.seekBy(delta: -10)
+                    onInteraction()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                        withAnimation(KinoTheme.Motion.snappy) { skipBackSpin = 0 }
+                    }
+                } label: {
+                    Image(systemName: "gobackward.10")
+                        .font(.system(size: isLandscape ? 22 : 20, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .rotationEffect(.degrees(skipBackSpin))
+                        .frame(width: sideSize, height: sideSize)
+                        .playerChromeGlass(in: Circle())
+                }
+                .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
+            }
+
+            Button {
+                KinoHaptics.shared.tap()
+                coordinator.togglePlayPause()
+                onInteraction()
+            } label: {
+                ZStack {
+                    if coordinator.isBuffering {
+                        KinoOrbitSpinner(size: mainSize + 14, lineWidth: 2.2)
+                    }
+                    Image(systemName: coordinator.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 28, weight: .bold))
+                        .foregroundStyle(.white)
+                        .offset(x: coordinator.isPlaying ? 0 : 2)
+                        .frame(width: mainSize, height: mainSize)
+                        .playerChromeGlass(in: Circle())
+                }
+                .frame(width: mainSize + 18, height: mainSize + 18)
+                .contentShape(Circle())
+            }
+            .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
+
+            if !isLive {
+                Button {
+                    KinoHaptics.shared.soft()
+                    withAnimation(KinoTheme.Motion.bouncy) { skipForwardSpin = 28 }
+                    coordinator.seekBy(delta: 10)
+                    onInteraction()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                        withAnimation(KinoTheme.Motion.snappy) { skipForwardSpin = 0 }
+                    }
+                } label: {
+                    Image(systemName: "goforward.10")
+                        .font(.system(size: isLandscape ? 22 : 20, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .rotationEffect(.degrees(skipForwardSpin))
+                        .frame(width: sideSize, height: sideSize)
+                        .playerChromeGlass(in: Circle())
+                }
+                .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
+            }
+        }
+    }
+
+    // MARK: - Floating Cinema Bottom Chrome
+
+    private func bottomFloatingControls(viewportWidth: CGFloat, isLandscape: Bool) -> some View {
+        let isLive = coordinator.currentRequest?.isLive == true
+        let horizontalPadding: CGFloat = isLandscape ? 22 : 16
+
+        return VStack(spacing: 8) {
+            if isLandscape && !isLive && !coordinator.metrics.technicalSpecificationTags.isEmpty {
+                HStack {
+                    Spacer(minLength: 0)
+                    Text(coordinator.metrics.technicalSpecificationTags.joined(separator: "   "))
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.92))
+                        .lineLimit(1)
+                        .shadow(color: .black.opacity(0.72), radius: 3, y: 1)
+                }
+            }
+
+            HStack(spacing: 10) {
+                PlayerTimePillView(
                     timeline: coordinator.timelineState,
+                    isLive: isLive,
+                    previewTime: scrubPreviewTime
+                )
+
+                Spacer(minLength: 8)
+
+                playerActionCapsule(isLive: isLive)
+            }
+
+            if !isLive {
+                PlayerCinemaScrubberBar(
+                    timeline: coordinator.timelineState,
+                    previewTime: $scrubPreviewTime,
                     onSeekCommit: { target in
                         coordinator.seek(to: target, autoPlay: coordinator.isPlaying)
                         KinoHaptics.shared.soft()
@@ -370,217 +530,149 @@ struct PlayerHUDView: View {
                     onScrubInteract: onInteraction
                 )
             }
+        }
+        .padding(.horizontal, horizontalPadding)
+        .padding(.bottom, isLandscape ? 10 : 12)
+    }
 
-            HStack(spacing: 8) {
-                // PINNED LEFT: Play/Pause (always reachable, never pushed off-screen!)
+    private func playerActionCapsule(isLive: Bool) -> some View {
+        HStack(spacing: 0) {
+            if !isLive {
                 Button {
-                    KinoHaptics.shared.tap()
-                    coordinator.togglePlayPause()
-                    onInteraction()
-                } label: {
-                    Image(systemName: coordinator.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 16.5, weight: .semibold))
-                        .foregroundStyle(KinoTheme.Palette.amberBright)
-                        .frame(width: 38, height: 36)
-                        .background(
-                            KinoTheme.Palette.amber.opacity(0.16),
-                            in: Circle()
-                        )
-                        .contentShape(Circle())
-                }
-                .buttonStyle(KinoPressButtonStyle(scale: 0.90, triggerHaptic: false))
-                .fixedSize()
-
-                // FLEXIBLE MIDDLE: Scrollable sleek controls strip (never overflows portrait or landscape!)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 7) {
-                        if !isLive {
-                            Button {
-                                KinoHaptics.shared.soft()
-                                withAnimation(KinoTheme.Motion.bouncy) { skipBackSpin -= 28 }
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                                    withAnimation(KinoTheme.Motion.snappy) { skipBackSpin = 0 }
-                                }
-                                coordinator.seekBy(delta: -10)
-                                onInteraction()
-                            } label: {
-                                Image(systemName: "gobackward.10")
-                                    .font(.system(size: 15, weight: .medium))
-                                    .foregroundStyle(KinoTheme.Palette.textPrimary.opacity(0.92))
-                                    .rotationEffect(.degrees(skipBackSpin))
-                                    .frame(width: 34, height: 34)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(KinoPressButtonStyle(scale: 0.90, triggerHaptic: false))
-
-                            Button {
-                                KinoHaptics.shared.soft()
-                                withAnimation(KinoTheme.Motion.bouncy) { skipForwardSpin += 28 }
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                                    withAnimation(KinoTheme.Motion.snappy) { skipForwardSpin = 0 }
-                                }
-                                coordinator.seekBy(delta: 10)
-                                onInteraction()
-                            } label: {
-                                Image(systemName: "goforward.10")
-                                    .font(.system(size: 15, weight: .medium))
-                                    .foregroundStyle(KinoTheme.Palette.textPrimary.opacity(0.92))
-                                    .rotationEffect(.degrees(skipForwardSpin))
-                                    .frame(width: 34, height: 34)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(KinoPressButtonStyle(scale: 0.90, triggerHaptic: false))
-                        } else {
-                            Button {
-                                KinoHaptics.shared.tap()
-                                coordinator.reloadCurrentStream()
-                                onInteraction()
-                            } label: {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(KinoTheme.Palette.textPrimary.opacity(0.92))
-                                    .frame(width: 34, height: 34)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(KinoPressButtonStyle(scale: 0.90, triggerHaptic: false))
-
-                            HStack(spacing: 4) {
-                                KinoPulseDot(color: KinoTheme.Palette.liveRed, size: 5.5)
-                                Text("LIVE")
-                                    .font(.system(size: 10.5, weight: .bold).monospacedDigit())
-                                    .foregroundStyle(KinoTheme.Palette.textPrimary)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(KinoTheme.Palette.liveRed.opacity(0.20), in: Capsule(style: .continuous))
-                            .fixedSize(horizontal: true, vertical: false)
-                        }
-
-                        // Danmu toggle / drawer
-                        Button {
-                            KinoHaptics.shared.selection()
-                            activeDrawer = .danmu
-                            onInteraction()
-                        } label: {
-                            Image(systemName: danmuEngine.settings.enabled ? "captions.bubble.fill" : "captions.bubble")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(danmuEngine.settings.enabled ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary)
-                                .frame(width: 34, height: 32)
-                                .background(
-                                    danmuEngine.settings.enabled ? KinoTheme.Palette.amberGlow : Color.white.opacity(0.08),
-                                    in: Capsule(style: .continuous)
-                                )
-                        }
-                        .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
-
-                        if !isLive {
-                            hudCapsulePill(
-                                title: String(format: "%.2gx", coordinator.playbackRate),
-                                highlighted: abs(coordinator.playbackRate - 1.0) > 0.01
-                            ) {
-                                activeDrawer = .settings
-                            }
-                        }
-
-                        if let liveLabel = coordinator.currentRequest?.liveContext?.currentQualityLabel {
-                            hudCapsulePill(title: liveLabel, highlighted: true) {
-                                activeDrawer = .liveStream
-                            }
-                        }
-
-                        if let biliCtx = coordinator.currentRequest?.bilibiliContext {
-                            hudCapsulePill(
-                                title: compactQualityLabel(biliCtx.activeQualityLabel),
-                                highlighted: true
-                            ) {
-                                activeDrawer = .bilibiliStream
-                            }
-                        }
-
-                        if let eps = coordinator.currentRequest?.episodes, eps.count > 1 {
-                            hudCapsulePill(title: "选集", highlighted: false) {
-                                activeDrawer = .episodes
-                            }
-                        }
-
-                        if !coordinator.audioTracks.isEmpty || !coordinator.subtitleTracks.isEmpty {
-                            hudCapsulePill(title: "音轨", highlighted: false) {
-                                activeDrawer = .tracks
-                            }
-                        }
-
-                        // Aspect cycle icon
-                        Button {
-                            KinoHaptics.shared.selection()
-                            coordinator.cycleAspectMode()
-                            onInteraction()
-                        } label: {
-                            Image(systemName: "aspectratio")
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(coordinator.aspectMode != .fit ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary.opacity(0.9))
-                                .frame(width: 32, height: 32)
-                                .background(
-                                    coordinator.aspectMode != .fit ? KinoTheme.Palette.amberGlow : Color.white.opacity(0.08),
-                                    in: Circle()
-                                )
-                        }
-                        .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
+                    KinoHaptics.shared.selection()
+                    withAnimation(KinoTheme.Motion.snappy) {
+                        showSpeedPicker.toggle()
                     }
-                    .padding(.vertical, 1)
-                }
-                .frame(maxWidth: .infinity)
-
-                // PINNED RIGHT: Fullscreen / Rotate (ALWAYS visible & generous 38x36 hit area!)
-                Button {
-                    KinoHaptics.shared.tap()
-                    orientation.toggleOrientation(currentlyLandscape: isLandscape)
                     onInteraction()
                 } label: {
-                    Image(systemName: isLandscape ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(isLandscape ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary)
-                        .frame(width: 38, height: 36)
-                        .background(
-                            isLandscape ? KinoTheme.Palette.amberGlow : Color.white.opacity(0.10),
-                            in: Circle()
-                        )
-                        .contentShape(Circle())
+                    Text(abs(coordinator.playbackRate - 1.0) < 0.01
+                         ? "倍速"
+                         : String(format: "%.2gx", coordinator.playbackRate))
+                        .font(.system(size: 13, weight: .medium, design: .rounded).monospacedDigit())
+                        .foregroundStyle(abs(coordinator.playbackRate - 1.0) < 0.01
+                                         ? Color.white.opacity(0.94)
+                                         : KinoTheme.Palette.amberBright)
+                        .padding(.horizontal, 13)
+                        .frame(height: 36)
                 }
-                .buttonStyle(KinoPressButtonStyle(scale: 0.90, triggerHaptic: false))
-                .fixedSize()
-                .accessibilityLabel(isLandscape ? "退出全屏" : "全屏横屏")
+                .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
+                .popover(isPresented: $showSpeedPicker, arrowEdge: .bottom) {
+                    speedQuickPicker
+                }
+            }
+
+            if let liveLabel = coordinator.currentRequest?.liveContext?.currentQualityLabel {
+                actionDivider
+                Button {
+                    activeDrawer = .liveStream
+                    onInteraction()
+                } label: {
+                    Text(liveLabel)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(KinoTheme.Palette.amberBright)
+                        .padding(.horizontal, 11)
+                        .frame(height: 36)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if let biliCtx = coordinator.currentRequest?.bilibiliContext {
+                actionDivider
+                Button {
+                    activeDrawer = .bilibiliStream
+                    onInteraction()
+                } label: {
+                    Text(compactQualityLabel(biliCtx.activeQualityLabel))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(KinoTheme.Palette.amberBright)
+                        .padding(.horizontal, 11)
+                        .frame(height: 36)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if let eps = coordinator.currentRequest?.episodes, eps.count > 1 {
+                actionDivider
+                Button {
+                    activeDrawer = .episodes
+                    onInteraction()
+                } label: {
+                    Label("选集", systemImage: "rectangle.stack")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .labelStyle(.titleAndIcon)
+                        .foregroundStyle(.white.opacity(0.94))
+                        .padding(.horizontal, 11)
+                        .frame(height: 36)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if coordinator.hasNextEpisode {
+                actionDivider
+                Button {
+                    KinoHaptics.shared.tap()
+                    _ = coordinator.playNextEpisode()
+                    onInteraction()
+                } label: {
+                    Image(systemName: "forward.end.fill")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 38, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
+                .accessibilityLabel("下一集")
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, isLive ? 9 : 10)
-        .frame(width: maxDockWidth)
+        .padding(.horizontal, 3)
         .background {
-            ZStack {
-                RoundedRectangle(cornerRadius: dockRadius, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                RoundedRectangle(cornerRadius: dockRadius, style: .continuous)
-                    .fill(
-                        isTranslucent
-                            ? Color.white.opacity(0.10)
-                            : Color(hex: 0x090C12).opacity(0.56)
-                    )
-                RoundedRectangle(cornerRadius: dockRadius, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(isTranslucent ? 0.16 : 0.08),
-                                Color.clear
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                RoundedRectangle(cornerRadius: dockRadius, style: .continuous)
-                    .strokeBorder(KinoTheme.Palette.glassRim(for: glassTheme), lineWidth: isTranslucent ? 0.8 : 0.65)
-            }
-            .shadow(color: Color.black.opacity(0.42), radius: 20, x: 0, y: 8)
+            Capsule(style: .continuous)
+                .fill(.ultraThinMaterial)
+            Capsule(style: .continuous)
+                .fill(Color.black.opacity(0.34))
         }
-        .padding(.bottom, isLandscape ? 8 : 10)
+        .clipShape(Capsule(style: .continuous))
+        .overlay {
+            Capsule(style: .continuous)
+                .strokeBorder(Color.white.opacity(0.13), lineWidth: 0.65)
+        }
+        .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
+    }
+
+    private var actionDivider: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.12))
+            .frame(width: 0.5, height: 18)
+    }
+
+    private var speedQuickPicker: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("播放倍速")
+                .font(.system(size: 14, weight: .semibold))
+            HStack(spacing: 6) {
+                ForEach([0.75, 1.0, 1.25, 1.5, 2.0, 3.0], id: \.self) { rate in
+                    let selected = abs(coordinator.playbackRate - Float(rate)) < 0.01
+                    Button {
+                        coordinator.setPlaybackRate(Float(rate))
+                        showSpeedPicker = false
+                        onInteraction()
+                    } label: {
+                        Text(rate == 1.0 ? "1.0x" : String(format: "%.2gx", rate))
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(selected ? Color.black : Color.primary)
+                            .frame(minWidth: 42)
+                            .padding(.vertical, 8)
+                            .background(
+                                selected ? KinoTheme.Palette.amberBright : Color.primary.opacity(0.08),
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(14)
+        .preferredColorScheme(.dark)
     }
 
     private func compactQualityLabel(_ raw: String) -> String {
@@ -633,41 +725,50 @@ struct PlayerHUDView: View {
 
     private var telemetryFloatingCard: some View {
         let m = coordinator.metrics
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                KinoPulseDot(color: KinoTheme.Palette.onlineGreen, size: 5.5)
-                Text("TELEMETRY")
-                    .font(KinoTheme.Typography.micro)
-                    .tracking(0.8)
-                    .foregroundStyle(KinoTheme.Palette.amberBright)
+        let video = [
+            m.videoCodec == "—" ? "" : m.videoCodec.uppercased(),
+            m.resolution == "—" ? "" : m.resolution,
+            m.sourceFPS > 0.5 ? String(format: "%.2f fps", m.sourceFPS) : ""
+        ]
+        .filter { !$0.isEmpty }
+        .joined(separator: " · ")
+
+        let audio = m.audioDescription.isEmpty
+            ? (coordinator.audioTracks.first(where: \.isSelected)?.title ?? "")
+            : m.audioDescription
+
+        var rateParts: [String] = []
+        if !m.bitrateMbpsText.isEmpty { rateParts.append("码率 \(m.bitrateMbpsText)") }
+        if !m.downloadSpeedText.isEmpty { rateParts.append("下载 \(m.downloadSpeedText)") }
+        let rate = rateParts.joined(separator: " · ")
+
+        let storage = !m.fileSizeText.isEmpty
+            ? "文件大小 \(m.fileSizeText)"
+            : String(format: "缓冲 %.1fs · %@", m.bufferDuration, m.hwDecodeLabel)
+
+        return VStack(alignment: .leading, spacing: 5.5) {
+            telemetryLine("film", video.isEmpty ? m.engineName : video)
+            if !audio.isEmpty {
+                telemetryLine("waveform", audio)
             }
-            telemetryLine("内核", "\(m.engineName) · \(m.hwDecodeLabel)")
-            telemetryLine("画面", "\(m.resolution) · \(m.hdrTag) · \(m.videoCodec)")
-            telemetryLine(
-                "帧率",
-                m.outputFPS > m.sourceFPS + 5
-                    ? String(format: "%.1f→%.1f FPS · 实测 %.0fHz", m.sourceFPS, m.outputFPS, m.displayActualHz)
-                    : String(format: "%.1f FPS · 实测 %.0fHz", m.sourceFPS, m.displayActualHz)
-            )
-            if !m.enhancementTag.isEmpty {
-                telemetryLine("增强", m.enhancementTag)
+            if !rate.isEmpty {
+                telemetryLine("gauge.with.dots.needle.33percent", rate)
             }
-            telemetryLine("缓冲", String(format: "%.1fs · %d kbps", m.bufferDuration, m.bitrateKbps))
-            telemetryLine("弹幕", "\(danmuEngine.activeBulletCount) 活跃")
+            telemetryLine("doc", storage)
         }
-        .padding(12)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.78)
+        .foregroundStyle(.white.opacity(0.94))
+        .padding(.top, 2)
+        .shadow(color: .black.opacity(0.78), radius: 3, y: 1)
     }
 
-    private func telemetryLine(_ key: String, _ val: String) -> some View {
-        HStack(spacing: 8) {
-            Text(key)
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(KinoTheme.Palette.textSecondary)
-                .frame(width: 34, alignment: .leading)
-            Text(val)
-                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                .foregroundStyle(KinoTheme.Palette.textPrimary)
+    private func telemetryLine(_ icon: String, _ value: String) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: icon)
+                .font(.system(size: 11.5, weight: .medium))
+                .frame(width: 14)
+            Text(value)
+                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                .lineLimit(1)
         }
     }
 
@@ -1598,10 +1699,120 @@ struct PlayerHUDView: View {
     }
 }
 
-// MARK: - 120Hz Zero-Drop Scrubber Subview (Zero Live Blur, Zero Shadow Thrash, Throttled Auto-Hide)
+// MARK: - Shared Player Chrome
 
-private struct PlayerScrubberRow: View {
+private extension View {
+    @ViewBuilder
+    func playerChromeGlass<S: InsettableShape>(in shape: S) -> some View {
+        self
+            .kinoLiquidGlass(
+                tint: Color.black.opacity(0.28),
+                interactive: true,
+                in: shape
+            )
+            .shadow(color: .black.opacity(0.28), radius: 10, y: 3)
+    }
+}
+
+private struct PlayerSystemStatusCluster: View {
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            HStack(spacing: 7) {
+                Text(clockText(context.date))
+                    .font(.system(size: 12.5, weight: .semibold, design: .rounded).monospacedDigit())
+
+                batteryView
+            }
+            .foregroundStyle(.white.opacity(0.94))
+        }
+        #if canImport(UIKit)
+        .onAppear {
+            UIDevice.current.isBatteryMonitoringEnabled = true
+        }
+        #endif
+    }
+
+    private func clockText(_ date: Date) -> String {
+        let components = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return String(format: "%02d:%02d", components.hour ?? 0, components.minute ?? 0)
+    }
+
+    @ViewBuilder
+    private var batteryView: some View {
+        #if canImport(UIKit)
+        let level = UIDevice.current.batteryLevel < 0 ? 1.0 : CGFloat(UIDevice.current.batteryLevel)
+        let charging = UIDevice.current.batteryState == .charging || UIDevice.current.batteryState == .full
+        ZStack(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 2.4)
+                .strokeBorder(
+                    level <= 0.2 && !charging ? Color.red.opacity(0.95) : Color.white.opacity(0.82),
+                    lineWidth: 1
+                )
+                .frame(width: 22, height: 11)
+
+            RoundedRectangle(cornerRadius: 1.4)
+                .fill(level <= 0.2 && !charging ? Color.red : Color.white.opacity(0.90))
+                .frame(width: max(2, 18 * level), height: 7)
+                .padding(.leading, 2)
+
+            RoundedRectangle(cornerRadius: 1)
+                .fill(Color.white.opacity(0.72))
+                .frame(width: 2, height: 5)
+                .offset(x: 23)
+
+            if charging {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 7, weight: .black))
+                    .foregroundStyle(Color.black)
+                    .offset(x: 7)
+            }
+        }
+        .frame(width: 26, height: 12)
+        #endif
+    }
+}
+
+// MARK: - Isolated 5Hz Timeline Pills
+
+private struct PlayerTimePillView: View {
     @ObservedObject var timeline: PlayerTimelineState
+    let isLive: Bool
+    let previewTime: TimeInterval?
+
+    var body: some View {
+        let current = previewTime ?? timeline.currentTime
+        HStack(spacing: 5) {
+            if isLive {
+                KinoPulseDot(color: KinoTheme.Palette.liveRed, size: 5.5)
+                Text("LIVE")
+                    .font(.system(size: 12.5, weight: .bold, design: .rounded).monospacedDigit())
+            } else {
+                Text("\(PlayerTimeFormatter.formatCompact(current)) / \(PlayerTimeFormatter.formatCompact(timeline.duration))")
+                    .font(.system(size: 13, weight: .medium, design: .rounded).monospacedDigit())
+            }
+        }
+        .foregroundStyle(.white.opacity(0.95))
+        .padding(.horizontal, 14)
+        .frame(height: 36)
+        .background {
+            Capsule(style: .continuous)
+                .fill(.ultraThinMaterial)
+            Capsule(style: .continuous)
+                .fill(Color.black.opacity(0.32))
+        }
+        .clipShape(Capsule(style: .continuous))
+        .overlay {
+            Capsule(style: .continuous)
+                .strokeBorder(Color.white.opacity(0.13), lineWidth: 0.6)
+        }
+    }
+}
+
+/// Full-width white cinema scrubber with isolated timeline observation. Dragging
+/// exposes the target time to the left pill without republishing the HUD state.
+private struct PlayerCinemaScrubberBar: View {
+    @ObservedObject var timeline: PlayerTimelineState
+    @Binding var previewTime: TimeInterval?
     let onSeekCommit: (TimeInterval) -> Void
     let onScrubInteract: () -> Void
 
@@ -1612,108 +1823,94 @@ private struct PlayerScrubberRow: View {
 
     var body: some View {
         let total = max(timeline.duration, 1)
-        let activeTime = isDragging ? dragTime : timeline.currentTime
-        let playFraction = CGFloat(min(max(activeTime / total, 0), 1))
-        let bufferFraction = CGFloat(min(max(timeline.bufferedTime / total, 0), 1))
-        let trackHeight: CGFloat = isDragging ? 5.5 : 3.2
+        let active = isDragging ? dragTime : timeline.currentTime
+        let playFraction = min(max(active / total, 0), 1)
+        let bufferFraction = min(max(timeline.bufferedTime / total, 0), 1)
+        let trackHeight: CGFloat = isDragging ? 6 : 3.5
+        let thumbSize: CGFloat = isDragging ? 18 : 14
 
-        HStack(spacing: 9) {
-            Text(PlayerTimeFormatter.format(activeTime))
-                .font(.system(size: 11, weight: .medium).monospacedDigit())
-                .foregroundStyle(isDragging ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary)
-                .frame(minWidth: 38, alignment: .leading)
+        GeometryReader { geometry in
+            let width = max(geometry.size.width, 1)
+            let thumbX = max(0, min(width - thumbSize, CGFloat(playFraction) * width - thumbSize / 2))
 
-            GeometryReader { geo in
-                let width = max(geo.size.width, 1)
-                let thumbDiameter: CGFloat = isDragging ? 15 : 10.5
-                let thumbX = max(0, min(width - thumbDiameter, width * playFraction - thumbDiameter * 0.5))
+            ZStack(alignment: .leading) {
+                Capsule(style: .continuous)
+                    .fill(Color.white.opacity(0.24))
+                    .frame(height: trackHeight)
 
-                ZStack(alignment: .leading) {
-                    Capsule(style: .continuous)
-                        .fill(Color.white.opacity(0.16))
-                        .frame(height: trackHeight)
+                Capsule(style: .continuous)
+                    .fill(Color.white.opacity(0.46))
+                    .frame(width: width * CGFloat(bufferFraction), height: trackHeight)
 
-                    Capsule(style: .continuous)
-                        .fill(Color.white.opacity(0.30))
-                        .frame(width: width * bufferFraction, height: trackHeight)
+                Capsule(style: .continuous)
+                    .fill(Color.white)
+                    .frame(width: max(thumbSize / 2, width * CGFloat(playFraction)), height: trackHeight)
 
-                    Capsule(style: .continuous)
-                        .fill(KinoTheme.Palette.amberButtonGradient)
-                        .frame(width: max(4, width * playFraction), height: trackHeight)
+                if isDragging {
+                    Circle()
+                        .fill(Color.white.opacity(0.22))
+                        .frame(width: 28, height: 28)
+                        .offset(x: thumbX - 5)
+                }
 
-                    // Soft GPU-free glow halo behind active scrub thumb
-                    ZStack {
-                        if isDragging {
-                            Circle()
-                                .fill(KinoTheme.Palette.amber.opacity(0.32))
-                                .frame(width: 24, height: 24)
-                        }
-                        Circle()
-                            .fill(KinoTheme.Palette.amberBright)
-                            .frame(width: thumbDiameter, height: thumbDiameter)
-                    }
-                    .frame(width: thumbDiameter, height: thumbDiameter)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: thumbSize, height: thumbSize)
                     .offset(x: thumbX)
-                }
-                .frame(maxHeight: .infinity)
-                .animation(.easeOut(duration: 0.12), value: isDragging)
-                .overlay(alignment: .topLeading) {
-                    if isDragging {
-                        HStack(spacing: 5) {
-                            Text(PlayerTimeFormatter.format(dragTime))
-                                .font(.system(size: 11.5, weight: .bold).monospacedDigit())
-                                .foregroundStyle(KinoTheme.Palette.textPrimary)
-                            Text(PlayerTimeFormatter.formatSignedDelta(dragTime - dragStartOrigin))
-                                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(KinoTheme.Palette.amberBright)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4.5)
-                        .background {
-                            Capsule(style: .continuous)
-                                .fill(Color(hex: 0x0B0E16).opacity(0.92))
-                                .overlay {
-                                    Capsule(style: .continuous)
-                                        .strokeBorder(KinoTheme.Palette.amberStroke, lineWidth: 0.7)
-                                }
-                        }
-                        .fixedSize()
-                        .offset(x: max(0, min(width - 108, thumbX - 44)), y: -32)
-                        .allowsHitTesting(false)
-                    }
-                }
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            let now = Date().timeIntervalSinceReferenceDate
-                            if !isDragging {
-                                dragStartOrigin = timeline.currentTime
-                                isDragging = true
-                                lastInteractPing = now
-                                onScrubInteract()
-                            } else if now - lastInteractPing > 0.55 {
-                                lastInteractPing = now
-                                onScrubInteract()
-                            }
-                            let pct = min(max(value.location.x / width, 0), 1)
-                            dragTime = Double(pct) * timeline.duration
-                        }
-                        .onEnded { value in
-                            let pct = min(max(value.location.x / width, 0), 1)
-                            let target = Double(pct) * timeline.duration
-                            isDragging = false
-                            onSeekCommit(target)
-                        }
-                )
             }
-            .frame(height: 26)
-
-            Text(PlayerTimeFormatter.format(timeline.duration))
-                .font(.system(size: 11, weight: .medium).monospacedDigit())
-                .foregroundStyle(KinoTheme.Palette.textSecondary)
-                .frame(minWidth: 38, alignment: .trailing)
+            .frame(height: 32)
+            .animation(.spring(response: 0.22, dampingFraction: 0.82), value: isDragging)
+            .overlay(alignment: .topLeading) {
+                if isDragging {
+                    HStack(spacing: 6) {
+                        Text(PlayerTimeFormatter.formatCompact(dragTime))
+                            .foregroundStyle(.white)
+                        Text(PlayerTimeFormatter.formatSignedDelta(dragTime - dragStartOrigin))
+                            .foregroundStyle(Color.white.opacity(0.70))
+                    }
+                    .font(.system(size: 11.5, weight: .bold, design: .rounded).monospacedDigit())
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5)
+                    .background(Color.black.opacity(0.76), in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(Color.white.opacity(0.13), lineWidth: 0.6)
+                    }
+                    .fixedSize()
+                    .offset(x: max(0, min(width - 112, thumbX - 48)), y: -32)
+                    .allowsHitTesting(false)
+                }
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let now = Date().timeIntervalSinceReferenceDate
+                        if !isDragging {
+                            dragStartOrigin = timeline.currentTime
+                            dragTime = timeline.currentTime
+                            isDragging = true
+                            lastInteractPing = now
+                            onScrubInteract()
+                        } else if now - lastInteractPing > 0.55 {
+                            lastInteractPing = now
+                            onScrubInteract()
+                        }
+                        let fraction = min(max(value.location.x / width, 0), 1)
+                        dragTime = Double(fraction) * timeline.duration
+                        previewTime = dragTime
+                    }
+                    .onEnded { value in
+                        let fraction = min(max(value.location.x / width, 0), 1)
+                        let target = Double(fraction) * timeline.duration
+                        isDragging = false
+                        previewTime = nil
+                        onSeekCommit(target)
+                    }
+            )
         }
+        .frame(height: 32)
+        .accessibilityElement()
+        .accessibilityValue(Text("\(PlayerTimeFormatter.formatCompact(active)) / \(PlayerTimeFormatter.formatCompact(timeline.duration))"))
     }
 }
 

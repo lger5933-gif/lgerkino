@@ -156,12 +156,47 @@ public final class AppContainer: ObservableObject {
     }
     @Published public var tmdbToken: String {
         didSet {
-            try? keychain.setString(tmdbToken.trimmingCharacters(in: .whitespacesAndNewlines), for: KeychainKey.tmdbReadToken.rawValue)
+            persistCredential(
+                tmdbToken,
+                keychainKey: .tmdbReadToken,
+                defaultsKey: DefaultsKey.tmdbToken
+            )
         }
     }
     @Published public var omdbApiKey: String {
         didSet {
-            try? keychain.setString(omdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines), for: KeychainKey.omdbApiKey.rawValue)
+            persistCredential(
+                omdbApiKey,
+                keychainKey: .omdbApiKey,
+                defaultsKey: DefaultsKey.omdbApiKey
+            )
+        }
+    }
+    @Published public var mdblistApiKey: String {
+        didSet {
+            persistCredential(
+                mdblistApiKey,
+                keychainKey: .mdblistApiKey,
+                defaultsKey: DefaultsKey.mdblistApiKey
+            )
+        }
+    }
+    @Published public var tmdbCustomBaseURL: String {
+        didSet {
+            persistCredential(
+                tmdbCustomBaseURL,
+                keychainKey: .tmdbCustomBaseURL,
+                defaultsKey: DefaultsKey.tmdbCustomBaseURL
+            )
+        }
+    }
+    @Published public var tmdbCustomImageBaseURL: String {
+        didSet {
+            persistCredential(
+                tmdbCustomImageBaseURL,
+                keychainKey: .tmdbCustomImageBaseURL,
+                defaultsKey: DefaultsKey.tmdbCustomImageBaseURL
+            )
         }
     }
     @Published public var discoverLayout: DiscoverLayoutConfig {
@@ -228,6 +263,11 @@ public final class AppContainer: ObservableObject {
         static let startupTab = "lgerkino.pref.startupTab"
         static let cinemaAggregatedMode = "lgerkino.pref.cinemaAggregatedMode"
         static let discoverLayout = "lgerkino.pref.discoverLayout"
+        static let tmdbToken = "lgerkino.discover.tmdb.token.mirror"
+        static let omdbApiKey = "lgerkino.discover.omdb.key.mirror"
+        static let mdblistApiKey = "lgerkino.discover.mdblist.key.mirror"
+        static let tmdbCustomBaseURL = "lgerkino.discover.tmdb.baseurl.mirror"
+        static let tmdbCustomImageBaseURL = "lgerkino.discover.tmdb.imagebaseurl.mirror"
     }
 
     public init(
@@ -282,8 +322,36 @@ public final class AppContainer: ObservableObject {
         let resolvedDock = Self.normalizedDockTabs(parsedDock)
         let storedStartupTab = (userDefaults.string(forKey: DefaultsKey.startupTab)).flatMap(AppTab.init(rawValue:)) ?? .watchNow
         let storedAggregated = userDefaults.object(forKey: DefaultsKey.cinemaAggregatedMode) as? Bool ?? true
-        let storedTMDBToken = (try? keychain.string(for: KeychainKey.tmdbReadToken.rawValue)) ?? ""
-        let storedOMDbKey = (try? keychain.string(for: KeychainKey.omdbApiKey.rawValue)) ?? ""
+        let storedTMDBToken = Self.restoredSetting(
+            keychain: keychain,
+            userDefaults: userDefaults,
+            keychainKey: .tmdbReadToken,
+            defaultsKey: DefaultsKey.tmdbToken
+        )
+        let storedOMDbKey = Self.restoredSetting(
+            keychain: keychain,
+            userDefaults: userDefaults,
+            keychainKey: .omdbApiKey,
+            defaultsKey: DefaultsKey.omdbApiKey
+        )
+        let storedMDbListKey = Self.restoredSetting(
+            keychain: keychain,
+            userDefaults: userDefaults,
+            keychainKey: .mdblistApiKey,
+            defaultsKey: DefaultsKey.mdblistApiKey
+        )
+        let storedTMDBBase = Self.restoredSetting(
+            keychain: keychain,
+            userDefaults: userDefaults,
+            keychainKey: .tmdbCustomBaseURL,
+            defaultsKey: DefaultsKey.tmdbCustomBaseURL
+        )
+        let storedTMDBImageBase = Self.restoredSetting(
+            keychain: keychain,
+            userDefaults: userDefaults,
+            keychainKey: .tmdbCustomImageBaseURL,
+            defaultsKey: DefaultsKey.tmdbCustomImageBaseURL
+        )
         let storedDiscoverLayout: DiscoverLayoutConfig = {
             if let data = userDefaults.data(forKey: DefaultsKey.discoverLayout),
                let decoded = try? JSONDecoder().decode(DiscoverLayoutConfig.self, from: data) {
@@ -310,6 +378,9 @@ public final class AppContainer: ObservableObject {
         self.isCinemaAggregatedMode = storedAggregated
         self.tmdbToken = storedTMDBToken
         self.omdbApiKey = storedOMDbKey
+        self.mdblistApiKey = storedMDbListKey
+        self.tmdbCustomBaseURL = storedTMDBBase
+        self.tmdbCustomImageBaseURL = storedTMDBImageBase
         self.discoverLayout = storedDiscoverLayout
         self.telemetry = DeviceTelemetry.current()
         self.activeSite = resolvedStore.preferredActiveSite()
@@ -561,6 +632,33 @@ public final class AppContainer: ObservableObject {
             store.recordSubscriptionError(id: sub.id, error: error.localizedDescription)
             throw error
         }
+    }
+
+    private func persistCredential(
+        _ rawValue: String,
+        keychainKey: KeychainKey,
+        defaultsKey: String
+    ) {
+        let value = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        try? keychain.setString(value, for: keychainKey.rawValue)
+        userDefaults.set(value, forKey: defaultsKey)
+    }
+
+    private static func restoredSetting(
+        keychain: KeychainStore,
+        userDefaults: UserDefaults,
+        keychainKey: KeychainKey,
+        defaultsKey: String
+    ) -> String {
+        if let secure = try? keychain.string(for: keychainKey.rawValue),
+           !secure.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return secure
+        }
+        let mirrored = userDefaults.string(forKey: defaultsKey) ?? ""
+        if !mirrored.isEmpty {
+            try? keychain.setString(mirrored, for: keychainKey.rawValue)
+        }
+        return mirrored
     }
 
     private func reconcileActiveSite() {

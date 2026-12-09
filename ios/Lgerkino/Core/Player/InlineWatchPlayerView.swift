@@ -391,24 +391,16 @@ struct InlineWatchPlayerView: View {
                     .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
                 }
 
-                Slider(
-                    value: Binding(
-                        get: { isScrubbing ? scrubValue : session.currentTime },
-                        set: { newVal in
-                            isScrubbing = true
-                            scrubValue = newVal
-                        }
-                    ),
-                    in: 0...max(1, session.duration),
-                    onEditingChanged: { editing in
-                        if !editing {
-                            session.seek(to: scrubValue)
-                            isScrubbing = false
-                            scheduleHUDAutoHide()
-                        }
+                InlineCinemaScrubber(
+                    value: $scrubValue,
+                    isEditing: $isScrubbing,
+                    currentTime: session.currentTime,
+                    duration: max(1, session.duration),
+                    onCommit: { target in
+                        session.seek(to: target)
+                        scheduleHUDAutoHide()
                     }
                 )
-                .tint(accentPalette.primary)
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
@@ -455,5 +447,55 @@ struct InlineWatchPlayerView: View {
         let s = total % 60
         if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
         return String(format: "%d:%02d", m, s)
+    }
+}
+
+private struct InlineCinemaScrubber: View {
+    @Binding var value: TimeInterval
+    @Binding var isEditing: Bool
+    let currentTime: TimeInterval
+    let duration: TimeInterval
+    let onCommit: (TimeInterval) -> Void
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = max(geometry.size.width, 1)
+            let shown = isEditing ? value : currentTime
+            let fraction = min(max(shown / duration, 0), 1)
+            let thumbSize: CGFloat = isEditing ? 16 : 12
+            let trackHeight: CGFloat = isEditing ? 5 : 3.5
+            let thumbX = min(width - thumbSize, max(0, CGFloat(fraction) * width - thumbSize / 2))
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.24))
+                    .frame(height: trackHeight)
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: max(thumbSize / 2, width * CGFloat(fraction)), height: trackHeight)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: thumbSize, height: thumbSize)
+                    .offset(x: thumbX)
+            }
+            .frame(height: 28)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { gesture in
+                        isEditing = true
+                        let pct = min(max(gesture.location.x / width, 0), 1)
+                        value = Double(pct) * duration
+                    }
+                    .onEnded { gesture in
+                        let pct = min(max(gesture.location.x / width, 0), 1)
+                        let target = Double(pct) * duration
+                        value = target
+                        isEditing = false
+                        onCommit(target)
+                    }
+            )
+        }
+        .frame(height: 28)
     }
 }

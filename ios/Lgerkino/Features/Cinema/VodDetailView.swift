@@ -4,10 +4,16 @@ import SwiftUI
 public struct VodDetailRoute: Hashable, Sendable {
     public let item: VodItem
     public let initialAlternatives: [VodItem]
+    public let initialEpisodeIndex: Int?
 
-    public init(item: VodItem, initialAlternatives: [VodItem] = []) {
+    public init(
+        item: VodItem,
+        initialAlternatives: [VodItem] = [],
+        initialEpisodeIndex: Int? = nil
+    ) {
         self.item = item
         self.initialAlternatives = initialAlternatives
+        self.initialEpisodeIndex = initialEpisodeIndex
     }
 }
 
@@ -18,6 +24,7 @@ struct VodDetailView: View {
 
     let item: VodItem
     let initialAlternatives: [VodItem]
+    let initialEpisodeIndex: Int?
 
     @State private var currentItem: VodItem
     @State private var matchedSources: [VodItem]
@@ -31,6 +38,9 @@ struct VodDetailView: View {
     @State private var isAscendingOrder: Bool = true
     @State private var selectedRangeIndex: Int = 0
     @State private var isSynopsisExpanded: Bool = false
+    @State private var tmdbMetadata: DiscoverDetailMetadata?
+    @State private var tmdbEpisodes: [DiscoverEpisodeInfo] = []
+    @State private var showsTMDBStills: Bool = true
 
     @State private var isResolvingPlayURL: Bool = false
     @State private var playError: String?
@@ -42,9 +52,14 @@ struct VodDetailView: View {
     @State private var favoritePop: Bool = false
     @Namespace private var routeNamespace
 
-    init(item: VodItem, initialAlternatives: [VodItem] = []) {
+    init(
+        item: VodItem,
+        initialAlternatives: [VodItem] = [],
+        initialEpisodeIndex: Int? = nil
+    ) {
         self.item = item
         self.initialAlternatives = initialAlternatives
+        self.initialEpisodeIndex = initialEpisodeIndex
         _currentItem = State(initialValue: item)
 
         var initial: [VodItem] = [item]
@@ -105,6 +120,16 @@ struct VodDetailView: View {
                         primaryActionRow
                         multiSourceSwitcherSection
                         routesAndEpisodesSection
+                        if let people = tmdbMetadata?.cast, !people.isEmpty {
+                            KinoPeopleCarouselSection(title: "演员", people: people)
+                        }
+                        if let metadata = tmdbMetadata {
+                            KinoStudioCardsSection(
+                                networks: metadata.networks,
+                                productionCompanies: metadata.productionCompanies
+                            )
+                            KinoGenreChipsSection(genres: metadata.genres)
+                        }
                         synopsisCard
                     }
                     .frame(maxWidth: 1080, alignment: .leading)
@@ -637,6 +662,21 @@ struct VodDetailView: View {
             HStack {
                 KinoSectionHeader("选集", badge: route.episodes.count > 1 ? "\(route.episodes.count)" : nil)
                 Spacer()
+                if !tmdbEpisodes.isEmpty, route.episodes.count > 1 {
+                    Button {
+                        KinoHaptics.shared.selection()
+                        withAnimation(KinoTheme.Motion.snappy) {
+                            showsTMDBStills.toggle()
+                        }
+                    } label: {
+                        Image(systemName: showsTMDBStills ? "list.bullet" : "rectangle.grid.2x2")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                            .padding(7)
+                            .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.65)
+                    }
+                    .buttonStyle(.plain)
+                }
                 if route.episodes.count > 1 {
                     Button {
                         KinoHaptics.shared.selection()
@@ -691,35 +731,71 @@ struct VodDetailView: View {
                 }
             }
 
-            LazyVGrid(columns: episodeColumns, spacing: 9) {
-                ForEach(slice) { ep in
-                    let isLastWatched = watchHistory?.routeIndex == selectedRouteIndex
-                        && watchHistory?.episodeIndex == ep.index
-                    Button {
-                        startPlayback(routeIndex: selectedRouteIndex, episodeIndex: ep.index)
-                    } label: {
-                        HStack(spacing: 5) {
-                            if isLastWatched {
-                                KinoPlayingWaveView(height: 10)
+            if !tmdbEpisodes.isEmpty && showsTMDBStills && route.episodes.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 12) {
+                        ForEach(slice) { ep in
+                            let info = episodeMetadata(for: ep)
+                            KinoEpisodeStillCard(
+                                index: ep.index,
+                                title: info?.name ?? ep.name,
+                                overview: info?.overview ?? "",
+                                stillURL: info?.stillURL,
+                                fallbackURL: detail?.vodPic ?? currentItem.vodPic,
+                                durationText: info?.runtimeMinutes.map { "\($0) 分钟" },
+                                progress: episodeProgress(for: ep)
+                            ) {
+                                startPlayback(routeIndex: selectedRouteIndex, episodeIndex: ep.index)
                             }
-                            Text(ep.name)
-                                .font(.system(size: 12.5, weight: isLastWatched ? .semibold : .medium))
-                                .foregroundStyle(isLastWatched ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary)
-                                .lineLimit(1)
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 10)
-                        .kinoGlassCard(
-                            cornerRadius: KinoTheme.Radius.small,
-                            tintOpacity: isLastWatched ? 0.84 : 0.62,
-                            highlighted: isLastWatched
-                        )
                     }
-                    .buttonStyle(KinoPressButtonStyle(scale: 0.95))
+                }
+            } else {
+                LazyVGrid(columns: episodeColumns, spacing: 9) {
+                    ForEach(slice) { ep in
+                        let isLastWatched = watchHistory?.routeIndex == selectedRouteIndex
+                            && watchHistory?.episodeIndex == ep.index
+                        Button {
+                            startPlayback(routeIndex: selectedRouteIndex, episodeIndex: ep.index)
+                        } label: {
+                            HStack(spacing: 5) {
+                                if isLastWatched {
+                                    KinoPlayingWaveView(height: 10)
+                                }
+                                Text(ep.name)
+                                    .font(.system(size: 12.5, weight: isLastWatched ? .semibold : .medium))
+                                    .foregroundStyle(isLastWatched ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 10)
+                            .kinoGlassCard(
+                                cornerRadius: KinoTheme.Radius.small,
+                                tintOpacity: isLastWatched ? 0.84 : 0.62,
+                                highlighted: isLastWatched
+                            )
+                        }
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.95))
+                    }
                 }
             }
         }
+    }
+
+    private func episodeMetadata(for episode: EpisodeItem) -> DiscoverEpisodeInfo? {
+        let number = episode.index + 1
+        return tmdbEpisodes.first(where: { $0.number == number })
+            ?? tmdbEpisodes.first(where: { $0.number == episode.index })
+    }
+
+    private func episodeProgress(for episode: EpisodeItem) -> Double? {
+        guard let history = watchHistory,
+              history.routeIndex == selectedRouteIndex,
+              history.episodeIndex == episode.index else {
+            return nil
+        }
+        return history.progressFraction
     }
 
     private var resolvingOverlay: some View {
@@ -781,6 +857,7 @@ struct VodDetailView: View {
             guard currentItem.id == targetItem.id else { return }
             detail = fetched
             isLoadingDetail = false
+            await loadTMDBMetadata(for: fetched, target: targetItem)
 
             if let hist = container.store.historyItem(for: targetItem.id) {
                 if fetched.routes.indices.contains(hist.routeIndex) {
@@ -789,11 +866,67 @@ struct VodDetailView: View {
                     selectedRouteIndex = idx
                 }
             }
+            if let initialEpisodeIndex,
+               !fetched.routes.isEmpty,
+               fetched.routes[0].episodes.indices.contains(initialEpisodeIndex) {
+                selectedRouteIndex = 0
+                startPlayback(routeIndex: 0, episodeIndex: initialEpisodeIndex)
+            }
         } catch {
             guard currentItem.id == targetItem.id else { return }
             isLoadingDetail = false
             detailError = error.localizedDescription
         }
+    }
+
+    private func loadTMDBMetadata(for fetched: VodDetail, target: VodItem) async {
+        guard !container.tmdbToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            tmdbMetadata = nil
+            tmdbEpisodes = []
+            return
+        }
+        let episodeCount = fetched.routes.map(\.episodes.count).max() ?? 0
+        let inferredType: DiscoverMediaType = episodeCount > 1 ? .tv : .movie
+        let year = Int(fetched.vodYear ?? target.vodYear ?? "")
+        let discoverItem = DiscoverItem(
+            id: "vod-metadata::\(target.id)",
+            sourceKind: .tmdb,
+            mediaType: inferredType,
+            title: fetched.vodName.isEmpty ? target.vodName : fetched.vodName,
+            year: year,
+            overview: fetched.cleanSynopsis,
+            posterURL: fetched.vodPic.isEmpty ? target.vodPic : fetched.vodPic,
+            genres: (fetched.typeName ?? target.typeName)?
+                .split(whereSeparator: { "/,，·".contains($0) })
+                .map(String.init) ?? []
+        )
+        guard let metadata = await container.discoverService.fetchDetailMetadata(
+            for: discoverItem,
+            tmdbToken: container.tmdbToken,
+            omdbKey: container.omdbApiKey,
+            mdblistKey: container.mdblistApiKey,
+            baseURL: container.tmdbCustomBaseURL,
+            imageBaseURL: container.tmdbCustomImageBaseURL
+        ) else {
+            return
+        }
+        guard currentItem.id == target.id else { return }
+        tmdbMetadata = metadata
+
+        let parts = metadata.itemId.split(separator: ":")
+        guard inferredType != .movie,
+              parts.count >= 3,
+              let tmdbId = Int(parts[2]) else {
+            tmdbEpisodes = []
+            return
+        }
+        tmdbEpisodes = (try? await TMDBMetadataClient.fetchSeasonEpisodes(
+            tmdbId: tmdbId,
+            seasonNumber: 1,
+            token: container.tmdbToken,
+            baseURL: container.tmdbCustomBaseURL.isEmpty ? nil : container.tmdbCustomBaseURL,
+            imageBaseURL: container.tmdbCustomImageBaseURL.isEmpty ? nil : container.tmdbCustomImageBaseURL
+        )) ?? []
     }
 
     private func playPrimaryAction() {

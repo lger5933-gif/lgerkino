@@ -19,6 +19,8 @@ struct DiscoverDetailView: View {
     @State private var selectedSeason: Int = 1
     @State private var seasonEpisodes: [DiscoverEpisodeInfo] = []
     @State private var isLoadingEpisodes: Bool = false
+    @State private var selectedEpisodeNumber: Int?
+    @State private var showsEpisodeStills: Bool = true
 
     @State private var heroPaint: KinoCoverPaint?
     @State private var scrollOffset: CGFloat = 0
@@ -124,6 +126,14 @@ struct DiscoverDetailView: View {
                         if let cast = metadata?.cast, !cast.isEmpty {
                             castCarouselSection(cast)
                         }
+
+                        if let metadata {
+                            KinoStudioCardsSection(
+                                networks: metadata.networks,
+                                productionCompanies: metadata.productionCompanies
+                            )
+                            KinoGenreChipsSection(genres: metadata.genres)
+                        }
                     }
                     .frame(maxWidth: 1080, alignment: .leading)
                     .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
@@ -146,7 +156,11 @@ struct DiscoverDetailView: View {
             set: { if !$0 { selectedVodRoute = nil } }
         )) {
             if let route = selectedVodRoute {
-                VodDetailView(item: route.item, initialAlternatives: route.initialAlternatives)
+                VodDetailView(
+                    item: route.item,
+                    initialAlternatives: route.initialAlternatives,
+                    initialEpisodeIndex: route.initialEpisodeIndex
+                )
             }
         }
         .navigationDestination(isPresented: Binding(
@@ -203,22 +217,15 @@ struct DiscoverDetailView: View {
             )
 
             VStack(alignment: .leading, spacing: 10) {
-                if let logoURL = metadata?.logoURL, !logoURL.isEmpty {
-                    KinoPosterImage(
-                        urlString: logoURL,
-                        cornerRadius: 0,
-                        placeholderIcon: "film",
-                        maxPixelSize: 480,
-                        showBorder: false
-                    )
-                    .aspectRatio(contentMode: .fit)
-                    .frame(maxWidth: 240, maxHeight: 72, alignment: .leading)
-                } else {
-                    Text(effectiveTitle)
-                        .font(.system(size: horizontalSizeClass == .regular ? 34 : 28, weight: .bold))
-                        .foregroundStyle(primaryInk)
-                        .lineLimit(2)
-                }
+                KinoClearLogo(
+                    urlString: metadata?.logoURL ?? item.logoURL,
+                    fallbackTitle: effectiveTitle,
+                    maxWidth: 240,
+                    maxHeight: 72,
+                    fallbackSize: horizontalSizeClass == .regular ? 34 : 28,
+                    ink: primaryInk
+                )
+                .frame(maxWidth: 240, alignment: .leading)
 
                 if let orig = effectiveOriginalTitle, !orig.isEmpty, orig != effectiveTitle {
                     Text(orig)
@@ -452,63 +459,96 @@ struct DiscoverDetailView: View {
     private var seasonsAndEpisodesSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("分季与剧集")
+                Text("选集")
                     .font(KinoTheme.Typography.sectionTitle)
                     .foregroundStyle(primaryInk)
                 Spacer()
-                Menu {
-                    ForEach(seasons) { s in
-                        Button {
-                            selectedSeason = s.number
-                            startSourceDiscovery()
-                        } label: {
-                            if selectedSeason == s.number {
-                                Label(s.name, systemImage: "checkmark")
-                            } else {
-                                Text(s.name)
+                HStack(spacing: 7) {
+                    Button {
+                        withAnimation(KinoTheme.Motion.snappy) {
+                            showsEpisodeStills.toggle()
+                        }
+                    } label: {
+                        Image(systemName: showsEpisodeStills ? "list.bullet" : "rectangle.grid.2x2")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(primaryInk)
+                            .frame(width: 30, height: 28)
+                            .kinoLiquidGlass(interactive: true, in: Capsule(style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    if !seasons.isEmpty {
+                        Menu {
+                            ForEach(seasons) { s in
+                                Button {
+                                    selectedSeason = s.number
+                                    selectedEpisodeNumber = nil
+                                    startSourceDiscovery()
+                                } label: {
+                                    if selectedSeason == s.number {
+                                        Label(s.name, systemImage: "checkmark")
+                                    } else {
+                                        Text(s.name)
+                                    }
+                                }
                             }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text("第 \(selectedSeason) 季")
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 10, weight: .bold))
+                            }
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundStyle(primaryInk)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .kinoLiquidGlass(interactive: true, in: Capsule(style: .continuous))
                         }
                     }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text("第 \(selectedSeason) 季")
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .bold))
-                    }
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
-                    .foregroundStyle(primaryInk)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .kinoLiquidGlass(interactive: true, in: Capsule(style: .continuous))
                 }
             }
 
             if !seasonEpisodes.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
-                        ForEach(seasonEpisodes.prefix(24)) { ep in
-                            VStack(alignment: .leading, spacing: 6) {
-                                KinoPosterImage(
-                                    urlString: ep.stillURL ?? effectiveArtworkURL,
-                                    cornerRadius: 12,
-                                    placeholderIcon: "tv",
-                                    maxPixelSize: 360
-                                )
-                                .frame(width: 190, height: 107)
-
-                                Text("\(ep.number). \(ep.name)")
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(primaryInk)
-                                    .lineLimit(1)
-
-                                if !ep.overview.isEmpty {
-                                    Text(ep.overview)
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(secondaryInk)
-                                        .lineLimit(2)
+                if showsEpisodeStills {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(alignment: .top, spacing: 12) {
+                            ForEach(seasonEpisodes.prefix(24)) { ep in
+                                KinoEpisodeStillCard(
+                                    index: ep.number - 1,
+                                    title: ep.name,
+                                    overview: ep.overview,
+                                    stillURL: ep.stillURL,
+                                    fallbackURL: effectiveArtworkURL,
+                                    durationText: ep.runtimeMinutes.map { "\($0) 分钟" },
+                                    isSelected: selectedEpisodeNumber == ep.number
+                                ) {
+                                    selectEpisode(ep.number)
                                 }
                             }
-                            .frame(width: 190, alignment: .leading)
+                        }
+                    }
+                } else {
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: 54), spacing: 8)],
+                        spacing: 8
+                    ) {
+                        ForEach(seasonEpisodes.prefix(120)) { ep in
+                            Button {
+                                selectEpisode(ep.number)
+                            } label: {
+                                Text("\(ep.number)")
+                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(selectedEpisodeNumber == ep.number ? Color.black : primaryInk)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 38)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(selectedEpisodeNumber == ep.number
+                                                ? Color.white.opacity(0.92)
+                                                : Color.white.opacity(0.08))
+                                    )
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -521,39 +561,22 @@ struct DiscoverDetailView: View {
     // MARK: - Cast Carousel
 
     private func castCarouselSection(_ cast: [DiscoverPerson]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("演职员")
-                .font(KinoTheme.Typography.sectionTitle)
-                .foregroundStyle(primaryInk)
+        KinoPeopleCarouselSection(title: "演员", people: cast)
+    }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 14) {
-                    ForEach(cast) { person in
-                        VStack(spacing: 6) {
-                            KinoPosterImage(
-                                urlString: person.avatarURL ?? "",
-                                cornerRadius: 34,
-                                placeholderIcon: "person.fill",
-                                maxPixelSize: 180
-                            )
-                            .frame(width: 68, height: 68)
-
-                            Text(person.name)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(primaryInk)
-                                .lineLimit(1)
-
-                            if let role = person.role, !role.isEmpty {
-                                Text(role)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(secondaryInk)
-                                    .lineLimit(1)
-                            }
-                        }
-                        .frame(width: 76)
-                    }
-                }
-            }
+    private func selectEpisode(_ number: Int) {
+        selectedEpisodeNumber = number
+        KinoHaptics.shared.tap()
+        if let vod = matchedVodSources.first {
+            selectedVodRoute = VodDetailRoute(
+                item: vod,
+                initialAlternatives: matchedVodSources,
+                initialEpisodeIndex: number - 1
+            )
+        } else if let bili = matchedBiliTargets.first {
+            selectedBiliTarget = bili.target
+        } else {
+            startSourceDiscovery()
         }
     }
 
@@ -565,17 +588,26 @@ struct DiscoverDetailView: View {
         if let fetched = await container.discoverService.fetchDetailMetadata(
             for: item,
             tmdbToken: container.tmdbToken,
-            omdbKey: container.omdbApiKey
+            omdbKey: container.omdbApiKey,
+            mdblistKey: container.mdblistApiKey,
+            baseURL: container.tmdbCustomBaseURL,
+            imageBaseURL: container.tmdbCustomImageBaseURL
         ) {
             metadata = fetched
             if let firstSeason = fetched.seasons.first?.number, selectedSeason <= 0 {
                 selectedSeason = firstSeason
             }
+            await loadSeasonEpisodesIfNeeded()
         }
     }
 
     private func loadSeasonEpisodesIfNeeded() async {
-        guard let tmdbId = item.tmdbId,
+        let tmdbId = item.tmdbId ?? metadata.flatMap { detail -> Int? in
+            let parts = detail.itemId.split(separator: ":")
+            guard parts.count >= 3, parts[0] == "tmdb" else { return nil }
+            return Int(parts[2])
+        }
+        guard let tmdbId,
               item.mediaType != .movie,
               !container.tmdbToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return
@@ -585,7 +617,9 @@ struct DiscoverDetailView: View {
         if let eps = try? await TMDBMetadataClient.fetchSeasonEpisodes(
             tmdbId: tmdbId,
             seasonNumber: selectedSeason,
-            token: container.tmdbToken
+            token: container.tmdbToken,
+            baseURL: container.tmdbCustomBaseURL.isEmpty ? nil : container.tmdbCustomBaseURL,
+            imageBaseURL: container.tmdbCustomImageBaseURL.isEmpty ? nil : container.tmdbCustomImageBaseURL
         ) {
             seasonEpisodes = eps
         }

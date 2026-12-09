@@ -319,6 +319,33 @@ public struct DiscoverPerson: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+public struct DiscoverStudioNetwork: Codable, Identifiable, Hashable, Sendable {
+    public enum Kind: String, Codable, Hashable, Sendable {
+        case network
+        case studio
+    }
+
+    public let id: String
+    public let name: String
+    public let logoURL: String?
+    public let kind: Kind
+    public let originCountry: String?
+
+    public init(
+        id: String,
+        name: String,
+        logoURL: String? = nil,
+        kind: Kind,
+        originCountry: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.logoURL = logoURL
+        self.kind = kind
+        self.originCountry = originCountry
+    }
+}
+
 public struct DiscoverSeasonSummary: Codable, Identifiable, Hashable, Sendable {
     public let number: Int
     public let name: String
@@ -383,6 +410,8 @@ public struct DiscoverDetailMetadata: Codable, Hashable, Sendable {
     public let ratings: DiscoverExternalRatings?
     public let seasons: [DiscoverSeasonSummary]
     public let cast: [DiscoverPerson]
+    public let networks: [DiscoverStudioNetwork]
+    public let productionCompanies: [DiscoverStudioNetwork]
 
     public init(
         itemId: String,
@@ -402,7 +431,9 @@ public struct DiscoverDetailMetadata: Codable, Hashable, Sendable {
         imdbId: String? = nil,
         ratings: DiscoverExternalRatings? = nil,
         seasons: [DiscoverSeasonSummary] = [],
-        cast: [DiscoverPerson] = []
+        cast: [DiscoverPerson] = [],
+        networks: [DiscoverStudioNetwork] = [],
+        productionCompanies: [DiscoverStudioNetwork] = []
     ) {
         self.itemId = itemId
         self.title = title
@@ -422,6 +453,8 @@ public struct DiscoverDetailMetadata: Codable, Hashable, Sendable {
         self.ratings = ratings
         self.seasons = seasons
         self.cast = cast
+        self.networks = networks
+        self.productionCompanies = productionCompanies
     }
 }
 

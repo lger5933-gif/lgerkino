@@ -126,6 +126,14 @@ private struct KinoAccentPaletteKey: EnvironmentKey {
     static let defaultValue: KinoAccentPalette = .rosePink
 }
 
+private struct KinoTabActiveKey: EnvironmentKey {
+    static let defaultValue: Bool = true
+}
+
+private struct KinoOverrideViewportWidthKey: EnvironmentKey {
+    static let defaultValue: CGFloat? = nil
+}
+
 public extension EnvironmentValues {
     var kinoGlassTheme: KinoGlassTheme {
         get { self[KinoGlassThemeKey.self] }
@@ -135,6 +143,20 @@ public extension EnvironmentValues {
     var kinoAccentPalette: KinoAccentPalette {
         get { self[KinoAccentPaletteKey.self] }
         set { self[KinoAccentPaletteKey.self] = newValue }
+    }
+
+    /// Background persistent tabs are still mounted, but must never publish
+    /// geometry changes for work that is currently invisible.
+    var kinoIsTabActive: Bool {
+        get { self[KinoTabActiveKey.self] }
+        set { self[KinoTabActiveKey.self] = newValue }
+    }
+
+    /// In the iPad split shell this is the discrete final content width. It is
+    /// intentionally not animated through every sidebar spring frame.
+    var kinoOverrideViewportWidth: CGFloat? {
+        get { self[KinoOverrideViewportWidthKey.self] }
+        set { self[KinoOverrideViewportWidthKey.self] = newValue }
     }
 }
 
@@ -347,27 +369,54 @@ public enum KinoLayoutMetrics {
     public static func shouldUseSidebarShell(isRegular: Bool, windowWidth: CGFloat) -> Bool {
         isRegular && windowWidth >= 660
     }
+
+    public static func sidebarWidth(windowWidth: CGFloat, compact: Bool) -> CGFloat {
+        if compact { return 72 }
+        return windowWidth >= 1140 ? 214 : 196
+    }
+
+    public static func sidebarContentWidth(windowWidth: CGFloat, compact: Bool) -> CGFloat {
+        max(0, windowWidth - sidebarWidth(windowWidth: windowWidth, compact: compact))
+    }
 }
 
 public struct KinoViewportWidthReader: ViewModifier {
     @Binding var width: CGFloat
+    @Environment(\.kinoIsTabActive) private var isTabActive
+    @Environment(\.kinoOverrideViewportWidth) private var overrideViewportWidth
 
     public func body(content: Content) -> some View {
         content.background(
             GeometryReader { geo in
                 Color.clear
                     .onAppear {
-                        if abs(width - geo.size.width) > 1 {
-                            width = geo.size.width
-                        }
+                        updateWidth(resolvedWidth(for: geo.size.width))
                     }
                     .onChange(of: geo.size.width) { newWidth in
-                        if abs(width - newWidth) > 1 {
-                            width = newWidth
+                        updateWidth(resolvedWidth(for: newWidth))
+                    }
+                    .onChange(of: overrideViewportWidth) { value in
+                        if let value {
+                            updateWidth(value)
                         }
+                    }
+                    .onChange(of: isTabActive) { active in
+                        guard active else { return }
+                        updateWidth(resolvedWidth(for: geo.size.width))
                     }
             }
         )
+    }
+
+    private func resolvedWidth(for measured: CGFloat) -> CGFloat {
+        overrideViewportWidth ?? measured
+    }
+
+    private func updateWidth(_ value: CGFloat) {
+        guard isTabActive, value.isFinite, value >= 0 else { return }
+        if abs(width - value) > 1 {
+            width = value
+        }
     }
 }
 

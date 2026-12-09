@@ -274,6 +274,9 @@ public struct PlaybackTrackOption: Identifiable, Hashable, Sendable {
 public struct PlayerRealtimeMetrics: Equatable, Sendable {
     public var resolution: String = "—"
     public var videoCodec: String = "—"
+    public var audioCodec: String = ""
+    public var audioSampleRateHz: Int = 0
+    public var audioChannels: Int = 0
     public var sourceFPS: Double = 0
     public var outputFPS: Double = 0
     public var displayMaxFPS: Int = 60
@@ -285,8 +288,92 @@ public struct PlayerRealtimeMetrics: Equatable, Sendable {
     public var hdrTag: String = "SDR"
     public var droppedFrames: Int = 0
     public var engineName: String = "KSPlayer"
+    public var downloadSpeedBytesPerSec: Double = 0
+    public var fileSizeBytes: Int64 = 0
 
     public static let empty = PlayerRealtimeMetrics()
+
+    public var resolutionTierTag: String {
+        let digits = resolution
+            .split(whereSeparator: { !$0.isNumber })
+            .compactMap { Int($0) }
+        let longEdge = digits.max() ?? 0
+        if longEdge >= 3400 { return "4K" }
+        if longEdge >= 2400 { return "2K" }
+        if longEdge >= 1700 { return "1080P" }
+        if longEdge >= 1200 { return "720P" }
+        return ""
+    }
+
+    public var shortCodecTag: String {
+        let codec = videoCodec.lowercased()
+        if codec.contains("hevc") || codec.contains("h265") || codec.contains("h.265") {
+            return "H265"
+        }
+        if codec.contains("avc") || codec.contains("h264") || codec.contains("h.264") {
+            return "H264"
+        }
+        if codec.contains("av1") { return "AV1" }
+        if codec.contains("vp9") { return "VP9" }
+        return videoCodec == "—" ? "" : videoCodec.uppercased()
+    }
+
+    public var audioDescription: String {
+        var parts: [String] = []
+        if !audioCodec.isEmpty { parts.append(audioCodec.uppercased()) }
+        if audioSampleRateHz > 0 {
+            parts.append(String(format: "%.1f kHz", Double(audioSampleRateHz) / 1000))
+        }
+        if audioChannels > 0 {
+            let channels: String
+            switch audioChannels {
+            case 1: channels = "1.0"
+            case 2: channels = "2.0"
+            case 6: channels = "5.1"
+            case 8: channels = "7.1"
+            default: channels = "\(audioChannels) ch"
+            }
+            parts.append(channels)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    public var bitrateMbpsText: String {
+        guard bitrateKbps > 0 else { return "" }
+        return String(format: "%.1fMbps", Double(bitrateKbps) / 1000)
+    }
+
+    public var downloadSpeedText: String {
+        guard downloadSpeedBytesPerSec > 0 else { return "" }
+        let mbps = downloadSpeedBytesPerSec / 1_048_576
+        if mbps >= 1 {
+            return String(format: "%.1f MB/s", mbps)
+        }
+        return String(format: "%.0f KB/s", downloadSpeedBytesPerSec / 1024)
+    }
+
+    public var fileSizeText: String {
+        guard fileSizeBytes > 0 else { return "" }
+        return ByteCountFormatter.string(fromByteCount: fileSizeBytes, countStyle: .file)
+    }
+
+    public var technicalSpecificationTags: [String] {
+        var tags: [String] = []
+        if !hwDecodeLabel.isEmpty { tags.append("HW") }
+        if hdrTag != "SDR" {
+            tags.append(hdrTag.contains("HDR") ? "SDR→HDR" : hdrTag)
+        }
+        if !shortCodecTag.isEmpty { tags.append(shortCodecTag) }
+        if !resolutionTierTag.isEmpty { tags.append(resolutionTierTag) }
+        if outputFPS > sourceFPS + 5, sourceFPS > 0.5 {
+            tags.append(String(format: "%.0f→%.0fFPS", sourceFPS, outputFPS))
+        } else if sourceFPS > 0.5 {
+            tags.append(String(format: "%.0fFPS", sourceFPS))
+        }
+        if !bitrateMbpsText.isEmpty { tags.append(bitrateMbpsText) }
+        if !fileSizeText.isEmpty { tags.append(fileSizeText) }
+        return tags
+    }
 
     public var compactSummary: String {
         var parts: [String] = []
@@ -320,5 +407,19 @@ public enum PlayerTimeFormatter {
     public static func formatSignedDelta(_ delta: TimeInterval) -> String {
         let sign = delta >= 0 ? "+" : "-"
         return "\(sign)\(format(abs(delta)))"
+    }
+
+    /// Compact playback clock used by the floating HUD pills (`2:58`, `42:37`).
+    /// The original `format(_:)` remains unchanged for existing tests and callers.
+    public static func formatCompact(_ seconds: TimeInterval) -> String {
+        guard seconds.isFinite && seconds >= 0 else { return "0:00" }
+        let total = Int(seconds.rounded(.down))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%d:%02d", m, s)
     }
 }

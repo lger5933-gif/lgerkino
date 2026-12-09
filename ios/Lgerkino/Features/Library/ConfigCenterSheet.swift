@@ -49,6 +49,13 @@ struct ConfigCenterSheet: View {
 
     // JSON import state
     @State private var configJSONInput: String = ""
+    @State private var tmdbTokenInput: String = ""
+    @State private var omdbKeyInput: String = ""
+    @State private var mdblistKeyInput: String = ""
+    @State private var tmdbBaseInput: String = ""
+    @State private var tmdbImageBaseInput: String = ""
+    @State private var isVerifyingTMDB: Bool = false
+    @State private var tmdbDiagnosis: String?
 
     @State private var bannerMessage: String?
     @State private var bannerIsError: Bool = false
@@ -192,6 +199,7 @@ struct ConfigCenterSheet: View {
         .preferredColorScheme(.dark)
         .onAppear {
             loadProviderIntoEditor(selectedProvider)
+            syncMetadataCredentialEditors()
             if selectedTab == .lanWebConfig && !lanWebServer.isListening {
                 lanWebServer.start()
             }
@@ -874,19 +882,70 @@ struct ConfigCenterSheet: View {
                     .foregroundStyle(KinoTheme.Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                TextField("TMDB Read Token (eyJ...) 或 API Key", text: $container.tmdbToken)
+                TextField("TMDB Read Token (eyJ...) 或 API Key", text: $tmdbTokenInput)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .font(.system(size: 12.5, design: .monospaced))
                     .padding(10)
                     .kinoGlassCard(cornerRadius: KinoTheme.Radius.small, tintOpacity: 0.78)
 
-                TextField("OMDb API Key（可选）", text: $container.omdbApiKey)
+                TextField("OMDb API Key（可选）", text: $omdbKeyInput)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .font(.system(size: 12.5, design: .monospaced))
                     .padding(10)
                     .kinoGlassCard(cornerRadius: KinoTheme.Radius.small, tintOpacity: 0.78)
+
+                TextField("MDbList API Key（可选，一次补齐七大评分）", text: $mdblistKeyInput)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .padding(10)
+                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.small, tintOpacity: 0.78)
+
+                HStack(spacing: 9) {
+                    TextField("TMDB 自定义反代（可选）", text: $tmdbBaseInput)
+                    TextField("图片 CDN（可选）", text: $tmdbImageBaseInput)
+                }
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .font(.system(size: 12, design: .monospaced))
+                .padding(10)
+                .kinoGlassCard(cornerRadius: KinoTheme.Radius.small, tintOpacity: 0.78)
+
+                if let tmdbDiagnosis {
+                    Text(tmdbDiagnosis)
+                        .font(KinoTheme.Typography.meta)
+                        .foregroundStyle(bannerIsError ? Color.red.opacity(0.9) : KinoTheme.Palette.textSecondary)
+                }
+
+                HStack(spacing: 10) {
+                    KinoAmberButton(
+                        isVerifyingTMDB ? "验证中…" : "验证并保存刷新",
+                        icon: "checkmark.shield"
+                    ) {
+                        verifyAndSaveMetadataCredentials()
+                    }
+                    .disabled(isVerifyingTMDB)
+
+                    Button {
+                        tmdbTokenInput = ""
+                        omdbKeyInput = ""
+                        mdblistKeyInput = ""
+                        container.tmdbToken = ""
+                        container.omdbApiKey = ""
+                        container.mdblistApiKey = ""
+                        tmdbDiagnosis = nil
+                    } label: {
+                        Text("清除密钥")
+                            .font(KinoTheme.Typography.metaMedium)
+                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 10)
+                            .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.66)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
             .padding(16)
             .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.78)
@@ -1142,6 +1201,60 @@ struct ConfigCenterSheet: View {
         withAnimation(KinoTheme.Motion.standard) {
             bannerIsError = isError
             bannerMessage = text
+        }
+    }
+
+    private func syncMetadataCredentialEditors() {
+        tmdbTokenInput = container.tmdbToken
+        omdbKeyInput = container.omdbApiKey
+        mdblistKeyInput = container.mdblistApiKey
+        tmdbBaseInput = container.tmdbCustomBaseURL
+        tmdbImageBaseInput = container.tmdbCustomImageBaseURL
+    }
+
+    private func verifyAndSaveMetadataCredentials() {
+        let cleanTMDB = TMDBMetadataClient.sanitizeToken(tmdbTokenInput)
+        let cleanBase = tmdbBaseInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        isVerifyingTMDB = true
+        Task {
+            if !cleanTMDB.isEmpty {
+                let result = await TMDBMetadataClient.verifyConnection(
+                    token: cleanTMDB,
+                    baseURL: cleanBase.isEmpty ? nil : cleanBase
+                )
+                switch result {
+                case .success(let diagnosis):
+                    tmdbDiagnosis = "\(diagnosis.authMode.displayName) · \(diagnosis.endpointHost) · \(diagnosis.latencyMilliseconds) ms"
+                    bannerIsError = false
+                    KinoHaptics.shared.success()
+                case .failure(let error):
+                    tmdbDiagnosis = error.localizedDescription
+                    bannerIsError = true
+                    isVerifyingTMDB = false
+                    showBanner(error.localizedDescription, isError: true)
+                    KinoHaptics.shared.error()
+                    return
+                }
+            } else {
+                tmdbDiagnosis = "未配置 TMDB，继续使用豆瓣与 Bangumi 数据"
+                bannerIsError = false
+            }
+
+            container.tmdbToken = cleanTMDB
+            container.omdbApiKey = omdbKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            container.mdblistApiKey = mdblistKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            container.tmdbCustomBaseURL = cleanBase
+            container.tmdbCustomImageBaseURL = tmdbImageBaseInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            await container.discoverService.loadAll(
+                tmdbToken: cleanTMDB,
+                forceRefresh: true,
+                omdbApiKey: container.omdbApiKey,
+                mdblistApiKey: container.mdblistApiKey,
+                baseURL: container.tmdbCustomBaseURL,
+                imageBaseURL: container.tmdbCustomImageBaseURL
+            )
+            isVerifyingTMDB = false
+            showBanner(tmdbDiagnosis ?? "元数据凭证已保存", isError: false)
         }
     }
 

@@ -123,6 +123,10 @@ public final class KinoImageCache: @unchecked Sendable {
                 guard let url = Self.sanitizedURL(from: trimmed) else { return nil }
                 var request = URLRequest(url: url, timeoutInterval: 12)
                 request.setValue(TVBoxClient.defaultUserAgent, forHTTPHeaderField: "User-Agent")
+                let isTMDBCDNHost = {
+                    guard let host = url.host?.lowercased() else { return false }
+                    return host.contains("tmdb.org") || host.contains("themoviedb.org")
+                }()
                 if let host = url.host?.lowercased() {
                     if host.contains("doubanio.com") {
                         request.setValue("https://m.douban.com/movie/", forHTTPHeaderField: "Referer")
@@ -132,17 +136,25 @@ public final class KinoImageCache: @unchecked Sendable {
                         request.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
                     } else if host.contains("baidu.com") {
                         request.setValue("https://www.baidu.com/", forHTTPHeaderField: "Referer")
-                    } else {
+                    } else if !isTMDBCDNHost {
                         request.setValue("\(url.scheme ?? "https")://\(host)/", forHTTPHeaderField: "Referer")
                     }
                 }
 
-                guard let (data, resp) = try? await self.session.data(for: request),
-                      let http = resp as? HTTPURLResponse,
-                      (200..<300).contains(http.statusCode),
-                      !data.isEmpty else {
-                    return nil
+                var downloaded: Data?
+                for attempt in 0..<(isTMDBCDNHost ? 2 : 1) {
+                    if let (candidate, resp) = try? await self.session.data(for: request),
+                       let http = resp as? HTTPURLResponse,
+                       (200..<300).contains(http.statusCode),
+                       !candidate.isEmpty {
+                        downloaded = candidate
+                        break
+                    }
+                    if attempt == 0, isTMDBCDNHost {
+                        try? await Task.sleep(nanoseconds: 180_000_000)
+                    }
                 }
+                guard let data = downloaded else { return nil }
 
                 // Persist raw bytes asynchronously & decode downsampled thumbnail off main thread
                 try? data.write(to: fileURL, options: .atomic)

@@ -159,7 +159,10 @@ public actor KinoCoverPainter {
                 if luma < 0.08 { continue }
 
                 let saturation = maxC > 0.001 ? (delta / maxC) : 0.0
-                let weight = 0.35 + saturation * 1.85
+                // Saturation dominates the palette so muted posters do not collapse
+                // into a flat gray-brown wash. Neutral pixels still contribute enough
+                // weight to avoid forcing an unrelated accent color.
+                let weight = 0.18 + saturation * 2.25
 
                 let rq = min(5, max(0, Int(r * 5.99)))
                 let gq = min(5, max(0, Int(g * 5.99)))
@@ -259,7 +262,7 @@ public actor KinoCoverPainter {
            let gradient = CGGradient(
                 colorsSpace: colorSpace,
                 colors: [dominantColor, dominantColor, transparentDominant] as CFArray,
-                locations: [0.0, 0.10, 0.52]
+                locations: [0.0, 0.14, 0.56]
            ) {
             outCtx.drawLinearGradient(
                 gradient,

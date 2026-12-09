@@ -387,7 +387,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     public var isTelemetryActive: Bool = false {
         didSet {
             if isTelemetryActive {
-                sampleTelemetry()
+                sampleTelemetry(force: true)
             }
         }
     }
@@ -414,6 +414,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     private var toastDismissTask: Task<Void, Never>?
     private var episodeResolveTask: Task<Void, Never>?
     private var streamPrepareTask: Task<Void, Never>?
+    private var fileSizeProbeTask: Task<Void, Never>?
     private var activeLoadGeneration: Int = 0
     private var isUsingCloudAccelerator: Bool = false
     private var didRegisterRemoteCommands = false
@@ -454,6 +455,8 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     public func load(request: PlaybackMediaRequest) {
         streamPrepareTask?.cancel()
         streamPrepareTask = nil
+        fileSizeProbeTask?.cancel()
+        fileSizeProbeTask = nil
         activeLoadGeneration &+= 1
         let loadGen = activeLoadGeneration
 
@@ -471,6 +474,9 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         isPlaying = false
         bufferingSpeedText = nil
         isUsingCloudAccelerator = false
+        let displayMaxFPS = metrics.displayMaxFPS
+        metrics = .empty
+        metrics.displayMaxFPS = displayMaxFPS
         didApplyIntroSkip = false
         didApplyOutroSkip = false
         if request.id != previousRequestId {
@@ -482,6 +488,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         subtitleTracks = []
 
         configureAudioSession()
+        probeMediaFileSize(request)
 
         let shouldAccelerate = CloudStreamAccelerationPolicy.shouldAccelerate(
             url: request.url,
@@ -880,10 +887,33 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         return true
     }
 
+    public var hasNextEpisode: Bool {
+        Self.hasNextEpisode(in: currentRequest)
+    }
+
+    /// Manual next-episode action is intentionally independent from the
+    /// auto-play preference. Users who disable auto-play can still choose the
+    /// next episode from the HUD.
+    @discardableResult
+    public func playNextEpisode() -> Bool {
+        guard let req = currentRequest else { return false }
+        let nextIndex = req.currentEpisodeIndex + 1
+        guard req.episodes.indices.contains(nextIndex) else { return false }
+        selectEpisode(at: nextIndex)
+        return true
+    }
+
+    public static func hasNextEpisode(in request: PlaybackMediaRequest?) -> Bool {
+        guard let request, !request.isLive else { return false }
+        return request.episodes.indices.contains(request.currentEpisodeIndex + 1)
+    }
+
     public func shutdown() {
         emitProgressCheckpoint(force: true)
         streamPrepareTask?.cancel()
         streamPrepareTask = nil
+        fileSizeProbeTask?.cancel()
+        fileSizeProbeTask = nil
         episodeResolveTask?.cancel()
         episodeResolveTask = nil
         telemetryTimer?.invalidate()
@@ -1180,6 +1210,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
             container.playerLayer.player = avPlayer
             container.playerLayer.videoGravity = (aspectMode == .fill || aspectMode == .autoCrop) ? .resizeAspectFill : .resizeAspect
             avPlayerLayer = container.playerLayer
+            videoEnhancer.setPlayerLayer(container.playerLayer)
             attachAVPiPController(to: container.playerLayer)
         }
         return container
@@ -1375,6 +1406,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
                         self.play()
                     }
                     self.refreshTracks()
+                    self.sampleTelemetry(force: true)
                 case .failed:
                     if self.currentRequest?.bilibiliContext != nil,
                        !self.didAttemptBiliMP4Fallback,
@@ -1533,7 +1565,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         }
     }
 
-    private func sampleTelemetry() {
+    private func sampleTelemetry(force: Bool = false) {
         // Update lightweight buffering speed readout only while actively buffering
         if isBuffering {
             let bps = CloudStreamAcceleratorServer.shared.currentThroughputBytesPerSec
@@ -1549,7 +1581,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         }
 
         // Skip heavy 1Hz @Published metrics churn when telemetry card is hidden
-        guard isTelemetryActive else { return }
+        guard force || isTelemetryActive else { return }
 
         var next = metrics
         #if canImport(UIKit)
@@ -1567,6 +1599,10 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
             next.bufferDuration = max(0, player.playableTime - player.currentPlaybackTime)
             next.engineName = String(describing: type(of: player))
             next.hwDecodeLabel = isUsingCloudAccelerator ? "6x 加速 · 硬解" : "VideoToolbox"
+            if let audioTrack = player.tracks(mediaType: .audio).first(where: \.isEnabled),
+               !audioTrack.name.isEmpty {
+                next.audioCodec = audioTrack.name
+            }
 
             if let info = player.dynamicInfo {
                 let totalBps = info.videoBitrate + info.audioBitrate
@@ -1601,8 +1637,22 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
                 }
                 next.droppedFrames = event.numberOfDroppedVideoFrames
             }
+            if let audioTrack = item.asset.tracks(withMediaType: .audio).first,
+               let format = audioTrack.formatDescriptions.first,
+               let description = format as? CMFormatDescription {
+                next.audioCodec = Self.fourCC(CMFormatDescriptionGetMediaSubType(description))
+                if let description = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee {
+                    next.audioSampleRateHz = Int(description.mSampleRate.rounded())
+                    next.audioChannels = Int(description.mChannelsPerFrame)
+                }
+            }
         }
         #endif
+
+        let throughput = CloudStreamAcceleratorServer.shared.currentThroughputBytesPerSec
+        if throughput > 0 {
+            next.downloadSpeedBytesPerSec = throughput
+        }
 
         #if canImport(UIKit)
         let enh = videoEnhancer.status
@@ -1619,6 +1669,51 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         if metrics != next {
             metrics = next
         }
+    }
+
+    private func probeMediaFileSize(_ request: PlaybackMediaRequest) {
+        guard !request.isLive,
+              let scheme = request.url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            return
+        }
+        fileSizeProbeTask = Task { [weak self] in
+            var head = URLRequest(url: request.url, timeoutInterval: 8)
+            head.httpMethod = "HEAD"
+            for (key, value) in request.headers {
+                head.setValue(value, forHTTPHeaderField: key)
+            }
+            do {
+                let (_, response) = try await URLSession.shared.data(for: head)
+                guard !Task.isCancelled,
+                      let length = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Length"),
+                      let bytes = Int64(length),
+                      bytes > 0 else {
+                    return
+                }
+                await MainActor.run {
+                    guard let self else { return }
+                    var next = self.metrics
+                    next.fileSizeBytes = bytes
+                    self.metrics = next
+                }
+            } catch {
+                // Size is optional metadata; unsupported HEAD endpoints should
+                // never surface as playback errors.
+            }
+        }
+    }
+
+    private static func fourCC(_ code: FourCharCode) -> String {
+        let bytes: [UInt8] = [
+            UInt8((code >> 24) & 0xff),
+            UInt8((code >> 16) & 0xff),
+            UInt8((code >> 8) & 0xff),
+            UInt8(code & 0xff)
+        ]
+        return String(bytes: bytes, encoding: .ascii)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased() ?? ""
     }
 
     // MARK: - Audio Session & Now Playing
@@ -1742,6 +1837,7 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
             applyRateToBackend(effectiveRate)
             syncVideoEnhancerAttachment()
             refreshTracks()
+            sampleTelemetry(force: true)
             surfaceRevision &+= 1
             if let req = currentRequest,
                !req.isLive,

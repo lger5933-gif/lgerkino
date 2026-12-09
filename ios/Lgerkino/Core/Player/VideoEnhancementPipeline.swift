@@ -389,6 +389,7 @@ public final class VideoEnhancementController: ObservableObject {
     public let displayLayer = AVSampleBufferDisplayLayer()
 
     private weak var player: AVPlayer?
+    private weak var playerLayer: AVPlayerLayer?
     private weak var hostView: UIView?
     private var currentItem: AVPlayerItem?
     private var videoOutput: AVPlayerItemVideoOutput?
@@ -450,6 +451,8 @@ public final class VideoEnhancementController: ObservableObject {
         itemObservation?.invalidate()
         itemObservation = nil
         detachOutput()
+        playerLayer?.isHidden = false
+        playerLayer = nil
         player = nil
         inspectedItem = nil
         sourceIsHDR = nil
@@ -469,6 +472,13 @@ public final class VideoEnhancementController: ObservableObject {
     public func setSuspended(_ suspended: Bool) {
         guard isSuspended != suspended else { return }
         isSuspended = suspended
+        refreshState()
+    }
+
+    /// Avoid a duplicate full-frame composition pass while the enhancement
+    /// surface is actively rendering.
+    public func setPlayerLayer(_ layer: AVPlayerLayer?) {
+        playerLayer = layer
         refreshState()
     }
 
@@ -542,6 +552,10 @@ public final class VideoEnhancementController: ObservableObject {
             effective.nativeQualityEnhancement = false
             effective.sdrToHDR = false
         }
+
+        let suppressNativeLayer = effective.anyEnabled && allowed && status.active
+        playerLayer?.isHidden = suppressNativeLayer
+        videoOutput?.suppressesPlayerRendering = suppressNativeLayer
 
         let desiredItem: AVPlayerItem? = effective.anyEnabled ? player.currentItem : nil
         if desiredItem !== currentItem || (desiredItem != nil && videoOutput == nil) {
@@ -684,7 +698,7 @@ private struct PipelineRuntimeOptions: Equatable, Sendable {
 }
 
 private final class EnhancementFramePipeline: @unchecked Sendable {
-    private static let lookaheadSeconds: Double = 0.08
+    private static let lookaheadSeconds: Double = 0.15
     private static let sharedLimits = OSAllocatedUnfairLock(initialState: VideoSmoothingLimits())
     private static let sharedHealth = OSAllocatedUnfairLock(
         initialState: VideoEnhancementHealth.load(system: ProcessInfo.processInfo.operatingSystemVersionString)
@@ -900,8 +914,15 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
 
         if let ready {
             sink.enqueue(ready.sample)
-        } else if let pauseSnap {
-            sink.enqueue(pauseSnap)
+        } else if let pauseSnap,
+                  let imageBuffer = CMSampleBufferGetImageBuffer(pauseSnap),
+                  let immediate = Self.makeScheduledSampleBuffer(
+                    buffer: imageBuffer,
+                    pts: CMSampleBufferGetPresentationTimeStamp(pauseSnap),
+                    duration: .invalid,
+                    displayImmediately: true
+                  ) {
+            sink.enqueue(immediate)
         }
     }
 
@@ -1002,13 +1023,27 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             var interpolated: [QueuedFrame]?
 
             #if !targetEnvironment(simulator)
-            if #available(iOS 26.0, *), let mlStage = mlInterpolatorBox as? VTMLStage {
+            let mlPhaseCount = VideoFrameRateGrid.computeSlots(
+                start: last.time.seconds,
+                end: current.time.seconds,
+                origin: gridOrigin,
+                outputRate: options.outputRate
+            )
+            .filter { $0.phase > 0 && $0.phase < 1 }
+            .count
+            if #available(iOS 26.0, *),
+               mlPhaseCount == 2,
+               let mlStage = mlInterpolatorBox as? VTMLStage {
                 let needsCopy = !mlStage.takes(current.buffer)
                 if needsCopy {
                     current.work = mlStage.copyToStageLayout(current.buffer)
                 }
-                if !needsCopy || (last.work != nil && current.work != nil) {
-                    if let mlFrames = runAppleMLInterpolation(from: last, to: current, stage: mlStage, cut: isCut) {
+                var prior = last
+                if prior.work == nil {
+                    prior.work = mlStage.copyToStageLayout(prior.buffer)
+                }
+                if !needsCopy || (prior.work != nil && current.work != nil) {
+                    if let mlFrames = runAppleMLInterpolation(from: prior, to: current, stage: mlStage, cut: isCut) {
                         interpolated = mlFrames
                         activeTags.append("VT 60fps 补帧")
                     } else {
@@ -1130,7 +1165,13 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             if item.time.seconds < nowItemSeconds - (1.0 / rate), idx < frames.count - 1 {
                 continue
             }
-            guard let sample = Self.makeDisplayImmediatelySampleBuffer(buffer: item.buffer, pts: item.time) else {
+            let duration = CMTime(seconds: 1.0 / rate, preferredTimescale: 90_000)
+            guard let sample = Self.makeScheduledSampleBuffer(
+                buffer: item.buffer,
+                pts: item.time,
+                duration: duration,
+                displayImmediately: false
+            ) else {
                 continue
             }
             pendingLock.lock()
@@ -1511,7 +1552,12 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         return histDiff > 0.5 || (meanDiff > 30.0 && histDiff > 0.25)
     }
 
-    private static func makeDisplayImmediatelySampleBuffer(buffer: CVPixelBuffer, pts: CMTime) -> CMSampleBuffer? {
+    private static func makeScheduledSampleBuffer(
+        buffer: CVPixelBuffer,
+        pts: CMTime,
+        duration: CMTime,
+        displayImmediately: Bool
+    ) -> CMSampleBuffer? {
         var formatDesc: CMVideoFormatDescription?
         let fmtStatus = CMVideoFormatDescriptionCreateForImageBuffer(
             allocator: kCFAllocatorDefault,
@@ -1520,7 +1566,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         )
         guard fmtStatus == noErr, let formatDesc else { return nil }
         var timing = CMSampleTimingInfo(
-            duration: .invalid,
+            duration: duration,
             presentationTimeStamp: pts,
             decodeTimeStamp: .invalid
         )
@@ -1533,7 +1579,8 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             sampleBufferOut: &sample
         )
         guard status == noErr, let sample else { return nil }
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as? [NSMutableDictionary] {
+        if displayImmediately,
+           let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as? [NSMutableDictionary] {
             attachments.first?[kCMSampleAttachmentKey_DisplayImmediately] = true
         }
         return sample
@@ -1905,12 +1952,14 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
             return;
         }
 
-        // Coarse search [-8, +8] pixels (step 4) + local refinement [-2, +2] (step 2)
+        // Coarse-to-fine search. The motion texture is quarter resolution, so
+        // ±40 quarters covers a ±160 source-pixel 4K pan without brute-forcing
+        // the full-size image.
         float2 bestDelta = float2(0.0);
         float bestSAD = 1e9;
         for (int sy = -2; sy <= 2; sy++) {
             for (int sx = -2; sx <= 2; sx++) {
-                float2 cand = float2(sx * 4.0, sy * 4.0) * texel;
+                float2 cand = float2(sx * 20.0, sy * 20.0) * texel;
                 float sad = 0.0;
                 for (int by = -1; by <= 1; by++) {
                     for (int bx = -1; bx <= 1; bx++) {
@@ -1931,7 +1980,7 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
         for (int ry = -1; ry <= 1; ry++) {
             for (int rx = -1; rx <= 1; rx++) {
                 if (rx == 0 && ry == 0) continue;
-                float2 cand = bestDelta + float2(rx * 2.0, ry * 2.0) * texel;
+                float2 cand = bestDelta + float2(rx * 4.0, ry * 4.0) * texel;
                 float sad = 0.0;
                 for (int by = -1; by <= 1; by++) {
                     for (int bx = -1; bx <= 1; bx++) {
@@ -1948,9 +1997,9 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
             }
         }
 
-        // Confidence attenuates motion vector when block matching residual is high (occlusions)
+        // Confidence attenuates the vector when block matching residual is high.
         float avgErr = bestSAD / 9.0;
-        float confidence = 1.0 - smoothstep(0.06, 0.22, avgErr);
+        float confidence = 1.0 - smoothstep(0.045, 0.18, avgErr);
         mvOut.write(float4(refined.x * confidence, refined.y * confidence, confidence, movingMask), gid);
     }
 
@@ -1977,8 +2026,26 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
         float2 flow = mv.xy;
         float4 warpedPrev = prev.sample(lin, uv - flow * phase);
         float4 warpedNext = next.sample(lin, uv + flow * (1.0 - phase));
-        float4 interp = mix(warpedPrev, warpedNext, phase);
-        out.write(mix(realSample, interp, movingMask), gid);
+
+        // Occlusion-aware two-sided sampling. The side with the smaller residual
+        // gets more weight at foreground/background boundaries.
+        float spatialStatic = abs(prev.sample(lin, uv).r - next.sample(lin, uv).r);
+        float ePrev = abs(warpedPrev.r - next.sample(lin, uv).r);
+        float eNext = abs(warpedNext.r - prev.sample(lin, uv).r);
+        float sideWeight = 0.5 + clamp((eNext - ePrev) / max(0.035, ePrev + eNext), -0.30, 0.30);
+        float4 interp = mix(warpedPrev, warpedNext, sideWeight);
+
+        // Never fall back to a 50/50 blend of the original still positions.
+        // High motion-compensation error collapses sharply toward one crisp real
+        // frame, eliminating transparent double images on flashes, cuts and
+        // crossed limbs.
+        float mcError = abs(warpedPrev.r - warpedNext.r);
+        float reliability = 1.0 - smoothstep(0.055, 0.13, mcError);
+        if (spatialStatic < 0.028) {
+            reliability = 0.0;
+        }
+        float weight = movingMask * reliability;
+        out.write(mix(realSample, interp, weight), gid);
     }
     """
 
