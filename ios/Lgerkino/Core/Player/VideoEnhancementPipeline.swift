@@ -762,6 +762,11 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     private var smoothingRuledOut: Bool = false
     private var slowFrameCount: Int = 0
     private var smoothEngine: SmoothEngine = .undecided
+    private var metalSlowStrikes: Int = 0
+    /// Output grid in *item* time. At 1.2x a 60Hz item-time grid is 72Hz on screen (uneven cadence / drops),
+    /// so the grid is divided by the playback speed to stay at 60Hz wall-clock.
+    private var itemGridRate: Double = 60.0
+    private var gridPlaybackSpeed: Double = 1.0
 
     // Per-feature live hysteresis (see `liveHoldFrames`)
     private var smoothHold: Int = 0
@@ -851,6 +856,9 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             limitedForPixels = 0
             smoothingRuledOut = false
             smoothEngine = .undecided
+            metalSlowStrikes = 0
+            gridPlaybackSpeed = 1.0
+            itemGridRate = 60.0
             mlInterpolatorBox = nil
             mlScalerBox = nil
             wantedMLScaleKey = nil
@@ -906,6 +914,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
                 limitedForPixels = 0
                 smoothingRuledOut = false
                 smoothEngine = .undecided
+                metalSlowStrikes = 0
                 refusedMLKeys = refusedMLKeys.filter { !$0.hasPrefix("smooth ") }
             }
             if !next.anyEnabled {
@@ -1046,6 +1055,20 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         let height = CVPixelBufferGetHeight(frame.buffer)
         let pixels = width * height
 
+        // Keep the interpolation grid at the display's 60Hz in wall-clock time at any playback speed.
+        let timebaseRate = Double(CMTimebaseGetRate(sink.timebase))
+        let speed = timebaseRate > 0.01 ? min(max(timebaseRate, 1.0), 3.0) : gridPlaybackSpeed
+        if abs(speed - gridPlaybackSpeed) > 0.01 {
+            gridPlaybackSpeed = speed
+            previous = nil
+            phaseCountCache = nil
+            mlObservedMaxPhases = 0
+            #if canImport(Metal)
+            metalInterpolator?.invalidateHistory()
+            #endif
+        }
+        itemGridRate = options.outputRate / gridPlaybackSpeed
+
         if let last = previous {
             let gap = frame.time.seconds - last.time.seconds
             if gap <= 0 || gap > 0.25 || CVPixelBufferGetWidth(last.buffer) != width || CVPixelBufferGetHeight(last.buffer) != height {
@@ -1149,7 +1172,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
                 if currentReady && priorReady,
                    let mlFrames = runAppleMLInterpolation(from: prior, to: current, stage: mlStage) {
                     interpolated = mlFrames
-                    usedTag = "VT 60fps 补帧"
+                    usedTag = "VT 补帧 \(width)×\(height)"
                 } else {
                     handleMLStageFailure(mlStage)
                 }
@@ -1160,7 +1183,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             if interpolated == nil, smoothEngine != .appleML, let metalInterp = metalInterpolator {
                 if let gpuFrames = runMetalInterpolation(from: last, to: current, engine: metalInterp) {
                     interpolated = gpuFrames
-                    usedTag = "Metal 60fps 补帧"
+                    usedTag = "Metal 补帧 \(width)×\(height)"
                 }
             }
             #endif
@@ -1282,7 +1305,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
 
     /// Max interior phases any pair needs for this cadence (simulated over 24 pairs, cached).
     private func maxInterpolatedPhases(interval: Double) -> Int {
-        let rate = options.outputRate
+        let rate = itemGridRate
         if let cached = phaseCountCache, abs(cached.interval - interval) < 0.0005, cached.rate == rate {
             return cached.count
         }
@@ -1305,7 +1328,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             start: last.time.seconds,
             end: current.time.seconds,
             origin: gridOrigin,
-            outputRate: options.outputRate
+            outputRate: itemGridRate
         )
         guard !slots.isEmpty else { return [current] }
         return slots.map { slot in
@@ -1318,7 +1341,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     }
 
     private func enqueueProcessedFrames(_ frames: [QueuedFrame], nowItemSeconds: Double) {
-        let rate = max(30.0, options.outputRate)
+        let rate = max(20.0, itemGridRate)
         let frameSeconds = frames.count > 1 ? (1.0 / rate) : (sourceInterval ?? (1.0 / rate))
         let duration = CMTime(seconds: frameSeconds, preferredTimescale: 90_000)
         for (idx, item) in frames.enumerated() {
@@ -1380,7 +1403,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     }
 
     private func evaluateFrameBudget(totalSpent: Double, smoothSpent: Double, pixels: Int) {
-        let allowance = (sourceInterval ?? (1.0 / 30.0)) * 0.92
+        let allowance = (sourceInterval ?? (1.0 / 30.0)) * 0.92 / gridPlaybackSpeed
         slowFrameCount = totalSpent > allowance ? slowFrameCount + 1 : max(0, slowFrameCount - 1)
         guard slowFrameCount > 15 else { return }
         slowFrameCount = 0
@@ -1391,15 +1414,16 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             return
         }
         if options.smoothMotion60FPS && smoothSpent > allowance {
-            if workBudget > VideoSmoothingLimits.reduced && pixels > VideoSmoothingLimits.reduced {
-                let tried = workBudget
-                Self.sharedLimits.withLock { $0.tooSlow(pixels: pixels, budget: tried, now: CACurrentMediaTime()) }
-                workBudget = VideoSmoothingLimits.reduced
+            if smoothEngine == .appleML || mlInterpolatorBox != nil {
+                // ML too slow at native size: switch this stream to full-resolution Metal (never a blurry work copy).
+                if let key = wantedMLSmoothKey { refusedMLKeys.insert(key) }
                 mlInterpolatorBox = nil
+                smoothEngine = .metal
             } else {
-                Self.sharedLimits.withLock { $0.tooSlow(pixels: pixels, budget: VideoSmoothingLimits.reduced, now: CACurrentMediaTime()) }
-                smoothingRuledOut = true
-                mlInterpolatorBox = nil
+                metalSlowStrikes += 1
+                if metalSlowStrikes >= 2 {
+                    smoothingRuledOut = true
+                }
             }
         }
     }
@@ -1424,7 +1448,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             start: last.time.seconds,
             end: current.time.seconds,
             origin: gridOrigin,
-            outputRate: options.outputRate
+            outputRate: itemGridRate
         )
         guard !slots.isEmpty else { return nil }
 
@@ -1493,7 +1517,11 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         let framesPerPair: Int? = sourceInterval.map { interval in
             min(3, max(maxInterpolatedPhases(interval: interval), mlObservedMaxPhases))
         }
-        let fitsMLSmooth = max(work.width, work.height) <= 1280 && (work.width * work.height) <= (1280 * 720)
+        // ML interpolation only at the source's own resolution. The old 720p work copy made every synthesized
+        // frame of a 1080p pan soft (3 of every 5 frames on screen at 24fps). Larger sources, or a refused /
+        // too-slow session, use the full-resolution Metal MEMC path instead.
+        let smoothSize = (width: width, height: height)
+        let fitsMLSmooth = max(width, height) <= 1920 && (width * height) <= (1920 * 1088)
         var smoothKey: String?
         if let framesPerPair,
            options.smoothMotion60FPS,
@@ -1501,7 +1529,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
            healthCanSmooth,
            !smoothingRuledOut,
            fitsMLSmooth {
-            smoothKey = "smooth \(work.width)x\(work.height) n\(framesPerPair)"
+            smoothKey = "smooth \(smoothSize.width)x\(smoothSize.height) n\(framesPerPair)"
         }
 
         wantedMLScaleKey = scaleKey
@@ -1534,8 +1562,8 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         if let smoothKey, let count = framesPerPair, mlInterpolatorBox == nil {
             startMLStage(key: smoothKey, kind: .smooth) {
                 guard let config = VTLowLatencyFrameInterpolationConfiguration(
-                    frameWidth: work.width,
-                    frameHeight: work.height,
+                    frameWidth: smoothSize.width,
+                    frameHeight: smoothSize.height,
                     numberOfInterpolatedFrames: count
                 ) else {
                     throw VTStageError.unsupported
@@ -1546,9 +1574,9 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
                     kind: .smooth,
                     configuration: config,
                     destinationAttributes: config.destinationPixelBufferAttributes,
-                    sourceSize: work,
-                    outputWidth: work.width,
-                    outputHeight: work.height,
+                    sourceSize: smoothSize,
+                    outputWidth: smoothSize.width,
+                    outputHeight: smoothSize.height,
                     format: format,
                     interpolatedFrameCount: count
                 )
@@ -1617,7 +1645,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             start: last.time.seconds,
             end: current.time.seconds,
             origin: gridOrigin,
-            outputRate: options.outputRate
+            outputRate: itemGridRate
         )
         guard !slots.isEmpty else { return nil }
 
@@ -2398,7 +2426,9 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
         float weight = clamp(movingMask * mv.z * reliability, 0.0, 1.0);
 
         // Temporal-distance weighted bidirectional blend: the nearer source frame dominates.
-        float4 warped = mix(prev.sample(lin, uvPrev), next.sample(lin, uvNext), phase);
+        // Lean on the temporally nearer source; averaging two slightly misaligned warps is what softens pans.
+        float side = clamp((phase - 0.5) * 2.5 + 0.5, 0.0, 1.0);
+        float4 warped = mix(prev.sample(lin, uvPrev), next.sample(lin, uvNext), side);
         // Near-binary choice: a pixel is either motion-compensated or the nearest real pixel. Partial alpha
         // mixes of warped and unwarped images (and prev/next blends) are what render as ghosting/double edges.
         // Pairs with too many unreliable blocks are already held whole by the reliability vote.

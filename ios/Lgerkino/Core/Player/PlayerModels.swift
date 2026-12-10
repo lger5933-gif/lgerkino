@@ -290,6 +290,8 @@ public struct PlayerRealtimeMetrics: Equatable, Sendable {
     public var engineName: String = "KSPlayer"
     public var downloadSpeedBytesPerSec: Double = 0
     public var fileSizeBytes: Int64 = 0
+    /// Last mid-playback stall snapshot (engine, speed, buffered-ahead, download vs bitrate, reason, duration).
+    public var stallSummary: String = ""
 
     public static let empty = PlayerRealtimeMetrics()
 

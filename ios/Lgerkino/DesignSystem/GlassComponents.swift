@@ -170,18 +170,33 @@ public struct KinoGlassModifier: ViewModifier {
                             shape.fill(KinoTheme.Palette.amber.opacity(0.16))
                         }
                     } else {
+                        // Vertical depth: slightly lifted top, deeper base (reads as a physical slab, not a flat fill)
                         shape.fill(
-                            (highlighted ? Color(hex: 0x171B26) : Color(hex: 0x10131C))
-                                .opacity(liveBlur ? min(0.56, max(0.26, tintOpacity * 0.56)) : smokedOpacity)
+                            LinearGradient(
+                                colors: highlighted
+                                    ? [Color(hex: 0x1B2030), Color(hex: 0x131722)]
+                                    : [Color(hex: 0x141824), Color(hex: 0x0B0D14)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .opacity(liveBlur ? min(0.56, max(0.26, tintOpacity * 0.56)) : smokedOpacity)
                         )
                         shape.fill(
                             LinearGradient(
                                 colors: [
-                                    Color.white.opacity(highlighted ? 0.10 : 0.06),
-                                    Color.white.opacity(0.015),
+                                    Color.white.opacity(highlighted ? 0.10 : 0.065),
+                                    Color.white.opacity(0.018),
                                     Color.clear
                                 ],
                                 startPoint: .top,
+                                endPoint: UnitPoint(x: 0.5, y: 0.55)
+                            )
+                        )
+                        // Soft contact shade along the bottom edge
+                        shape.fill(
+                            LinearGradient(
+                                colors: [Color.clear, Color.black.opacity(0.16)],
+                                startPoint: UnitPoint(x: 0.5, y: 0.6),
                                 endPoint: .bottom
                             )
                         )
@@ -208,6 +223,23 @@ public struct KinoGlassModifier: ViewModifier {
                         : AnyShapeStyle(KinoTheme.Palette.glassRim(for: glassTheme)),
                     lineWidth: highlighted ? 0.8 : (isTranslucent ? 0.7 : 0.6)
                 )
+            }
+            .overlay {
+                // Inner specular edge: a 1pt top-lit highlight just inside the rim (machined-glass bevel)
+                shape
+                    .inset(by: 0.8)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(isTranslucent ? 0.26 : 0.13),
+                                Color.white.opacity(0.0)
+                            ],
+                            startPoint: .top,
+                            endPoint: UnitPoint(x: 0.5, y: 0.34)
+                        ),
+                        lineWidth: 0.9
+                    )
+                    .allowsHitTesting(false)
             }
             .clipShape(shape)
     }
@@ -249,7 +281,7 @@ public struct KinoPressButtonStyle: ButtonStyle {
     public func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? scale : 1.0)
-            .opacity(configuration.isPressed ? 0.88 : 1.0)
+            .brightness(configuration.isPressed ? -0.06 : 0)
             .animation(KinoTheme.Motion.press, value: configuration.isPressed)
             .onChange(of: configuration.isPressed) { pressed in
                 if pressed && triggerHaptic {

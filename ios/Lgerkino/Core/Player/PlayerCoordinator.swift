@@ -392,6 +392,11 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     @Published public private(set) var audioTracks: [PlaybackTrackOption] = []
     @Published public private(set) var subtitleTracks: [PlaybackTrackOption] = []
     @Published public private(set) var metrics: PlayerRealtimeMetrics = .empty
+    // Stall diagnostics (mid-playback rebuffer events only; startup and seeks are excluded)
+    private var stallCount: Int = 0
+    private var stallStartedAt: CFTimeInterval?
+    private var stallSnapshot: String = ""
+    private var lastSeekRequestAt: CFTimeInterval = 0
     @Published public var toastBanner: String?
     @Published public var enhancementConfig: VideoEnhancementConfig = VideoEnhancementConfig()
     #if canImport(UIKit)
@@ -480,6 +485,9 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         currentRequest = request
         enginePreference = request.preferredEngine
         playbackRate = min(max(request.initialPlaybackRate, 0.5), 3.0)
+        stallCount = 0
+        stallStartedAt = nil
+        lastSeekRequestAt = CACurrentMediaTime()
         errorMessage = nil
         currentTime = request.startTime
         duration = 0
@@ -992,6 +1000,8 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         }
         currentTime = clamped
         timelineState.currentTime = clamped
+        lastSeekRequestAt = CACurrentMediaTime()
+        stallStartedAt = nil
         #if canImport(UIKit)
         videoEnhancer.notifyDiscontinuity()
         #endif
@@ -1074,20 +1084,67 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         ksOptions?.preferredForwardBufferDuration = isLive ? policy.preferredForwardBufferDuration : policy.rebufferResumeDuration
         ksOptions?.maxBufferDuration = policy.maxBufferDuration
         if let av = ksLayer?.player as? KSAVPlayer {
-            av.player.automaticallyWaitsToMinimizeStalling = !isLive
-            av.player.currentItem?.audioTimePitchAlgorithm = clamped > 2.0 ? .spectral : .timeDomain
+            if av.player.automaticallyWaitsToMinimizeStalling == isLive {
+                av.player.automaticallyWaitsToMinimizeStalling = !isLive
+            }
+            Self.applyPitchAlgorithm(av.player.currentItem, rate: clamped)
             // AVPlayer: this value IS the read-ahead (pre-buffer) target.
-            av.player.currentItem?.preferredForwardBufferDuration = isLive ? policy.preferredForwardBufferDuration : policy.avForwardBufferDuration
+            Self.applyForwardBuffer(av.player.currentItem, isLive ? policy.preferredForwardBufferDuration : policy.avForwardBufferDuration)
         }
         ksLayer?.player.playbackRate = clamped
+        // Changing speed makes AVPlayer re-check "likely to keep up" at the new rate and it often parks in
+        // waitingToPlayAtSpecifiedRate (shown as buffering) even with plenty buffered. Start at the new rate now.
+        if !isLive, isPlaying, let av = ksLayer?.player as? KSAVPlayer,
+           let item = av.player.currentItem,
+           Self.bufferedAhead(of: item) > 2.0 {
+            av.player.playImmediately(atRate: clamped)
+        }
         #else
-        avPlayer?.automaticallyWaitsToMinimizeStalling = !isLive
-        avPlayer?.currentItem?.audioTimePitchAlgorithm = clamped > 2.0 ? .spectral : .timeDomain
-        avPlayer?.currentItem?.preferredForwardBufferDuration = isLive ? policy.preferredForwardBufferDuration : policy.avForwardBufferDuration
+        if avPlayer?.automaticallyWaitsToMinimizeStalling == isLive {
+            avPlayer?.automaticallyWaitsToMinimizeStalling = !isLive
+        }
+        Self.applyPitchAlgorithm(avPlayer?.currentItem, rate: clamped)
+        Self.applyForwardBuffer(avPlayer?.currentItem, isLive ? policy.preferredForwardBufferDuration : policy.avForwardBufferDuration)
         if isPlaying {
-            avPlayer?.rate = clamped
+            if !isLive, let item = avPlayer?.currentItem, Self.bufferedAhead(of: item) > 2.0 {
+                avPlayer?.playImmediately(atRate: clamped)
+            } else {
+                avPlayer?.rate = clamped
+            }
         }
         #endif
+    }
+
+    /// Reassigning the time-pitch algorithm on a playing item rebuilds the audio render chain (audible/visible
+    /// hiccup); applyRateToBackend runs on every play()/speed change, so only touch it when it really changes.
+    private static func applyPitchAlgorithm(_ item: AVPlayerItem?, rate: Float) {
+        guard let item else { return }
+        let wanted: AVAudioTimePitchAlgorithm = rate > 2.0 ? .spectral : .timeDomain
+        if item.audioTimePitchAlgorithm != wanted {
+            item.audioTimePitchAlgorithm = wanted
+        }
+    }
+
+    private static func applyForwardBuffer(_ item: AVPlayerItem?, _ seconds: TimeInterval) {
+        guard let item else { return }
+        if abs(item.preferredForwardBufferDuration - seconds) > 0.5 {
+            item.preferredForwardBufferDuration = seconds
+        }
+    }
+
+    /// Seconds of media buffered contiguously ahead of the playhead.
+    private static func bufferedAhead(of item: AVPlayerItem) -> Double {
+        let now = item.currentTime().seconds
+        guard now.isFinite else { return 0 }
+        for value in item.loadedTimeRanges {
+            let range = value.timeRangeValue
+            let start = range.start.seconds
+            let end = range.end.seconds
+            if start.isFinite, end.isFinite, start <= now + 0.5, end >= now {
+                return end - now
+            }
+        }
+        return 0
     }
 
     // MARK: - Aspect Ratio & PiP
@@ -1450,8 +1507,10 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
                 case .playing:
                     self.isPlaying = true
                     self.isBuffering = false
+                    self.noteStallEnded()
                 case .waitingToPlayAtSpecifiedRate:
                     self.isBuffering = true
+                    self.noteStallBegan()
                 case .paused:
                     self.isPlaying = false
                 @unknown default:
@@ -1575,6 +1634,68 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
             }
         }
         #endif
+    }
+
+    // MARK: - Stall Diagnostics
+
+    private func noteStallBegan() {
+        guard stallStartedAt == nil, currentRequest?.isLive == false else { return }
+        let now = CACurrentMediaTime()
+        guard currentTime > 1.0, now - lastSeekRequestAt > 2.0 else { return }
+        stallStartedAt = now
+        stallCount += 1
+        sampleTelemetry(force: true)
+
+        var parts: [String] = ["卡顿#\(stallCount)", activeEngineLabel, String(format: "%.2gx", effectiveRate)]
+        var reason = ""
+        #if canImport(KSPlayer)
+        if let player = ksLayer?.player {
+            let ahead = player.playableTime - player.currentPlaybackTime
+            if ahead.isFinite {
+                parts.append(String(format: "前方%.1fs", max(0, ahead)))
+            }
+            if let av = (player as? KSAVPlayer)?.player {
+                reason = Self.waitingReasonText(av)
+            }
+        }
+        #else
+        if let av = avPlayer, let item = av.currentItem {
+            parts.append(String(format: "前方%.1fs", Self.bufferedAhead(of: item)))
+            reason = Self.waitingReasonText(av)
+        }
+        #endif
+        let m = metrics
+        if !m.downloadSpeedText.isEmpty { parts.append("下载\(m.downloadSpeedText)") }
+        if !m.bitrateMbpsText.isEmpty { parts.append("码率\(m.bitrateMbpsText)") }
+        if !reason.isEmpty { parts.append(reason) }
+        stallSnapshot = parts.joined(separator: " ")
+        publishStallSummary(stallSnapshot + " …")
+    }
+
+    private func noteStallEnded() {
+        guard let started = stallStartedAt else { return }
+        stallStartedAt = nil
+        let lasted = CACurrentMediaTime() - started
+        publishStallSummary(stallSnapshot + String(format: " 持续%.1fs", lasted))
+    }
+
+    private func publishStallSummary(_ text: String) {
+        var next = metrics
+        next.stallSummary = text
+        if metrics != next {
+            metrics = next
+        }
+    }
+
+    private static func waitingReasonText(_ player: AVPlayer) -> String {
+        guard player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+              let reason = player.reasonForWaitingToPlay else { return "" }
+        switch reason {
+        case .toMinimizeStalls: return "AV判定缓冲不足"
+        case .evaluatingBufferingRate: return "AV评估网速"
+        case .noItemToPlay: return "无可播项"
+        default: return reason.rawValue
+        }
     }
 
     private func startTelemetryTimer() {
@@ -1846,9 +1967,13 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
 extension PlayerCoordinator: KSPlayerLayerDelegate {
     public func player(layer: KSPlayerLayer, state: KSPlayerState) {
         switch state {
-        case .preparing, .buffering:
+        case .preparing:
             isBuffering = true
+        case .buffering:
+            isBuffering = true
+            noteStallBegan()
         case .readyToPlay:
+            noteStallEnded()
             isBuffering = false
             bufferingSpeedText = nil
             duration = layer.player.duration
@@ -1871,19 +1996,18 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
             }
             updateNowPlayingInfo()
         case .bufferFinished:
+            noteStallEnded()
             isBuffering = false
             isPlaying = true
             applyAspectModeToBackend()
             if let av = layer.player as? KSAVPlayer {
-                av.player.currentItem?.audioTimePitchAlgorithm = effectiveRate > 2.0 ? .spectral : .timeDomain
+                Self.applyPitchAlgorithm(av.player.currentItem, rate: effectiveRate)
                 // Re-assert the real read-ahead target in case KSAVPlayer re-applied its own (short) options value
                 // to the item after a seek / item replacement.
                 let isLive = currentRequest?.isLive ?? false
                 if !isLive {
                     let policy = PlaybackThermalPolicy.resolve(isLive: false, playbackRate: effectiveRate)
-                    if av.player.currentItem?.preferredForwardBufferDuration != policy.avForwardBufferDuration {
-                        av.player.currentItem?.preferredForwardBufferDuration = policy.avForwardBufferDuration
-                    }
+                    Self.applyForwardBuffer(av.player.currentItem, policy.avForwardBufferDuration)
                 }
             }
             updateNowPlayingInfo()

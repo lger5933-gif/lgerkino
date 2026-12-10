@@ -182,6 +182,10 @@ private final class StreamingChunkState: @unchecked Sendable {
         lock.synced { buffer.count }
     }
 
+    var isFinished: Bool {
+        lock.synced { isCompleted || didFail }
+    }
+
     var finalDataIfCompleted: Data? {
         lock.synced {
             guard isCompleted, !didFail, !buffer.isEmpty else { return nil }
@@ -410,8 +414,45 @@ public final class CloudStreamAcceleratorServer: @unchecked Sendable {
 
         func bumpPriority() {
             taskLock.synced {
+                urgent = true
                 currentTask?.priority = URLSessionTask.highPriority
             }
+        }
+
+        // Attempt bookkeeping: a chunk can be resumed on a fresh connection; callbacks of an
+        // older attempt are ignored so bytes are never appended twice or out of order.
+        private var generation = 0
+        private var lastProgressAt: TimeInterval = ProcessInfo.processInfo.systemUptime
+        private var urgent = false
+
+        func beginAttempt() -> Int {
+            taskLock.synced { () -> Int in
+                generation += 1
+                lastProgressAt = ProcessInfo.processInfo.systemUptime
+                return generation
+            }
+        }
+
+        func isCurrent(_ attempt: Int) -> Bool {
+            taskLock.synced { generation == attempt }
+        }
+
+        func markProgress() {
+            taskLock.synced { lastProgressAt = ProcessInfo.processInfo.systemUptime }
+        }
+
+        var idleSeconds: TimeInterval {
+            taskLock.synced { ProcessInfo.processInfo.systemUptime - lastProgressAt }
+        }
+
+        var isUrgent: Bool {
+            taskLock.synced { urgent }
+        }
+
+        /// Cancels only the current URLSession task (the worker stays alive and resumes in onComplete).
+        func restartCurrentTask() {
+            let task: URLSessionDataTask? = taskLock.synced { currentTask }
+            task?.cancel()
         }
 
         func cancel() {
@@ -533,7 +574,7 @@ public final class CloudStreamAcceleratorServer: @unchecked Sendable {
         let opQueue = OperationQueue()
         opQueue.name = "com.lgerkino.cloud-accelerator.delegate"
         opQueue.qualityOfService = .userInitiated
-        opQueue.maxConcurrentOperationCount = 8
+        opQueue.maxConcurrentOperationCount = 1
         self.delegateQueue = opQueue
 
         let cfg = URLSessionConfiguration.ephemeral
@@ -896,7 +937,8 @@ public final class CloudStreamAcceleratorServer: @unchecked Sendable {
                 schedulePrefetch(fromOffset: cursor, totalLength: totalLength, in: entry)
             }
 
-            let streamState = acquireChunkStream(index: chunkIndex, in: entry, highPriority: true)
+            var streamState = acquireChunkStream(index: chunkIndex, in: entry, highPriority: true)
+            var chunkRetries = 0
             let chunkExpectedEnd = min(chunkBase + chunkSize - 1, totalLength - 1)
             let chunkTargetEnd = min(reqEnd, chunkExpectedEnd)
 
@@ -924,12 +966,16 @@ public final class CloudStreamAcceleratorServer: @unchecked Sendable {
                 case .wait(let observedCount):
                     await streamState.waitForMoreData(after: observedCount)
 
-                case .eof:
-                    // Finished early (e.g., server returned slightly fewer bytes than expected)
-                    chunkFailed = true
-
-                case .failed:
-                    chunkFailed = true
+                case .eof, .failed:
+                    // Worker gave up (or ended short): fetch the chunk again before cutting the player's
+                    // connection, which would force an FFmpeg reconnect and a visible rebuffer.
+                    if chunkRetries < 2 && !cancelFlag.isCancelled {
+                        chunkRetries += 1
+                        try? await Task.sleep(nanoseconds: 150_000_000)
+                        streamState = acquireChunkStream(index: chunkIndex, in: entry, highPriority: true)
+                    } else {
+                        chunkFailed = true
+                    }
                 }
 
                 if chunkFailed { break }
@@ -1050,21 +1096,32 @@ public final class CloudStreamAcceleratorServer: @unchecked Sendable {
         guard !worker.isCancelled else { return }
 
         let index = worker.index
-        let start = UInt64(index) * chunkSize
+        let chunkStart = UInt64(index) * chunkSize
         let knownTotal = entry.lock.synced { entry.totalLength }
-        if let knownTotal, start >= knownTotal {
+        if let knownTotal, chunkStart >= knownTotal {
             entry.lock.synced { _ = entry.inflight.removeValue(forKey: index) }
             worker.state.finish(success: false)
             return
         }
 
-        let nominalEnd = start + chunkSize - 1
+        let nominalEnd = chunkStart + chunkSize - 1
         let clampedEnd = knownTotal.map { min(nominalEnd, $0 - 1) } ?? nominalEnd
+        // Resume a partially received chunk from where it stopped. Previously one dropped/throttled socket
+        // failed the whole chunk, which closed the player's connection mid-stream -> FFmpeg reconnect -> spinner.
+        let alreadyHave = UInt64(worker.state.currentByteCount)
+        let start = chunkStart + alreadyHave
+        if alreadyHave > 0 && start > clampedEnd {
+            completeWorker(worker, entry: entry, success: true)
+            return
+        }
+        let isResume = alreadyHave > 0
         let rangeHeader = "bytes=\(start)-\(clampedEnd)"
         let req = buildUpstreamRequest(for: entry, rangeHeader: rangeHeader, useCachedEdge: useCachedEdge)
 
         let dataTask = upstreamSession.dataTask(with: req)
-        dataTask.priority = highPriority ? URLSessionTask.highPriority : URLSessionTask.defaultPriority
+        let urgent = highPriority || worker.isUrgent
+        dataTask.priority = urgent ? URLSessionTask.highPriority : URLSessionTask.defaultPriority
+        let generation = worker.beginAttempt()
 
         let statusHolder = HTTPStatusHolder()
         streamingDelegate.register(
@@ -1074,8 +1131,10 @@ public final class CloudStreamAcceleratorServer: @unchecked Sendable {
                     entry.cacheEdgeURL(finalURL)
                 },
                 onResponse: { [weak self] http in
-                    guard let self else { return false }
+                    guard let self, worker.isCurrent(generation) else { return false }
                     statusHolder.statusCode = http.statusCode
+                    // A resumed range answered with the whole file can't be spliced into the chunk.
+                    if isResume && http.statusCode != 206 { return false }
 
                     if http.statusCode == 206 {
                         let parsedTotal = CloudStreamAccelerationPolicy.parseTotalLength(
@@ -1122,64 +1181,97 @@ public final class CloudStreamAcceleratorServer: @unchecked Sendable {
                     }
                 },
                 onData: { [weak self] data in
-                    guard let self, !worker.isCancelled else { return }
+                    guard let self, !worker.isCancelled, worker.isCurrent(generation) else { return }
                     self.recordThroughput(bytes: data.count)
+                    worker.markProgress()
                     worker.state.append(data)
                 },
                 onComplete: { [weak self] error in
-                    guard let self else { return }
-                    if worker.isCancelled {
-                        return
-                    }
+                    guard let self, !worker.isCancelled, worker.isCurrent(generation) else { return }
 
                     let code = statusHolder.statusCode
-                    let gotBytes = worker.state.currentByteCount
+                    let have = UInt64(worker.state.currentByteCount)
+                    let latestTotal = entry.lock.synced { entry.totalLength }
+                    let expectedEnd = latestTotal.map { min(nominalEnd, $0 - 1) } ?? nominalEnd
+                    let expected = expectedEnd >= chunkStart ? (expectedEnd - chunkStart + 1) : 0
 
-                    if error == nil && code == 206 && gotBytes > 0 {
-                        worker.state.finish(success: true)
-                        if let completedData = worker.state.finalDataIfCompleted {
-                            entry.lock.synced {
-                                entry.inflight.removeValue(forKey: index)
-                                entry.accessClock &+= 1
-                                entry.chunks[index] = ChunkCacheEntry(data: completedData, access: entry.accessClock)
-                                self.evictLRUIfNeeded(in: entry)
-                            }
-                        }
+                    if code == 206 && have > 0 && (have >= expected || (error == nil && latestTotal == nil)) {
+                        self.completeWorker(worker, entry: entry, success: true)
                         return
                     }
 
-                    // Retry once if zero bytes were streamed yet and upstream returned a transient error / stale edge URL
-                    if gotBytes == 0 && attempt < 2 && code != 200 && code != 416 {
-                        if useCachedEdge {
+                    // Dropped connection, watchdog-cancelled slow socket, short body or transient error:
+                    // retry, resuming from the bytes already received.
+                    let gotResponse = code == 206
+                    let retryable = code != 200 && code != 416 && (have > 0 ? attempt < 6 : attempt < 3)
+                    if retryable {
+                        if !gotResponse && useCachedEdge {
                             entry.invalidateEdgeURL()
                         }
-                        let delay: TimeInterval = attempt == 0 ? 0.08 : 0.25
+                        let backoff: [TimeInterval] = [0.05, 0.15, 0.3, 0.6, 1.0, 1.5]
+                        let delay = backoff[min(attempt, backoff.count - 1)]
                         self.serverQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
                             self?.launchWorkerAttempt(
                                 worker: worker,
                                 entry: entry,
                                 attempt: attempt + 1,
                                 highPriority: highPriority,
-                                useCachedEdge: false
+                                useCachedEdge: gotResponse
                             )
                         }
                         return
                     }
 
-                    // Give up cleanly & unblock any waiters
-                    entry.lock.synced {
-                        _ = entry.inflight.removeValue(forKey: index)
-                    }
-                    if index == 0 {
-                        entry.signalMetadataReady()
-                    }
-                    worker.state.finish(success: gotBytes > 0 && code == 206)
+                    self.completeWorker(worker, entry: entry, success: false)
                 }
             )
         )
-
         worker.attach(task: dataTask)
         dataTask.resume()
+        scheduleStallWatchdog(worker: worker, generation: generation)
+    }
+
+    /// Throttled cloud CDNs sometimes leave a socket open but nearly idle. URLSession would wait 14s and FFmpeg
+    /// 12s before giving up; instead restart that range on a fresh connection after a short idle period.
+    private func scheduleStallWatchdog(worker: InflightWorker, generation: Int) {
+        serverQueue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self,
+                  !worker.isCancelled,
+                  worker.isCurrent(generation),
+                  !worker.state.isFinished else { return }
+            let limit: TimeInterval = worker.isUrgent ? 2.0 : 5.0
+            if worker.idleSeconds > limit {
+                worker.restartCurrentTask()
+                return
+            }
+            self.scheduleStallWatchdog(worker: worker, generation: generation)
+        }
+    }
+
+    private func completeWorker(_ worker: InflightWorker, entry: AcceleratedSession, success: Bool) {
+        let index = worker.index
+        if success {
+            worker.state.finish(success: true)
+            if let completedData = worker.state.finalDataIfCompleted {
+                entry.lock.synced {
+                    entry.inflight.removeValue(forKey: index)
+                    entry.accessClock &+= 1
+                    entry.chunks[index] = ChunkCacheEntry(data: completedData, access: entry.accessClock)
+                    self.evictLRUIfNeeded(in: entry)
+                }
+            } else {
+                entry.lock.synced { _ = entry.inflight.removeValue(forKey: index) }
+            }
+            return
+        }
+        // Give up cleanly & unblock any waiters (remove first so a re-acquire starts a fresh worker)
+        entry.lock.synced {
+            _ = entry.inflight.removeValue(forKey: index)
+        }
+        if index == 0 {
+            entry.signalMetadataReady()
+        }
+        worker.state.finish(success: false)
     }
 
     private func evictLRUIfNeeded(in entry: AcceleratedSession) {

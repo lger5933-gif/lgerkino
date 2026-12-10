@@ -56,21 +56,34 @@ struct PlayerHUDView: View {
                 // Subtle top/bottom vignette gradients when HUD is visible
                 if isHUDVisible && !isScreenLocked {
                     VStack(spacing: 0) {
+                        // Eased (ease-out) scrim stops: smooth falloff without the visible band of a 2-stop gradient
                         LinearGradient(
-                            colors: [Color.black.opacity(0.64), Color.clear],
+                            stops: [
+                                .init(color: Color.black.opacity(0.62), location: 0.0),
+                                .init(color: Color.black.opacity(0.40), location: 0.30),
+                                .init(color: Color.black.opacity(0.17), location: 0.62),
+                                .init(color: Color.black.opacity(0.05), location: 0.85),
+                                .init(color: Color.clear, location: 1.0)
+                            ],
                             startPoint: .top,
                             endPoint: .bottom
                         )
-                        .frame(height: 96)
+                        .frame(height: isLandscape ? 120 : 132)
 
                         Spacer()
 
                         LinearGradient(
-                            colors: [Color.clear, Color.black.opacity(0.74)],
+                            stops: [
+                                .init(color: Color.clear, location: 0.0),
+                                .init(color: Color.black.opacity(0.06), location: 0.18),
+                                .init(color: Color.black.opacity(0.22), location: 0.42),
+                                .init(color: Color.black.opacity(0.50), location: 0.72),
+                                .init(color: Color.black.opacity(0.78), location: 1.0)
+                            ],
                             startPoint: .top,
                             endPoint: .bottom
                         )
-                        .frame(height: 136)
+                        .frame(height: isLandscape ? 190 : 210)
                     }
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
@@ -468,7 +481,11 @@ struct PlayerHUDView: View {
                         Image(systemName: coordinator.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 28, weight: .bold))
                             .foregroundStyle(.white)
+                            .shadow(color: Color.black.opacity(0.28), radius: 2, y: 1)
                             .offset(x: coordinator.isPlaying ? 0 : 2)
+                            .id(coordinator.isPlaying)
+                            .transition(.scale(scale: 0.72).combined(with: .opacity))
+                            .animation(KinoTheme.Motion.bouncy, value: coordinator.isPlaying)
                             .frame(width: mainSize, height: mainSize)
                             .contentShape(Circle())
                             .playerChromeGlass(in: Circle())
@@ -778,6 +795,9 @@ struct PlayerHUDView: View {
                 telemetryLine("gauge.with.dots.needle.33percent", rate)
             }
             telemetryLine("doc", storage)
+            if !m.stallSummary.isEmpty {
+                telemetryLine("exclamationmark.triangle", m.stallSummary)
+            }
         }
         .foregroundStyle(.white.opacity(0.94))
         .padding(.top, 2)
@@ -1843,7 +1863,7 @@ private struct PlayerCinemaScrubberBar: View {
         let playFraction = min(max(active / total, 0), 1)
         let bufferFraction = min(max(timeline.bufferedTime / total, 0), 1)
         let trackHeight: CGFloat = isDragging ? 6 : 3.5
-        let thumbSize: CGFloat = isDragging ? 18 : 14
+        let thumbSize: CGFloat = isDragging ? 17 : 12
 
         GeometryReader { geometry in
             let width = max(geometry.size.width, 1)
@@ -1851,16 +1871,27 @@ private struct PlayerCinemaScrubberBar: View {
 
             ZStack(alignment: .leading) {
                 Capsule(style: .continuous)
-                    .fill(Color.white.opacity(0.24))
+                    .fill(Color.white.opacity(0.18))
+                    .overlay {
+                        Capsule(style: .continuous)
+                            .strokeBorder(Color.black.opacity(0.25), lineWidth: 0.5)
+                    }
                     .frame(height: trackHeight)
 
                 Capsule(style: .continuous)
-                    .fill(Color.white.opacity(0.46))
+                    .fill(Color.white.opacity(0.36))
                     .frame(width: width * CGFloat(bufferFraction), height: trackHeight)
 
                 Capsule(style: .continuous)
-                    .fill(Color.white)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.86), Color.white],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
                     .frame(width: max(thumbSize / 2, width * CGFloat(playFraction)), height: trackHeight)
+                    .shadow(color: Color.white.opacity(isDragging ? 0.35 : 0.18), radius: isDragging ? 5 : 3)
 
                 if isDragging {
                     Circle()
@@ -1871,7 +1902,11 @@ private struct PlayerCinemaScrubberBar: View {
 
                 Circle()
                     .fill(Color.white)
+                    .overlay {
+                        Circle().strokeBorder(Color.black.opacity(0.12), lineWidth: 0.5)
+                    }
                     .frame(width: thumbSize, height: thumbSize)
+                    .shadow(color: Color.black.opacity(0.35), radius: 2.5, y: 1)
                     .offset(x: thumbX)
             }
             .frame(height: 32)

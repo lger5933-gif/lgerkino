@@ -44,8 +44,16 @@ public extension View {
                     if let tint {
                         shape.fill(tint.opacity(0.24))
                     } else {
-                        shape.fill(Color.white.opacity(0.06))
+                        shape.fill(Color.black.opacity(0.10))
+                        shape.fill(Color.white.opacity(0.05))
                     }
+                    shape.fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.14), Color.white.opacity(0.0)],
+                            startPoint: .top,
+                            endPoint: UnitPoint(x: 0.5, y: 0.5)
+                        )
+                    )
                     shape.strokeBorder(
                         LinearGradient(
                             colors: [
