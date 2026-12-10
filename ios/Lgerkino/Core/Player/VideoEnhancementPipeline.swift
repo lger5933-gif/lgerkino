@@ -199,6 +199,11 @@ public struct VideoEnhancementStatus: Equatable, Sendable {
     public var sourceFPS: Double = 0
     public var outputFPS: Double = 0
     public var backendTag: String = ""
+    /// Diagnostics: average processing time per source frame (ms), output frames that missed their slot
+    /// per second, and share of source pairs shown without synthesized frames (cuts / unreliable motion).
+    public var processMs: Int = 0
+    public var lateFramesPerSec: Int = 0
+    public var heldPercent: Int = 0
 
     public var active: Bool {
         isSmoothing || isUpscaling || isConvertingHDR
@@ -508,7 +513,7 @@ public final class VideoEnhancementController: ObservableObject {
         guard externalMode, let timebase = externalTimebase else { return false }
         if clockNow.isFinite {
             let current = CMTimebaseGetTime(timebase).seconds
-            if !current.isFinite || abs(current - clockNow) > 0.03 {
+            if !current.isFinite || abs(current - clockNow) > 0.08 {
                 CMTimebaseSetTime(timebase, time: CMTime(seconds: clockNow, preferredTimescale: 90_000))
             }
         }
@@ -855,6 +860,18 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     private var slowFrameCount: Int = 0
     private var smoothEngine: SmoothEngine = .undecided
     private var metalSlowStrikes: Int = 0
+    private var metalHolding: Bool = false
+    private var metalReliableStreak: Int = 0
+    private var metalUnreliableStreak: Int = 0
+    private var casRuledOut: Bool = false
+    private var hdrShedForSpeed: Bool = false
+    // diagnostics window
+    private var diagPairs: Int = 0
+    private var diagHeldPairs: Int = 0
+    private var diagLate: Int = 0
+    private var processMsAverage: Double = 0
+    private var reportLatePerSec: Int = 0
+    private var reportHeldPercent: Int = 0
     /// Output grid in *item* time. At 1.2x a 60Hz item-time grid is 72Hz on screen (uneven cadence / drops),
     /// so the grid is divided by the playback speed to stay at 60Hz wall-clock.
     private var itemGridRate: Double = 60.0
@@ -997,6 +1014,11 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         phaseCountCache = nil
         hdrFailures = 0
         hdrRuledOut = false
+        casRuledOut = false
+        hdrShedForSpeed = false
+        processMsAverage = 0
+        reportLatePerSec = 0
+        reportHeldPercent = 0
         resetLiveState()
         shownCount = 0
         shownAtLastReport = 0
@@ -1075,6 +1097,12 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     }
 
     private func resetLiveState() {
+        metalHolding = false
+        metalReliableStreak = 0
+        metalUnreliableStreak = 0
+        diagPairs = 0
+        diagHeldPairs = 0
+        diagLate = 0
         smoothHold = 0
         upscaleHold = 0
         hdrHold = 0
@@ -1331,6 +1359,10 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             }
         }
         let smoothSpent = CACurrentMediaTime() - started
+        if canSmoothNow && previous != nil {
+            diagPairs += 1
+            if !frames.contains(where: { !$0.isReal }) { diagHeldPairs += 1 }
+        }
 
         // 2. Native Image Quality Enhancement (Apple iOS 26 VT Super Resolution -> Metal CAS Clarity Fallback)
         if options.nativeQualityEnhancement {
@@ -1360,7 +1392,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             #endif
 
             #if canImport(Metal)
-            if !usedAppleSR, let cas = metalEnhancer {
+            if !usedAppleSR, !casRuledOut, let cas = metalEnhancer {
                 let enhanced = frames.compactMap { item -> QueuedFrame? in
                     guard let out = cas.enhance(item.buffer) else { return nil }
                     return QueuedFrame(buffer: out, time: item.time, isReal: item.isReal)
@@ -1410,10 +1442,18 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         }
 
         let nowWall = CACurrentMediaTime()
+        let spentMs = totalSpent * 1000
+        processMsAverage = processMsAverage <= 0 ? spentMs : processMsAverage * 0.9 + spentMs * 0.1
         if nowWall - lastReportAt >= 0.6 {
             if lastReportAt > 0 {
-                measuredOutputFPS = Double(shownCount - shownAtLastReport) / (nowWall - lastReportAt)
+                let window = nowWall - lastReportAt
+                measuredOutputFPS = Double(shownCount - shownAtLastReport) / window
+                reportLatePerSec = Int((Double(diagLate) / window).rounded())
+                reportHeldPercent = diagPairs > 0 ? Int((Double(diagHeldPairs) * 100 / Double(diagPairs)).rounded()) : 0
             }
+            diagLate = 0
+            diagPairs = 0
+            diagHeldPairs = 0
             shownAtLastReport = shownCount
             lastReportAt = nowWall
         }
@@ -1422,6 +1462,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         if showSmooth && !smoothTag.isEmpty { tags.append(smoothTag) }
         if showUpscale && !upscaleTag.isEmpty { tags.append(upscaleTag) }
         if showHDR && !hdrTag.isEmpty { tags.append(hdrTag) }
+        if hdrShedForSpeed { tags.append("HDR已让路") }
 
         let srcFPS = sourceInterval.map { (100.0 / $0).rounded() / 100.0 } ?? 0
         let nextStatus = VideoEnhancementStatus(
@@ -1432,7 +1473,11 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             outputFPS: surfaceLive ? ((measuredOutputFPS * 10).rounded() / 10) : srcFPS,
             backendTag: tags.joined(separator: " · ")
         )
-        publishStatus(nextStatus)
+        var diagnosed = nextStatus
+        diagnosed.processMs = Int(processMsAverage.rounded())
+        diagnosed.lateFramesPerSec = reportLatePerSec
+        diagnosed.heldPercent = reportHeldPercent
+        publishStatus(diagnosed)
         evaluateFrameBudget(totalSpent: totalSpent, smoothSpent: smoothSpent, pixels: pixels)
     }
 
@@ -1479,6 +1524,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         let duration = CMTime(seconds: frameSeconds, preferredTimescale: 90_000)
         for (idx, item) in frames.enumerated() {
             if item.time.seconds < nowItemSeconds - (1.0 / rate), idx < frames.count - 1 {
+                diagLate += 1
                 continue
             }
             // Geometry guard: a stray frame of a different size (e.g. one failed super-resolution pass) is
@@ -1521,6 +1567,9 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             || next.isConvertingHDR != status.isConvertingHDR
             || next.backendTag != status.backendTag
         let fpsChanged = abs(next.sourceFPS - status.sourceFPS) >= 0.3 || abs(next.outputFPS - status.outputFPS) >= 0.5
+            || abs(next.processMs - status.processMs) >= 2
+            || next.lateFramesPerSec != status.lateFramesPerSec
+            || next.heldPercent != status.heldPercent
         let now = CACurrentMediaTime()
         guard force || flagsChanged || (fpsChanged && now - lastFPSPublishAt >= 1.0) else { return }
         lastFPSPublishAt = now
@@ -1544,6 +1593,16 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         if mlScalerBox != nil {
             if let key = wantedMLScaleKey { refusedMLKeys.insert(key) }
             mlScalerBox = nil
+            return
+        }
+        // Smooth motion wins over extras: SDR->HDR converts every output frame (60/s), sharpening too.
+        if options.smoothMotion60FPS && options.sdrToHDR && !hdrRuledOut {
+            hdrRuledOut = true
+            hdrShedForSpeed = true
+            return
+        }
+        if options.smoothMotion60FPS && options.nativeQualityEnhancement && !casRuledOut {
+            casRuledOut = true
             return
         }
         if options.smoothMotion60FPS && smoothSpent > allowance {
@@ -1589,15 +1648,28 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         var synthesized: [Float: CVPixelBuffer] = [:]
         if !phases.isEmpty {
             switch engine.interpolate(previous: last.buffer, next: current.buffer, phases: phases) {
-            case .frames(let buffers):
+            case .frames(let buffers, let reliable):
+                // Hysteresis: switch to holding only after 4 unreliable pairs in a row and back after 3 reliable
+                // ones, so the motion cadence never flips between smooth and 3:2 from one pair to the next.
+                if reliable {
+                    metalReliableStreak += 1
+                    metalUnreliableStreak = 0
+                } else {
+                    metalUnreliableStreak += 1
+                    metalReliableStreak = 0
+                }
+                if metalHolding {
+                    if metalReliableStreak >= 3 { metalHolding = false }
+                } else if metalUnreliableStreak >= 4 {
+                    metalHolding = true
+                }
+                if metalHolding {
+                    return holdFrames(from: last, to: current)
+                }
                 for (phase, buf) in zip(phases, buffers) {
                     CVBufferPropagateAttachments(current.buffer, buf)
                     synthesized[phase] = buf
                 }
-            case .unreliable:
-                // Motion field too ambiguous for this pair (fast pans, water, confetti): holding real frames on the
-                // grid looks far better than a patchwork of warped and unwarped regions (the "tearing" look).
-                return holdFrames(from: last, to: current)
             case .failed:
                 return nil
             }
@@ -2316,9 +2388,9 @@ private final class MetalStillRegionsComposer: @unchecked Sendable {
 }
 
 private enum MetalInterpolationOutcome {
-    case frames([CVPixelBuffer])
-    /// Too many moving blocks have no trustworthy vector: caller should hold real frames for this pair.
-    case unreliable
+    /// `reliable == false`: many moving blocks have no trustworthy vector. The caller decides (with hysteresis)
+    /// whether to show the synthesized frames or hold real ones; deciding per pair caused alternating cadence.
+    case frames([CVPixelBuffer], reliable: Bool)
     case failed
 }
 
@@ -2726,14 +2798,11 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
         let moving = counters[0]
         let unreliable = counters[1]
         let total = UInt32(aw * ah)
-        if moving > total / 50, Float(unreliable) > Float(moving) * Self.unreliableRejectRatio {
-            withExtendedLifetime(keep) {}
-            return .unreliable
-        }
+        let reliable = !(moving > total / 50 && Float(unreliable) > Float(moving) * Self.unreliableRejectRatio)
 
         guard !phases.isEmpty else {
             withExtendedLifetime(keep) {}
-            return .frames([])
+            return .frames([], reliable: reliable)
         }
 
         // Pass 4: motion-compensated warp of Y and CbCr planes for every requested phase
@@ -2776,7 +2845,7 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
         warpCmd.commit()
         warpCmd.waitUntilCompleted()
         withExtendedLifetime(keep) {}
-        return warpCmd.status == .completed ? .frames(outputs) : .failed
+        return warpCmd.status == .completed ? .frames(outputs, reliable: reliable) : .failed
     }
 
     private func ensureFlowTextures(width: Int, height: Int) -> Bool {

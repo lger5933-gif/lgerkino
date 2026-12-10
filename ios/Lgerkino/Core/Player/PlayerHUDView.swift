@@ -801,6 +801,11 @@ struct PlayerHUDView: View {
                 telemetryLine("gauge.with.dots.needle.33percent", rate)
             }
             telemetryLine("doc", storage)
+            #if canImport(UIKit)
+            if let enhancement = enhancementTelemetryText {
+                telemetryLine("sparkles", enhancement, lines: 2)
+            }
+            #endif
             if !m.stallSummary.isEmpty {
                 telemetryLine("exclamationmark.triangle", m.stallSummary, lines: 2)
             }
@@ -809,6 +814,30 @@ struct PlayerHUDView: View {
         .padding(.top, 2)
         .shadow(color: .black.opacity(0.78), radius: 3, y: 1)
     }
+
+    #if canImport(UIKit)
+    /// Interpolation / enhancement state: engine, active stages, real output fps, processing cost, late frames,
+    /// and how many source pairs were shown without synthesized frames.
+    private var enhancementTelemetryText: String? {
+        let config = container.videoEnhancementConfig
+        guard config.anyFrameProcessingEnabled else { return nil }
+        let engine = coordinator.activeEngineLabel == "AVPlayer" ? "AV" : "FF"
+        let st = videoEnhancer.status
+        guard st.active else {
+            if !videoEnhancer.isAttachedToAVPlayer { return "\(engine) · 增强未接入" }
+            return "\(engine) · 增强待机（等待画面 / HDR片源 / 低电量）"
+        }
+        var parts = [engine]
+        if !st.backendTag.isEmpty { parts.append(st.backendTag) }
+        if st.isSmoothing {
+            parts.append(String(format: "输出%.0ffps", st.outputFPS))
+            parts.append("保持\(st.heldPercent)%")
+        }
+        parts.append("耗时\(st.processMs)ms")
+        parts.append("迟到\(st.lateFramesPerSec)/s")
+        return parts.joined(separator: " · ")
+    }
+    #endif
 
     private func telemetryLine(_ icon: String, _ value: String, lines: Int = 1) -> some View {
         HStack(alignment: .top, spacing: 7) {
