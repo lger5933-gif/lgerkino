@@ -487,17 +487,10 @@ private struct FloatingGlassDock: View {
                         .background {
                             if isSelected {
                                 Capsule(style: .continuous)
-                                    .fill(
-                                        isTranslucent
-                                            ? Color.white.opacity(0.22)
-                                            : accentPalette.primary.opacity(0.22)
-                                    )
+                                    .fill(Color.white.opacity(isTranslucent ? 0.20 : 0.13))
                                     .overlay {
                                         Capsule(style: .continuous)
-                                            .strokeBorder(
-                                                accentPalette.bright.opacity(isTranslucent ? 0.60 : 0.42),
-                                                lineWidth: 0.7
-                                            )
+                                            .strokeBorder(Color.white.opacity(isTranslucent ? 0.28 : 0.14), lineWidth: 0.5)
                                     }
                                     .padding(.horizontal, 4)
                                     .padding(.vertical, 3)
@@ -512,11 +505,11 @@ private struct FloatingGlassDock: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .kinoLiquidGlass(
-                tint: Color(hex: 0x0B101C).opacity(isTranslucent ? 0.30 : 0.48),
+                tint: isTranslucent ? Color?.none : Color(hex: 0x0B101C).opacity(0.36),
                 interactive: true,
                 in: Capsule(style: .continuous)
             )
-            .shadow(color: Color.black.opacity(isTranslucent ? 0.22 : 0.48), radius: 22, x: 0, y: 10)
+            .shadow(color: Color.black.opacity(isTranslucent ? 0.14 : 0.32), radius: 18, x: 0, y: 8)
         }
     }
 }

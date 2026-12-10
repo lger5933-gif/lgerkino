@@ -40,13 +40,12 @@ struct MoreHubView: View {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
                     header
-                    hubPortalsGrid
                     quickLibraryCards
-                    appearanceSection
-                    startupPageSection
-                    dockCustomizerSection
-                    managementCard
+                    contentGroup
                     playbackPreferencesCard
+                    managementCard
+                    appearanceSection
+                    dockCustomizerSection
                     storageCard
                 }
                 .frame(maxWidth: 1080, alignment: .leading)
@@ -157,102 +156,32 @@ struct MoreHubView: View {
         }
     }
 
-    // MARK: - Quick Portals (Cinema, Bilibili, Cloud/Config, Sync)
+    // MARK: - Content (one list instead of six portal cards duplicated elsewhere)
 
-    private var hubPortalsGrid: some View {
-        let cols = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
-        return LazyVGrid(columns: cols, spacing: 12) {
-            portalCard(
-                icon: "film.stack.fill",
-                title: "片源货架",
-                subtitle: "TVBox · CatVod · T4",
-                tint: accentPalette.primary
-            ) {
-                navPath.append(.cinema)
-            }
-
-            portalCard(
-                icon: "play.tv.fill",
-                title: "Bilibili 专区",
-                subtitle: "4K · 弹幕 · 番剧",
-                tint: Color(hex: 0xFB7299)
-            ) {
-                navPath.append(.bilibili)
-            }
-
-            portalCard(
-                icon: "folder.badge.person.crop",
-                title: "网盘文件",
-                subtitle: "Alist · WebDAV 直览",
-                tint: Color(hex: 0x38BDF8)
-            ) {
-                navPath.append(.cloudFiles)
-            }
-
-            portalCard(
-                icon: "arrow.down.circle.fill",
-                title: "离线缓存",
-                subtitle: "\(OfflineDownloadManager.shared.records.count) 个任务 · 导出",
-                tint: Color(hex: 0xA78BFA)
-            ) {
-                navPath.append(.offlineDownloads)
-            }
-
-            portalCard(
-                icon: "externaldrive.connected.to.line.below.fill",
-                title: "配置与网盘",
-                subtitle: "挂载网盘 · 猫源设置",
-                tint: Color(hex: 0x3B82F6)
-            ) {
-                configCenterTab = .cloudDrives
-                showingConfigCenter = true
-            }
-
-            portalCard(
-                icon: "arrow.triangle.2.circlepath.circle.fill",
-                title: "双端同步",
-                subtitle: "LAN · Gist · WebDAV",
-                tint: Color(hex: 0x10B981)
-            ) {
-                showingSyncCenter = true
-            }
-        }
-    }
-
-    private func portalCard(
-        icon: String,
-        title: String,
-        subtitle: String,
-        tint: Color,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button {
-            KinoHaptics.shared.tap()
-            action()
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: icon)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(tint)
-                    .frame(width: 38, height: 38)
-                    .background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
-                        .lineLimit(1)
-                    Text(subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-                        .lineLimit(1)
+    private var contentGroup: some View {
+        let siteCount = container.store.mergedSites(includeHidden: false).count
+        let offlineCount = OfflineDownloadManager.shared.records.count
+        return VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("内容")
+            VStack(spacing: 0) {
+                settingsButtonRow(icon: "film.stack", title: "片源货架", value: siteCount > 0 ? "\(siteCount)" : nil) {
+                    navPath.append(.cinema)
                 }
-                Spacer(minLength: 0)
+                rowDivider
+                settingsButtonRow(icon: "play.tv", title: "Bilibili", value: nil) {
+                    navPath.append(.bilibili)
+                }
+                rowDivider
+                settingsButtonRow(icon: "folder", title: "网盘文件", value: nil) {
+                    navPath.append(.cloudFiles)
+                }
+                rowDivider
+                settingsButtonRow(icon: "arrow.down.circle", title: "离线缓存", value: offlineCount > 0 ? "\(offlineCount)" : nil) {
+                    navPath.append(.offlineDownloads)
+                }
             }
-            .padding(13)
-            .kinoLiquidGlass(interactive: true, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.72)
         }
-        .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
     }
 
     // MARK: - History & Favorites
@@ -286,8 +215,7 @@ struct MoreHubView: View {
     }
 
     private func statEntryCard(icon: String, title: String, value: String) -> some View {
-        KinoAmbientGlowCard(accent: accentPalette.primary) {
-            VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Image(systemName: icon)
                         .font(.system(size: 14, weight: .semibold))
@@ -311,63 +239,57 @@ struct MoreHubView: View {
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-        }
+            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.72)
     }
 
-    // MARK: - Appearance (Glass Mode + 6 Accent Palettes)
+    // MARK: - Appearance
 
     private var appearanceSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("外观与主题色")
-                .font(KinoTheme.Typography.sectionTitle)
-                .foregroundStyle(KinoTheme.Palette.textPrimary)
-
-            HStack(spacing: 10) {
-                ForEach(KinoGlassTheme.allCases) { theme in
-                    let isSelected = container.glassTheme == theme
-                    Button {
-                        KinoHaptics.shared.selection()
-                        withAnimation(.easeInOut(duration: 0.3)) {
-                            container.glassTheme = theme
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: theme.iconName)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(isSelected ? accentPalette.bright : KinoTheme.Palette.textSecondary)
-                            Text(theme.displayName)
-                                .font(.system(size: 14, weight: isSelected ? .semibold : .medium))
-                                .foregroundStyle(isSelected ? accentPalette.bright : KinoTheme.Palette.textPrimary)
-                            Spacer()
-                            if isSelected {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundStyle(accentPalette.primary)
-                            }
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
-                        .frame(maxWidth: .infinity)
-                        .kinoGlassCard(
-                            cornerRadius: KinoTheme.Radius.medium,
-                            tintOpacity: isSelected ? 0.78 : 0.58,
-                            highlighted: isSelected
-                        )
-                    }
-                    .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
-                }
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(KinoAccentPalette.allCases) { palette in
-                        let isSelected = container.accentPalette == palette
-                        Button {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("外观")
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    settingsIcon("circle.lefthalf.filled")
+                    Text("玻璃风格")
+                        .font(KinoTheme.Typography.body)
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    Spacer(minLength: 8)
+                    Picker("玻璃风格", selection: Binding<KinoGlassTheme>(
+                        get: { container.glassTheme },
+                        set: { theme in
                             KinoHaptics.shared.selection()
-                            withAnimation(KinoTheme.Motion.snappy) {
-                                container.accentPalette = palette
+                            withAnimation(.easeInOut(duration: 0.3)) {
+                                container.glassTheme = theme
                             }
-                        } label: {
-                            HStack(spacing: 8) {
+                        }
+                    )) {
+                        ForEach(KinoGlassTheme.allCases) { theme in
+                            Text(theme.displayName).tag(theme)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 140)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+
+                rowDivider
+
+                HStack(spacing: 12) {
+                    settingsIcon("paintpalette")
+                    Text("主题色")
+                        .font(KinoTheme.Typography.body)
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    Spacer(minLength: 8)
+                    HStack(spacing: 8) {
+                        ForEach(KinoAccentPalette.allCases) { palette in
+                            let isSelected = container.accentPalette == palette
+                            Button {
+                                KinoHaptics.shared.selection()
+                                withAnimation(KinoTheme.Motion.snappy) {
+                                    container.accentPalette = palette
+                                }
+                            } label: {
                                 Circle()
                                     .fill(
                                         LinearGradient(
@@ -376,124 +298,100 @@ struct MoreHubView: View {
                                             endPoint: .bottomTrailing
                                         )
                                     )
-                                    .frame(width: 18, height: 18)
+                                    .frame(width: 20, height: 20)
+                                    .padding(3)
                                     .overlay {
-                                        if isSelected {
-                                            Circle().strokeBorder(.white, lineWidth: 1.5)
-                                        }
+                                        Circle()
+                                            .strokeBorder(isSelected ? Color.white.opacity(0.92) : Color.clear, lineWidth: 1.6)
                                     }
-
-                                Text(palette.displayName)
-                                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                                    .foregroundStyle(isSelected ? palette.bright : KinoTheme.Palette.textPrimary)
+                                    .contentShape(Circle())
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                            .kinoLiquidGlass(
-                                tint: isSelected ? palette.primary : nil,
-                                interactive: true,
-                                in: Capsule(style: .continuous)
-                            )
+                            .buttonStyle(KinoPressButtonStyle(scale: 0.9, triggerHaptic: false))
+                            .accessibilityLabel(palette.displayName)
                         }
-                        .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
                     }
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
             }
+            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.72)
         }
     }
 
-    // MARK: - Startup Page Selector
-
-    private var startupPageSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("启动页面")
-                    .font(KinoTheme.Typography.sectionTitle)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
-                Spacer()
-                Text("默认进入：\(container.startupTab.title)")
-                    .font(KinoTheme.Typography.metaMedium)
-                    .foregroundStyle(accentPalette.bright)
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(AppTab.startupTabOptions) { tab in
-                        let isSelected = container.startupTab == tab
-                        Button {
-                            withAnimation(KinoTheme.Motion.snappy) {
-                                container.setStartupTab(tab)
-                            }
-                        } label: {
-                            HStack(spacing: 7) {
-                                Image(systemName: isSelected ? tab.selectedSystemImage : tab.systemImage)
-                                    .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
-                                    .foregroundStyle(isSelected ? accentPalette.bright : KinoTheme.Palette.textSecondary)
-
-                                Text(tab.title)
-                                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                                    .foregroundStyle(isSelected ? accentPalette.bright : KinoTheme.Palette.textPrimary)
-                            }
-                            .padding(.horizontal, 13)
-                            .padding(.vertical, 9)
-                            .kinoLiquidGlass(
-                                tint: isSelected ? accentPalette.primary : nil,
-                                interactive: true,
-                                in: Capsule(style: .continuous)
-                            )
-                        }
-                        .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: - 5-Slot Bottom Dock Customizer
+    // MARK: - Navigation (startup page + 5-slot dock)
 
     private var dockCustomizerSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("底栏导航自定义")
-                    .font(KinoTheme.Typography.sectionTitle)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                sectionTitle("导航")
                 Spacer()
-                Button("恢复默认") {
+                Button("恢复默认底栏") {
+                    KinoHaptics.shared.tap()
                     container.resetDockTabs()
                 }
                 .font(KinoTheme.Typography.metaMedium)
                 .foregroundStyle(accentPalette.bright)
             }
 
-            HStack(spacing: 8) {
-                ForEach(Array(container.dockTabs.enumerated()), id: \.offset) { index, tab in
-                    Menu {
-                        ForEach(AppTab.allCases) { candidate in
-                            Button {
-                                container.replaceDockSlot(at: index, with: candidate)
-                            } label: {
-                                Label(candidate.title, systemImage: candidate.systemImage)
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    settingsIcon("house")
+                    Text("启动页面")
+                        .font(KinoTheme.Typography.body)
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    Spacer()
+                    Picker("启动页面", selection: Binding<AppTab>(
+                        get: { container.startupTab },
+                        set: { container.setStartupTab($0) }
+                    )) {
+                        ForEach(AppTab.startupTabOptions) { tab in
+                            Text(tab.title).tag(tab)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .tint(accentPalette.bright)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+
+                rowDivider
+
+                HStack(spacing: 8) {
+                    ForEach(Array(container.dockTabs.enumerated()), id: \.offset) { index, tab in
+                        Menu {
+                            ForEach(AppTab.allCases) { candidate in
+                                Button {
+                                    container.replaceDockSlot(at: index, with: candidate)
+                                } label: {
+                                    Label(candidate.title, systemImage: candidate.systemImage)
+                                }
                             }
+                        } label: {
+                            VStack(spacing: 5) {
+                                Image(systemName: tab.selectedSystemImage)
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(accentPalette.bright)
+                                Text(tab.title)
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
-                    } label: {
-                        VStack(spacing: 4) {
-                            Image(systemName: tab.selectedSystemImage)
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(accentPalette.bright)
-                            Text(tab.title)
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(KinoTheme.Palette.textPrimary)
-                                .lineLimit(1)
-                            Text("槽位 \(index + 1)")
-                                .font(.system(size: 9))
-                                .foregroundStyle(KinoTheme.Palette.textTertiary)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .kinoGlassCard(cornerRadius: 12, tintOpacity: 0.60)
                     }
                 }
+                .padding(12)
+
+                Text("点按底栏任一位置，可替换为其他页面")
+                    .font(KinoTheme.Typography.meta)
+                    .foregroundStyle(KinoTheme.Palette.textTertiary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
             }
+            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.72)
         }
     }
 
@@ -506,7 +404,7 @@ struct MoreHubView: View {
         let liveCount = container.store.liveSources.filter(\.enabled).count
 
         return VStack(alignment: .leading, spacing: 12) {
-            Text("配置与片源")
+            Text("片源与同步")
                 .font(KinoTheme.Typography.sectionTitle)
                 .foregroundStyle(KinoTheme.Palette.textPrimary)
 
@@ -526,6 +424,10 @@ struct MoreHubView: View {
                 rowDivider
                 settingsButtonRow(icon: "antenna.radiowaves.left.and.right", title: "IPTV 直播源", value: liveCount > 0 ? "\(liveCount)" : nil) {
                     showingIPTVManager = true
+                }
+                rowDivider
+                settingsButtonRow(icon: "arrow.triangle.2.circlepath", title: "双端同步与备份", value: nil) {
+                    showingSyncCenter = true
                 }
             }
             .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.72)
@@ -566,7 +468,19 @@ struct MoreHubView: View {
                 rowDivider
                 toggleRow(icon: "speedometer", title: "跨集记忆播放倍速", isOn: $container.rememberSpeedAcrossEpisodes)
                 rowDivider
-                toggleRow(icon: "waveform.path.ecg", title: "120Hz ProMotion 高刷适配", isOn: $container.proMotion120HzEnabled)
+                toggleRow(icon: "iphone.radiowaves.left.and.right", title: "触感反馈", isOn: $container.hapticsEnabled)
+                rowDivider
+                settingsButtonRow(icon: "captions.bubble", title: "弹幕渲染参数", value: nil) {
+                    showingDanmuConfig = true
+                }
+            }
+            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.72)
+
+            sectionTitle("画质与补帧")
+                .padding(.top, 10)
+
+            VStack(spacing: 0) {
+                toggleRow(icon: "waveform.path.ecg", title: "120Hz ProMotion 高刷", isOn: $container.proMotion120HzEnabled)
                 rowDivider
                 toggleRow(icon: "sparkles.tv", title: "智能补帧 60fps", isOn: $container.smartFrameInterpolation60FPS)
                 rowDivider
@@ -602,14 +516,13 @@ struct MoreHubView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
-                rowDivider
-                toggleRow(icon: "iphone.radiowaves.left.and.right", title: "触感反馈", isOn: $container.hapticsEnabled)
-                rowDivider
-                settingsButtonRow(icon: "captions.bubble", title: "弹幕渲染参数", value: nil) {
-                    showingDanmuConfig = true
-                }
             }
             .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.72)
+
+            Text("补帧使用 Apple VT 神经补帧（iOS 26 及以上的受支持设备）。开启补帧时建议关闭 SDR 转 HDR。")
+                .font(KinoTheme.Typography.meta)
+                .foregroundStyle(KinoTheme.Palette.textTertiary)
+                .padding(.horizontal, 4)
         }
     }
 
@@ -653,6 +566,12 @@ struct MoreHubView: View {
     }
 
     // MARK: - Shared Row Helpers
+
+    private func sectionTitle(_ text: String) -> some View {
+        Text(text)
+            .font(KinoTheme.Typography.sectionTitle)
+            .foregroundStyle(KinoTheme.Palette.textPrimary)
+    }
 
     private func settingsButtonRow(icon: String, title: String, value: String?, action: @escaping () -> Void) -> some View {
         Button {

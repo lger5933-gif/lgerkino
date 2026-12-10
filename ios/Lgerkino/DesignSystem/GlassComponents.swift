@@ -541,7 +541,7 @@ public struct KinoFilterPill: View {
                     .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                     .lineLimit(1)
             }
-            .foregroundStyle(isSelected ? Color(hex: 0x0A0B0E) : KinoTheme.Palette.textSecondary)
+            .foregroundStyle(isSelected ? Color(hex: 0x0A0B0E) : Color.white.opacity(isTranslucent ? 0.88 : 0.74))
             .padding(.horizontal, 14)
             .padding(.vertical, 7.5)
             .background {
@@ -549,7 +549,7 @@ public struct KinoFilterPill: View {
                     selectedBackground
                 } else {
                     Capsule(style: .continuous)
-                        .fill(isTranslucent ? Color.white.opacity(0.09) : Color(hex: 0x12151E).opacity(0.82))
+                        .fill(isTranslucent ? Color.white.opacity(0.13) : Color(hex: 0x12151E).opacity(0.82))
                         .overlay {
                             Capsule(style: .continuous)
                                 .strokeBorder(

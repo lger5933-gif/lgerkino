@@ -83,6 +83,8 @@ open class KSOptions {
     /// [Lgerkino] True when the clock passed to `videoClockSync` is the audio clock
     /// (false while audio is stalled/absent and video drives the clock).
     public internal(set) var isAudioMasterClock = false
+    /// [Lgerkino] Playback rate used to size the plane renderer's display-link frame-rate range.
+    public var displayPlaybackRate: Float = 1.0
     public var autoDeInterlace = false
     public var autoRotate = true
     public var destinationDynamicRange: DynamicRange?
