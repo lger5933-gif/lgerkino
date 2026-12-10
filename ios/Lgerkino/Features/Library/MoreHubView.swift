@@ -482,7 +482,7 @@ struct MoreHubView: View {
             VStack(spacing: 0) {
                 toggleRow(icon: "waveform.path.ecg", title: "120Hz ProMotion 高刷", isOn: $container.proMotion120HzEnabled)
                 rowDivider
-                toggleRow(icon: "sparkles.tv", title: "智能补帧 60fps", isOn: $container.smartFrameInterpolation60FPS)
+                toggleRow(icon: "sparkles.tv", title: "智能补帧 30fps", isOn: $container.smartFrameInterpolation60FPS)
                 rowDivider
                 toggleRow(icon: "wand.and.stars", title: "原生画质增强 (超分/锐化)", isOn: $container.nativeQualityEnhancement)
                 rowDivider
@@ -519,7 +519,7 @@ struct MoreHubView: View {
             }
             .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.72)
 
-            Text("补帧使用 Apple VT 神经补帧（iOS 26 及以上的受支持设备）。开启补帧时建议关闭 SDR 转 HDR。")
+            Text("轻量补帧：24fps 补到 30fps（约等于 1.25 倍速的流畅度），只合成一半的帧，更省电不发热。需 iOS 26 及以上的受支持设备，建议同时关闭 SDR 转 HDR。")
                 .font(KinoTheme.Typography.meta)
                 .foregroundStyle(KinoTheme.Palette.textTertiary)
                 .padding(.horizontal, 4)
