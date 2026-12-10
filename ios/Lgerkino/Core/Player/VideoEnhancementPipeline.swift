@@ -591,9 +591,16 @@ public final class VideoEnhancementController: ObservableObject {
     }
 
     private func applyStatus(_ next: VideoEnhancementStatus) {
-        if status != next {
-            status = next
-            displayLayer.isHidden = !next.active
+        guard status != next else { return }
+        let activeChanged = status.active != next.active
+        status = next
+        if next.active {
+            displayLayer.isHidden = false
+            if activeChanged { refreshState() }
+        } else {
+            // Re-enable native AVPlayerLayer rendering first, then hide the overlay (no black/frozen frame).
+            if activeChanged { refreshState() }
+            displayLayer.isHidden = true
         }
     }
 
@@ -682,7 +689,7 @@ public struct VideoEnhancementSurfaceView: UIViewRepresentable {
     }
 }
 
-// MARK: - Background Frame Pipeline (4ms Pull Queue + 2ms Presenter Queue)
+// MARK: - Background Frame Pipeline (4ms Pull Queue + Lead-Scheduled Presenter)
 
 private struct PipelineRuntimeOptions: Equatable, Sendable {
     var smoothMotion60FPS: Bool = false
@@ -699,10 +706,26 @@ private struct PipelineRuntimeOptions: Equatable, Sendable {
 
 private final class EnhancementFramePipeline: @unchecked Sendable {
     private static let lookaheadSeconds: Double = 0.15
+    /// Frames are handed to `AVSampleBufferDisplayLayer` this far ahead of their PTS so the layer itself
+    /// latches every frame on the right VSync against the item timebase. The old 4ms just-in-time feed
+    /// missed VSyncs whenever the presenter queue was a little late, which showed up as dropped/uneven frames.
+    private static let presentLeadSeconds: Double = 0.05
+    /// How many source frames an enhancement stays "live" after its last successful pass. Single-frame misses
+    /// (first frame after a seek, one slow ML call) no longer flip the picture back to the native AVPlayerLayer,
+    /// which used to flash/tear and change sharpness every few frames.
+    private static let liveHoldFrames: Int = 45
     private static let sharedLimits = OSAllocatedUnfairLock(initialState: VideoSmoothingLimits())
     private static let sharedHealth = OSAllocatedUnfairLock(
         initialState: VideoEnhancementHealth.load(system: ProcessInfo.processInfo.operatingSystemVersionString)
     )
+
+    /// Interpolation engine is locked per stream so the look of synthesized frames never alternates
+    /// between Apple VT ML and the Metal fallback from one frame pair to the next.
+    private enum SmoothEngine {
+        case undecided
+        case appleML
+        case metal
+    }
 
     private struct QueuedFrame {
         let buffer: CVPixelBuffer
@@ -725,9 +748,11 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     private var options = PipelineRuntimeOptions()
     private var timebaseReady: Bool = false
     private var status = VideoEnhancementStatus()
+    private var lastFPSPublishAt: Double = 0
 
     private var previous: QueuedFrame?
     private var sourceInterval: Double?
+    private var intervalOutliers: Int = 0
     private var sourceIsHDR: Bool = false
     private var gridOrigin: Double = 0
 
@@ -736,6 +761,20 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     private var limitedForPixels: Int = 0
     private var smoothingRuledOut: Bool = false
     private var slowFrameCount: Int = 0
+    private var smoothEngine: SmoothEngine = .undecided
+
+    // Per-feature live hysteresis (see `liveHoldFrames`)
+    private var smoothHold: Int = 0
+    private var upscaleHold: Int = 0
+    private var hdrHold: Int = 0
+    private var smoothTag: String = ""
+    private var upscaleTag: String = ""
+    private var hdrTag: String = ""
+
+    // Output geometry guard: never alternate buffer sizes frame-to-frame on the display layer.
+    private var outputWidth: Int = 0
+    private var outputHeight: Int = 0
+    private var sizeMismatchRun: Int = 0
 
     // Counters for real measured output FPS
     private var shownCount: Int = 0
@@ -743,11 +782,11 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     private var lastReportAt: Double = 0
     private var measuredOutputFPS: Double = 0
 
-    // Pending presentation buffer (2ms timer feeds AVSampleBufferDisplayLayer immediately as each frame falls due)
+    // Pending presentation buffer (presenter hands frames to the layer `presentLeadSeconds` before they fall due)
     private let pendingLock = NSLock()
     private var pending: [(sample: CMSampleBuffer, isReal: Bool)] = []
-    private var latestReal: CMSampleBuffer?
-    private var showingReal: Bool = true
+    private var recentEnqueued: [(pts: Double, sample: CMSampleBuffer, isReal: Bool)] = []
+    private var pauseSnapDone: Bool = false
 
     // Metal GPU processors (iOS 16+)
     #if canImport(Metal)
@@ -766,6 +805,9 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     private var wantedMLSmoothKey: String?
     private var startingMLKeys: Set<String> = []
     private var refusedMLKeys: Set<String> = []
+    /// Largest in-between count actually requested by a pair (adaptive safety net for odd cadences).
+    private var mlObservedMaxPhases: Int = 0
+    private var phaseCountCache: (interval: Double, rate: Double, count: Int)?
 
     init(sink: SampleBufferDisplaySink) {
         self.sink = sink
@@ -802,22 +844,30 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             timebaseReady = false
             previous = nil
             sourceInterval = nil
+            intervalOutliers = 0
             sourceIsHDR = false
             slowFrameCount = 0
             workBudget = VideoSmoothingLimits.full
             limitedForPixels = 0
             smoothingRuledOut = false
+            smoothEngine = .undecided
             mlInterpolatorBox = nil
             mlScalerBox = nil
             wantedMLScaleKey = nil
             wantedMLSmoothKey = nil
             refusedMLKeys = []
+            mlObservedMaxPhases = 0
+            phaseCountCache = nil
             hdrFailures = 0
             hdrRuledOut = false
+            resetLiveState()
             shownCount = 0
             shownAtLastReport = 0
             lastReportAt = 0
             measuredOutputFPS = 0
+            #if canImport(Metal)
+            metalInterpolator?.invalidateHistory()
+            #endif
             flush(removingImage: true)
             publishStatus(VideoEnhancementStatus(), force: true)
 
@@ -829,7 +879,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             } else {
                 if presentTimer == nil {
                     let timer = DispatchSource.makeTimerSource(queue: presentQueue)
-                    timer.schedule(deadline: .now(), repeating: .milliseconds(2), leeway: .microseconds(500))
+                    timer.schedule(deadline: .now(), repeating: .milliseconds(4), leeway: .milliseconds(1))
                     timer.setEventHandler { [weak self] in self?.presentDueFrames() }
                     timer.resume()
                     presentTimer = timer
@@ -855,9 +905,11 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
                 slowFrameCount = 0
                 limitedForPixels = 0
                 smoothingRuledOut = false
+                smoothEngine = .undecided
                 refusedMLKeys = refusedMLKeys.filter { !$0.hasPrefix("smooth ") }
             }
             if !next.anyEnabled {
+                resetLiveState()
                 flush(removingImage: true)
                 publishStatus(VideoEnhancementStatus(), force: true)
             }
@@ -873,55 +925,80 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     func discontinuity() {
         processQueue.async { [self] in
             previous = nil
+            #if canImport(Metal)
+            metalInterpolator?.invalidateHistory()
+            #endif
             flush(removingImage: false)
         }
+    }
+
+    private func resetLiveState() {
+        smoothHold = 0
+        upscaleHold = 0
+        hdrHold = 0
+        smoothTag = ""
+        upscaleTag = ""
+        hdrTag = ""
+        outputWidth = 0
+        outputHeight = 0
+        sizeMismatchRun = 0
     }
 
     private func flush(removingImage: Bool) {
         pendingLock.lock()
         pending.removeAll()
-        latestReal = nil
-        showingReal = true
+        recentEnqueued.removeAll()
+        pauseSnapDone = false
         pendingLock.unlock()
         sink.flush(removingImage: removingImage)
     }
 
-    // MARK: 2ms Presenter Loop (Exact tvbox-silicon Smooth 60fps Delivery)
+    // MARK: Lead-Scheduled Presenter (layer latches frames on VSync against the item timebase)
 
     private func presentDueFrames() {
         let timebase = sink.timebase
-        let due = CMTimebaseGetTime(timebase).seconds + 0.004
+        let now = CMTimebaseGetTime(timebase).seconds
+        guard now.isFinite else { return }
         let isPaused = CMTimebaseGetRate(timebase) == 0
+        let horizon = now + Self.presentLeadSeconds
 
         pendingLock.lock()
-        var ready: (sample: CMSampleBuffer, isReal: Bool)?
-        while let first = pending.first, CMSampleBufferGetPresentationTimeStamp(first.sample).seconds <= due {
-            ready = pending.removeFirst()
-            if ready?.isReal == true {
-                latestReal = ready?.sample
-            }
+        var ready: [(sample: CMSampleBuffer, isReal: Bool)] = []
+        while let first = pending.first, CMSampleBufferGetPresentationTimeStamp(first.sample).seconds <= horizon {
+            ready.append(pending.removeFirst())
         }
-        if let ready {
-            showingReal = ready.isReal
+        for item in ready {
+            recentEnqueued.append((pts: CMSampleBufferGetPresentationTimeStamp(item.sample).seconds, sample: item.sample, isReal: item.isReal))
         }
-        // When paused on an interpolated frame, replace with the latest real source frame for crisp stillness.
+        if recentEnqueued.count > 16 {
+            recentEnqueued.removeFirst(recentEnqueued.count - 16)
+        }
+
+        // When paused on a synthesized frame, swap in the latest real source frame for a crisp still image.
         var pauseSnap: CMSampleBuffer?
-        if ready == nil, isPaused, !showingReal, let latestReal {
-            pauseSnap = latestReal
-            showingReal = true
+        if isPaused {
+            if !pauseSnapDone,
+               let onScreen = recentEnqueued.last(where: { $0.pts <= now + 0.0005 }),
+               !onScreen.isReal {
+                pauseSnap = recentEnqueued.last(where: { $0.isReal && $0.pts <= now + 0.0005 })?.sample
+            }
+            pauseSnapDone = true
+        } else {
+            pauseSnapDone = false
         }
         pendingLock.unlock()
 
-        if let ready {
-            sink.enqueue(ready.sample)
-        } else if let pauseSnap,
-                  let imageBuffer = CMSampleBufferGetImageBuffer(pauseSnap),
-                  let immediate = Self.makeScheduledSampleBuffer(
-                    buffer: imageBuffer,
-                    pts: CMSampleBufferGetPresentationTimeStamp(pauseSnap),
-                    duration: .invalid,
-                    displayImmediately: true
-                  ) {
+        for item in ready {
+            sink.enqueue(item.sample)
+        }
+        if let pauseSnap,
+           let imageBuffer = CMSampleBufferGetImageBuffer(pauseSnap),
+           let immediate = Self.makeScheduledSampleBuffer(
+            buffer: imageBuffer,
+            pts: CMSampleBufferGetPresentationTimeStamp(pauseSnap),
+            duration: .invalid,
+            displayImmediately: true
+           ) {
             sink.enqueue(immediate)
         }
     }
@@ -946,6 +1023,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
 
     private func processFrame(_ frame: QueuedFrame, output: AVPlayerItemVideoOutput) {
         guard options.anyEnabled else {
+            resetLiveState()
             publishStatus(VideoEnhancementStatus())
             return
         }
@@ -954,6 +1032,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             sourceIsHDR = true
             previous = nil
             sourceInterval = nil
+            resetLiveState()
             publishStatus(VideoEnhancementStatus())
             return
         }
@@ -971,9 +1050,23 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             let gap = frame.time.seconds - last.time.seconds
             if gap <= 0 || gap > 0.25 || CVPixelBufferGetWidth(last.buffer) != width || CVPixelBufferGetHeight(last.buffer) != height {
                 previous = nil
+                #if canImport(Metal)
+                metalInterpolator?.invalidateHistory()
+                #endif
                 if gap <= 0 { flush(removingImage: false) }
-            } else if let known = sourceInterval, abs(gap - known) < known * 0.2 {
-                sourceInterval = known * 0.9 + gap * 0.1
+            } else if let known = sourceInterval {
+                if abs(gap - known) < known * 0.2 {
+                    sourceInterval = known * 0.9 + gap * 0.1
+                    intervalOutliers = 0
+                } else {
+                    // One skipped/late source frame must not redefine the cadence (it used to switch smoothing off
+                    // for a frame and produce a visible hitch). Only adopt a new interval if it persists.
+                    intervalOutliers += 1
+                    if intervalOutliers >= 3 {
+                        sourceInterval = gap
+                        intervalOutliers = 0
+                    }
+                }
             } else {
                 sourceInterval = gap
             }
@@ -1001,13 +1094,19 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
                 work: work,
                 format: CVPixelBufferGetPixelFormatType(frame.buffer)
             )
+            if smoothEngine == .appleML && mlInterpolatorBox == nil {
+                if let key = wantedMLSmoothKey {
+                    if refusedMLKeys.contains(key) { smoothEngine = .metal }
+                } else if sourceInterval != nil && !smoothingRuledOut {
+                    smoothEngine = .metal
+                }
+            }
         }
         #endif
 
         let started = CACurrentMediaTime()
         var current = frame
         var frames: [QueuedFrame] = [current]
-        var activeTags: [String] = []
         var didSmooth = false
         var didUpscale = false
         var didHDR = false
@@ -1017,47 +1116,51 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             && !smoothingRuledOut
             && sourceInterval.map { VideoFrameRateGrid.isSmoothable(sourceInterval: $0, playbackRate: playbackRate) } == true
 
-        // 1. Smart 60fps Frame Interpolation (Apple iOS 26 VT ML -> Metal GPU Motion-Compensated Fallback)
+        // 1. Smart 60fps Frame Interpolation (engine locked per stream: Apple iOS 26 VT ML, else Metal GPU MEMC)
         if canSmoothNow, let last = previous {
             let isCut = Self.detectSceneCut(last.buffer, current.buffer)
             var interpolated: [QueuedFrame]?
+            var usedTag: String?
+
+            if isCut {
+                // Hard cut: hold both shots sharply on the 60Hz grid instead of morphing between them.
+                interpolated = holdFrames(from: last, to: current)
+                usedTag = smoothTag.isEmpty ? nil : smoothTag
+                #if canImport(Metal)
+                metalInterpolator?.invalidateHistory()
+                #endif
+            }
 
             #if !targetEnvironment(simulator)
-            let mlPhaseCount = VideoFrameRateGrid.computeSlots(
-                start: last.time.seconds,
-                end: current.time.seconds,
-                origin: gridOrigin,
-                outputRate: options.outputRate
-            )
-            .filter { $0.phase > 0 && $0.phase < 1 }
-            .count
             if #available(iOS 26.0, *),
-               mlPhaseCount == 2,
+               interpolated == nil,
+               smoothEngine != .metal,
                let mlStage = mlInterpolatorBox as? VTMLStage {
-                let needsCopy = !mlStage.takes(current.buffer)
-                if needsCopy {
+                smoothEngine = .appleML
+                if !mlStage.takes(current.buffer) {
                     current.work = mlStage.copyToStageLayout(current.buffer)
                 }
                 var prior = last
-                if prior.work == nil {
+                if prior.work == nil && !mlStage.takes(prior.buffer) {
                     prior.work = mlStage.copyToStageLayout(prior.buffer)
                 }
-                if !needsCopy || (prior.work != nil && current.work != nil) {
-                    if let mlFrames = runAppleMLInterpolation(from: prior, to: current, stage: mlStage, cut: isCut) {
-                        interpolated = mlFrames
-                        activeTags.append("VT 60fps 补帧")
-                    } else {
-                        handleMLStageFailure(mlStage)
-                    }
+                let currentReady = current.work != nil || mlStage.takes(current.buffer)
+                let priorReady = prior.work != nil || mlStage.takes(prior.buffer)
+                if currentReady && priorReady,
+                   let mlFrames = runAppleMLInterpolation(from: prior, to: current, stage: mlStage) {
+                    interpolated = mlFrames
+                    usedTag = "VT 60fps 补帧"
+                } else {
+                    handleMLStageFailure(mlStage)
                 }
             }
             #endif
 
             #if canImport(Metal)
-            if interpolated == nil, let metalInterp = metalInterpolator {
-                if let gpuFrames = runMetalInterpolation(from: last, to: current, engine: metalInterp, cut: isCut) {
+            if interpolated == nil, smoothEngine != .appleML, let metalInterp = metalInterpolator {
+                if let gpuFrames = runMetalInterpolation(from: last, to: current, engine: metalInterp) {
                     interpolated = gpuFrames
-                    activeTags.append("Metal 60fps 补帧")
+                    usedTag = "Metal 60fps 补帧"
                 }
             }
             #endif
@@ -1065,6 +1168,10 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             if let interpolated, !interpolated.isEmpty {
                 frames = interpolated
                 didSmooth = true
+                if let usedTag { smoothTag = usedTag }
+            } else {
+                // Engine miss (ML warming up / one failed pass): keep the 60Hz grid with real frames.
+                frames = holdFrames(from: last, to: current)
             }
         }
         let smoothSpent = CACurrentMediaTime() - started
@@ -1091,7 +1198,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
                     frames = scaled
                     usedAppleSR = true
                     didUpscale = true
-                    activeTags.append("VT 超分增强")
+                    upscaleTag = "VT 超分增强"
                 }
             }
             #endif
@@ -1105,7 +1212,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
                 if enhanced.count == frames.count {
                     frames = enhanced
                     didUpscale = true
-                    activeTags.append("Metal 原生锐化")
+                    upscaleTag = "Metal 原生锐化"
                 }
             }
             #endif
@@ -1118,7 +1225,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
                 frames = zip(frames, converted).map { QueuedFrame(buffer: $1, time: $0.time, isReal: $0.isReal) }
                 didHDR = true
                 hdrFailures = 0
-                activeTags.append("HLG HDR(\(options.hdrStrength.title))")
+                hdrTag = "HLG HDR(\(options.hdrStrength.title))"
             } else {
                 hdrFailures += 1
                 if hdrFailures >= 30 {
@@ -1131,9 +1238,17 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         let totalSpent = CACurrentMediaTime() - started
         previous = current
 
-        let srcFPS = sourceInterval.map { (100.0 / $0).rounded() / 100.0 } ?? 0
-        let activeNow = didSmooth || didUpscale || didHDR
-        if activeNow && timebaseReady {
+        smoothHold = didSmooth ? Self.liveHoldFrames : max(0, smoothHold - 1)
+        upscaleHold = didUpscale ? Self.liveHoldFrames : max(0, upscaleHold - 1)
+        hdrHold = didHDR ? Self.liveHoldFrames : max(0, hdrHold - 1)
+        let showSmooth = smoothHold > 0
+        let showUpscale = upscaleHold > 0
+        let showHDR = hdrHold > 0
+        let surfaceLive = showSmooth || showUpscale || showHDR
+
+        // A pass-through SDR frame between HLG frames would flash in brightness: keep the last HDR image instead.
+        let formatConsistent = !(showHDR && !didHDR)
+        if surfaceLive && formatConsistent && timebaseReady {
             let nowItemSec = output.itemTime(forHostTime: CACurrentMediaTime()).seconds
             enqueueProcessedFrames(frames, nowItemSeconds: nowItemSec)
         }
@@ -1147,25 +1262,85 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             lastReportAt = nowWall
         }
 
+        var tags: [String] = []
+        if showSmooth && !smoothTag.isEmpty { tags.append(smoothTag) }
+        if showUpscale && !upscaleTag.isEmpty { tags.append(upscaleTag) }
+        if showHDR && !hdrTag.isEmpty { tags.append(hdrTag) }
+
+        let srcFPS = sourceInterval.map { (100.0 / $0).rounded() / 100.0 } ?? 0
         let nextStatus = VideoEnhancementStatus(
-            isSmoothing: didSmooth,
-            isUpscaling: didUpscale,
-            isConvertingHDR: didHDR,
+            isSmoothing: showSmooth,
+            isUpscaling: showUpscale,
+            isConvertingHDR: showHDR,
             sourceFPS: srcFPS,
-            outputFPS: activeNow ? ((measuredOutputFPS * 10).rounded() / 10) : srcFPS,
-            backendTag: activeTags.joined(separator: " · ")
+            outputFPS: surfaceLive ? ((measuredOutputFPS * 10).rounded() / 10) : srcFPS,
+            backendTag: tags.joined(separator: " · ")
         )
         publishStatus(nextStatus)
         evaluateFrameBudget(totalSpent: totalSpent, smoothSpent: smoothSpent, pixels: pixels)
     }
 
+    /// Max interior phases any pair needs for this cadence (simulated over 24 pairs, cached).
+    private func maxInterpolatedPhases(interval: Double) -> Int {
+        let rate = options.outputRate
+        if let cached = phaseCountCache, abs(cached.interval - interval) < 0.0005, cached.rate == rate {
+            return cached.count
+        }
+        var best = 1
+        for index in 0..<24 {
+            let start = Double(index) * interval
+            let count = VideoFrameRateGrid.computeSlots(start: start, end: start + interval, origin: 0, outputRate: rate)
+                .filter { $0.phase > 0 && $0.phase < 1 }
+                .count
+            best = max(best, count)
+        }
+        best = min(3, best)
+        phaseCountCache = (interval, rate, best)
+        return best
+    }
+
+    /// Real frames placed on the 60Hz output grid (used for scene cuts, ambiguous motion and engine misses).
+    private func holdFrames(from last: QueuedFrame, to current: QueuedFrame) -> [QueuedFrame] {
+        let slots = VideoFrameRateGrid.computeSlots(
+            start: last.time.seconds,
+            end: current.time.seconds,
+            origin: gridOrigin,
+            outputRate: options.outputRate
+        )
+        guard !slots.isEmpty else { return [current] }
+        return slots.map { slot in
+            QueuedFrame(
+                buffer: slot.phase < 0.5 ? last.buffer : current.buffer,
+                time: CMTime(seconds: slot.time, preferredTimescale: 90_000),
+                isReal: true
+            )
+        }
+    }
+
     private func enqueueProcessedFrames(_ frames: [QueuedFrame], nowItemSeconds: Double) {
         let rate = max(30.0, options.outputRate)
+        let frameSeconds = frames.count > 1 ? (1.0 / rate) : (sourceInterval ?? (1.0 / rate))
+        let duration = CMTime(seconds: frameSeconds, preferredTimescale: 90_000)
         for (idx, item) in frames.enumerated() {
             if item.time.seconds < nowItemSeconds - (1.0 / rate), idx < frames.count - 1 {
                 continue
             }
-            let duration = CMTime(seconds: 1.0 / rate, preferredTimescale: 90_000)
+            // Geometry guard: a stray frame of a different size (e.g. one failed super-resolution pass) is
+            // skipped instead of forcing the layer to reconfigure; a persistent change (ABR switch) is adopted.
+            let w = CVPixelBufferGetWidth(item.buffer)
+            let h = CVPixelBufferGetHeight(item.buffer)
+            if outputWidth == 0 || outputHeight == 0 {
+                outputWidth = w
+                outputHeight = h
+            } else if w != outputWidth || h != outputHeight {
+                sizeMismatchRun += 1
+                if sizeMismatchRun < 8 { continue }
+                outputWidth = w
+                outputHeight = h
+                sizeMismatchRun = 0
+            } else {
+                sizeMismatchRun = 0
+            }
             guard let sample = Self.makeScheduledSampleBuffer(
                 buffer: item.buffer,
                 pts: item.time,
@@ -1181,10 +1356,21 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         }
     }
 
+    /// Publishes to the main actor only on meaningful changes. The HUD observes this controller, so the old
+    /// per-frame publishing (fps EMA jitter, flapping flags) re-rendered the whole SwiftUI HUD up to 60x/s
+    /// on the main thread while playing, which itself caused dropped frames.
     private func publishStatus(_ next: VideoEnhancementStatus, force: Bool = false) {
-        guard force || next != status else { return }
+        let flagsChanged = next.isSmoothing != status.isSmoothing
+            || next.isUpscaling != status.isUpscaling
+            || next.isConvertingHDR != status.isConvertingHDR
+            || next.backendTag != status.backendTag
+        let fpsChanged = abs(next.sourceFPS - status.sourceFPS) >= 0.3 || abs(next.outputFPS - status.outputFPS) >= 0.5
+        let now = CACurrentMediaTime()
+        guard force || flagsChanged || (fpsChanged && now - lastFPSPublishAt >= 1.0) else { return }
+        lastFPSPublishAt = now
         if !next.active && status.active {
-            flush(removingImage: true)
+            // Keep the last image until the main actor has re-enabled native rendering (no black flash).
+            flush(removingImage: false)
         }
         status = next
         callbackLock.lock()
@@ -1232,8 +1418,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     private func runMetalInterpolation(
         from last: QueuedFrame,
         to current: QueuedFrame,
-        engine: MetalMotionInterpolator,
-        cut: Bool
+        engine: MetalMotionInterpolator
     ) -> [QueuedFrame]? {
         let slots = VideoFrameRateGrid.computeSlots(
             start: last.time.seconds,
@@ -1243,22 +1428,21 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         )
         guard !slots.isEmpty else { return nil }
 
-        if cut {
-            return slots.map { slot in
-                let cm = CMTime(seconds: slot.time, preferredTimescale: 90_000)
-                return QueuedFrame(buffer: slot.phase < 0.5 ? last.buffer : current.buffer, time: cm, isReal: true)
-            }
-        }
-
         let phases = Array(Set(slots.map(\.phase).filter { $0 > 0 && $0 < 1 })).sorted()
         var synthesized: [Float: CVPixelBuffer] = [:]
         if !phases.isEmpty {
-            guard let buffers = engine.interpolate(previous: last.buffer, next: current.buffer, phases: phases) else {
+            switch engine.interpolate(previous: last.buffer, next: current.buffer, phases: phases) {
+            case .frames(let buffers):
+                for (phase, buf) in zip(phases, buffers) {
+                    CVBufferPropagateAttachments(current.buffer, buf)
+                    synthesized[phase] = buf
+                }
+            case .unreliable:
+                // Motion field too ambiguous for this pair (fast pans, water, confetti): holding real frames on the
+                // grid looks far better than a patchwork of warped and unwarped regions (the "tearing" look).
+                return holdFrames(from: last, to: current)
+            case .failed:
                 return nil
-            }
-            for (phase, buf) in zip(phases, buffers) {
-                CVBufferPropagateAttachments(current.buffer, buf)
-                synthesized[phase] = buf
             }
         }
 
@@ -1302,14 +1486,23 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         }()
 
         let scaleKey = scaleFactor.map { "scale \(width)x\(height) x\($0)" }
+
+        // Worst-case in-between frames per source pair on the output grid: 30->60 needs 1, 24->60 needs 2,
+        // 25->60 needs 3 on every 5th pair. The VT session is created for that worst case (shorter pairs are
+        // padded), so ML runs on every pair and the two engines never alternate.
+        let framesPerPair: Int? = sourceInterval.map { interval in
+            min(3, max(maxInterpolatedPhases(interval: interval), mlObservedMaxPhases))
+        }
         let fitsMLSmooth = max(work.width, work.height) <= 1280 && (work.width * work.height) <= (1280 * 720)
-        let smoothKey = (options.smoothMotion60FPS
-            && VTLowLatencyFrameInterpolationConfiguration.isSupported
-            && healthCanSmooth
-            && !smoothingRuledOut
-            && fitsMLSmooth)
-            ? "smooth \(work.width)x\(work.height)"
-            : nil
+        var smoothKey: String?
+        if let framesPerPair,
+           options.smoothMotion60FPS,
+           VTLowLatencyFrameInterpolationConfiguration.isSupported,
+           healthCanSmooth,
+           !smoothingRuledOut,
+           fitsMLSmooth {
+            smoothKey = "smooth \(work.width)x\(work.height) n\(framesPerPair)"
+        }
 
         wantedMLScaleKey = scaleKey
         wantedMLSmoothKey = smoothKey
@@ -1338,12 +1531,12 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             }
         }
 
-        if let smoothKey, mlInterpolatorBox == nil {
+        if let smoothKey, let count = framesPerPair, mlInterpolatorBox == nil {
             startMLStage(key: smoothKey, kind: .smooth) {
                 guard let config = VTLowLatencyFrameInterpolationConfiguration(
                     frameWidth: work.width,
                     frameHeight: work.height,
-                    numberOfInterpolatedFrames: 2
+                    numberOfInterpolatedFrames: count
                 ) else {
                     throw VTStageError.unsupported
                 }
@@ -1356,7 +1549,8 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
                     sourceSize: work,
                     outputWidth: work.width,
                     outputHeight: work.height,
-                    format: format
+                    format: format,
+                    interpolatedFrameCount: count
                 )
             }
         }
@@ -1399,7 +1593,11 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         guard stage.failures >= 10 else { return }
         refusedMLKeys.insert(stage.key)
         if (mlScalerBox as? VTMLStage) === stage { mlScalerBox = nil }
-        if (mlInterpolatorBox as? VTMLStage) === stage { mlInterpolatorBox = nil }
+        if (mlInterpolatorBox as? VTMLStage) === stage {
+            mlInterpolatorBox = nil
+            // Switch to Metal once for the rest of this stream instead of oscillating between engines.
+            smoothEngine = .metal
+        }
         if stage.successes < stage.failures {
             let saved = Self.sharedHealth.withLock { health -> VideoEnhancementHealth in
                 health.failedAtOnce(stage.key, kind: stage.kind)
@@ -1413,8 +1611,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     private func runAppleMLInterpolation(
         from last: QueuedFrame,
         to current: QueuedFrame,
-        stage: VTMLStage,
-        cut: Bool
+        stage: VTMLStage
     ) -> [QueuedFrame]? {
         let slots = VideoFrameRateGrid.computeSlots(
             start: last.time.seconds,
@@ -1424,16 +1621,28 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         )
         guard !slots.isEmpty else { return nil }
 
-        if cut {
-            return slots.map { slot in
-                let cm = CMTime(seconds: slot.time, preferredTimescale: 90_000)
-                return QueuedFrame(buffer: slot.phase < 0.5 ? last.buffer : current.buffer, time: cm, isReal: true)
-            }
-        }
-
         let phases = Array(Set(slots.map(\.phase).filter { $0 > 0 && $0 < 1 })).sorted()
         var madeMap: [Float: CVPixelBuffer] = [:]
         if !phases.isEmpty {
+            let wanted = stage.interpolatedFrameCount
+            guard wanted > 0 else { return nil }
+            // Pair needing more in-betweens than the session makes: hold it once and grow the session.
+            guard phases.count <= wanted else {
+                mlObservedMaxPhases = max(mlObservedMaxPhases, min(3, phases.count))
+                return holdFrames(from: last, to: current)
+            }
+
+            // Pad to the session's frame count with filler phases whose outputs are discarded.
+            var requested = phases
+            let fillers: [Float] = [0.5, 0.25, 0.75, 0.125, 0.875, 0.375, 0.625]
+            for filler in fillers where requested.count < wanted {
+                if !requested.contains(where: { abs($0 - filler) < 0.02 }) {
+                    requested.append(filler)
+                }
+            }
+            guard requested.count == wanted else { return nil }
+            requested.sort()
+
             let start = last.time.seconds
             let span = current.time.seconds - start
             guard let sourceFrame = VTFrameProcessorFrame(buffer: current.work ?? current.buffer, presentationTimeStamp: current.time),
@@ -1442,7 +1651,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             }
             var buffers: [CVPixelBuffer] = []
             var destinations: [VTFrameProcessorFrame] = []
-            for phase in phases {
+            for phase in requested {
                 guard let buf = stage.makeOutputBuffer(),
                       let dest = VTFrameProcessorFrame(
                         buffer: buf,
@@ -1456,17 +1665,34 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             guard let params = VTLowLatencyFrameInterpolationParameters(
                 sourceFrame: sourceFrame,
                 previousFrame: priorFrame,
-                interpolationPhase: phases,
+                interpolationPhase: requested,
                 destinationFrames: destinations
             ), stage.run(params, healthLock: Self.sharedHealth) else {
                 return nil
             }
 
+            var made: [CVPixelBuffer] = []
+            for phase in phases {
+                guard let idx = requested.firstIndex(of: phase) else { return nil }
+                made.append(buffers[idx])
+            }
+
+            let sameSize = CVPixelBufferGetWidth(made[0]) == CVPixelBufferGetWidth(last.buffer)
+                && CVPixelBufferGetHeight(made[0]) == CVPixelBufferGetHeight(last.buffer)
             #if canImport(Metal)
-            let composed = stillComposer?.compose(previous: last.buffer, next: current.buffer, made: buffers, phases: phases) ?? buffers
+            let composedResult = stillComposer?.compose(previous: last.buffer, next: current.buffer, made: made, phases: phases)
             #else
-            let composed = buffers
+            let composedResult: [CVPixelBuffer]? = nil
             #endif
+            let composed: [CVPixelBuffer]
+            if let composedResult {
+                composed = composedResult
+            } else if sameSize {
+                composed = made
+            } else {
+                // Never mix reduced-size synthesized frames with full-size real frames.
+                return nil
+            }
 
             for (phase, buf) in zip(phases, composed) {
                 CVBufferPropagateAttachments(current.buffer, buf)
@@ -1607,6 +1833,7 @@ private final class VTMLStage: @unchecked Sendable {
     let key: String
     let kind: VideoEnhancementHealth.Kind
     let sourceSize: (width: Int, height: Int)
+    let interpolatedFrameCount: Int
     var failures: Int = 0
     private(set) var successes: Int = 0
 
@@ -1625,9 +1852,11 @@ private final class VTMLStage: @unchecked Sendable {
         sourceSize: (width: Int, height: Int),
         outputWidth: Int,
         outputHeight: Int,
-        format: OSType
+        format: OSType,
+        interpolatedFrameCount: Int = 0
     ) throws {
         self.key = key
+        self.interpolatedFrameCount = interpolatedFrameCount
         self.kind = kind
         self.sourceSize = sourceSize
         self.pixelFormat = format
@@ -1713,7 +1942,7 @@ private final class VTMLStage: @unchecked Sendable {
             outcome.error = error
             sem.signal()
         }
-        guard sem.wait(timeout: .now() + 0.5) == .success, outcome.error == nil else {
+        guard sem.wait(timeout: .now() + 0.25) == .success, outcome.error == nil else {
             return false
         }
         successes += 1
@@ -1925,114 +2154,177 @@ private final class MetalStillRegionsComposer: @unchecked Sendable {
     }
 }
 
-/// Real-time Metal GPU motion-compensated 60fps frame interpolator (runs on iOS 16–25 and as fallback on iOS 26+).
-/// Computes block-matching optical flow on a quarter-res luma grid and performs bidirectional motion-compensated warp
-/// while keeping static subtitles/logos/backgrounds untouched.
+private enum MetalInterpolationOutcome {
+    case frames([CVPixelBuffer])
+    /// Too many moving blocks have no trustworthy vector: caller should hold real frames for this pair.
+    case unreliable
+    case failed
+}
+
+/// Real-time Metal GPU motion-compensated (MEMC) frame interpolator (iOS 16–25, and fallback on iOS 26+).
+/// v2 pipeline:
+/// 1. Low-pass analysis luma at a fixed ~512px long edge, so the search range is resolution independent
+///    (old version searched ±20 *full-res* pixels: fine for 480p, far too small for 1080p/4K pans).
+/// 2. Predictive block matching: zero + previous-pair (temporal) predictor + 3-level hierarchical search,
+///    with a smoothness penalty, then sub-texel refinement on full-res luma.
+/// 3. Outlier-rejecting vector smoothing that keeps vectors unshrunk (the old version scaled vectors by
+///    confidence, i.e. under-compensated motion = blur/judder).
+/// 4. Whole-pair reliability vote on GPU: if the field is mostly untrustworthy, the pair is held instead of
+///    producing a patchwork of warped/unwarped regions (the visible "tearing").
+/// 5. Warp with phase-weighted bidirectional blend; static pixels (subtitles, logos) stay untouched.
 private final class MetalMotionInterpolator: @unchecked Sendable {
     private static let shader = """
     #include <metal_stdlib>
     using namespace metal;
 
-    static float patchSAD(texture2d<float, access::sample> prevY,
-                          texture2d<float, access::sample> nextY,
-                          sampler lin,
-                          float2 uv,
-                          float2 cand,
-                          float2 texel) {
+    struct FlowParams {
+        float2 analysisTexel;
+        float2 fullTexel;
+        float fullStep;
+        float hasPrior;
+    };
+
+    kernel void downsampleLuma(texture2d<float, access::sample> src [[texture(0)]],
+                               texture2d<float, access::write> dst [[texture(1)]],
+                               uint2 gid [[thread_position_in_grid]]) {
+        uint2 size = uint2(dst.get_width(), dst.get_height());
+        if (gid.x >= size.x || gid.y >= size.y) return;
+        constexpr sampler lin(filter::linear, coord::normalized, address::clamp_to_edge);
+        float2 cell = 1.0 / float2(size);
+        float2 origin = float2(gid) * cell;
+        float sum = 0.0;
+        for (int j = 0; j < 4; j++) {
+            for (int i = 0; i < 4; i++) {
+                float2 uv = origin + (float2(float(i), float(j)) + 0.5) * 0.25 * cell;
+                sum += src.sample(lin, uv).r;
+            }
+        }
+        dst.write(float4(sum * 0.0625, 0.0, 0.0, 1.0), gid);
+    }
+
+    static float blockCost(texture2d<float, access::sample> a,
+                           texture2d<float, access::sample> b,
+                           sampler s,
+                           float2 uv,
+                           float2 cand,
+                           float2 tap) {
         float sad = 0.0;
         for (int by = -1; by <= 1; by++) {
             for (int bx = -1; bx <= 1; bx++) {
-                float2 patch = float2(bx * 2.5, by * 2.5) * texel;
-                float a = prevY.sample(lin, uv + patch - cand * 0.5).r;
-                float b = nextY.sample(lin, uv + patch + cand * 0.5).r;
-                sad += abs(a - b);
+                float2 o = float2(float(bx), float(by)) * tap;
+                sad += abs(a.sample(s, uv + o - cand * 0.5).r - b.sample(s, uv + o + cand * 0.5).r);
             }
         }
-        return sad;
+        return sad * (1.0 / 9.0);
     }
 
-    kernel void estimateMotion(texture2d<float, access::sample> prevY [[texture(0)]],
-                               texture2d<float, access::sample> nextY [[texture(1)]],
-                               texture2d<float, access::write> mvOut [[texture(2)]],
-                               uint2 gid [[thread_position_in_grid]]) {
-        uint2 mvSize = uint2(mvOut.get_width(), mvOut.get_height());
-        if (gid.x >= mvSize.x || gid.y >= mvSize.y) return;
-
+    kernel void estimateFlow(texture2d<float, access::sample> aPrev [[texture(0)]],
+                             texture2d<float, access::sample> aNext [[texture(1)]],
+                             texture2d<float, access::sample> fPrev [[texture(2)]],
+                             texture2d<float, access::sample> fNext [[texture(3)]],
+                             texture2d<float, access::read> prior [[texture(4)]],
+                             texture2d<float, access::write> mvOut [[texture(5)]],
+                             constant FlowParams &p [[buffer(0)]],
+                             device atomic_uint *counters [[buffer(1)]],
+                             uint2 gid [[thread_position_in_grid]]) {
+        uint2 size = uint2(mvOut.get_width(), mvOut.get_height());
+        if (gid.x >= size.x || gid.y >= size.y) return;
         constexpr sampler lin(filter::linear, coord::normalized, address::clamp_to_edge);
-        float2 uv = (float2(gid) + 0.5) / float2(mvSize);
-        float2 texel = 1.0 / float2(prevY.get_width(), prevY.get_height());
+        float2 uv = (float2(gid) + 0.5) / float2(size);
+        float2 at = p.analysisTexel;
+        float2 tap = at * 2.0;
 
-        // Check static region difference first (preserves subtitles & still backgrounds)
         float staticDiff = 0.0;
         for (int dy = -1; dy <= 1; dy++) {
             for (int dx = -1; dx <= 1; dx++) {
-                float2 off = float2(dx, dy) * texel * 2.0;
-                staticDiff = max(staticDiff, abs(prevY.sample(lin, uv + off).r - nextY.sample(lin, uv + off).r));
+                float2 o = float2(float(dx), float(dy)) * at;
+                staticDiff = max(staticDiff, abs(aPrev.sample(lin, uv + o).r - aNext.sample(lin, uv + o).r));
             }
         }
-        float movingMask = smoothstep(0.035, 0.095, staticDiff);
+        float movingMask = smoothstep(0.02, 0.06, staticDiff);
         if (movingMask < 0.01) {
-            mvOut.write(float4(0.0, 0.0, 0.0, 0.0), gid);
+            mvOut.write(float4(0.0), gid);
             return;
         }
+        bool counted = movingMask > 0.5;
+        if (counted) {
+            atomic_fetch_add_explicit(&counters[0], 1u, memory_order_relaxed);
+        }
 
-        // 3-stage hierarchical search (step 8 -> step 3 -> step 1, max ±16px)
-        // with zero-motion regularization so textured outdoor crowds/foliage never
-        // jump to false distant matches and create oil-paint smears.
-        float zeroSAD = patchSAD(prevY, nextY, lin, uv, float2(0.0), texel);
-        float2 bestDelta = float2(0.0);
-        float bestSAD = zeroSAD * 0.94;
+        float2 pred = p.hasPrior > 0.5 ? prior.read(gid).xy : float2(0.0);
+        const float lambda = 0.0004;
 
+        float2 best = float2(0.0);
+        float bestCost = blockCost(aPrev, aNext, lin, uv, float2(0.0), tap) * 0.92 + lambda * length(pred / at);
+        if (p.hasPrior > 0.5) {
+            float c = blockCost(aPrev, aNext, lin, uv, pred, tap) * 0.96;
+            if (c < bestCost) {
+                bestCost = c;
+                best = pred;
+            }
+        }
+
+        // Coarse 5x5 grid, step 6 analysis texels (about +-12 texels = +-45px @1080p, +-90px @4K)
         for (int sy = -2; sy <= 2; sy++) {
             for (int sx = -2; sx <= 2; sx++) {
                 if (sx == 0 && sy == 0) continue;
-                float2 cand = float2(sx * 8.0, sy * 8.0) * texel;
-                float sad = patchSAD(prevY, nextY, lin, uv, cand, texel);
-                if (sad < bestSAD) {
-                    bestSAD = sad;
-                    bestDelta = cand;
+                float2 cand = float2(float(sx), float(sy)) * 6.0 * at;
+                float c = blockCost(aPrev, aNext, lin, uv, cand, tap) + lambda * length((cand - pred) / at);
+                if (c < bestCost) {
+                    bestCost = c;
+                    best = cand;
                 }
             }
         }
 
-        float2 midBest = bestDelta;
-        for (int ry = -1; ry <= 1; ry++) {
-            for (int rx = -1; rx <= 1; rx++) {
-                if (rx == 0 && ry == 0) continue;
-                float2 cand = bestDelta + float2(rx * 3.0, ry * 3.0) * texel;
-                float sad = patchSAD(prevY, nextY, lin, uv, cand, texel);
-                if (sad < bestSAD) {
-                    bestSAD = sad;
-                    midBest = cand;
+        // Rings at step 3 and step 1 around the running best
+        float ringSteps[2] = {3.0, 1.0};
+        for (int k = 0; k < 2; k++) {
+            float2 center = best;
+            for (int ry = -1; ry <= 1; ry++) {
+                for (int rx = -1; rx <= 1; rx++) {
+                    if (rx == 0 && ry == 0) continue;
+                    float2 cand = center + float2(float(rx), float(ry)) * ringSteps[k] * at;
+                    float c = blockCost(aPrev, aNext, lin, uv, cand, tap) + lambda * length((cand - pred) / at);
+                    if (c < bestCost) {
+                        bestCost = c;
+                        best = cand;
+                    }
                 }
             }
         }
 
-        float2 refined = midBest;
-        for (int fy = -1; fy <= 1; fy++) {
-            for (int fx = -1; fx <= 1; fx++) {
-                if (fx == 0 && fy == 0) continue;
-                float2 cand = midBest + float2(fx * 1.0, fy * 1.0) * texel;
-                float sad = patchSAD(prevY, nextY, lin, uv, cand, texel);
-                if (sad < bestSAD) {
-                    bestSAD = sad;
-                    refined = cand;
+        // Sub-texel refinement on full-resolution luma
+        float2 ft = p.fullTexel;
+        float2 refined = best;
+        float fullCost = blockCost(fPrev, fNext, lin, uv, refined, tap);
+        float fineSteps[2] = {p.fullStep, 1.0};
+        for (int k = 0; k < 2; k++) {
+            if (k == 0 && p.fullStep <= 1.01) continue;
+            float2 center = refined;
+            for (int ry = -1; ry <= 1; ry++) {
+                for (int rx = -1; rx <= 1; rx++) {
+                    if (rx == 0 && ry == 0) continue;
+                    float2 cand = center + float2(float(rx), float(ry)) * fineSteps[k] * ft;
+                    float c = blockCost(fPrev, fNext, lin, uv, cand, tap);
+                    if (c < fullCost) {
+                        fullCost = c;
+                        refined = cand;
+                    }
                 }
             }
         }
 
-        // Confidence drops sharply when block-matching residual is high or offers
-        // negligible improvement over zero motion.
-        float avgErr = bestSAD / 9.0;
-        float confidence = 1.0 - smoothstep(0.035, 0.11, avgErr);
+        float confidence = 1.0 - smoothstep(0.035, 0.10, fullCost);
+        if (counted && confidence < 0.35) {
+            atomic_fetch_add_explicit(&counters[1], 1u, memory_order_relaxed);
+        }
         mvOut.write(float4(refined.x, refined.y, confidence, movingMask), gid);
     }
 
-    // Spatial 3x3 confidence-weighted smoothing + outlier divergence rejection.
-    // Eliminates conflicting adjacent motion vectors that cause directional streaking.
-    kernel void smoothMotion(texture2d<float, access::read> mvIn [[texture(0)]],
-                             texture2d<float, access::write> mvOut [[texture(1)]],
-                             uint2 gid [[thread_position_in_grid]]) {
+    kernel void smoothFlow(texture2d<float, access::read> mvIn [[texture(0)]],
+                           texture2d<float, access::write> mvOut [[texture(1)]],
+                           uint2 gid [[thread_position_in_grid]]) {
         uint2 size = uint2(mvOut.get_width(), mvOut.get_height());
         if (gid.x >= size.x || gid.y >= size.y) return;
 
@@ -2046,27 +2338,24 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
         int2 last = int2(size) - 1;
         float2 sumFlow = float2(0.0);
         float sumWeight = 0.0;
-
         for (int dy = -1; dy <= 1; dy++) {
             for (int dx = -1; dx <= 1; dx++) {
-                uint2 p = uint2(clamp(pos + int2(dx, dy), int2(0), last));
-                float4 n = mvIn.read(p);
+                uint2 q = uint2(clamp(pos + int2(dx, dy), int2(0), last));
+                float4 n = mvIn.read(q);
                 float w = max(0.02, n.z * n.a) * ((dx == 0 && dy == 0) ? 2.0 : 1.0);
                 sumFlow += n.xy * w;
                 sumWeight += w;
             }
         }
-
-        float2 avgFlow = sumFlow / max(sumWeight, 1e-4);
-        float2 diffUv = (center.xy - avgFlow) * float2(size) * 4.0;
-        float divergencePx = length(diffUv);
-        float coherence = 1.0 - smoothstep(3.0, 10.0, divergencePx);
-        float finalConf = center.z * coherence;
-        mvOut.write(float4(avgFlow.x * finalConf, avgFlow.y * finalConf, finalConf, center.a), gid);
+        float2 meanFlow = sumFlow / max(sumWeight, 1e-4);
+        float divergence = length((center.xy - meanFlow) * float2(size));
+        float coherence = 1.0 - smoothstep(1.5, 4.0, divergence);
+        // Outliers adopt the neighbourhood vector; coherent vectors keep their own (crisp motion edges).
+        float2 flow = mix(meanFlow, center.xy, coherence);
+        float conf = center.z * mix(0.6, 1.0, coherence);
+        mvOut.write(float4(flow.x, flow.y, conf, center.a), gid);
     }
 
-    // Luma-guided motion-compensated warp for BOTH Y (plane 0) and CbCr (plane 1).
-    // Uses prevY/nextY for occlusion & reliability so chroma never smears out of sync with luma.
     kernel void warpInterpolate(texture2d<float, access::sample> prev [[texture(0)]],
                                 texture2d<float, access::sample> next [[texture(1)]],
                                 texture2d<float, access::sample> mvField [[texture(2)]],
@@ -2080,69 +2369,85 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
 
         constexpr sampler lin(filter::linear, coord::normalized, address::clamp_to_edge);
         float2 uv = (float2(gid) + 0.5) / float2(size);
-        float4 mv = mvField.sample(lin, uv);
-        float confidence = mv.z;
-        float movingMask = mv.a;
+        float4 prevAt = prev.sample(lin, uv);
+        float4 nextAt = next.sample(lin, uv);
+        float4 nearest = phase < 0.5 ? prevAt : nextAt;
 
-        float4 realSample = phase < 0.5 ? prev.sample(lin, uv) : next.sample(lin, uv);
-        if (movingMask < 0.01 || confidence < 0.05) {
-            out.write(realSample, gid);
+        float4 mv = mvField.sample(lin, uv);
+        float movingMask = mv.a;
+        if (movingMask < 0.01) {
+            out.write(nearest, gid);
+            return;
+        }
+
+        // Static pixels (subtitles, channel logos, still backgrounds) stay pixel-exact.
+        float yP = prevY.sample(lin, uv).r;
+        float yN = nextY.sample(lin, uv).r;
+        if (abs(yP - yN) < 0.02) {
+            out.write(nearest, gid);
             return;
         }
 
         float2 flow = mv.xy;
         float2 uvPrev = uv - flow * phase;
         float2 uvNext = uv + flow * (1.0 - phase);
+        float yWP = prevY.sample(lin, uvPrev).r;
+        float yWN = nextY.sample(lin, uvNext).r;
+        float mcError = abs(yWP - yWN);
+        float reliability = 1.0 - smoothstep(0.035, 0.10, mcError);
+        float weight = clamp(movingMask * mv.z * reliability, 0.0, 1.0);
 
-        float yPrevAtUv = prevY.sample(lin, uv).r;
-        float yNextAtUv = nextY.sample(lin, uv).r;
-        float spatialStatic = abs(yPrevAtUv - yNextAtUv);
-        if (spatialStatic < 0.028) {
-            out.write(realSample, gid);
-            return;
-        }
-
-        float yWarpedPrev = prevY.sample(lin, uvPrev).r;
-        float yWarpedNext = nextY.sample(lin, uvNext).r;
-        float ePrev = abs(yWarpedPrev - yNextAtUv);
-        float eNext = abs(yWarpedNext - yPrevAtUv);
-        float sideWeight = 0.5 + clamp((eNext - ePrev) / max(0.035, ePrev + eNext), -0.30, 0.30);
-
-        float mcError = abs(yWarpedPrev - yWarpedNext);
-        float reliability = 1.0 - smoothstep(0.04, 0.10, mcError);
-        float weight = clamp(movingMask * confidence * reliability, 0.0, 1.0);
-        if (weight < 0.04) {
-            out.write(realSample, gid);
-            return;
-        }
-
-        float4 warpedPrev = prev.sample(lin, uvPrev);
-        float4 warpedNext = next.sample(lin, uvNext);
-        float4 interp = mix(warpedPrev, warpedNext, sideWeight);
-        out.write(mix(realSample, interp, weight), gid);
+        // Temporal-distance weighted bidirectional blend: the nearer source frame dominates.
+        float4 warped = mix(prev.sample(lin, uvPrev), next.sample(lin, uvNext), phase);
+        // Near-binary choice: a pixel is either motion-compensated or the nearest real pixel. Partial alpha
+        // mixes of warped and unwarped images (and prev/next blends) are what render as ghosting/double edges.
+        // Pairs with too many unreliable blocks are already held whole by the reliability vote.
+        float w = smoothstep(0.35, 0.65, weight);
+        out.write(mix(nearest, warped, w), gid);
     }
     """
 
+    private struct FlowParams {
+        var analysisTexel: SIMD2<Float>
+        var fullTexel: SIMD2<Float>
+        var fullStep: Float
+        var hasPrior: Float
+    }
+
+    /// Long edge of the motion-analysis plane (search radius is defined in analysis texels).
+    private static let analysisLongEdge: Double = 512
+    /// Share of moving blocks without a trustworthy vector above which the whole pair is held.
+    private static let unreliableRejectRatio: Float = 0.45
+
     private let device: MTLDevice
     private let queue: MTLCommandQueue
+    private let downsamplePipeline: MTLComputePipelineState
     private let estimatePipeline: MTLComputePipelineState
     private let smoothPipeline: MTLComputePipelineState
     private let warpPipeline: MTLComputePipelineState
     private let cache: CVMetalTextureCache
-    private var mvTexture: MTLTexture?
-    private var mvSmoothTexture: MTLTexture?
+    private let counterBuffer: MTLBuffer
+    private var analysisPrev: MTLTexture?
+    private var analysisNext: MTLTexture?
+    private var mvRaw: MTLTexture?
+    private var mvSmooth: MTLTexture?
+    private var mvPrior: MTLTexture?
+    private var priorValid: Bool = false
     private var pool: (width: Int, height: Int, pool: CVPixelBufferPool)?
 
     init?() {
         guard let device = MTLCreateSystemDefaultDevice(),
               let queue = device.makeCommandQueue(),
               let lib = try? device.makeLibrary(source: Self.shader, options: nil),
-              let fEst = lib.makeFunction(name: "estimateMotion"),
-              let fSmooth = lib.makeFunction(name: "smoothMotion"),
+              let fDown = lib.makeFunction(name: "downsampleLuma"),
+              let fEst = lib.makeFunction(name: "estimateFlow"),
+              let fSmooth = lib.makeFunction(name: "smoothFlow"),
               let fWarp = lib.makeFunction(name: "warpInterpolate"),
+              let pDown = try? device.makeComputePipelineState(function: fDown),
               let pEst = try? device.makeComputePipelineState(function: fEst),
               let pSmooth = try? device.makeComputePipelineState(function: fSmooth),
-              let pWarp = try? device.makeComputePipelineState(function: fWarp) else {
+              let pWarp = try? device.makeComputePipelineState(function: fWarp),
+              let counters = device.makeBuffer(length: MemoryLayout<UInt32>.stride * 2, options: .storageModeShared) else {
             return nil
         }
         var cache: CVMetalTextureCache?
@@ -2152,25 +2457,40 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
         }
         self.device = device
         self.queue = queue
+        self.downsamplePipeline = pDown
         self.estimatePipeline = pEst
         self.smoothPipeline = pSmooth
         self.warpPipeline = pWarp
         self.cache = cache
+        self.counterBuffer = counters
     }
 
-    func interpolate(previous: CVPixelBuffer, next: CVPixelBuffer, phases: [Float]) -> [CVPixelBuffer]? {
+    /// Drops the temporal predictor (call on seeks, discontinuities and scene cuts).
+    func invalidateHistory() {
+        priorValid = false
+    }
+
+    func interpolate(previous: CVPixelBuffer, next: CVPixelBuffer, phases: [Float]) -> MetalInterpolationOutcome {
         let width = CVPixelBufferGetWidth(previous)
         let height = CVPixelBufferGetHeight(previous)
-        let mvW = max(32, width / 4)
-        let mvH = max(32, height / 4)
-        guard CVPixelBufferGetPlaneCount(previous) == 2,
+        guard width > 0, height > 0,
+              CVPixelBufferGetPlaneCount(previous) == 2,
+              CVPixelBufferGetPlaneCount(next) == 2,
               CVPixelBufferGetWidth(next) == width,
-              CVPixelBufferGetHeight(next) == height,
-              let mvTex = ensureMVTexture(width: mvW, height: mvH, smooth: false),
-              let mvSmoothTex = ensureMVTexture(width: mvW, height: mvH, smooth: true),
-              let cmd = queue.makeCommandBuffer(),
-              let enc = cmd.makeComputeCommandEncoder() else {
-            return nil
+              CVPixelBufferGetHeight(next) == height else {
+            return .failed
+        }
+
+        let scale = max(1.0, Double(max(width, height)) / Self.analysisLongEdge)
+        let aw = max(16, Int((Double(width) / scale).rounded()))
+        let ah = max(16, Int((Double(height) / scale).rounded()))
+        guard ensureFlowTextures(width: aw, height: ah),
+              let aPrev = analysisPrev,
+              let aNext = analysisNext,
+              let raw = mvRaw,
+              let smooth = mvSmooth,
+              let prior = mvPrior else {
+            return .failed
         }
 
         var keep: [CVMetalTexture] = []
@@ -2179,76 +2499,141 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
         for plane in 0...1 {
             guard let tPrev = makeTexture(previous, plane: plane, keep: &keep),
                   let tNext = makeTexture(next, plane: plane, keep: &keep) else {
-                enc.endEncoding()
-                return nil
+                return .failed
             }
             prevPlanes.append(tPrev)
             nextPlanes.append(tNext)
         }
 
-        // Pass 1: Hierarchical block-matching optical flow on quarter-res grid
-        enc.setComputePipelineState(estimatePipeline)
-        enc.setTexture(prevPlanes[0], index: 0)
-        enc.setTexture(nextPlanes[0], index: 1)
-        enc.setTexture(mvTex, index: 2)
-        enc.dispatchUniformGrid(width: mvTex.width, height: mvTex.height)
+        let counters = counterBuffer.contents().bindMemory(to: UInt32.self, capacity: 2)
+        counters[0] = 0
+        counters[1] = 0
 
-        // Pass 2: 3x3 spatial motion-vector smoothing + divergence rejection
-        enc.setComputePipelineState(smoothPipeline)
-        enc.setTexture(mvTex, index: 0)
-        enc.setTexture(mvSmoothTex, index: 1)
-        enc.dispatchUniformGrid(width: mvSmoothTex.width, height: mvSmoothTex.height)
-
-        // Pass 3: Luma-guided motion-compensated warp for both Y and CbCr planes
-        var outputs: [CVPixelBuffer] = []
-        enc.setComputePipelineState(warpPipeline)
-        let format = CVPixelBufferGetPixelFormatType(previous)
-        for phase in phases {
-            guard let out = makeBuffer(width: width, height: height, format: format) else {
-                enc.endEncoding()
-                return nil
-            }
-            for plane in 0...1 {
-                guard let tOut = makeTexture(out, plane: plane, keep: &keep) else {
-                    enc.endEncoding()
-                    return nil
-                }
-                enc.setTexture(prevPlanes[plane], index: 0)
-                enc.setTexture(nextPlanes[plane], index: 1)
-                enc.setTexture(mvSmoothTex, index: 2)
-                enc.setTexture(prevPlanes[0], index: 3)
-                enc.setTexture(nextPlanes[0], index: 4)
-                enc.setTexture(tOut, index: 5)
-                var p = phase
-                enc.setBytes(&p, length: MemoryLayout<Float>.size, index: 0)
-                enc.dispatchUniformGrid(width: tOut.width, height: tOut.height)
-            }
-            CVBufferPropagateAttachments(previous, out)
-            outputs.append(out)
+        guard let analysisCmd = queue.makeCommandBuffer(),
+              let enc = analysisCmd.makeComputeCommandEncoder() else {
+            return .failed
         }
+
+        // Pass 1: low-pass analysis luma for both frames
+        enc.setComputePipelineState(downsamplePipeline)
+        enc.setTexture(prevPlanes[0], index: 0)
+        enc.setTexture(aPrev, index: 1)
+        enc.dispatchUniformGrid(width: aw, height: ah)
+        enc.setTexture(nextPlanes[0], index: 0)
+        enc.setTexture(aNext, index: 1)
+        enc.dispatchUniformGrid(width: aw, height: ah)
+
+        // Pass 2: predictive hierarchical block matching + full-res refinement
+        var params = FlowParams(
+            analysisTexel: SIMD2<Float>(1.0 / Float(aw), 1.0 / Float(ah)),
+            fullTexel: SIMD2<Float>(1.0 / Float(width), 1.0 / Float(height)),
+            fullStep: Float(max(1.0, scale * 0.5)),
+            hasPrior: priorValid ? 1.0 : 0.0
+        )
+        enc.setComputePipelineState(estimatePipeline)
+        enc.setTexture(aPrev, index: 0)
+        enc.setTexture(aNext, index: 1)
+        enc.setTexture(prevPlanes[0], index: 2)
+        enc.setTexture(nextPlanes[0], index: 3)
+        enc.setTexture(prior, index: 4)
+        enc.setTexture(raw, index: 5)
+        enc.setBytes(&params, length: MemoryLayout<FlowParams>.stride, index: 0)
+        enc.setBuffer(counterBuffer, offset: 0, index: 1)
+        enc.dispatchUniformGrid(width: aw, height: ah)
+
+        // Pass 3: outlier-rejecting vector smoothing
+        enc.setComputePipelineState(smoothPipeline)
+        enc.setTexture(raw, index: 0)
+        enc.setTexture(smooth, index: 1)
+        enc.dispatchUniformGrid(width: aw, height: ah)
 
         enc.endEncoding()
-        cmd.commit()
-        cmd.waitUntilCompleted()
+        analysisCmd.commit()
+        analysisCmd.waitUntilCompleted()
+        guard analysisCmd.status == .completed else {
+            withExtendedLifetime(keep) {}
+            return .failed
+        }
+
+        // This pair's field becomes the temporal predictor of the next pair.
+        mvPrior = smooth
+        mvSmooth = prior
+        priorValid = true
+
+        let moving = counters[0]
+        let unreliable = counters[1]
+        let total = UInt32(aw * ah)
+        if moving > total / 50, Float(unreliable) > Float(moving) * Self.unreliableRejectRatio {
+            withExtendedLifetime(keep) {}
+            return .unreliable
+        }
+
+        guard !phases.isEmpty else {
+            withExtendedLifetime(keep) {}
+            return .frames([])
+        }
+
+        // Pass 4: motion-compensated warp of Y and CbCr planes for every requested phase
+        let format = CVPixelBufferGetPixelFormatType(previous)
+        var outputs: [CVPixelBuffer] = []
+        var outPlanes: [[MTLTexture]] = []
+        for _ in phases {
+            guard let out = makeBuffer(width: width, height: height, format: format),
+                  let tOutY = makeTexture(out, plane: 0, keep: &keep),
+                  let tOutUV = makeTexture(out, plane: 1, keep: &keep) else {
+                withExtendedLifetime(keep) {}
+                return .failed
+            }
+            outputs.append(out)
+            outPlanes.append([tOutY, tOutUV])
+        }
+
+        guard let warpCmd = queue.makeCommandBuffer(),
+              let wenc = warpCmd.makeComputeCommandEncoder() else {
+            withExtendedLifetime(keep) {}
+            return .failed
+        }
+        wenc.setComputePipelineState(warpPipeline)
+        for (index, phase) in phases.enumerated() {
+            for plane in 0...1 {
+                let tOut = outPlanes[index][plane]
+                wenc.setTexture(prevPlanes[plane], index: 0)
+                wenc.setTexture(nextPlanes[plane], index: 1)
+                wenc.setTexture(smooth, index: 2)
+                wenc.setTexture(prevPlanes[0], index: 3)
+                wenc.setTexture(nextPlanes[0], index: 4)
+                wenc.setTexture(tOut, index: 5)
+                var p = phase
+                wenc.setBytes(&p, length: MemoryLayout<Float>.size, index: 0)
+                wenc.dispatchUniformGrid(width: tOut.width, height: tOut.height)
+            }
+            CVBufferPropagateAttachments(previous, outputs[index])
+        }
+        wenc.endEncoding()
+        warpCmd.commit()
+        warpCmd.waitUntilCompleted()
         withExtendedLifetime(keep) {}
-        return cmd.status == .completed ? outputs : nil
+        return warpCmd.status == .completed ? .frames(outputs) : .failed
     }
 
-    private func ensureMVTexture(width: Int, height: Int, smooth: Bool) -> MTLTexture? {
-        let existing = smooth ? mvSmoothTexture : mvTexture
-        if let existing, existing.width == width, existing.height == height {
-            return existing
+    private func ensureFlowTextures(width: Int, height: Int) -> Bool {
+        if let a = analysisPrev, a.width == width, a.height == height,
+           analysisNext != nil, mvRaw != nil, mvSmooth != nil, mvPrior != nil {
+            return true
         }
-        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: width, height: height, mipmapped: false)
-        desc.usage = [.shaderRead, .shaderWrite]
-        desc.storageMode = .private
-        let created = device.makeTexture(descriptor: desc)
-        if smooth {
-            mvSmoothTexture = created
-        } else {
-            mvTexture = created
+        priorValid = false
+        func make(_ format: MTLPixelFormat) -> MTLTexture? {
+            let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width, height: height, mipmapped: false)
+            desc.usage = [.shaderRead, .shaderWrite]
+            desc.storageMode = .private
+            return device.makeTexture(descriptor: desc)
         }
-        return created
+        analysisPrev = make(.r16Float)
+        analysisNext = make(.r16Float)
+        mvRaw = make(.rgba16Float)
+        mvSmooth = make(.rgba16Float)
+        mvPrior = make(.rgba16Float)
+        return analysisPrev != nil && analysisNext != nil && mvRaw != nil && mvSmooth != nil && mvPrior != nil
     }
 
     private func makeTexture(_ buffer: CVPixelBuffer, plane: Int, keep: inout [CVMetalTexture]) -> MTLTexture? {

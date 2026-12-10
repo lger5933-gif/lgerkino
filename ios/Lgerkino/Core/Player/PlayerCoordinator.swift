@@ -16,8 +16,15 @@ import KSPlayer
 
 /// Pure policy resolving VideoToolbox hardware decode & dynamic buffer caps from live/VOD mode, playback speed, and thermal pressure.
 public struct PlaybackThermalPolicy: Equatable, Sendable {
+    /// AVPlayer/KSAVPlayer semantics kept for compatibility (and the live engines).
     public let preferredForwardBufferDuration: TimeInterval
+    /// KSMEPlayer (FFmpeg) read-ahead: how far ahead packets are downloaded & queued.
     public let maxBufferDuration: TimeInterval
+    /// KSMEPlayer (FFmpeg) refill threshold after an underrun. In KSPlayer `preferredForwardBufferDuration`
+    /// means "how much must be queued before playback resumes", so it must stay small (it was being set to 15s).
+    public let rebufferResumeDuration: TimeInterval
+    /// AVPlayer/KSAVPlayer read-ahead target (`AVPlayerItem.preferredForwardBufferDuration`).
+    public let avForwardBufferDuration: TimeInterval
     public let videoFrameQueueCapacity: UInt8
     public let preferHardwareDecode: Bool
     public let allowProMotion120Hz: Bool
@@ -34,6 +41,8 @@ public struct PlaybackThermalPolicy: Equatable, Sendable {
             return PlaybackThermalPolicy(
                 preferredForwardBufferDuration: underPressure ? 2.0 : 3.0,
                 maxBufferDuration: underPressure ? 6.0 : 10.0,
+                rebufferResumeDuration: underPressure ? 2.0 : 3.0,
+                avForwardBufferDuration: underPressure ? 2.0 : 3.0,
                 videoFrameQueueCapacity: 6,
                 preferHardwareDecode: true,
                 allowProMotion120Hz: !underPressure,
@@ -49,6 +58,10 @@ public struct PlaybackThermalPolicy: Equatable, Sendable {
         let baseMax: TimeInterval = underPressure ? 18.0 : 30.0
         let forwardBuffer = min(underPressure ? 20.0 : 36.0, baseForward * rateScale)
         let maxBuffer = min(underPressure ? 36.0 : 65.0, baseMax * rateScale)
+        // Resume as soon as ~3s (rate-scaled) is queued again instead of waiting for a full 15s refill.
+        let rebufferResume = min(6.0, 3.0 * rateScale)
+        // Real pre-buffer for AVPlayer: keep ~30s (rate-scaled) downloaded ahead so CDN hiccups never reach the playhead.
+        let avForward = min(underPressure ? 30.0 : 60.0, (underPressure ? 15.0 : 30.0) * rateScale)
 
         let frameQueue: UInt8
         if underPressure {
@@ -64,6 +77,8 @@ public struct PlaybackThermalPolicy: Equatable, Sendable {
         return PlaybackThermalPolicy(
             preferredForwardBufferDuration: forwardBuffer,
             maxBufferDuration: maxBuffer,
+            rebufferResumeDuration: rebufferResume,
+            avForwardBufferDuration: avForward,
             videoFrameQueueCapacity: frameQueue,
             preferHardwareDecode: true,
             allowProMotion120Hz: !underPressure,
@@ -1055,18 +1070,20 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
 
         #if canImport(KSPlayer)
         ksOptions?.activePlaybackRate = clamped
-        ksOptions?.preferredForwardBufferDuration = policy.preferredForwardBufferDuration
+        // KSMEPlayer: refill threshold after an underrun (read-ahead is maxBufferDuration).
+        ksOptions?.preferredForwardBufferDuration = isLive ? policy.preferredForwardBufferDuration : policy.rebufferResumeDuration
         ksOptions?.maxBufferDuration = policy.maxBufferDuration
         if let av = ksLayer?.player as? KSAVPlayer {
             av.player.automaticallyWaitsToMinimizeStalling = !isLive
             av.player.currentItem?.audioTimePitchAlgorithm = clamped > 2.0 ? .spectral : .timeDomain
-            av.player.currentItem?.preferredForwardBufferDuration = policy.preferredForwardBufferDuration
+            // AVPlayer: this value IS the read-ahead (pre-buffer) target.
+            av.player.currentItem?.preferredForwardBufferDuration = isLive ? policy.preferredForwardBufferDuration : policy.avForwardBufferDuration
         }
         ksLayer?.player.playbackRate = clamped
         #else
         avPlayer?.automaticallyWaitsToMinimizeStalling = !isLive
         avPlayer?.currentItem?.audioTimePitchAlgorithm = clamped > 2.0 ? .spectral : .timeDomain
-        avPlayer?.currentItem?.preferredForwardBufferDuration = policy.preferredForwardBufferDuration
+        avPlayer?.currentItem?.preferredForwardBufferDuration = isLive ? policy.preferredForwardBufferDuration : policy.avForwardBufferDuration
         if isPlaying {
             avPlayer?.rate = clamped
         }
@@ -1224,7 +1241,9 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         // Apply Lgerkino thermal-safe, rate-aware dynamic buffer limits & VideoToolbox HW decode priority.
         let thermalPolicy = PlaybackThermalPolicy.resolve(isLive: request.isLive, playbackRate: playbackRate)
         KSOptions.hardwareDecode = thermalPolicy.preferHardwareDecode
-        KSOptions.preferredForwardBufferDuration = thermalPolicy.preferredForwardBufferDuration
+        KSOptions.preferredForwardBufferDuration = request.isLive
+            ? thermalPolicy.preferredForwardBufferDuration
+            : thermalPolicy.rebufferResumeDuration
         KSOptions.maxBufferDuration = thermalPolicy.maxBufferDuration
         KSOptions.canStartPictureInPictureAutomaticallyFromInline = autoEnterPiP
         // CRITICAL: Disable KSPlayer's 1x source-FPS CADisplayLink lock so 1.5x–3.0x speed renders smoothly at 60Hz/120Hz ProMotion!
@@ -1264,7 +1283,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         // so start decoding as soon as 2.5s are queued instead of stalling for 6s+!
         options.preferredForwardBufferDuration = request.isLive
             ? thermalPolicy.preferredForwardBufferDuration
-            : (isAcceleratedCloud ? 2.5 : min(thermalPolicy.preferredForwardBufferDuration, 5.0))
+            : (isAcceleratedCloud ? 2.5 : thermalPolicy.rebufferResumeDuration)
         options.maxBufferDuration = thermalPolicy.maxBufferDuration
         options.canStartPictureInPictureAutomaticallyFromInline = autoEnterPiP
         options.startPlayTime = request.startTime
@@ -1374,7 +1393,9 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         let thermalPolicy = PlaybackThermalPolicy.resolve(isLive: request.isLive, playbackRate: playbackRate)
         let asset = AVURLAsset(url: request.url, options: assetOptions)
         let item = AVPlayerItem(asset: asset)
-        item.preferredForwardBufferDuration = thermalPolicy.preferredForwardBufferDuration
+        item.preferredForwardBufferDuration = request.isLive
+            ? thermalPolicy.preferredForwardBufferDuration
+            : thermalPolicy.avForwardBufferDuration
         item.audioTimePitchAlgorithm = playbackRate > 2.0 ? .spectral : .timeDomain
 
         let player = AVPlayer(playerItem: item)
@@ -1855,6 +1876,15 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
             applyAspectModeToBackend()
             if let av = layer.player as? KSAVPlayer {
                 av.player.currentItem?.audioTimePitchAlgorithm = effectiveRate > 2.0 ? .spectral : .timeDomain
+                // Re-assert the real read-ahead target in case KSAVPlayer re-applied its own (short) options value
+                // to the item after a seek / item replacement.
+                let isLive = currentRequest?.isLive ?? false
+                if !isLive {
+                    let policy = PlaybackThermalPolicy.resolve(isLive: false, playbackRate: effectiveRate)
+                    if av.player.currentItem?.preferredForwardBufferDuration != policy.avForwardBufferDuration {
+                        av.player.currentItem?.preferredForwardBufferDuration = policy.avForwardBufferDuration
+                    }
+                }
             }
             updateNowPlayingInfo()
         case .paused:

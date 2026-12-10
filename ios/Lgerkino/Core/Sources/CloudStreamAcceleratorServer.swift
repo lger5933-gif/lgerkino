@@ -365,9 +365,12 @@ public final class CloudStreamAcceleratorServer: @unchecked Sendable {
         return totalBytes / min(span, 2.0)
     }
 
-    private let chunkSize: UInt64 = 512 * 1024          // 512 KB per worker -> fast burst & ultra-responsive seeking
-    private let prefetchWindow: Int = 10                // 10 concurrent parallel Range workers (~5 MB rolling ahead)
-    private let maxCachedChunksPerSession: Int = 72     // ~36 MB bounded LRU cache
+    // 1 MB chunks halve per-request TTFB overhead on throttled cloud CDNs; bytes are still forwarded progressively,
+    // so seek latency is unchanged. A 16 MB rolling window keeps ~4–8s of a high-bitrate original-quality stream
+    // in flight (the old 5 MB window was only ~1s at 40 Mbps, which matched the periodic ~1s stalls).
+    private let chunkSize: UInt64 = 1024 * 1024         // 1 MB per worker
+    private let prefetchWindow: Int = 16                // ~16 MB rolling ahead of the read cursor
+    private let maxCachedChunksPerSession: Int = 64     // ~64 MB bounded LRU cache
 
     private final class ChunkCacheEntry {
         let data: Data
@@ -858,7 +861,7 @@ public final class CloudStreamAcceleratorServer: @unchecked Sendable {
         let didSeekJump: Bool = entry.lock.synced {
             let prev = entry.activeReadOffset
             let delta = reqStart > prev ? (reqStart - prev) : (prev - reqStart)
-            if !isSmallProbe && delta > chunkSize * 4 {
+            if !isSmallProbe && delta > 2 * 1024 * 1024 {
                 entry.activeReadOffset = reqStart
                 return true
             }
