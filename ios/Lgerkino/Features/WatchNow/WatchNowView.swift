@@ -193,7 +193,7 @@ struct WatchNowView: View {
                             pinnedSourcesAndShortcutsShelf
                         }
                         .padding(.top, 10)
-                        .padding(.bottom, horizontalSizeClass == .regular ? 44 : KinoTheme.Spacing.floatingDockClearance + 18)
+                        .kinoDockClearance(sidebar: 44, extra: 18)
                     }
                 }
                 .coordinateSpace(name: "watchNowScroll")

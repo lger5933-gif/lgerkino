@@ -120,7 +120,7 @@ struct BilibiliView: View {
             }
             .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
             .padding(.top, 10)
-            .padding(.bottom, horizontalSizeClass == .regular ? 36 : KinoTheme.Spacing.floatingDockClearance)
+            .kinoDockClearance(sidebar: 36, extra: 0)
         }
         .readViewportWidth($viewportWidth)
         .refreshable {

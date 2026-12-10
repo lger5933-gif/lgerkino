@@ -62,7 +62,7 @@ struct SearchView: View {
                         }
                         .padding(.horizontal, hPad)
                         .padding(.top, 10)
-                        .padding(.bottom, horizontalSizeClass == .regular ? 36 : KinoTheme.Spacing.floatingDockClearance)
+                        .kinoDockClearance(sidebar: 36, extra: 0)
                     }
 
                     if let resolvingTitle = resolvingLiveTitle {

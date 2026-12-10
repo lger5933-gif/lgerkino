@@ -45,7 +45,7 @@ struct LibraryView: View {
             .frame(maxWidth: 1080, alignment: .leading)
             .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
             .padding(.top, 10)
-            .padding(.bottom, horizontalSizeClass == .regular ? 36 : KinoTheme.Spacing.floatingDockClearance)
+            .kinoDockClearance(sidebar: 36, extra: 0)
             .frame(maxWidth: .infinity)
         }
         .readViewportWidth($viewportWidth)

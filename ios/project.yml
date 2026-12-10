@@ -11,8 +11,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.10"
-    MARKETING_VERSION: "2.5.2"
-    CURRENT_PROJECT_VERSION: "42"
+    MARKETING_VERSION: "2.6.0"
+    CURRENT_PROJECT_VERSION: "43"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
     TARGETED_DEVICE_FAMILY: "1,2"
     SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: "NO"
@@ -22,9 +22,9 @@ settings:
     GENERATE_INFOPLIST_FILE: "NO"
 
 packages:
+  # Vendored KSPlayer 2.3.4 with frame-interpolation hooks (see Vendor/KSPlayer/Package.swift)
   KSPlayer:
-    url: https://github.com/kingslay/KSPlayer.git
-    exactVersion: 2.3.4
+    path: Vendor/KSPlayer
 
 targets:
   Lgerkino:

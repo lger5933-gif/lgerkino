@@ -97,6 +97,79 @@ public struct PlaybackThermalPolicy: Equatable, Sendable {
     }
 }
 
+// MARK: - Per-Episode Resume Position Store
+
+/// Remembers where every non-live item stopped, independent of the VOD history (which only keeps the last
+/// episode per show, and doesn't exist at all for cloud-drive / file-browser playback).
+public final class PlaybackResumeStore: @unchecked Sendable {
+    public static let shared = PlaybackResumeStore()
+    private let defaultsKey = "lgerkino.resumePositions.v1"
+    private let lock = NSLock()
+    private var entries: [String: [Double]] = [:]   // key -> [position, duration, updatedAt]
+    private var dirty = false
+    private var lastFlush: TimeInterval = 0
+
+    private init() {
+        if let saved = UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: [Double]] {
+            entries = saved
+        }
+    }
+
+    public static func key(for request: PlaybackMediaRequest) -> String {
+        if let bili = request.bilibiliContext {
+            return "bili:\(bili.aid):\(bili.cid)"
+        }
+        let episodeID = request.episodes.indices.contains(request.currentEpisodeIndex)
+            ? request.episodes[request.currentEpisodeIndex].id
+            : nil
+        if let ctx = request.vodContext {
+            return "vod:\(ctx.showId):\(ctx.routeIndex):\(episodeID ?? "\(request.currentEpisodeIndex)")"
+        }
+        if let episodeID {
+            return "ep:\(episodeID)"
+        }
+        return "req:\(request.id)"
+    }
+
+    /// Position to resume from, or nil when unknown / finished (>= 95%).
+    public func position(for key: String) -> TimeInterval? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let row = entries[key], row.count >= 2 else { return nil }
+        let pos = row[0]
+        let dur = row[1]
+        guard pos > 5 else { return nil }
+        if dur > 0 && pos >= dur * 0.95 { return nil }
+        return pos
+    }
+
+    public func save(key: String, position: TimeInterval, duration: TimeInterval, force: Bool) {
+        guard position.isFinite, duration.isFinite else { return }
+        lock.lock()
+        if duration > 0 && position >= duration * 0.95 {
+            entries.removeValue(forKey: key)
+        } else if position > 5 {
+            entries[key] = [position, duration, Date().timeIntervalSince1970]
+            if entries.count > 400 {
+                let oldest = entries.sorted { ($0.value.last ?? 0) < ($1.value.last ?? 0) }.prefix(entries.count - 400)
+                for (k, _) in oldest { entries.removeValue(forKey: k) }
+            }
+        }
+        dirty = true
+        let now = ProcessInfo.processInfo.systemUptime
+        let shouldFlush = force || now - lastFlush > 15
+        let snapshot = shouldFlush ? entries : nil
+        if shouldFlush {
+            lastFlush = now
+            dirty = false
+        }
+        lock.unlock()
+        if let snapshot {
+            UserDefaults.standard.set(snapshot, forKey: defaultsKey)
+        }
+    }
+}
+
 // MARK: - Smart Dual-Engine Router (Quark/Cloud-Drive/MKV/Cookie -> FFmpeg HW; Native HLS/MP4 -> AVPlayer)
 
 public enum PlaybackEngineRouter {
@@ -299,6 +372,40 @@ private final class LgerkinoKSOptions: KSOptions {
     private var _activePlaybackRate: Float = 1.0
     private var _delayCount: Int = 0
 
+    // Clock bridge for the frame-interpolation surface (written & read on the main thread, locked for safety)
+    private let clockLock = NSLock()
+    private var _clockSeconds: Double = .nan
+    private var _clockHostTime: CFTimeInterval = 0
+    private var _interpolationLead: Double = 0
+
+    /// While the interpolation surface presents frames, KSPlayer hands each frame over this much earlier than
+    /// its display time (only when the audio clock is master), giving the pipeline a look-ahead frame without
+    /// shifting A/V sync: the surface itself shows every frame at its own timestamp.
+    var interpolationLead: Double {
+        get {
+            clockLock.lock()
+            defer { clockLock.unlock() }
+            return _interpolationLead
+        }
+        set {
+            clockLock.lock()
+            _interpolationLead = min(max(newValue, 0), 0.3)
+            clockLock.unlock()
+        }
+    }
+
+    /// Current media time of KSPlayer's master clock, extrapolated with the active playback rate.
+    func currentClockSeconds() -> Double {
+        let rate = Double(activePlaybackRate)
+        clockLock.lock()
+        let seconds = _clockSeconds
+        let host = _clockHostTime
+        clockLock.unlock()
+        guard seconds.isFinite else { return .nan }
+        let elapsed = min(max(CACurrentMediaTime() - host, 0), 0.25)
+        return seconds + elapsed * rate
+    }
+
     var activePlaybackRate: Float {
         get {
             rateLock.lock()
@@ -326,10 +433,16 @@ private final class LgerkinoKSOptions: KSOptions {
 
     override func videoClockSync(main: KSClock, nextVideoTime: TimeInterval, fps: Double, frameCount: Int) -> (Double, ClockProcessType) {
         let elapsed = CACurrentMediaTime() - main.lastMediaTime
+        let clockSeconds = main.time.seconds
+        let lead = isAudioMasterClock ? interpolationLead : 0
+        clockLock.lock()
+        _clockSeconds = clockSeconds
+        _clockHostTime = main.lastMediaTime
+        clockLock.unlock()
         let (diff, decision) = PlaybackClockSyncEngine.evaluate(
-            clockTimeSeconds: main.time.seconds,
+            clockTimeSeconds: clockSeconds,
             elapsedSinceClockUpdate: elapsed,
-            videoDelay: videoDelay,
+            videoDelay: videoDelay - lead,
             nextVideoTime: nextVideoTime,
             fps: fps,
             playbackRate: activePlaybackRate,
@@ -443,6 +556,11 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     private var didAttemptBiliMP4Fallback = false
     private var previousRequestId: String?
     private var lastHistoryCheckpointAt: Date = .distantPast
+    /// Resume target for the current item; progress is NOT persisted until playback has really reached it,
+    /// so a failed/ignored start-seek can never overwrite the saved position with ~0.
+    private var resumeTarget: TimeInterval?
+    private var resumeConfirmed: Bool = true
+    private var resumeRetryCount: Int = 0
 
     #if canImport(KSPlayer)
     private var ksLayer: KSPlayerLayer?
@@ -472,7 +590,8 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
 
     // MARK: - Load & Lifecycle
 
-    public func load(request: PlaybackMediaRequest) {
+    public func load(request incoming: PlaybackMediaRequest) {
+        let request = Self.applyingStoredResume(to: incoming)
         streamPrepareTask?.cancel()
         streamPrepareTask = nil
         fileSizeProbeTask?.cancel()
@@ -502,6 +621,14 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         metrics.displayMaxFPS = displayMaxFPS
         didApplyIntroSkip = false
         didApplyOutroSkip = false
+        if !request.isLive && request.startTime > 1 {
+            resumeTarget = request.startTime
+            resumeConfirmed = false
+        } else {
+            resumeTarget = nil
+            resumeConfirmed = true
+        }
+        resumeRetryCount = 0
         if request.id != previousRequestId {
             didAttemptBiliMP4Fallback = false
         }
@@ -592,12 +719,19 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         #if canImport(UIKit)
         #if canImport(KSPlayer)
         let activeAV: AVPlayer? = (ksLayer?.player as? KSAVPlayer)?.player
+        let usesFFmpegEngine = ksLayer?.player is KSMEPlayer
         #else
         let activeAV: AVPlayer? = avPlayer
+        let usesFFmpegEngine = false
         #endif
         videoEnhancer.updateConfig(enhancementConfig)
         videoEnhancer.setSuspended(isPiPActive)
-        videoEnhancer.attach(player: activeAV)
+        if usesFFmpegEngine {
+            videoEnhancer.attachExternalSource()
+            syncExternalEnhancerClockRate()
+        } else {
+            videoEnhancer.attach(player: activeAV)
+        }
         #endif
     }
 
@@ -947,14 +1081,63 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         clearNowPlayingInfo()
     }
 
+    /// Fills in the start position from the per-episode resume store when the caller didn't supply one.
+    private static func applyingStoredResume(to request: PlaybackMediaRequest) -> PlaybackMediaRequest {
+        guard !request.isLive, request.startTime < 1,
+              let stored = PlaybackResumeStore.shared.position(for: PlaybackResumeStore.key(for: request)) else {
+            return request
+        }
+        return PlaybackMediaRequest(
+            id: request.id,
+            title: request.title,
+            subtitle: request.subtitle,
+            url: request.url,
+            headers: request.headers,
+            isLive: request.isLive,
+            startTime: stored,
+            introSkipSeconds: request.introSkipSeconds,
+            outroSkipSeconds: request.outroSkipSeconds,
+            initialPlaybackRate: request.initialPlaybackRate,
+            preferredEngine: request.preferredEngine,
+            danmuKeyword: request.danmuKeyword,
+            episodes: request.episodes,
+            currentEpisodeIndex: request.currentEpisodeIndex,
+            vodContext: request.vodContext,
+            liveContext: request.liveContext,
+            bilibiliContext: request.bilibiliContext
+        )
+    }
+
+    /// Called from both engines' time callbacks: confirms the resume, or re-issues the seek once if the
+    /// engine started from the beginning anyway (KSAVPlayer can ignore `startPlayTime`).
+    private func evaluateResume(at time: TimeInterval) {
+        guard !resumeConfirmed, let target = resumeTarget, time.isFinite else { return }
+        if abs(time - target) < 6 || time > target {
+            resumeConfirmed = true
+            resumeTarget = nil
+            return
+        }
+        if time > 0.5 && time < target - 6 && resumeRetryCount < 2 && CACurrentMediaTime() - lastSeekRequestAt > 3 {
+            resumeRetryCount += 1
+            seek(to: target, autoPlay: true)
+        }
+    }
+
     private func emitProgressCheckpoint(force: Bool) {
         guard let req = currentRequest, !req.isLive else { return }
+        guard resumeConfirmed else { return }
         guard currentTime > 1 || duration > 0 else { return }
         let now = Date()
         if !force && now.timeIntervalSince(lastHistoryCheckpointAt) < 5.0 {
             return
         }
         lastHistoryCheckpointAt = now
+        PlaybackResumeStore.shared.save(
+            key: PlaybackResumeStore.key(for: req),
+            position: currentTime,
+            duration: duration,
+            force: force
+        )
         onProgressCheckpoint?(currentTime, duration, playbackRate, req)
     }
 
@@ -1001,6 +1184,11 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         currentTime = clamped
         timelineState.currentTime = clamped
         lastSeekRequestAt = CACurrentMediaTime()
+        if !resumeConfirmed, let target = resumeTarget, abs(clamped - target) > 6 {
+            // User moved elsewhere on purpose: that becomes the position to keep.
+            resumeConfirmed = true
+            resumeTarget = nil
+        }
         stallStartedAt = nil
         #if canImport(UIKit)
         videoEnhancer.notifyDiscontinuity()
@@ -1073,6 +1261,14 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         KinoHaptics.shared.soft()
     }
 
+    /// Keeps the interpolation surface's clock running only while the FFmpeg engine is actually playing.
+    private func syncExternalEnhancerClockRate() {
+        #if canImport(UIKit)
+        let rate = (isPlaying && !isBuffering) ? Double(effectiveRate) : 0
+        videoEnhancer.setExternalClockRate(rate)
+        #endif
+    }
+
     private func applyRateToBackend(_ rate: Float) {
         let clamped = min(max(rate, 0.5), 3.0)
         let isLive = currentRequest?.isLive ?? false
@@ -1092,6 +1288,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
             Self.applyForwardBuffer(av.player.currentItem, isLive ? policy.preferredForwardBufferDuration : policy.avForwardBufferDuration)
         }
         ksLayer?.player.playbackRate = clamped
+        syncExternalEnhancerClockRate()
         // Changing speed makes AVPlayer re-check "likely to keep up" at the new rate and it often parks in
         // waitingToPlayAtSpecifiedRate (shown as buffering) even with plenty buffered. Start at the new rate now.
         if !isLive, isPlaying, let av = ksLayer?.player as? KSAVPlayer,
@@ -1303,8 +1500,10 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
             : thermalPolicy.rebufferResumeDuration
         KSOptions.maxBufferDuration = thermalPolicy.maxBufferDuration
         KSOptions.canStartPictureInPictureAutomaticallyFromInline = autoEnterPiP
-        // CRITICAL: Disable KSPlayer's 1x source-FPS CADisplayLink lock so 1.5x–3.0x speed renders smoothly at 60Hz/120Hz ProMotion!
-        KSOptions.preferredFrame = false
+        // At 1x, let KSPlayer pace its display link to the source frame rate (24fps -> 48/120Hz even cadence
+        // instead of uneven 3:2 pulldown at 60Hz, which reads as extra stutter in pans). Only free-run it for
+        // other speeds. Applied per load; a speed change mid-episode takes effect from the next episode.
+        KSOptions.preferredFrame = abs(playbackRate - 1.0) < 0.01
         // Use AVAudioEngine + AVAudioUnitTimePitch for zero-glitch continuous pitch-preserving variable speed in KSMEPlayer
         KSOptions.audioPlayerType = AudioEnginePlayer.self
 
@@ -1422,6 +1621,15 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
             options.formatContextOptions["allowed_extensions"] = "ALL"
         }
 
+        #if canImport(UIKit)
+        // FFmpeg engine frame tap -> 60fps interpolation / enhancement surface
+        options.videoFrameTap = { [weak self, weak options] buffer, time, _ in
+            MainActor.assumeIsolated {
+                guard let self, let options else { return false }
+                return self.handleKSFrame(buffer, time: time, options: options)
+            }
+        }
+        #endif
         self.ksOptions = options
         let layer = KSPlayerLayer(url: request.url, isAutoPlay: true, options: options, delegate: self)
         layer.player.allowsExternalPlayback = true
@@ -1525,6 +1733,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
                 guard let self else { return }
                 let sec = time.seconds
                 if sec.isFinite {
+                    self.evaluateResume(at: sec)
                     self.currentTime = sec
                     self.timelineState.currentTime = sec
                     self.emitProgressCheckpoint(force: false)
@@ -1646,7 +1855,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         stallCount += 1
         sampleTelemetry(force: true)
 
-        var parts: [String] = ["卡顿#\(stallCount)", activeEngineLabel, String(format: "%.2gx", effectiveRate)]
+        var parts: [String] = ["卡顿#\(stallCount)", activeEngineLabel == "AVPlayer" ? "AV" : "FF", String(format: "%.2gx", effectiveRate)]
         var reason = ""
         #if canImport(KSPlayer)
         if let player = ksLayer?.player {
@@ -1668,6 +1877,9 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         if !m.downloadSpeedText.isEmpty { parts.append("下载\(m.downloadSpeedText)") }
         if !m.bitrateMbpsText.isEmpty { parts.append("码率\(m.bitrateMbpsText)") }
         if !reason.isEmpty { parts.append(reason) }
+        if Self.isAcceleratedCloudURL(currentRequest?.url) {
+            parts.append("加速读\(CloudStreamAcceleratorServer.shared.activeReaderCount)")
+        }
         stallSnapshot = parts.joined(separator: " ")
         publishStallSummary(stallSnapshot + " …")
     }
@@ -1685,6 +1897,12 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         if metrics != next {
             metrics = next
         }
+    }
+
+    private static func isAcceleratedCloudURL(_ url: URL?) -> Bool {
+        guard let url else { return false }
+        let host = (url.host ?? "").lowercased()
+        return (host == "127.0.0.1" || host == "localhost") && url.path.lowercased().hasPrefix("/cloud/")
     }
 
     private static func waitingReasonText(_ player: AVPlayer) -> String {
@@ -1741,9 +1959,12 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
             next.bufferDuration = max(0, player.playableTime - player.currentPlaybackTime)
             next.engineName = String(describing: type(of: player))
             next.hwDecodeLabel = isUsingCloudAccelerator ? "6x 加速 · 硬解" : "VideoToolbox"
+            let avTracksAsset = (player as? KSAVPlayer)?.player.currentItem?.asset
             if let audioTrack = player.tracks(mediaType: .audio).first(where: \.isEnabled),
-               !audioTrack.name.isEmpty {
+               !Self.isPlaceholderTrackName(audioTrack.name) {
                 next.audioCodec = audioTrack.name
+            } else if let codec = Self.codecName(of: avTracksAsset, mediaType: .audio) {
+                next.audioCodec = codec
             }
 
             if let info = player.dynamicInfo {
@@ -1754,7 +1975,12 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
                 next.droppedFrames = Int(info.droppedVideoFrameCount)
             }
             if let videoTrack = player.tracks(mediaType: .video).first(where: \.isEnabled) {
-                next.videoCodec = videoTrack.name.isEmpty ? "H.264 / HEVC" : videoTrack.name
+                // Track "names" are often just the language ("und"), which showed up as UND in the HUD.
+                if !Self.isPlaceholderTrackName(videoTrack.name) {
+                    next.videoCodec = videoTrack.name
+                } else {
+                    next.videoCodec = Self.codecName(of: avTracksAsset, mediaType: .video) ?? "—"
+                }
                 if videoTrack.dovi != nil {
                     next.hdrTag = "Dolby Vision"
                 } else if videoTrack.bitDepth >= 10 {
@@ -1802,7 +2028,8 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         if next.sourceFPS < 0.5 && enh.sourceFPS > 0.5 {
             next.sourceFPS = enh.sourceFPS
         }
-        next.outputFPS = (enh.active && enh.outputFPS > 0.5) ? enh.outputFPS : next.sourceFPS
+        // Only interpolation changes the frame rate; HDR/sharpening at 1.2x just plays frames faster.
+        next.outputFPS = (enh.isSmoothing && enh.outputFPS > 0.5) ? enh.outputFPS : next.sourceFPS
         if enh.isConvertingHDR {
             next.hdrTag = "HLG HDR (增强)"
         }
@@ -1843,6 +2070,33 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
                 // Size is optional metadata; unsupported HEAD endpoints should
                 // never surface as playback errors.
             }
+        }
+    }
+
+    private static func isPlaceholderTrackName(_ name: String) -> Bool {
+        let t = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if t.isEmpty || t == "und" || t == "unknown" || t == "default" { return true }
+        return t.count <= 3 && t.allSatisfy { $0.isLetter }
+    }
+
+    private static func codecName(of asset: AVAsset?, mediaType: AVMediaType) -> String? {
+        guard let asset,
+              let track = asset.tracks(withMediaType: mediaType).first,
+              let first = track.formatDescriptions.first else { return nil }
+        let description = first as! CMFormatDescription
+        switch fourCC(CMFormatDescriptionGetMediaSubType(description)) {
+        case "AVC1", "AVC3": return "H.264"
+        case "HVC1", "HEV1": return "HEVC"
+        case "DVH1", "DVHE": return "HEVC Dolby Vision"
+        case "AV01": return "AV1"
+        case "VP09": return "VP9"
+        case "AAC", "MP4A": return "AAC"
+        case "AC-3": return "AC3"
+        case "EC-3": return "E-AC3"
+        case "FLAC": return "FLAC"
+        case "OPUS": return "Opus"
+        case "": return nil
+        case let other: return other
         }
     }
 
@@ -1985,6 +2239,16 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
             refreshTracks()
             sampleTelemetry(force: true)
             surfaceRevision &+= 1
+            if let target = resumeTarget, !resumeConfirmed {
+                let now = layer.player.currentPlaybackTime
+                if !now.isFinite || abs(now - target) > 3 {
+                    resumeRetryCount += 1
+                    seek(to: target, autoPlay: true)
+                } else {
+                    resumeConfirmed = true
+                    resumeTarget = nil
+                }
+            }
             if let req = currentRequest,
                !req.isLive,
                req.startTime < 1.0,
@@ -2023,9 +2287,28 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
         case .initialized:
             break
         }
+        syncExternalEnhancerClockRate()
+    }
+
+    /// FFmpeg engine frame tap (main thread). Returns true when the enhancement surface presents the frame.
+    fileprivate func handleKSFrame(_ buffer: CVPixelBuffer, time: CMTime, options: LgerkinoKSOptions) -> Bool {
+        #if canImport(UIKit)
+        let rate = (isPlaying && !isBuffering) ? Double(effectiveRate) : 0
+        let presenting = videoEnhancer.ingestExternalFrame(
+            buffer,
+            time: time,
+            clockNow: options.currentClockSeconds(),
+            rate: rate
+        )
+        options.interpolationLead = presenting ? 0.12 : 0
+        return presenting
+        #else
+        return false
+        #endif
     }
 
     public func player(layer: KSPlayerLayer, currentTime: TimeInterval, totalTime: TimeInterval) {
+        evaluateResume(at: currentTime)
         if abs(currentTime - self.currentTime) >= 0.2 || currentTime < self.currentTime {
             self.currentTime = currentTime
             self.timelineState.currentTime = currentTime

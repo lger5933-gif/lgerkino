@@ -134,6 +134,10 @@ private struct KinoOverrideViewportWidthKey: EnvironmentKey {
     static let defaultValue: CGFloat? = nil
 }
 
+private struct KinoBottomChromeInsetKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
 public extension EnvironmentValues {
     var kinoGlassTheme: KinoGlassTheme {
         get { self[KinoGlassThemeKey.self] }
@@ -157,6 +161,32 @@ public extension EnvironmentValues {
     var kinoOverrideViewportWidth: CGFloat? {
         get { self[KinoOverrideViewportWidthKey.self] }
         set { self[KinoOverrideViewportWidthKey.self] = newValue }
+    }
+
+    /// Height the floating dock actually covers at the bottom of tab content (0 when there is no dock,
+    /// e.g. iPad sidebar shell or a pushed detail page). Set by the root shell.
+    var kinoBottomChromeInset: CGFloat {
+        get { self[KinoBottomChromeInsetKey.self] }
+        set { self[KinoBottomChromeInsetKey.self] = newValue }
+    }
+}
+
+/// Bottom padding for tab root content that matches the real chrome. The old per-screen check
+/// `horizontalSizeClass == .regular ? 36 : 82` was wrong on iPhone Pro Max landscape and iPad 2/3 split
+/// (regular width but dock shown) -> the last row was hidden behind the dock.
+public struct KinoDockClearanceModifier: ViewModifier {
+    @Environment(\.kinoBottomChromeInset) private var inset
+    let sidebar: CGFloat
+    let extra: CGFloat
+
+    public func body(content: Content) -> some View {
+        content.padding(.bottom, inset > 0 ? inset + extra : sidebar)
+    }
+}
+
+public extension View {
+    func kinoDockClearance(sidebar: CGFloat, extra: CGFloat = 0) -> some View {
+        modifier(KinoDockClearanceModifier(sidebar: sidebar, extra: extra))
     }
 }
 

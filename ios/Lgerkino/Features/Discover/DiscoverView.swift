@@ -122,7 +122,7 @@ struct DiscoverView: View {
                             footerControlsSection
                         }
                         .padding(.top, 12)
-                        .padding(.bottom, horizontalSizeClass == .regular ? 44 : KinoTheme.Spacing.floatingDockClearance + 22)
+                        .kinoDockClearance(sidebar: 44, extra: 22)
                     }
                 }
                 .coordinateSpace(name: "discoverScroll")

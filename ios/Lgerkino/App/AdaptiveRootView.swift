@@ -17,6 +17,7 @@ struct AdaptiveRootView: View {
     @State private var isSidebarOrbMode: Bool = false
     @State private var visitedTabs: Set<AppTab> = []
     @State private var popToRootCounters: [AppTab: Int] = [:]
+    @State private var isKeyboardVisible: Bool = false
     @Namespace private var dockNamespace
     @Namespace private var sidebarNamespace
 
@@ -38,20 +39,25 @@ struct AdaptiveRootView: View {
                 if useSidebar {
                     iPadGlassSplitShell(windowWidth: geo.size.width)
                 } else {
-                    compactFloatingDockShell(windowWidth: geo.size.width)
+                    compactFloatingDockShell(windowWidth: geo.size.width, bottomSafeArea: geo.safeAreaInsets.bottom)
                 }
+            }
+            .onAppear {
+                // Also evaluate on launch: previously the rail only updated on a later width change.
+                syncSidebarRail(width: geo.size.width, isPad: isPadIdiom, animated: false)
             }
             .onChange(of: geo.size.width) { newWidth in
-                if isPadIdiom && horizontalSizeClass == .regular {
-                    let autoRail = newWidth >= 660 && newWidth < 840
-                    if autoRail != isSidebarCompactRail {
-                        withAnimation(KinoTheme.Motion.standard) {
-                            isSidebarCompactRail = autoRail
-                        }
-                    }
-                }
+                syncSidebarRail(width: newWidth, isPad: isPadIdiom, animated: true)
             }
         }
+        #if canImport(UIKit)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            if !isKeyboardVisible { isKeyboardVisible = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            if isKeyboardVisible { isKeyboardVisible = false }
+        }
+        #endif
         .onAppear {
             visitedTabs.insert(container.selectedTab)
         }
@@ -79,6 +85,17 @@ struct AdaptiveRootView: View {
                 .environmentObject(container)
                 .environment(\.kinoGlassTheme, container.glassTheme)
                 .environment(\.kinoAccentPalette, container.accentPalette)
+        }
+    }
+
+    private func syncSidebarRail(width: CGFloat, isPad: Bool, animated: Bool) {
+        guard isPad, horizontalSizeClass == .regular else { return }
+        let autoRail = width >= 660 && width < 840
+        guard autoRail != isSidebarCompactRail else { return }
+        if animated {
+            withAnimation(KinoTheme.Motion.standard) { isSidebarCompactRail = autoRail }
+        } else {
+            isSidebarCompactRail = autoRail
         }
     }
 
@@ -138,12 +155,20 @@ struct AdaptiveRootView: View {
 
     // MARK: - iPhone & iPad Portrait / Split-View Floating Dock Shell
 
-    private func compactFloatingDockShell(windowWidth: CGFloat) -> some View {
+    private func compactFloatingDockShell(windowWidth: CGFloat, bottomSafeArea: CGFloat) -> some View {
         let isCenteredIsland = windowWidth >= 500
+        // Devices without a home indicator (iPhone SE, Home-button iPads) have no bottom safe area:
+        // lift the dock off the screen edge there instead of 4pt.
+        let hasHomeIndicator = bottomSafeArea > 0
+        let dockBottomPadding: CGFloat = hasHomeIndicator ? (isCenteredIsland ? 10 : 4) : 12
+        let showDock = container.isRootTabBarVisible && !isKeyboardVisible
+        // dock (56) + its bottom padding + breathing room, measured from the safe area
+        let chromeInset: CGFloat = container.isRootTabBarVisible ? 56 + dockBottomPadding + 22 : 0
         return ZStack(alignment: .bottom) {
             persistentTabStage()
+                .environment(\.kinoBottomChromeInset, chromeInset)
 
-            if container.isRootTabBarVisible {
+            if showDock {
                 FloatingGlassDock(
                     tabs: container.dockTabs,
                     selectedTab: container.selectedTab,
@@ -156,12 +181,14 @@ struct AdaptiveRootView: View {
                 )
                 .frame(maxWidth: isCenteredIsland ? 420 : .infinity)
                 .padding(.horizontal, isCenteredIsland ? 0 : 16)
-                .padding(.bottom, isCenteredIsland ? 10 : 4)
+                .padding(.bottom, dockBottomPadding)
+                .ignoresSafeArea(.keyboard, edges: .bottom)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(KinoTheme.Motion.standard, value: container.isRootTabBarVisible)
-        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .animation(KinoTheme.Motion.standard, value: showDock)
+        // Tab content now follows the keyboard (search fields / results are no longer covered);
+        // the dock hides while typing instead of floating over the keyboard.
     }
 
     // MARK: - iPad Regular Floating Glass Sidebar Shell
