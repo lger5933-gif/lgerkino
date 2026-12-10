@@ -367,7 +367,7 @@ struct WatchNowView: View {
                 .lineLimit(2)
                 .padding(.horizontal, 24)
 
-            Text("\(entry.episodeLabel) · \(entry.sourceName)")
+            Text("\(KinoEpisodeTitle.clean(entry.episodeLabel)) · \(entry.sourceName)")
                 .font(.system(size: 13.5, weight: .medium))
                 .foregroundStyle(secondaryInk)
                 .lineLimit(1)
@@ -530,7 +530,7 @@ struct WatchNowView: View {
                                 .foregroundStyle(primaryInk)
                                 .lineLimit(1)
 
-                            Text("\(hist.episodeName) · \(hist.siteName)")
+                            Text("\(KinoEpisodeTitle.clean(hist.episodeName)) · \(hist.siteName)")
                                 .font(.system(size: 11.5, weight: .regular))
                                 .foregroundStyle(secondaryInk)
                                 .lineLimit(1)
@@ -635,61 +635,11 @@ struct WatchNowView: View {
         let hPad = KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular)
         let sites = container.store.mergedSites(includeHidden: false).filter { !$0.isUtilityStub }
 
-        return VStack(alignment: .leading, spacing: 14) {
-            shelfHeader(title: "常看片源与快捷入口") {
+        return VStack(alignment: .leading, spacing: 12) {
+            shelfHeader(title: "常看片源") {
                 navPath.append(.cinema)
             }
             .padding(.horizontal, hPad)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    shortcutEntryCard(
-                        icon: "play.tv.fill",
-                        title: "Bilibili 专区",
-                        subtitle: "4K · 弹幕 · 番剧",
-                        tint: Color(hex: 0xFB7299)
-                    ) {
-                        navPath.append(.bilibili)
-                    }
-
-                    shortcutEntryCard(
-                        icon: "film.stack.fill",
-                        title: "全部片源货架",
-                        subtitle: "\(sites.count) 个已启用站点",
-                        tint: accentPalette.primary
-                    ) {
-                        navPath.append(.cinema)
-                    }
-
-                    shortcutEntryCard(
-                        icon: "folder.badge.person.crop",
-                        title: "网盘文件",
-                        subtitle: "Alist · WebDAV",
-                        tint: Color(hex: 0x38BDF8)
-                    ) {
-                        navPath.append(.cloudFiles)
-                    }
-
-                    shortcutEntryCard(
-                        icon: "arrow.down.circle.fill",
-                        title: "离线缓存",
-                        subtitle: "离线观看 · 导出",
-                        tint: Color(hex: 0xA78BFA)
-                    ) {
-                        navPath.append(.offlineDownloads)
-                    }
-
-                    shortcutEntryCard(
-                        icon: "externaldrive.connected.to.line.below.fill",
-                        title: "配置中心",
-                        subtitle: "网盘 · 猫源 · 同步",
-                        tint: Color(hex: 0x3B82F6)
-                    ) {
-                        showingConfigCenter = true
-                    }
-                }
-                .padding(.horizontal, hPad)
-            }
 
             if !sites.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {

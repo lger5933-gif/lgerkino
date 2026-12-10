@@ -294,7 +294,7 @@ struct PlayerHUDView: View {
 
     private func topBar(viewportWidth: CGFloat, isLandscape: Bool) -> some View {
         let compact = !isLandscape || viewportWidth < 520
-        let title = [coordinator.currentRequest?.title, coordinator.currentRequest?.subtitle]
+        let title = [coordinator.currentRequest?.title, coordinator.currentRequest?.subtitle.map { KinoEpisodeTitle.clean($0) }]
             .compactMap { value -> String? in
                 guard let value, !value.isEmpty else { return nil }
                 return value
@@ -825,6 +825,7 @@ struct PlayerHUDView: View {
         let st = videoEnhancer.status
         guard st.active else {
             if !videoEnhancer.isAttachedToAVPlayer { return "\(engine) · 增强未接入" }
+            if !st.engineNote.isEmpty { return "\(engine) · 补帧未生效：\(st.engineNote)" }
             return "\(engine) · 增强待机（等待画面 / HDR片源 / 低电量）"
         }
         var parts = [engine]
@@ -833,6 +834,7 @@ struct PlayerHUDView: View {
             parts.append(String(format: "输出%.0ffps", st.outputFPS))
             parts.append("保持\(st.heldPercent)%")
         }
+        if !st.isSmoothing && !st.engineNote.isEmpty { parts.append("补帧：\(st.engineNote)") }
         parts.append("耗时\(st.processMs)ms")
         parts.append("迟到\(st.lateFramesPerSec)/s")
         return parts.joined(separator: " · ")
@@ -1600,7 +1602,7 @@ struct PlayerHUDView: View {
                             if isCurrent {
                                 KinoPlayingWaveView(height: 10)
                             }
-                            Text(ep.title)
+                            Text(KinoEpisodeTitle.compact(ep.title))
                                 .font(KinoTheme.Typography.metaMedium)
                                 .foregroundStyle(isCurrent ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary)
                                 .lineLimit(1)

@@ -416,6 +416,7 @@ private final class LgerkinoKSOptions: KSOptions {
             rateLock.lock()
             _activePlaybackRate = min(max(newValue, 0.5), 3.0)
             rateLock.unlock()
+            displayPlaybackRate = min(max(newValue, 0.5), 3.0)
         }
     }
 
@@ -556,6 +557,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     private var didAttemptBiliMP4Fallback = false
     private var previousRequestId: String?
     private var lastHistoryCheckpointAt: Date = .distantPast
+    private var lastBackendRate: Float = 0
     /// Resume target for the current item; progress is NOT persisted until playback has really reached it,
     /// so a failed/ignored start-seek can never overwrite the saved position with ~0.
     private var resumeTarget: TimeInterval?
@@ -607,6 +609,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         stallCount = 0
         stallStartedAt = nil
         lastSeekRequestAt = CACurrentMediaTime()
+        lastBackendRate = 0
         errorMessage = nil
         currentTime = request.startTime
         duration = 0
@@ -1273,6 +1276,15 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         let clamped = min(max(rate, 0.5), 3.0)
         let isLive = currentRequest?.isLive ?? false
         let policy = PlaybackThermalPolicy.resolve(isLive: isLive, playbackRate: clamped)
+        let rateChanged = lastBackendRate > 0 && abs(clamped - lastBackendRate) > 0.001
+        lastBackendRate = clamped
+        #if canImport(UIKit)
+        if rateChanged {
+            // Frames scheduled on the old cadence are dropped; the engine's own frames show until the
+            // enhancement surface has fresh output again (no frozen picture).
+            videoEnhancer.notifyDiscontinuity()
+        }
+        #endif
 
         #if canImport(KSPlayer)
         ksOptions?.activePlaybackRate = clamped
@@ -1503,7 +1515,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         // At 1x, let KSPlayer pace its display link to the source frame rate (24fps -> 48/120Hz even cadence
         // instead of uneven 3:2 pulldown at 60Hz, which reads as extra stutter in pans). Only free-run it for
         // other speeds. Applied per load; a speed change mid-episode takes effect from the next episode.
-        KSOptions.preferredFrame = abs(playbackRate - 1.0) < 0.01
+        KSOptions.preferredFrame = true // display-link range now follows fps x playback rate (vendored KSPlayer)
         // Use AVAudioEngine + AVAudioUnitTimePitch for zero-glitch continuous pitch-preserving variable speed in KSMEPlayer
         KSOptions.audioPlayerType = AudioEnginePlayer.self
 

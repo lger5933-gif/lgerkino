@@ -142,7 +142,7 @@ public struct VideoEnhancementHealth: Codable, Equatable, Sendable {
     }
 
     public static let limit = 3
-    public static let defaultsKey = "lgerkino.videoEnhancementHealth"
+    public static let defaultsKey = "lgerkino.videoEnhancementHealth.v2"
 
     public private(set) var system: String
     private var failed: [String: Set<String>] = [:]
@@ -204,6 +204,8 @@ public struct VideoEnhancementStatus: Equatable, Sendable {
     public var processMs: Int = 0
     public var lateFramesPerSec: Int = 0
     public var heldPercent: Int = 0
+    /// Why neural interpolation is / isn't running (shown in the telemetry card).
+    public var engineNote: String = ""
 
     public var active: Bool {
         isSmoothing || isUpscaling || isConvertingHDR
@@ -307,8 +309,10 @@ public enum VideoEnhancementCapabilities {
         #endif
     }()
 
+    /// Smooth motion uses Apple's VideoToolbox neural interpolation only. The hand-written Metal block-matching
+    /// fallback produced broken edges / torn fragments on real footage (crowds, foliage) and is disabled.
     public static var canSmooth60FPS: Bool {
-        supportsAppleMLInterpolation || supportsMetalGPU
+        supportsAppleMLInterpolation
     }
 
     public static var canEnhanceQuality: Bool {
@@ -324,11 +328,11 @@ public enum VideoEnhancementCapabilities {
     }
 
     public static var engineCapabilityBadge: String {
-        if supportsAppleMLInterpolation && supportsAppleMLSuperResolution {
-            return "Apple VT 神经引擎 + Metal"
+        if supportsAppleMLInterpolation {
+            return "Apple VT 神经补帧"
         }
         if supportsMetalGPU {
-            return "Metal GPU 原生管线"
+            return "本机不支持神经补帧 · 仅画质增强"
         }
         return "仅硬件解码"
     }
@@ -446,7 +450,7 @@ public final class VideoEnhancementController: ObservableObject {
         refreshTask = Task { [weak self] in
             while !Task.isCancelled, self != nil {
                 self?.refreshState()
-                try? await Task.sleep(nanoseconds: 250_000_000)
+                try? await Task.sleep(nanoseconds: 120_000_000)
             }
         }
         refreshState()
@@ -500,7 +504,7 @@ public final class VideoEnhancementController: ObservableObject {
         refreshTask = Task { [weak self] in
             while !Task.isCancelled, self != nil {
                 self?.refreshState()
-                try? await Task.sleep(nanoseconds: 250_000_000)
+                try? await Task.sleep(nanoseconds: 120_000_000)
             }
         }
         refreshState()
@@ -522,7 +526,11 @@ public final class VideoEnhancementController: ObservableObject {
         }
         guard externalProcessingEnabled else { return false }
         pipeline.pushExternalFrame(buffer, time: time)
-        return status.active && !displayLayer.isHidden
+        let presenting = status.active && !pipeline.isStarved()
+        if status.active && displayLayer.isHidden == presenting {
+            displayLayer.isHidden = !presenting
+        }
+        return presenting
     }
 
     /// Pause / buffering / speed changes of the FFmpeg engine.
@@ -631,9 +639,17 @@ public final class VideoEnhancementController: ObservableObject {
             effective.sdrToHDR = false
         }
 
-        let suppressNativeLayer = effective.anyEnabled && allowed && status.active
-        playerLayer?.isHidden = suppressNativeLayer
-        videoOutput?.suppressesPlayerRendering = suppressNativeLayer
+        let starved = pipeline.isStarved()
+        let suppressNativeLayer = effective.anyEnabled && allowed && status.active && !starved
+        if playerLayer?.isHidden != suppressNativeLayer {
+            playerLayer?.isHidden = suppressNativeLayer
+        }
+        if videoOutput?.suppressesPlayerRendering != suppressNativeLayer {
+            videoOutput?.suppressesPlayerRendering = suppressNativeLayer
+        }
+        if status.active && displayLayer.isHidden != starved {
+            displayLayer.isHidden = starved
+        }
 
         let desiredItem: AVPlayerItem? = effective.anyEnabled ? player.currentItem : nil
         if desiredItem !== currentItem || (desiredItem != nil && videoOutput == nil) {
@@ -673,7 +689,7 @@ public final class VideoEnhancementController: ObservableObject {
         let activeChanged = status.active != next.active
         status = next
         if next.active {
-            displayLayer.isHidden = false
+            displayLayer.isHidden = pipeline.isStarved()
             if activeChanged { refreshState() }
         } else {
             // Re-enable native AVPlayerLayer rendering first, then hide the overlay (no black/frozen frame).
@@ -809,7 +825,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     private static let liveHoldFrames: Int = 45
     private static let sharedLimits = OSAllocatedUnfairLock(initialState: VideoSmoothingLimits())
     private static let sharedHealth = OSAllocatedUnfairLock(
-        initialState: VideoEnhancementHealth.load(system: ProcessInfo.processInfo.operatingSystemVersionString)
+        initialState: VideoEnhancementHealth.load(system: ProcessInfo.processInfo.operatingSystemVersionString + " · build " + ((Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "?"))
     )
 
     /// Interpolation engine is locked per stream so the look of synthesized frames never alternates
@@ -861,6 +877,9 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     private var smoothEngine: SmoothEngine = .undecided
     private var metalSlowStrikes: Int = 0
     private var metalHolding: Bool = false
+    private var vtNote: String = ""
+    /// Metal MEMC output quality is not acceptable for display; kept compiled for future work only.
+    private static let allowsMetalInterpolation = false
     private var metalReliableStreak: Int = 0
     private var metalUnreliableStreak: Int = 0
     private var casRuledOut: Bool = false
@@ -901,6 +920,8 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     private var pending: [(sample: CMSampleBuffer, isReal: Bool)] = []
     private var recentEnqueued: [(pts: Double, sample: CMSampleBuffer, isReal: Bool)] = []
     private var pauseSnapDone: Bool = false
+    /// Host time a frame last reached the display layer (guarded by pendingLock).
+    private var lastSinkEnqueueAt: CFTimeInterval = 0
 
     // Metal GPU processors (iOS 16+)
     #if canImport(Metal)
@@ -1010,6 +1031,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         wantedMLScaleKey = nil
         wantedMLSmoothKey = nil
         refusedMLKeys = []
+        vtNote = ""
         mlObservedMaxPhases = 0
         phaseCountCache = nil
         hdrFailures = 0
@@ -1056,6 +1078,17 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             pullTimer?.cancel()
             pullTimer = nil
         }
+    }
+
+    /// True while playback runs but no frame reached the display layer for 0.3s (VT warm-up, session rebuild
+    /// after a speed change, stalled processing). The caller then shows the engine's own frames instead of
+    /// leaving a frozen overlay on screen while audio keeps playing.
+    func isStarved() -> Bool {
+        guard CMTimebaseGetRate(sink.timebase) > 0 else { return false }
+        pendingLock.lock()
+        let last = lastSinkEnqueueAt
+        pendingLock.unlock()
+        return CACurrentMediaTime() - last > 0.3
     }
 
     func setOptions(_ next: PipelineRuntimeOptions) {
@@ -1119,6 +1152,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         pending.removeAll()
         recentEnqueued.removeAll()
         pauseSnapDone = false
+        lastSinkEnqueueAt = 0
         pendingLock.unlock()
         sink.flush(removingImage: removingImage)
     }
@@ -1155,6 +1189,9 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             pauseSnapDone = true
         } else {
             pauseSnapDone = false
+        }
+        if !ready.isEmpty || pauseSnap != nil {
+            lastSinkEnqueueAt = CACurrentMediaTime()
         }
         pendingLock.unlock()
 
@@ -1341,7 +1378,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             #endif
 
             #if canImport(Metal)
-            if interpolated == nil, smoothEngine != .appleML, let metalInterp = metalInterpolator {
+            if interpolated == nil, Self.allowsMetalInterpolation, smoothEngine != .appleML, let metalInterp = metalInterpolator {
                 if let gpuFrames = runMetalInterpolation(from: last, to: current, engine: metalInterp) {
                     interpolated = gpuFrames
                     usedTag = "Metal 补帧 \(width)×\(height)"
@@ -1477,6 +1514,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         diagnosed.processMs = Int(processMsAverage.rounded())
         diagnosed.lateFramesPerSec = reportLatePerSec
         diagnosed.heldPercent = reportHeldPercent
+        diagnosed.engineNote = vtNote
         publishStatus(diagnosed)
         evaluateFrameBudget(totalSpent: totalSpent, smoothSpent: smoothSpent, pixels: pixels)
     }
@@ -1566,6 +1604,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             || next.isUpscaling != status.isUpscaling
             || next.isConvertingHDR != status.isConvertingHDR
             || next.backendTag != status.backendTag
+            || next.engineNote != status.engineNote
         let fpsChanged = abs(next.sourceFPS - status.sourceFPS) >= 0.3 || abs(next.outputFPS - status.outputFPS) >= 0.5
             || abs(next.processMs - status.processMs) >= 2
             || next.lateFramesPerSec != status.lateFramesPerSec
@@ -1607,7 +1646,8 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         }
         if options.smoothMotion60FPS && smoothSpent > allowance {
             if smoothEngine == .appleML || mlInterpolatorBox != nil {
-                // ML too slow at native size: switch this stream to full-resolution Metal (never a blurry work copy).
+                // ML too slow at native size: stop interpolating this stream (Metal fallback is disabled).
+                vtNote = "VT 处理太慢，已停用补帧"
                 if let key = wantedMLSmoothKey { refusedMLKeys.insert(key) }
                 mlInterpolatorBox = nil
                 smoothEngine = .metal
@@ -1734,7 +1774,22 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
            healthCanSmooth,
            !smoothingRuledOut,
            fitsMLSmooth {
-            smoothKey = "smooth \(smoothSize.width)x\(smoothSize.height) n\(framesPerPair)"
+            smoothKey = "smooth \(smoothSize.width)x\(smoothSize.height) n\(framesPerPair) f\(format)"
+        }
+        if options.smoothMotion60FPS && smoothKey == nil {
+            if !VTLowLatencyFrameInterpolationConfiguration.isSupported {
+                vtNote = "此设备不支持 VT 神经补帧"
+            } else if !healthCanSmooth {
+                vtNote = "VT 本版本内多次失败已停用"
+            } else if smoothingRuledOut {
+                vtNote = "VT 处理太慢已停用"
+            } else if !fitsMLSmooth {
+                vtNote = "片源超过 1080p，VT 不处理"
+            } else if framesPerPair == nil {
+                vtNote = "正在测量片源帧率"
+            }
+        } else if smoothKey != nil && mlInterpolatorBox == nil && vtNote.isEmpty {
+            vtNote = "VT 启动中"
         }
 
         wantedMLScaleKey = scaleKey
@@ -1750,7 +1805,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
                     frameHeight: height,
                     scaleFactor: factor
                 )
-                guard config.supportedPixelFormats.contains(format) else { throw VTStageError.unsupportedFormat }
+                guard let stageFormat = vtPickStageFormat(source: format, supported: config.supportedPixelFormats) else { throw VTStageError.unsupportedFormat }
                 return try VTMLStage(
                     key: scaleKey,
                     kind: .scale,
@@ -1759,7 +1814,8 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
                     sourceSize: (width, height),
                     outputWidth: Int((Float(width) * factor).rounded()),
                     outputHeight: Int((Float(height) * factor).rounded()),
-                    format: format
+                    format: stageFormat,
+                    returnFormat: format
                 )
             }
         }
@@ -1773,7 +1829,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
                 ) else {
                     throw VTStageError.unsupported
                 }
-                guard config.supportedPixelFormats.contains(format) else { throw VTStageError.unsupportedFormat }
+                guard let stageFormat = vtPickStageFormat(source: format, supported: config.supportedPixelFormats) else { throw VTStageError.unsupportedFormat }
                 return try VTMLStage(
                     key: smoothKey,
                     kind: .smooth,
@@ -1782,7 +1838,8 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
                     sourceSize: smoothSize,
                     outputWidth: smoothSize.width,
                     outputHeight: smoothSize.height,
-                    format: format,
+                    format: stageFormat,
+                    returnFormat: format,
                     interpolatedFrameCount: count
                 )
             }
@@ -1812,9 +1869,14 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
                         self.mlScalerBox = stage
                     } else if self.wantedMLSmoothKey == key {
                         self.mlInterpolatorBox = stage
+                        self.vtNote = ""
+
                     }
-                case .failure:
+                case .failure(let error):
                     self.refusedMLKeys.insert(key)
+                    if kind == .smooth {
+                        self.vtNote = "VT 会话创建失败：\(error)"
+                    }
                 }
             }
         }
@@ -1827,6 +1889,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         refusedMLKeys.insert(stage.key)
         if (mlScalerBox as? VTMLStage) === stage { mlScalerBox = nil }
         if (mlInterpolatorBox as? VTMLStage) === stage {
+            vtNote = "VT 运行连续失败/超时，已停用"
             mlInterpolatorBox = nil
             // Switch to Metal once for the rest of this stream instead of oscillating between engines.
             smoothEngine = .metal
@@ -1909,11 +1972,13 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
                 guard let idx = requested.firstIndex(of: phase) else { return nil }
                 made.append(buffers[idx])
             }
+            made = made.compactMap { stage.convertBack($0) }
+            guard made.count == phases.count else { return nil }
 
             let sameSize = CVPixelBufferGetWidth(made[0]) == CVPixelBufferGetWidth(last.buffer)
                 && CVPixelBufferGetHeight(made[0]) == CVPixelBufferGetHeight(last.buffer)
             #if canImport(Metal)
-            let composedResult = stillComposer?.compose(previous: last.buffer, next: current.buffer, made: made, phases: phases)
+            let composedResult = sameSize ? nil : stillComposer?.compose(previous: last.buffer, next: current.buffer, made: made, phases: phases)
             #else
             let composedResult: [CVPixelBuffer]? = nil
             #endif
@@ -1951,9 +2016,10 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             return nil
         }
         let params = VTLowLatencySuperResolutionScalerParameters(sourceFrame: source, destinationFrame: dest)
-        guard stage.run(params, healthLock: Self.sharedHealth) else { return nil }
-        CVBufferPropagateAttachments(frame.buffer, outBuf)
-        return QueuedFrame(buffer: outBuf, time: frame.time, isReal: frame.isReal)
+        guard stage.run(params, healthLock: Self.sharedHealth),
+              let back = stage.convertBack(outBuf) else { return nil }
+        CVBufferPropagateAttachments(frame.buffer, back)
+        return QueuedFrame(buffer: back, time: frame.time, isReal: frame.isReal)
     }
     #endif
 
@@ -2055,6 +2121,22 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
 // MARK: - Apple iOS 26 VideoToolbox ML Frame Processor Wrapper
 
 #if !targetEnvironment(simulator)
+/// Uses the decoder's format when the processor accepts it, else the closest supported 4:2:0 format.
+private func vtPickStageFormat<S: Sequence>(source: OSType, supported: S) -> OSType? where S.Element == OSType {
+    let list = Array(supported)
+    if list.contains(source) { return source }
+    let preferred: [OSType] = [
+        kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+        kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+        kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+    ]
+    for candidate in preferred where list.contains(candidate) {
+        return candidate
+    }
+    return list.first
+}
+
 private enum VTStageError: Error {
     case unsupported
     case unsupportedFormat
@@ -2074,6 +2156,10 @@ private final class VTMLStage: @unchecked Sendable {
     private let outputPool: CVPixelBufferPool
     private let sourceAttributes: [String: Any]
     private let pixelFormat: OSType
+    /// Decoder format: outputs are converted back to it so the display layer never sees mixed formats.
+    private let returnFormat: OSType
+    private var backPool: (width: Int, height: Int, pool: CVPixelBufferPool)?
+    private var backTransfer: VTPixelTransferSession?
     private var sourcePool: CVPixelBufferPool?
     private var transferSession: VTPixelTransferSession?
 
@@ -2086,6 +2172,7 @@ private final class VTMLStage: @unchecked Sendable {
         outputWidth: Int,
         outputHeight: Int,
         format: OSType,
+        returnFormat: OSType? = nil,
         interpolatedFrameCount: Int = 0
     ) throws {
         self.key = key
@@ -2093,6 +2180,7 @@ private final class VTMLStage: @unchecked Sendable {
         self.kind = kind
         self.sourceSize = sourceSize
         self.pixelFormat = format
+        self.returnFormat = returnFormat ?? format
         self.sourceAttributes = configuration.sourcePixelBufferAttributes
 
         var attrs = destinationAttributes
@@ -2121,6 +2209,7 @@ private final class VTMLStage: @unchecked Sendable {
 
     func takes(_ buffer: CVPixelBuffer) -> Bool {
         guard accepts(buffer) else { return false }
+        guard CVPixelBufferGetPixelFormatType(buffer) == pixelFormat else { return false }
         var left = 0, right = 0, top = 0, bottom = 0
         CVPixelBufferGetExtendedPixels(buffer, &left, &right, &top, &bottom)
         func expected(_ key: CFString) -> Int {
@@ -2164,6 +2253,34 @@ private final class VTMLStage: @unchecked Sendable {
         return copy
     }
 
+    /// Converts a processor output back to the decoder's pixel format.
+    func convertBack(_ buffer: CVPixelBuffer) -> CVPixelBuffer? {
+        guard CVPixelBufferGetPixelFormatType(buffer) != returnFormat else { return buffer }
+        let w = CVPixelBufferGetWidth(buffer)
+        let h = CVPixelBufferGetHeight(buffer)
+        if backPool == nil || backPool?.width != w || backPool?.height != h {
+            let attrs: [String: Any] = [
+                kCVPixelBufferWidthKey as String: w,
+                kCVPixelBufferHeightKey as String: h,
+                kCVPixelBufferPixelFormatTypeKey as String: returnFormat,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [String: String](),
+                kCVPixelBufferMetalCompatibilityKey as String: true
+            ]
+            var made: CVPixelBufferPool?
+            CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &made)
+            backPool = made.map { (w, h, $0) }
+        }
+        if backTransfer == nil {
+            VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &backTransfer)
+        }
+        guard let pool = backPool?.pool, let session = backTransfer else { return nil }
+        var out: CVPixelBuffer?
+        CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &out)
+        guard let out, VTPixelTransferSessionTransferImage(session, from: buffer, to: out) == noErr else { return nil }
+        CVBufferPropagateAttachments(buffer, out)
+        return out
+    }
+
     func run(
         _ parameters: any VTFrameProcessorParameters,
         healthLock: OSAllocatedUnfairLock<VideoEnhancementHealth>
@@ -2175,7 +2292,9 @@ private final class VTMLStage: @unchecked Sendable {
             outcome.error = error
             sem.signal()
         }
-        guard sem.wait(timeout: .now() + 0.25) == .success, outcome.error == nil else {
+        // The first calls load the model and can take longer; a too-short timeout used to count them as failures.
+        let timeout: Double = successes < 3 ? 1.0 : 0.35
+        guard sem.wait(timeout: .now() + timeout) == .success, outcome.error == nil else {
             return false
         }
         successes += 1

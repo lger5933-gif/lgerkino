@@ -21,6 +21,7 @@ public struct VodDetailRoute: Hashable, Sendable {
 struct VodDetailView: View {
     @EnvironmentObject private var container: AppContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.kinoGlassTheme) private var glassTheme
 
     let item: VodItem
     let initialAlternatives: [VodItem]
@@ -407,10 +408,10 @@ struct VodDetailView: View {
 
     private var primaryPlayTitle: String {
         if let hist = watchHistory {
-            return "继续播放 · \(hist.episodeName)"
+            return "继续播放 · \(KinoEpisodeTitle.clean(hist.episodeName))"
         }
         if let firstEp = currentRoute?.episodes.first {
-            return "立即播放 · \(firstEp.name)"
+            return "立即播放 · \(KinoEpisodeTitle.clean(firstEp.name))"
         }
         return isLoadingDetail ? "加载中..." : "暂无线路"
     }
@@ -618,7 +619,7 @@ struct VodDetailView: View {
                                                 .opacity(selected ? 0.72 : 0.75)
                                         }
                                     }
-                                    .foregroundStyle(selected ? Color(hex: 0x0A0B0E) : KinoTheme.Palette.textSecondary)
+                                    .foregroundStyle(selected ? Color(hex: 0x0A0B0E) : Color.white.opacity(glassTheme == .translucent ? 0.88 : 0.76))
                                     .padding(.horizontal, 13)
                                     .padding(.vertical, 8)
                                     .background {
@@ -628,10 +629,10 @@ struct VodDetailView: View {
                                                 .matchedGeometryEffect(id: "detailRoutePill", in: routeNamespace)
                                         } else {
                                             Capsule(style: .continuous)
-                                                .fill(Color(hex: 0x12151E).opacity(0.84))
+                                                .fill(glassTheme == .translucent ? Color.white.opacity(0.13) : Color(hex: 0x12151E).opacity(0.84))
                                                 .overlay {
                                                     Capsule(style: .continuous)
-                                                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.55)
+                                                        .strokeBorder(Color.white.opacity(glassTheme == .translucent ? 0.18 : 0.08), lineWidth: 0.55)
                                                 }
                                         }
                                     }
@@ -738,7 +739,7 @@ struct VodDetailView: View {
                             let info = episodeMetadata(for: ep)
                             KinoEpisodeStillCard(
                                 index: ep.index,
-                                title: info?.name ?? ep.name,
+                                title: info?.name ?? KinoEpisodeTitle.clean(ep.name),
                                 overview: info?.overview ?? "",
                                 stillURL: info?.stillURL,
                                 fallbackURL: detail?.vodPic ?? currentItem.vodPic,
@@ -762,7 +763,7 @@ struct VodDetailView: View {
                                 if isLastWatched {
                                     KinoPlayingWaveView(height: 10)
                                 }
-                                Text(ep.name)
+                                Text(KinoEpisodeTitle.compact(ep.name))
                                     .font(.system(size: 12.5, weight: isLastWatched ? .semibold : .medium))
                                     .foregroundStyle(isLastWatched ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary)
                                     .lineLimit(1)
@@ -1022,7 +1023,7 @@ struct VodDetailView: View {
                 let request = PlaybackMediaRequest(
                     id: "\(showId)::\(routeIndex)::\(episodeIndex)",
                     title: vodName,
-                    subtitle: "\(episode.name) · \(route.name)",
+                    subtitle: "\(KinoEpisodeTitle.clean(episode.name)) · \(route.name)",
                     url: finalURL,
                     headers: resolved.headers ?? [:],
                     isLive: false,

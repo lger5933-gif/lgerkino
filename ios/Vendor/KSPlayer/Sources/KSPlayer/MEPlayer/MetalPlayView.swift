@@ -40,14 +40,7 @@ public final class MetalPlayView: UIView, VideoOutput {
     private var fps = Float(60) {
         didSet {
             if fps != oldValue {
-                if KSOptions.preferredFrame {
-                    let preferredFramesPerSecond = ceil(fps)
-                    if #available(iOS 15.0, tvOS 15.0, macOS 14.0, *) {
-                        displayLink.preferredFrameRateRange = CAFrameRateRange(minimum: preferredFramesPerSecond, maximum: 2 * preferredFramesPerSecond, __preferred: preferredFramesPerSecond)
-                    } else {
-                        displayLink.preferredFramesPerSecond = Int(preferredFramesPerSecond) << 1
-                    }
-                }
+                applyPreferredFrameRate()
                 options.updateVideo(refreshRate: fps, isDovi: isDovi, formatDescription: formatDescription)
             }
         }
@@ -58,6 +51,8 @@ public final class MetalPlayView: UIView, VideoOutput {
     /// 用DispatchSourceTimer的话，在播放4k视频的时候repeat的时间会变长,
     /// 用MTKView的draw(in:)也是不行，会卡顿
     private var displayLink: CADisplayLink!
+    /// [Lgerkino] playback rate the display-link range was last computed for
+    private var appliedDisplayRate: Float = 0
 //    private let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
     public var options: KSOptions
     public weak var renderSource: OutputRenderSourceDelegate?
@@ -164,6 +159,24 @@ public final class MetalPlayView: UIView, VideoOutput {
 }
 
 extension MetalPlayView {
+    /// [Lgerkino] Display-link range follows source fps x playback rate. The fixed fps...2fps range gave
+    /// 1.5x-3x playback too few display ticks: video fell behind, got flushed, and froze while audio ran.
+    private func applyPreferredFrameRate() {
+        appliedDisplayRate = options.displayPlaybackRate
+        guard KSOptions.preferredFrame else { return }
+        let rate = max(options.displayPlaybackRate, 1)
+        let preferredFramesPerSecond = min(ceil(fps * rate), 120)
+        if #available(iOS 15.0, tvOS 15.0, macOS 14.0, *) {
+            displayLink.preferredFrameRateRange = CAFrameRateRange(
+                minimum: preferredFramesPerSecond,
+                maximum: min(2 * preferredFramesPerSecond, 120),
+                __preferred: preferredFramesPerSecond
+            )
+        } else {
+            displayLink.preferredFramesPerSecond = Int(preferredFramesPerSecond) << 1
+        }
+    }
+
     @objc private func renderFrame() {
         draw(force: false)
     }
@@ -179,6 +192,9 @@ extension MetalPlayView {
             }
             isDovi = frame.isDovi
             fps = frame.fps
+            if options.displayPlaybackRate != appliedDisplayRate {
+                applyPreferredFrameRate()
+            }
             let cmtime = frame.cmtime
             let par = pixelBuffer.size
             let sar = pixelBuffer.aspectRatio

@@ -220,9 +220,9 @@ public enum KinoTheme {
         /// Primary high-contrast ink (`#F5F6F8`)
         public static let textPrimary = Color(hex: 0xF5F6F8)
         /// Secondary metadata ink (`#969EAD`)
-        public static let textSecondary = Color(hex: 0x969EAD)
+        public static let textSecondary = Color(hex: 0xAAB2C0)
         /// Tertiary subtle caption ink (`#61697A`)
-        public static let textTertiary = Color(hex: 0x61697A)
+        public static let textTertiary = Color(hex: 0x80899A)
 
         /// Semantic status hues
         public static let liveRed = Color(hex: 0xE05252)
