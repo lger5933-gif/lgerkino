@@ -399,6 +399,10 @@ public final class VideoEnhancementController: ObservableObject {
     private var itemObservation: NSKeyValueObservation?
     private var jumpObserver: NSObjectProtocol?
     private var refreshTask: Task<Void, Never>?
+    /// FFmpeg engine (KSMEPlayer) source: frames are pushed in and shown on a timebase slaved to its clock.
+    private var externalMode: Bool = false
+    private var externalTimebase: CMTimebase?
+    private var externalProcessingEnabled: Bool = false
 
     private var config = VideoEnhancementConfig()
     private var displaySize: CGSize = .zero
@@ -420,7 +424,7 @@ public final class VideoEnhancementController: ObservableObject {
     }
 
     public func attach(player: AVPlayer?) {
-        guard self.player !== player else {
+        if !externalMode, self.player === player {
             refreshState()
             return
         }
@@ -451,6 +455,9 @@ public final class VideoEnhancementController: ObservableObject {
         itemObservation?.invalidate()
         itemObservation = nil
         detachOutput()
+        externalMode = false
+        externalTimebase = nil
+        externalProcessingEnabled = false
         playerLayer?.isHidden = false
         playerLayer = nil
         player = nil
@@ -461,6 +468,68 @@ public final class VideoEnhancementController: ObservableObject {
         if status != VideoEnhancementStatus() {
             status = VideoEnhancementStatus()
         }
+    }
+
+    /// Attaches to the FFmpeg engine. Frames then arrive through `ingestExternalFrame` (KSPlayer frame tap).
+    public func attachExternalSource() {
+        if externalMode {
+            refreshState()
+            return
+        }
+        detach()
+        externalMode = true
+        isAttachedToAVPlayer = true
+        var timebase: CMTimebase?
+        CMTimebaseCreateWithSourceClock(
+            allocator: kCFAllocatorDefault,
+            sourceClock: CMClockGetHostTimeClock(),
+            timebaseOut: &timebase
+        )
+        if let timebase {
+            CMTimebaseSetTime(timebase, time: .zero)
+            CMTimebaseSetRate(timebase, rate: 0)
+        }
+        externalTimebase = timebase
+        displayLayer.controlTimebase = timebase
+        pipeline.setExternalSource(true)
+        refreshTask = Task { [weak self] in
+            while !Task.isCancelled, self != nil {
+                self?.refreshState()
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+        }
+        refreshState()
+    }
+
+    /// Main thread, once per hardware-decoded KSMEPlayer frame. Keeps the overlay timebase on the engine's
+    /// clock and forwards the frame. Returns true when the enhancement surface is presenting (KSPlayer then
+    /// skips its own display layer for this frame).
+    public func ingestExternalFrame(_ buffer: CVPixelBuffer, time: CMTime, clockNow: Double, rate: Double) -> Bool {
+        guard externalMode, let timebase = externalTimebase else { return false }
+        if clockNow.isFinite {
+            let current = CMTimebaseGetTime(timebase).seconds
+            if !current.isFinite || abs(current - clockNow) > 0.03 {
+                CMTimebaseSetTime(timebase, time: CMTime(seconds: clockNow, preferredTimescale: 90_000))
+            }
+        }
+        if CMTimebaseGetRate(timebase) != rate {
+            CMTimebaseSetRate(timebase, rate: rate)
+        }
+        guard externalProcessingEnabled else { return false }
+        pipeline.pushExternalFrame(buffer, time: time)
+        return status.active && !displayLayer.isHidden
+    }
+
+    /// Pause / buffering / speed changes of the FFmpeg engine.
+    public func setExternalClockRate(_ rate: Double) {
+        guard externalMode, let timebase = externalTimebase else { return }
+        if CMTimebaseGetRate(timebase) != rate {
+            CMTimebaseSetRate(timebase, rate: rate)
+        }
+    }
+
+    public var isPresentingExternalFrames: Bool {
+        externalMode && status.active && !displayLayer.isHidden
     }
 
     public func updateConfig(_ newConfig: VideoEnhancementConfig) {
@@ -518,6 +587,10 @@ public final class VideoEnhancementController: ObservableObject {
     }
 
     private func refreshState() {
+        if externalMode {
+            refreshExternalState()
+            return
+        }
         guard let player else { return }
 
         if inspectedItem !== player.currentItem {
@@ -602,6 +675,21 @@ public final class VideoEnhancementController: ObservableObject {
             if activeChanged { refreshState() }
             displayLayer.isHidden = true
         }
+    }
+
+    private func refreshExternalState() {
+        let allowed = !isSuspended && !ProcessInfo.processInfo.isLowPowerModeEnabled
+        // HDR sources are detected per frame inside the pipeline and passed through untouched.
+        let effective = PipelineRuntimeOptions(
+            smoothMotion60FPS: allowed && config.smoothMotion60FPS && VideoEnhancementCapabilities.canSmooth60FPS,
+            nativeQualityEnhancement: allowed && config.nativeQualityEnhancement && VideoEnhancementCapabilities.canEnhanceQuality,
+            sdrToHDR: allowed && config.sdrToHDR && currentDisplaySupportsHDR,
+            hdrStrength: config.hdrStrength,
+            targetPixelSize: displaySize,
+            outputRate: VideoFrameRateGrid.outputRate(forSourceFPS: status.sourceFPS)
+        )
+        externalProcessingEnabled = effective.anyEnabled
+        pipeline.setOptions(effective)
     }
 
     private static func containsHDRVideo(_ asset: AVAsset) async throws -> Bool {
@@ -747,6 +835,10 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     private var output: AVPlayerItemVideoOutput?
     private var options = PipelineRuntimeOptions()
     private var timebaseReady: Bool = false
+    /// Push mode: frames come from KSMEPlayer (FFmpeg engine) instead of an AVPlayerItemVideoOutput.
+    private var externalActive: Bool = false
+    private let pushLock = NSLock()
+    private var pendingPushes: Int = 0
     private var status = VideoEnhancementStatus()
     private var lastFPSPublishAt: Double = 0
 
@@ -845,61 +937,102 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
 
     func setOutput(_ newOutput: AVPlayerItemVideoOutput?) {
         processQueue.async { [self] in
-            output = newOutput
-            timebaseReady = false
-            previous = nil
-            sourceInterval = nil
-            intervalOutliers = 0
-            sourceIsHDR = false
-            slowFrameCount = 0
-            workBudget = VideoSmoothingLimits.full
-            limitedForPixels = 0
-            smoothingRuledOut = false
-            smoothEngine = .undecided
-            metalSlowStrikes = 0
-            gridPlaybackSpeed = 1.0
-            itemGridRate = 60.0
-            mlInterpolatorBox = nil
-            mlScalerBox = nil
-            wantedMLScaleKey = nil
-            wantedMLSmoothKey = nil
-            refusedMLKeys = []
-            mlObservedMaxPhases = 0
-            phaseCountCache = nil
-            hdrFailures = 0
-            hdrRuledOut = false
-            resetLiveState()
-            shownCount = 0
-            shownAtLastReport = 0
-            lastReportAt = 0
-            measuredOutputFPS = 0
-            #if canImport(Metal)
-            metalInterpolator?.invalidateHistory()
-            #endif
-            flush(removingImage: true)
-            publishStatus(VideoEnhancementStatus(), force: true)
+            resetSource(output: newOutput, external: false)
+        }
+    }
 
-            if newOutput == nil {
-                pullTimer?.cancel()
-                pullTimer = nil
-                presentTimer?.cancel()
-                presentTimer = nil
-            } else {
-                if presentTimer == nil {
-                    let timer = DispatchSource.makeTimerSource(queue: presentQueue)
-                    timer.schedule(deadline: .now(), repeating: .milliseconds(4), leeway: .milliseconds(1))
-                    timer.setEventHandler { [weak self] in self?.presentDueFrames() }
-                    timer.resume()
-                    presentTimer = timer
-                }
-                if pullTimer == nil {
-                    let timer = DispatchSource.makeTimerSource(queue: processQueue)
-                    timer.schedule(deadline: .now(), repeating: .milliseconds(4), leeway: .milliseconds(1))
-                    timer.setEventHandler { [weak self] in self?.pullNextFrame() }
-                    timer.resume()
-                    pullTimer = timer
-                }
+    /// Switches to push mode (KSMEPlayer frames via `pushExternalFrame`) or leaves it.
+    func setExternalSource(_ active: Bool) {
+        processQueue.async { [self] in
+            resetSource(output: nil, external: active)
+            if active {
+                timebaseReady = true
             }
+        }
+    }
+
+    /// Called from any thread for every hardware-decoded KSMEPlayer frame (already ~0.12s ahead of the clock).
+    func pushExternalFrame(_ buffer: CVPixelBuffer, time: CMTime) {
+        pushLock.lock()
+        guard pendingPushes < 4 else {
+            pushLock.unlock()
+            return
+        }
+        pendingPushes += 1
+        pushLock.unlock()
+        processQueue.async { [self] in
+            pushLock.lock()
+            pendingPushes -= 1
+            pushLock.unlock()
+            guard externalActive, time.isValid else { return }
+            if sink.needsFlush {
+                flush(removingImage: false)
+            }
+            processFrame(QueuedFrame(buffer: buffer, time: time))
+        }
+    }
+
+    private func resetSource(output newOutput: AVPlayerItemVideoOutput?, external: Bool) {
+        externalActive = external
+        output = newOutput
+        timebaseReady = false
+        previous = nil
+        sourceInterval = nil
+        intervalOutliers = 0
+        sourceIsHDR = false
+        slowFrameCount = 0
+        workBudget = VideoSmoothingLimits.full
+        limitedForPixels = 0
+        smoothingRuledOut = false
+        smoothEngine = .undecided
+        metalSlowStrikes = 0
+        gridPlaybackSpeed = 1.0
+        itemGridRate = 60.0
+        mlInterpolatorBox = nil
+        mlScalerBox = nil
+        wantedMLScaleKey = nil
+        wantedMLSmoothKey = nil
+        refusedMLKeys = []
+        mlObservedMaxPhases = 0
+        phaseCountCache = nil
+        hdrFailures = 0
+        hdrRuledOut = false
+        resetLiveState()
+        shownCount = 0
+        shownAtLastReport = 0
+        lastReportAt = 0
+        measuredOutputFPS = 0
+        #if canImport(Metal)
+        metalInterpolator?.invalidateHistory()
+        #endif
+        flush(removingImage: true)
+        publishStatus(VideoEnhancementStatus(), force: true)
+
+        if newOutput == nil && !external {
+            pullTimer?.cancel()
+            pullTimer = nil
+            presentTimer?.cancel()
+            presentTimer = nil
+            return
+        }
+        if presentTimer == nil {
+            let timer = DispatchSource.makeTimerSource(queue: presentQueue)
+            timer.schedule(deadline: .now(), repeating: .milliseconds(4), leeway: .milliseconds(1))
+            timer.setEventHandler { [weak self] in self?.presentDueFrames() }
+            timer.resume()
+            presentTimer = timer
+        }
+        if newOutput != nil {
+            if pullTimer == nil {
+                let timer = DispatchSource.makeTimerSource(queue: processQueue)
+                timer.schedule(deadline: .now(), repeating: .milliseconds(4), leeway: .milliseconds(1))
+                timer.setEventHandler { [weak self] in self?.pullNextFrame() }
+                timer.resume()
+                pullTimer = timer
+            }
+        } else {
+            pullTimer?.cancel()
+            pullTimer = nil
         }
     }
 
@@ -1027,10 +1160,10 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         guard let buffer = output.copyPixelBuffer(forItemTime: ahead, itemTimeForDisplay: &displayTime),
               displayTime.isValid else { return }
 
-        processFrame(QueuedFrame(buffer: buffer, time: displayTime), output: output)
+        processFrame(QueuedFrame(buffer: buffer, time: displayTime))
     }
 
-    private func processFrame(_ frame: QueuedFrame, output: AVPlayerItemVideoOutput) {
+    private func processFrame(_ frame: QueuedFrame) {
         guard options.anyEnabled else {
             resetLiveState()
             publishStatus(VideoEnhancementStatus())
@@ -1272,7 +1405,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         // A pass-through SDR frame between HLG frames would flash in brightness: keep the last HDR image instead.
         let formatConsistent = !(showHDR && !didHDR)
         if surfaceLive && formatConsistent && timebaseReady {
-            let nowItemSec = output.itemTime(forHostTime: CACurrentMediaTime()).seconds
+            let nowItemSec = CMTimebaseGetTime(sink.timebase).seconds
             enqueueProcessedFrames(frames, nowItemSeconds: nowItemSec)
         }
 

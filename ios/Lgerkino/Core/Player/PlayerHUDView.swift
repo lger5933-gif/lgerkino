@@ -95,6 +95,10 @@ struct PlayerHUDView: View {
                     VStack {
                         HStack {
                             telemetryFloatingCard
+                                .frame(
+                                    maxWidth: isLandscape ? max(230, viewportWidth * 0.24) : viewportWidth - 32,
+                                    alignment: .leading
+                                )
                             Spacer()
                         }
                         .padding(.top, 62)
@@ -236,7 +240,7 @@ struct PlayerHUDView: View {
                             Spacer(minLength: 0)
 
                             VStack(spacing: 7) {
-                                centerTransportCluster(isLandscape: isLandscape)
+                                centerTransportCluster(isLandscape: isLandscape || viewportWidth >= 700)
                                 if coordinator.isBuffering {
                                     Text(coordinator.bufferingSpeedText ?? "缓冲中")
                                         .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
@@ -526,7 +530,7 @@ struct PlayerHUDView: View {
         let horizontalPadding: CGFloat = isLandscape ? 22 : 16
 
         return VStack(spacing: 8) {
-            if isLandscape && !isLive && !coordinator.metrics.technicalSpecificationTags.isEmpty {
+            if (isLandscape || viewportWidth >= 700) && !isLive && !coordinator.metrics.technicalSpecificationTags.isEmpty {
                 HStack {
                     Spacer(minLength: 0)
                     Text(coordinator.metrics.technicalSpecificationTags.joined(separator: "   "))
@@ -542,13 +546,13 @@ struct PlayerHUDView: View {
                     PlayerTimePillView(
                         timeline: coordinator.timelineState,
                         isLive: isLive,
-                        compact: !isLandscape,
+                        compact: viewportWidth < 600,
                         previewTime: scrubPreviewTime
                     )
 
                     Spacer(minLength: 4)
 
-                    playerActionCapsule(isLive: isLive, compact: !isLandscape)
+                    playerActionCapsule(isLive: isLive, compact: viewportWidth < 600)
                 }
             }
 
@@ -595,7 +599,9 @@ struct PlayerHUDView: View {
                 }
                 .buttonStyle(.plain)
                 .popover(isPresented: $showSpeedPicker, arrowEdge: .bottom) {
+                    // On iPhone a plain popover becomes a full sheet over the video; keep it a small bubble.
                     speedQuickPicker
+                        .modifier(PlayerCompactPopoverAdaptation())
                 }
             }
 
@@ -796,7 +802,7 @@ struct PlayerHUDView: View {
             }
             telemetryLine("doc", storage)
             if !m.stallSummary.isEmpty {
-                telemetryLine("exclamationmark.triangle", m.stallSummary)
+                telemetryLine("exclamationmark.triangle", m.stallSummary, lines: 2)
             }
         }
         .foregroundStyle(.white.opacity(0.94))
@@ -804,14 +810,16 @@ struct PlayerHUDView: View {
         .shadow(color: .black.opacity(0.78), radius: 3, y: 1)
     }
 
-    private func telemetryLine(_ icon: String, _ value: String) -> some View {
-        HStack(spacing: 7) {
+    private func telemetryLine(_ icon: String, _ value: String, lines: Int = 1) -> some View {
+        HStack(alignment: .top, spacing: 7) {
             Image(systemName: icon)
                 .font(.system(size: 11.5, weight: .medium))
                 .frame(width: 14)
             Text(value)
                 .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                .lineLimit(1)
+                .lineLimit(lines)
+                .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -1473,7 +1481,7 @@ struct PlayerHUDView: View {
                         Image(systemName: "info.circle.fill")
                             .font(.system(size: 11))
                             .foregroundStyle(KinoTheme.Palette.amberBright)
-                        Text("当前为 FFmpeg 内核，补帧与原生画质增强仅在 AVPlayer 内核生效")
+                        Text("播放器尚未就绪，补帧与画质增强会在画面开始播放后自动接入")
                             .font(KinoTheme.Typography.micro)
                             .foregroundStyle(KinoTheme.Palette.textSecondary)
                     }
@@ -1816,6 +1824,16 @@ private struct PlayerSystemStatusCluster: View {
 }
 
 // MARK: - Isolated 5Hz Timeline Pills
+
+private struct PlayerCompactPopoverAdaptation: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 16.4, *) {
+            content.presentationCompactAdaptation(.popover)
+        } else {
+            content
+        }
+    }
+}
 
 private struct PlayerTimePillView: View {
     @ObservedObject var timeline: PlayerTimelineState

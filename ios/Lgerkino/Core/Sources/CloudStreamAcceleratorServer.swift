@@ -372,8 +372,16 @@ public final class CloudStreamAcceleratorServer: @unchecked Sendable {
     // 1 MB chunks halve per-request TTFB overhead on throttled cloud CDNs; bytes are still forwarded progressively,
     // so seek latency is unchanged. A 16 MB rolling window keeps ~4–8s of a high-bitrate original-quality stream
     // in flight (the old 5 MB window was only ~1s at 40 Mbps, which matched the periodic ~1s stalls).
+    /// Number of player connections currently reading through the accelerator (diagnostics).
+    public var activeReaderCount: Int {
+        stateLock.lock()
+        let all = Array(sessions.values)
+        stateLock.unlock()
+        return all.reduce(0) { sum, entry in sum + entry.lock.synced { entry.readers.count } }
+    }
+
     private let chunkSize: UInt64 = 1024 * 1024         // 1 MB per worker
-    private let prefetchWindow: Int = 16                // ~16 MB rolling ahead of the read cursor
+    private let prefetchWindow: Int = 12                // ~12 MB rolling ahead of each live reader
     private let maxCachedChunksPerSession: Int = 64     // ~64 MB bounded LRU cache
 
     private final class ChunkCacheEntry {
@@ -424,10 +432,12 @@ public final class CloudStreamAcceleratorServer: @unchecked Sendable {
         private var generation = 0
         private var lastProgressAt: TimeInterval = ProcessInfo.processInfo.systemUptime
         private var urgent = false
+        private var responded = false
 
         func beginAttempt() -> Int {
             taskLock.synced { () -> Int in
                 generation += 1
+                responded = false
                 lastProgressAt = ProcessInfo.processInfo.systemUptime
                 return generation
             }
@@ -439,6 +449,17 @@ public final class CloudStreamAcceleratorServer: @unchecked Sendable {
 
         func markProgress() {
             taskLock.synced { lastProgressAt = ProcessInfo.processInfo.systemUptime }
+        }
+
+        func markResponded() {
+            taskLock.synced {
+                responded = true
+                lastProgressAt = ProcessInfo.processInfo.systemUptime
+            }
+        }
+
+        var hasResponded: Bool {
+            taskLock.synced { responded }
         }
 
         var idleSeconds: TimeInterval {
@@ -485,6 +506,11 @@ public final class CloudStreamAcceleratorServer: @unchecked Sendable {
         var chunks: [Int: ChunkCacheEntry] = [:]
         var inflight: [Int: InflightWorker] = [:]
         var activeReadOffset: UInt64 = 0
+        /// Live read cursors of every open player connection. AVPlayer reads progressive MP4 through several
+        /// concurrent range requests (often audio and video far apart in the file). With a single cursor each
+        /// request looked like a "seek" for the other one and cancelled its prefetch -> 0.1s buffered at 3 MB/s.
+        var readers: [UInt64: UInt64] = [:]
+        var nextReaderID: UInt64 = 0
 
         init(id: String, upstreamURL: URL, headers: [String: String]) {
             self.id = id
@@ -897,23 +923,28 @@ public final class CloudStreamAcceleratorServer: @unchecked Sendable {
             return
         }
 
-        // Detect seek jump (> 2 MB away from active cursor) and immediately preempt stale sockets!
+        // Register this connection as a reader. A real seek is a new large read far from EVERY live reader;
+        // even then only prefetch that no live reader still needs is cancelled.
         let isSmallProbe = responseLength <= 512 * 1024
-        let didSeekJump: Bool = entry.lock.synced {
-            let prev = entry.activeReadOffset
-            let delta = reqStart > prev ? (reqStart - prev) : (prev - reqStart)
-            if !isSmallProbe && delta > 2 * 1024 * 1024 {
-                entry.activeReadOffset = reqStart
-                return true
+        let (readerID, didSeekJump): (UInt64, Bool) = entry.lock.synced {
+            entry.nextReaderID &+= 1
+            let id = entry.nextReaderID
+            let farFromAll = !entry.readers.isEmpty && entry.readers.values.allSatisfy { other in
+                let delta = reqStart > other ? (reqStart - other) : (other - reqStart)
+                return delta > 2 * 1024 * 1024
             }
+            entry.readers[id] = reqStart
             if !isSmallProbe {
-                entry.activeReadOffset = max(prev, reqStart)
+                entry.activeReadOffset = reqStart
             }
-            return false
+            return (id, !isSmallProbe && farFromAll)
+        }
+        defer {
+            entry.lock.synced { _ = entry.readers.removeValue(forKey: readerID) }
         }
 
         if didSeekJump {
-            cancelDistantPrefetch(aroundOffset: reqStart, in: entry)
+            cancelPrefetchAwayFromReaders(in: entry)
         }
 
         let cancelFlag = CancellationFlag()
@@ -955,11 +986,10 @@ public final class CloudStreamAcceleratorServer: @unchecked Sendable {
                         break
                     }
                     cursor += UInt64(slice.count)
-                    if !isSmallProbe {
-                        entry.lock.synced {
-                            if cursor > entry.activeReadOffset {
-                                entry.activeReadOffset = cursor
-                            }
+                    entry.lock.synced {
+                        entry.readers[readerID] = cursor
+                        if !isSmallProbe && cursor > entry.activeReadOffset {
+                            entry.activeReadOffset = cursor
                         }
                     }
 
@@ -1042,12 +1072,17 @@ public final class CloudStreamAcceleratorServer: @unchecked Sendable {
         }
     }
 
-    private func cancelDistantPrefetch(aroundOffset offset: UInt64, in entry: AcceleratedSession) {
-        let targetIdx = Int(offset / chunkSize)
+    /// Cancels in-flight prefetch that is not inside the read-ahead window of any live reader.
+    private func cancelPrefetchAwayFromReaders(in entry: AcceleratedSession) {
+        let size = chunkSize
+        let window = prefetchWindow + 2
         let toCancel: [InflightWorker] = entry.lock.synced {
+            let anchors = entry.readers.values.map { Int($0 / size) }
+            guard !anchors.isEmpty else { return [] }
             var stale: [InflightWorker] = []
             for (idx, worker) in entry.inflight {
-                if idx < targetIdx || idx >= targetIdx + prefetchWindow + 2 {
+                let needed = anchors.contains { anchor in idx >= anchor && idx < anchor + window }
+                if !needed {
                     stale.append(worker)
                     entry.inflight.removeValue(forKey: idx)
                 }
@@ -1132,6 +1167,7 @@ public final class CloudStreamAcceleratorServer: @unchecked Sendable {
                 },
                 onResponse: { [weak self] http in
                     guard let self, worker.isCurrent(generation) else { return false }
+                    worker.markResponded()
                     statusHolder.statusCode = http.statusCode
                     // A resumed range answered with the whole file can't be spliced into the chunk.
                     if isResume && http.statusCode != 206 { return false }
@@ -1239,7 +1275,10 @@ public final class CloudStreamAcceleratorServer: @unchecked Sendable {
                   !worker.isCancelled,
                   worker.isCurrent(generation),
                   !worker.state.isFinished else { return }
-            let limit: TimeInterval = worker.isUrgent ? 2.0 : 5.0
+            // Before the first response the task may simply be queued for a free connection: be patient there.
+            let limit: TimeInterval = worker.hasResponded
+                ? (worker.isUrgent ? 2.0 : 5.0)
+                : (worker.isUrgent ? 6.0 : 15.0)
             if worker.idleSeconds > limit {
                 worker.restartCurrentTask()
                 return
