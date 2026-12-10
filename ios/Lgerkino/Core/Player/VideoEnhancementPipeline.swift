@@ -238,6 +238,26 @@ public enum VideoFrameRateGrid {
         return 60.0
     }
 
+    /// Light interpolation target: 30Hz (29.97 for NTSC). 24fps at 1x then moves like 1.25x playback, which
+    /// already reads as smooth, for a fraction of the 60Hz cost (VT kept timing out at 60Hz on 1080p).
+    public static func lightOutputRate(forSourceFPS source: Double) -> Double {
+        if abs(source - 30_000.0 / 1001.0) < 0.02 || abs(source - 24_000.0 / 1001.0) < 0.02 {
+            return 30_000.0 / 1001.0
+        }
+        return 30.0
+    }
+
+    /// Output slots within this fraction of a source frame reuse that real frame instead of synthesizing one
+    /// (<= 8ms timing error at 24fps). On the 30Hz grid this halves the VT calls: 12 per second at 24fps.
+    public static let lightSnap: Double = 0.22
+
+    /// Light mode only interpolates when the picture on screen is under ~28.5fps (24/25fps at < 1.2x).
+    public static func needsLightSmoothing(sourceInterval: Double, playbackRate: Double) -> Bool {
+        guard sourceInterval > 0, sourceInterval < 1.0 / 18.0 else { return false }
+        let effectiveRate = playbackRate > 1.0 ? playbackRate : 1.0
+        return effectiveRate / sourceInterval < 28.5
+    }
+
     /// True when the source frame rate on screen is below ~47fps (e.g. 24/25/30fps at 1x) and above 18fps.
     /// Automatically pauses interpolation when playing 30fps at 2x (already 60fps on screen).
     public static func isSmoothable(sourceInterval: Double, playbackRate: Double) -> Bool {
@@ -252,7 +272,8 @@ public enum VideoFrameRateGrid {
         start: Double,
         end: Double,
         origin: Double,
-        outputRate: Double
+        outputRate: Double,
+        snap: Double = 0.03
     ) -> [(time: Double, phase: Float)] {
         let span = end - start
         guard span > 0.0001, outputRate > 1 else { return [] }
@@ -262,9 +283,9 @@ public enum VideoFrameRateGrid {
             let slotTime = origin + index / outputRate
             let raw = (slotTime - start) / span
             let phase: Float
-            if raw < 0.03 {
+            if raw < snap {
                 phase = 0
-            } else if raw > 0.97 {
+            } else if raw > 1 - snap {
                 phase = 1
             } else {
                 phase = Float((raw * 1000.0).rounded() / 1000.0)
@@ -630,7 +651,7 @@ public final class VideoEnhancementController: ObservableObject {
             sdrToHDR: allowed && config.sdrToHDR && sourceIsHDR == false && currentDisplaySupportsHDR,
             hdrStrength: config.hdrStrength,
             targetPixelSize: displaySize,
-            outputRate: VideoFrameRateGrid.outputRate(forSourceFPS: status.sourceFPS)
+            outputRate: VideoFrameRateGrid.lightOutputRate(forSourceFPS: status.sourceFPS)
         )
 
         if !effective.anyEnabled {
@@ -639,16 +660,16 @@ public final class VideoEnhancementController: ObservableObject {
             effective.sdrToHDR = false
         }
 
-        let starved = pipeline.isStarved()
-        let suppressNativeLayer = effective.anyEnabled && allowed && status.active && !starved
-        if playerLayer?.isHidden != suppressNativeLayer {
-            playerLayer?.isHidden = suppressNativeLayer
+        // The native AVPlayerLayer keeps rendering underneath the overlay at all times. Toggling the video
+        // output's player-rendering suppression / the layer's visibility during playback makes AVPlayer
+        // re-preroll its video renderer from the previous keyframe: on screen the same ~2s replays over and
+        // over. The overlay (a sibling view above the player) simply covers it while it has fresh frames.
+        if playerLayer?.isHidden == true {
+            playerLayer?.isHidden = false
         }
-        if videoOutput?.suppressesPlayerRendering != suppressNativeLayer {
-            videoOutput?.suppressesPlayerRendering = suppressNativeLayer
-        }
-        if status.active && displayLayer.isHidden != starved {
-            displayLayer.isHidden = starved
+        let showOverlay = effective.anyEnabled && allowed && status.active && !pipeline.isStarved()
+        if displayLayer.isHidden == showOverlay {
+            displayLayer.isHidden = !showOverlay
         }
 
         let desiredItem: AVPlayerItem? = effective.anyEnabled ? player.currentItem : nil
@@ -689,7 +710,7 @@ public final class VideoEnhancementController: ObservableObject {
         let activeChanged = status.active != next.active
         status = next
         if next.active {
-            displayLayer.isHidden = pipeline.isStarved()
+            // refreshState decides overlay visibility (frames fresh, enhancement allowed).
             if activeChanged { refreshState() }
         } else {
             // Re-enable native AVPlayerLayer rendering first, then hide the overlay (no black/frozen frame).
@@ -707,7 +728,7 @@ public final class VideoEnhancementController: ObservableObject {
             sdrToHDR: allowed && config.sdrToHDR && currentDisplaySupportsHDR,
             hdrStrength: config.hdrStrength,
             targetPixelSize: displaySize,
-            outputRate: VideoFrameRateGrid.outputRate(forSourceFPS: status.sourceFPS)
+            outputRate: VideoFrameRateGrid.lightOutputRate(forSourceFPS: status.sourceFPS)
         )
         externalProcessingEnabled = effective.anyEnabled
         pipeline.setOptions(effective)
@@ -815,6 +836,7 @@ private struct PipelineRuntimeOptions: Equatable, Sendable {
 
 private final class EnhancementFramePipeline: @unchecked Sendable {
     private static let lookaheadSeconds: Double = 0.15
+    private static let slotSnap: Double = VideoFrameRateGrid.lightSnap
     /// Frames are handed to `AVSampleBufferDisplayLayer` this far ahead of their PTS so the layer itself
     /// latches every frame on the right VSync against the item timebase. The old 4ms just-in-time feed
     /// missed VSyncs whenever the presenter queue was a little late, which showed up as dropped/uneven frames.
@@ -874,6 +896,8 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     private var limitedForPixels: Int = 0
     private var smoothingRuledOut: Bool = false
     private var slowFrameCount: Int = 0
+    private var spentEMA: Double = 0
+    private var smoothSpentEMA: Double = 0
     private var smoothEngine: SmoothEngine = .undecided
     private var metalSlowStrikes: Int = 0
     private var metalHolding: Bool = false
@@ -922,6 +946,8 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     private var pauseSnapDone: Bool = false
     /// Host time a frame last reached the display layer (guarded by pendingLock).
     private var lastSinkEnqueueAt: CFTimeInterval = 0
+    /// Host time the current uninterrupted run of enqueued frames started (hysteresis for overlay hand-off).
+    private var feedStartAt: CFTimeInterval = 0
 
     // Metal GPU processors (iOS 16+)
     #if canImport(Metal)
@@ -1019,6 +1045,8 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         intervalOutliers = 0
         sourceIsHDR = false
         slowFrameCount = 0
+        spentEMA = 0
+        smoothSpentEMA = 0
         workBudget = VideoSmoothingLimits.full
         limitedForPixels = 0
         smoothingRuledOut = false
@@ -1083,12 +1111,20 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     /// True while playback runs but no frame reached the display layer for 0.3s (VT warm-up, session rebuild
     /// after a speed change, stalled processing). The caller then shows the engine's own frames instead of
     /// leaving a frozen overlay on screen while audio keeps playing.
+    /// Overlay hand-off: starved after 0.3s without a frame; presentable again only after 0.4s of steady
+    /// output, so a slow engine cannot make the picture flip between the two surfaces.
+    static let starvedAfterSeconds: CFTimeInterval = 0.3
+    static let presentableAfterSeconds: CFTimeInterval = 0.4
+
     func isStarved() -> Bool {
-        guard CMTimebaseGetRate(sink.timebase) > 0 else { return false }
         pendingLock.lock()
         let last = lastSinkEnqueueAt
+        let start = feedStartAt
         pendingLock.unlock()
-        return CACurrentMediaTime() - last > 0.3
+        // Paused: the overlay may keep its still image, unless it was flushed (seek) and has nothing new yet.
+        guard CMTimebaseGetRate(sink.timebase) > 0 else { return last == 0 }
+        let now = CACurrentMediaTime()
+        return now - last > Self.starvedAfterSeconds || now - start < Self.presentableAfterSeconds
     }
 
     func setOptions(_ next: PipelineRuntimeOptions) {
@@ -1099,6 +1135,8 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             options = next
             if changed {
                 slowFrameCount = 0
+                spentEMA = 0
+                smoothSpentEMA = 0
                 limitedForPixels = 0
                 smoothingRuledOut = false
                 smoothEngine = .undecided
@@ -1153,6 +1191,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         recentEnqueued.removeAll()
         pauseSnapDone = false
         lastSinkEnqueueAt = 0
+        feedStartAt = 0
         pendingLock.unlock()
         sink.flush(removingImage: removingImage)
     }
@@ -1191,7 +1230,11 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             pauseSnapDone = false
         }
         if !ready.isEmpty || pauseSnap != nil {
-            lastSinkEnqueueAt = CACurrentMediaTime()
+            let hostNow = CACurrentMediaTime()
+            if hostNow - lastSinkEnqueueAt > Self.starvedAfterSeconds {
+                feedStartAt = hostNow
+            }
+            lastSinkEnqueueAt = hostNow
         }
         pendingLock.unlock()
 
@@ -1335,7 +1378,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         let playbackRate = Double(CMTimebaseGetRate(sink.timebase))
         let canSmoothNow = options.smoothMotion60FPS
             && !smoothingRuledOut
-            && sourceInterval.map { VideoFrameRateGrid.isSmoothable(sourceInterval: $0, playbackRate: playbackRate) } == true
+            && sourceInterval.map { VideoFrameRateGrid.needsLightSmoothing(sourceInterval: $0, playbackRate: playbackRate) } == true
 
         // 1. Smart 60fps Frame Interpolation (engine locked per stream: Apple iOS 26 VT ML, else Metal GPU MEMC)
         if canSmoothNow, let last = previous {
@@ -1528,7 +1571,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         var best = 1
         for index in 0..<24 {
             let start = Double(index) * interval
-            let count = VideoFrameRateGrid.computeSlots(start: start, end: start + interval, origin: 0, outputRate: rate)
+            let count = VideoFrameRateGrid.computeSlots(start: start, end: start + interval, origin: 0, outputRate: rate, snap: Self.slotSnap)
                 .filter { $0.phase > 0 && $0.phase < 1 }
                 .count
             best = max(best, count)
@@ -1544,7 +1587,8 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             start: last.time.seconds,
             end: current.time.seconds,
             origin: gridOrigin,
-            outputRate: itemGridRate
+            outputRate: itemGridRate,
+            snap: Self.slotSnap
         )
         guard !slots.isEmpty else { return [current] }
         return slots.map { slot in
@@ -1625,9 +1669,15 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
 
     private func evaluateFrameBudget(totalSpent: Double, smoothSpent: Double, pixels: Int) {
         let allowance = (sourceInterval ?? (1.0 / 30.0)) * 0.92 / gridPlaybackSpeed
-        slowFrameCount = totalSpent > allowance ? slowFrameCount + 1 : max(0, slowFrameCount - 1)
-        guard slowFrameCount > 15 else { return }
+        spentEMA = spentEMA == 0 ? totalSpent : spentEMA * 0.85 + totalSpent * 0.15
+        smoothSpentEMA = smoothSpentEMA == 0 ? smoothSpent : smoothSpentEMA * 0.85 + smoothSpent * 0.15
+        slowFrameCount = spentEMA > allowance ? slowFrameCount + 1 : max(0, slowFrameCount - 1)
+        guard slowFrameCount > 24 else { return }
+        // Read the VT load before resetting the averages (each shed step is re-measured from scratch).
+        let smoothLoad = smoothSpentEMA
         slowFrameCount = 0
+        spentEMA = 0
+        smoothSpentEMA = 0
 
         if mlScalerBox != nil {
             if let key = wantedMLScaleKey { refusedMLKeys.insert(key) }
@@ -1644,7 +1694,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             casRuledOut = true
             return
         }
-        if options.smoothMotion60FPS && smoothSpent > allowance {
+        if options.smoothMotion60FPS && smoothLoad > allowance * 0.8 {
             if smoothEngine == .appleML || mlInterpolatorBox != nil {
                 // ML too slow at native size: stop interpolating this stream (Metal fallback is disabled).
                 vtNote = "VT 处理太慢，已停用补帧"
@@ -1680,7 +1730,8 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             start: last.time.seconds,
             end: current.time.seconds,
             origin: gridOrigin,
-            outputRate: itemGridRate
+            outputRate: itemGridRate,
+            snap: Self.slotSnap
         )
         guard !slots.isEmpty else { return nil }
 
@@ -1913,7 +1964,8 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             start: last.time.seconds,
             end: current.time.seconds,
             origin: gridOrigin,
-            outputRate: itemGridRate
+            outputRate: itemGridRate,
+            snap: Self.slotSnap
         )
         guard !slots.isEmpty else { return nil }
 
