@@ -138,7 +138,8 @@ final class Phase3AngelLiveAndDanmuTests: XCTestCase {
         };
         """
         try runtime.evaluateScript(script, sourceName: "index.js")
-        let dict = try XCTUnwrap(try await runtime.callPluginMethod("probe", argument: [:]) as? [String: Any])
+        let probeResult = try await runtime.callPluginMethod("probe", argument: [:])
+        let dict = try XCTUnwrap(probeResult as? [String: Any])
         XCTAssertEqual(dict["own"] as? String, "acf_auth=abc; acf_uid=1")
         XCTAssertEqual(dict["foreign"] as? String, "")
         XCTAssertEqual(dict["spoof"] as? String, "")
