@@ -228,7 +228,16 @@ struct LibraryView: View {
 
     private func themePreviewSwatch(for theme: KinoGlassTheme) -> some View {
         ZStack {
-            if theme == .translucent {
+            if theme == .daylight {
+                LinearGradient(
+                    colors: [Color(hex: 0xFBF8F4), Color(hex: 0xE4E8F0)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(Color.white.opacity(0.85))
+                    .padding(4)
+            } else if theme == .translucent {
                 LinearGradient(
                     colors: [Color(hex: 0x568AC2), Color(hex: 0x263B58)],
                     startPoint: .topLeading,
@@ -252,7 +261,7 @@ struct LibraryView: View {
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.white.opacity(theme == .translucent ? 0.45 : 0.20), lineWidth: 0.6)
+                .strokeBorder(theme == .daylight ? Color.black.opacity(0.10) : Color.white.opacity(theme == .translucent ? 0.45 : 0.20), lineWidth: 0.6)
         }
     }
 

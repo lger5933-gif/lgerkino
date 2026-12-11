@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Full 7-day Bangumi airing schedule & airing TV series grid view behind Discover's Today shelves.
 struct DiscoverCalendarView: View {
+    @Environment(\.kinoGlassTheme) private var glassTheme
     @EnvironmentObject private var container: AppContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.kinoAccentPalette) private var accentPalette
@@ -44,15 +45,15 @@ struct DiscoverCalendarView: View {
     }
 
     private var canvasColor: Color {
-        heroPaint?.color ?? KinoTheme.Palette.canvas
+        KinoPaintStyle.canvas(heroPaint, glassTheme)
     }
 
     private var primaryInk: Color {
-        heroPaint?.primaryInk ?? KinoTheme.Palette.textPrimary
+        KinoPaintStyle.primaryInk(heroPaint, glassTheme)
     }
 
     private var secondaryInk: Color {
-        heroPaint?.secondaryInk ?? KinoTheme.Palette.textSecondary
+        KinoPaintStyle.secondaryInk(heroPaint, glassTheme)
     }
 
     private var gridColumns: [GridItem] {

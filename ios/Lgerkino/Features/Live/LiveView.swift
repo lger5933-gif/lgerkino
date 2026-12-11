@@ -33,6 +33,9 @@ struct LiveView: View {
     @State private var isLoadingCategories: Bool = false
     @State private var isLoadingRooms: Bool = false
     @State private var isLoadingMoreRooms: Bool = false
+    /// First page per "plugin|category": shown instantly on switch, then refreshed in the background.
+    @State private var roomCache: [String: [AngelLiveRoom]] = [:]
+    @State private var didPrewarmPlatforms: Bool = false
     @State private var resolvingRoomTitle: String?
     @State private var angelError: String?
     @State private var angelSearchKeyword: String = ""
@@ -124,7 +127,7 @@ struct LiveView: View {
                 VStack {
                     Spacer()
                     HStack(spacing: 10) {
-                        ProgressView()
+                        KinoIrisLoader()
                             .tint(KinoTheme.Palette.amber)
                         Text("正在进入「\(resolvingTitle)」…")
                             .font(KinoTheme.Typography.metaMedium)
@@ -209,7 +212,7 @@ struct LiveView: View {
                     } label: {
                         Group {
                             if isRefreshingFollowed {
-                                ProgressView()
+                                KinoIrisLoader()
                                     .scaleEffect(0.7)
                                     .tint(KinoTheme.Palette.amber)
                             } else {
@@ -537,9 +540,16 @@ struct LiveView: View {
                         matchID: "angelPlatform"
                     ) {
                         guard selectedPluginKey != plugin.key else { return }
+                        KinoHaptics.shared.selection()
                         selectedPluginKey = plugin.key
                         isAngelSearchActive = false
                         angelSearchKeyword = ""
+                        angelError = nil
+                        // React immediately: drop the previous platform's rooms; cached rooms of the new platform
+                        // appear as soon as its categories resolve (usually from cache, i.e. instantly).
+                        rooms = []
+                        categories = []
+                        isLoadingRooms = true
                         Task { await reloadCurrentAngelPlugin(forceSyncCategories: false) }
                     }
                 }
@@ -598,7 +608,7 @@ struct LiveView: View {
     private var angelCategoryStrips: some View {
         if isLoadingCategories && categories.isEmpty {
             HStack(spacing: 8) {
-                ProgressView()
+                KinoIrisLoader()
                     .tint(KinoTheme.Palette.amber)
                     .scaleEffect(0.85)
                 Text("加载分区…")
@@ -1048,7 +1058,7 @@ struct LiveView: View {
 
             if container.iptvService.isLoading && channels.isEmpty {
                 HStack(spacing: 10) {
-                    ProgressView().tint(KinoTheme.Palette.amber)
+                    KinoIrisLoader().tint(KinoTheme.Palette.amber)
                     Text("加载频道中…")
                         .font(KinoTheme.Typography.meta)
                         .foregroundStyle(KinoTheme.Palette.textSecondary)
@@ -1220,18 +1230,22 @@ struct LiveView: View {
         guard let plugin = activePlugin else {
             categories = []
             rooms = []
+            isLoadingRooms = false
             return
         }
         if forceSyncCategories {
+            container.angelLiveManager.invalidateCategoryCache(pluginKey: plugin.key)
             try? await container.angelLiveManager.syncSource(id: plugin.sourceId, force: false)
         }
 
         isLoadingCategories = true
         angelError = nil
-        defer { isLoadingCategories = false }
 
         do {
             let loadedCats = try await container.angelLiveManager.getCategories(pluginKey: plugin.key)
+            // The user may have switched platform meanwhile: never let a stale answer overwrite the new one.
+            guard activePlugin?.key == plugin.key else { return }
+            isLoadingCategories = false
             categories = loadedCats
             if let firstCat = loadedCats.first {
                 selectedCategoryId = firstCat.id
@@ -1239,28 +1253,43 @@ struct LiveView: View {
                 await loadAngelRooms(page: 1, append: false)
             } else {
                 rooms = []
+                isLoadingRooms = false
             }
         } catch {
+            guard activePlugin?.key == plugin.key else { return }
+            isLoadingCategories = false
+            isLoadingRooms = false
             angelError = error.localizedDescription
             categories = []
             rooms = []
         }
+        prewarmOtherPlatformsIfNeeded()
+    }
+
+    private func roomCacheKey(pluginKey: String, categoryId: String) -> String {
+        "\(pluginKey)|\(categoryId)"
+    }
+
+    private var currentRoomCategoryId: String {
+        selectedSubCategoryId.isEmpty ? selectedCategoryId : selectedSubCategoryId
     }
 
     private func loadAngelRooms(page: Int, append: Bool) async {
         guard let plugin = activePlugin else { return }
-        let catId = selectedSubCategoryId.isEmpty ? selectedCategoryId : selectedSubCategoryId
-        guard !catId.isEmpty else { return }
+        let catId = currentRoomCategoryId
+        guard !catId.isEmpty else {
+            isLoadingRooms = false
+            return
+        }
+        let cacheKey = roomCacheKey(pluginKey: plugin.key, categoryId: catId)
+        let cached = roomCache[cacheKey] ?? []
 
         if append {
             isLoadingMoreRooms = true
         } else {
-            isLoadingRooms = true
             angelError = nil
-        }
-        defer {
-            isLoadingRooms = false
-            isLoadingMoreRooms = false
+            rooms = cached
+            isLoadingRooms = cached.isEmpty
         }
 
         do {
@@ -1270,19 +1299,56 @@ struct LiveView: View {
                 parentId: selectedCategoryId,
                 page: page
             )
+            guard activePlugin?.key == plugin.key, currentRoomCategoryId == catId else { return }
             if append {
                 var existingIds = Set(rooms.map(\.id))
                 let fresh = fetched.filter { existingIds.insert($0.id).inserted }
                 rooms.append(contentsOf: fresh)
                 hasMoreRooms = !fresh.isEmpty
+                isLoadingMoreRooms = false
             } else {
                 rooms = fetched
+                roomCache[cacheKey] = fetched
                 hasMoreRooms = fetched.count >= 12
+                isLoadingRooms = false
             }
             roomPage = page
         } catch {
-            angelError = error.localizedDescription
-            if !append { rooms = [] }
+            guard activePlugin?.key == plugin.key, currentRoomCategoryId == catId else { return }
+            isLoadingRooms = false
+            isLoadingMoreRooms = false
+            // Keep showing cached rooms on a refresh failure; only surface the error when nothing is on screen.
+            if rooms.isEmpty {
+                angelError = error.localizedDescription
+            }
+        }
+    }
+
+    /// After the first platform is on screen, quietly load the other platforms' categories and first page,
+    /// one at a time, so a later switch shows content immediately.
+    private func prewarmOtherPlatformsIfNeeded() {
+        guard !didPrewarmPlatforms else { return }
+        didPrewarmPlatforms = true
+        let others = Array(enabledPlugins.filter { $0.key != activePlugin?.key }.prefix(4))
+        guard !others.isEmpty else { return }
+        let manager = container.angelLiveManager
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            for plugin in others {
+                guard let cats = try? await manager.getCategories(pluginKey: plugin.key),
+                      let first = cats.first else { continue }
+                let catId = first.subList.first?.id ?? first.id
+                let key = roomCacheKey(pluginKey: plugin.key, categoryId: catId)
+                guard roomCache[key] == nil else { continue }
+                if let fetched = try? await manager.getRooms(
+                    pluginKey: plugin.key,
+                    categoryId: catId,
+                    parentId: first.id,
+                    page: 1
+                ), !fetched.isEmpty {
+                    roomCache[key] = fetched
+                }
+            }
         }
     }
 

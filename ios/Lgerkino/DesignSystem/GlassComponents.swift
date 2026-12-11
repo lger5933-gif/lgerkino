@@ -13,11 +13,16 @@ public struct ObsidianBackdrop: View {
         self.accentIntensity = accentIntensity
     }
 
+    @ObservedObject private var ambient = KinoAmbientLight.shared
+
     public var body: some View {
         ZStack {
-            if glassTheme == .translucent {
+            switch glassTheme {
+            case .daylight:
+                daylightBackdrop
+            case .translucent:
                 translucentBackdrop
-            } else {
+            case .obsidian:
                 obsidianBackdrop
             }
         }
@@ -25,6 +30,37 @@ public struct ObsidianBackdrop: View {
         .ignoresSafeArea()
         .animation(.easeInOut(duration: 0.35), value: glassTheme)
         .animation(.easeInOut(duration: 0.35), value: accentPalette)
+        .animation(.easeInOut(duration: 0.6), value: ambient.revision)
+    }
+
+    /// Pearl daylight canvas lit by the poster you watched last (poster light), plus the accent.
+    private var daylightBackdrop: some View {
+        let tone = ambient.tone
+        return ZStack {
+            LinearGradient(
+                colors: [Color(hex: 0xF8F6F3), Color(hex: 0xF2F2F5), Color(hex: 0xECEEF3)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            RadialGradient(
+                colors: [(tone ?? accentPalette.primary).opacity(0.30 * accentIntensity), Color.clear],
+                center: UnitPoint(x: 0.10, y: 0.0),
+                startRadius: 10,
+                endRadius: 540
+            )
+            RadialGradient(
+                colors: [accentPalette.primary.opacity(0.12 * accentIntensity), Color.clear],
+                center: UnitPoint(x: 0.94, y: 0.20),
+                startRadius: 10,
+                endRadius: 420
+            )
+            RadialGradient(
+                colors: [(tone ?? Color(hex: 0xF2C9A8)).opacity(0.18 * accentIntensity), Color.clear],
+                center: UnitPoint(x: 0.5, y: 1.04),
+                startRadius: 20,
+                endRadius: 560
+            )
+        }
     }
 
     private var obsidianBackdrop: some View {
@@ -124,6 +160,29 @@ public struct ObsidianBackdrop: View {
     }
 }
 
+// MARK: - Poster Light (shared ambient tone)
+
+/// The dominant color of the poster the user looked at last (Watch Now / Discover hero). The daylight backdrop
+/// on every page is lit with it, so the whole app shares one light instead of each page being a flat fill.
+public final class KinoAmbientLight: ObservableObject {
+    public static let shared = KinoAmbientLight()
+
+    @Published public private(set) var tone: Color?
+    @Published public private(set) var revision: Int = 0
+    private var lastKey: Int = -1
+
+    private init() {}
+
+    public func update(from paint: KinoCoverPaint?) {
+        guard let paint else { return }
+        let key = (Int(paint.red * 255) << 16) | (Int(paint.green * 255) << 8) | Int(paint.blue * 255)
+        guard key != lastKey else { return }
+        lastKey = key
+        tone = Color(.sRGB, red: paint.red, green: paint.green, blue: paint.blue, opacity: 1)
+        revision &+= 1
+    }
+}
+
 // MARK: - 120Hz Optical Glass Surface Modifier
 
 /// Precision obsidian/crystal glass card modifier.
@@ -150,7 +209,27 @@ public struct KinoGlassModifier: ViewModifier {
                         shape.fill(material)
                     }
 
-                    if isTranslucent {
+                    if glassTheme == .daylight {
+                        // Pearl frosted glass: dense white body, top sheen, faint warm base shade.
+                        shape.fill(Color.white.opacity(highlighted ? 0.80 : (liveBlur ? 0.56 : 0.66)))
+                        shape.fill(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.55), Color.white.opacity(0)],
+                                startPoint: .top,
+                                endPoint: UnitPoint(x: 0.5, y: 0.45)
+                            )
+                        )
+                        shape.fill(
+                            LinearGradient(
+                                colors: [Color.clear, Color(hex: 0x6B5E52).opacity(0.05)],
+                                startPoint: UnitPoint(x: 0.5, y: 0.6),
+                                endPoint: .bottom
+                            )
+                        )
+                        if highlighted {
+                            shape.fill(KinoTheme.Palette.amber.opacity(0.12))
+                        }
+                    } else if isTranslucent {
                         shape.fill(
                             Color.white
                                 .opacity(liveBlur ? (highlighted ? 0.22 : 0.14) : (highlighted ? 0.22 : 0.13))
@@ -231,7 +310,7 @@ public struct KinoGlassModifier: ViewModifier {
                     .strokeBorder(
                         LinearGradient(
                             colors: [
-                                Color.white.opacity(isTranslucent ? 0.26 : 0.13),
+                                Color.white.opacity(glassTheme == .daylight ? 0.9 : (isTranslucent ? 0.26 : 0.13)),
                                 Color.white.opacity(0.0)
                             ],
                             startPoint: .top,
@@ -325,6 +404,57 @@ public struct KinoOrbitSpinner: View {
         .onAppear {
             withAnimation(.linear(duration: 0.85).repeatForever(autoreverses: false)) {
                 rotating = true
+            }
+        }
+    }
+}
+
+/// Projector-aperture loader used app-wide: six blades turn around an accent light that breathes.
+public struct KinoIrisLoader: View {
+    public var size: CGFloat = 22
+    @Environment(\.kinoAccentPalette) private var accentPalette
+    @State private var turning = false
+    @State private var breathing = false
+
+    public init(size: CGFloat = 22) {
+        self.size = size
+    }
+
+    public var body: some View {
+        ZStack {
+            Circle()
+                .strokeBorder(KinoTheme.Palette.hairlineStrong, lineWidth: max(0.8, size * 0.045))
+            ZStack {
+                ForEach(0..<6, id: \.self) { index in
+                    Capsule(style: .continuous)
+                        .fill(KinoTheme.Palette.textPrimary.opacity(0.18 + Double(index) * 0.11))
+                        .frame(width: size * 0.13, height: size * 0.34)
+                        .offset(y: -size * 0.25)
+                        .rotationEffect(.degrees(Double(index) * 60))
+                }
+            }
+            .rotationEffect(.degrees(turning ? 360 : 0))
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [accentPalette.primary, accentPalette.primary.opacity(0)],
+                        center: .center,
+                        startRadius: 0,
+                        endRadius: size * 0.24
+                    )
+                )
+                .frame(width: size * 0.48, height: size * 0.48)
+                .scaleEffect(breathing ? 1.0 : 0.62)
+                .opacity(breathing ? 1.0 : 0.6)
+        }
+        .frame(width: size, height: size)
+        .accessibilityLabel("加载中")
+        .onAppear {
+            withAnimation(.linear(duration: 1.6).repeatForever(autoreverses: false)) {
+                turning = true
+            }
+            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                breathing = true
             }
         }
     }
@@ -468,7 +598,7 @@ public struct KinoGlassButton: View {
     }
 
     public var body: some View {
-        let isTranslucent = glassTheme == .translucent
+        let isTranslucent = glassTheme.isLightGlass
         Button(action: action) {
             HStack(spacing: 7) {
                 if let icon {
@@ -485,7 +615,7 @@ public struct KinoGlassButton: View {
                 Capsule(style: .continuous)
                     .fill(
                         isTranslucent
-                            ? Color.white.opacity(0.14)
+                            ? KinoTheme.Palette.frost(0.14)
                             : Color(hex: 0x151924).opacity(0.84)
                     )
                     .overlay {
@@ -527,7 +657,7 @@ public struct KinoFilterPill: View {
     }
 
     public var body: some View {
-        let isTranslucent = glassTheme == .translucent
+        let isTranslucent = glassTheme.isLightGlass
         Button {
             KinoHaptics.shared.selection()
             action()
@@ -541,7 +671,7 @@ public struct KinoFilterPill: View {
                     .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                     .lineLimit(1)
             }
-            .foregroundStyle(isSelected ? Color(hex: 0x0A0B0E) : Color.white.opacity(isTranslucent ? 0.88 : 0.74))
+            .foregroundStyle(isSelected ? Color(hex: 0x0A0B0E) : KinoTheme.Palette.ink.opacity(isTranslucent ? 0.88 : 0.74))
             .padding(.horizontal, 14)
             .padding(.vertical, 7.5)
             .background {
@@ -549,11 +679,11 @@ public struct KinoFilterPill: View {
                     selectedBackground
                 } else {
                     Capsule(style: .continuous)
-                        .fill(isTranslucent ? Color.white.opacity(0.13) : Color(hex: 0x12151E).opacity(0.82))
+                        .fill(isTranslucent ? KinoTheme.Palette.frost(0.13) : Color(hex: 0x12151E).opacity(0.82))
                         .overlay {
                             Capsule(style: .continuous)
                                 .strokeBorder(
-                                    isTranslucent ? Color.white.opacity(0.16) : Color.white.opacity(0.08),
+                                    isTranslucent ? KinoTheme.Palette.frostRim(0.16) : Color.white.opacity(0.08),
                                     lineWidth: 0.55
                                 )
                         }
@@ -794,14 +924,14 @@ public struct KinoAmbientGlowCard<Content: View>: View {
     }
 
     public var body: some View {
-        let isTranslucent = glassTheme == .translucent
+        let isTranslucent = glassTheme.isLightGlass
         content()
             .background {
                 ZStack(alignment: .topTrailing) {
                     Rectangle().fill(
-                        isTranslucent
-                            ? Color(hex: 0x162134).opacity(0.76)
-                            : Color(hex: 0x0E1119).opacity(0.86)
+                        glassTheme == .daylight
+                            ? Color.white.opacity(0.70)
+                            : (isTranslucent ? Color(hex: 0x162134).opacity(0.76) : Color(hex: 0x0E1119).opacity(0.86))
                     )
                     RadialGradient(
                         colors: [accent.opacity(isTranslucent ? 0.22 : 0.16), Color.clear],

@@ -114,6 +114,16 @@ public final class AngelLiveManager: ObservableObject {
     private let customJSHttpTransport: JSHttpTransport?
 
     private var runtimes: [String: LoadedRuntime] = [:]
+    /// Category lists rarely change; caching them makes switching platforms instant (was a JS call each time).
+    private var categoryCache: [String: (at: Date, items: [AngelLiveCategory])] = [:]
+
+    public func invalidateCategoryCache(pluginKey: String? = nil) {
+        if let pluginKey {
+            categoryCache.removeValue(forKey: pluginKey)
+        } else {
+            categoryCache.removeAll()
+        }
+    }
 
     public init(
         store: LocalStore,
@@ -208,6 +218,7 @@ public final class AngelLiveManager: ObservableObject {
         }
         for key in keysToDrop {
             runtimes.removeValue(forKey: key)?.runtime.invalidate()
+            categoryCache.removeValue(forKey: key)
         }
     }
 
@@ -569,9 +580,59 @@ public final class AngelLiveManager: ObservableObject {
         return loaded
     }
 
+    // MARK: - Credential Validation (QR / WebView login result check)
+
+    /// First installed plugin (across enabled sources) serving `platformId`.
+    public func pluginKey(forPlatform platformId: String) -> String? {
+        let normalized = platformId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for source in store.angelLiveSources where source.enabled {
+            if let hit = (source.plugins ?? []).first(where: {
+                ($0.platform.lowercased() == normalized || $0.pluginId.lowercased() == normalized) && $0.installed != false
+            }) {
+                return hit.key
+            }
+        }
+        return nil
+    }
+
+    /// Asks the platform plugin to verify the stored login cookie (`validateCredential`).
+    /// Returns `(state, message)` where state is `valid` / `expired` / `invalid` / `unknown`,
+    /// or `nil` when no installed plugin implements validation.
+    public func validateCredential(forPlatform platformId: String) async -> (state: String, message: String)? {
+        guard let key = pluginKey(forPlatform: platformId),
+              let loaded = try? await ensureRuntime(pluginKey: key),
+              loaded.runtime.hasPluginMethod("validateCredential") else { return nil }
+        let cookie = resolvedCookie(for: platformId)
+        let payload: [String: Any] = [
+            "credentialAvailable": !cookie.isEmpty,
+            // Legacy plugins (≤ v1.x) read the cookie from the payload; v2 plugins use platform_cookie requests.
+            "cookie": cookie
+        ]
+        do {
+            let raw = try await loaded.runtime.callPluginMethod("validateCredential", argument: payload)
+            guard let dict = raw as? [String: Any] else { return ("unknown", "插件未返回校验结果") }
+            let state = Self.nonEmptyString(dict["state"]) ?? "unknown"
+            let message = Self.nonEmptyString(dict["message"]) ?? ""
+            return (state, message)
+        } catch {
+            return ("unknown", error.localizedDescription)
+        }
+    }
+
     // MARK: - Plugin APIs (Categories / Rooms / Search / Playback)
 
     public func getCategories(pluginKey: String) async throws -> [AngelLiveCategory] {
+        if let hit = categoryCache[pluginKey], Date().timeIntervalSince(hit.at) < 1800, !hit.items.isEmpty {
+            return hit.items
+        }
+        let fresh = try await loadCategoriesUncached(pluginKey: pluginKey)
+        if !fresh.isEmpty {
+            categoryCache[pluginKey] = (Date(), fresh)
+        }
+        return fresh
+    }
+
+    private func loadCategoriesUncached(pluginKey: String) async throws -> [AngelLiveCategory] {
         let loaded = try await ensureRuntime(pluginKey: pluginKey)
         guard loaded.runtime.hasPluginMethod("getCategories") else {
             throw AngelLiveError.unsupportedCapability("插件不支持分类查询")

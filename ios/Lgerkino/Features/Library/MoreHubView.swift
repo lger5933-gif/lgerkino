@@ -143,14 +143,11 @@ struct MoreHubView: View {
     // MARK: - Header
 
     private var header: some View {
-        HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 4) {
             Text("更多")
                 .font(KinoTheme.Typography.pageTitle)
                 .foregroundStyle(KinoTheme.Palette.textPrimary)
-
-            Spacer()
-
-            Text("v\(container.telemetry.appVersion) (\(container.telemetry.buildNumber))")
+            Text("Lgerkino v\(container.telemetry.appVersion) (\(container.telemetry.buildNumber))")
                 .font(KinoTheme.Typography.telemetry)
                 .foregroundStyle(KinoTheme.Palette.textTertiary)
         }
@@ -187,16 +184,35 @@ struct MoreHubView: View {
     // MARK: - History & Favorites
 
     private var quickLibraryCards: some View {
-        HStack(spacing: 12) {
+        let history = container.store.history.sorted { $0.updatedAt > $1.updatedAt }
+        let recent = Array(history.prefix(4))
+        return HStack(alignment: .top, spacing: 12) {
             Button {
                 KinoHaptics.shared.tap()
                 showingHistorySheet = true
             } label: {
-                statEntryCard(
-                    icon: "clock.arrow.circlepath",
-                    title: "观影历史",
-                    value: "\(container.store.history.count)"
-                )
+                HStack(spacing: 14) {
+                    posterFan(recent)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("观影足迹")
+                            .font(KinoTheme.Typography.cardTitle)
+                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        Text(recent.first.map { "最近 · \($0.vodName)" } ?? "还没有观看记录")
+                            .font(KinoTheme.Typography.meta)
+                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                            .lineLimit(1)
+                        Text("\(history.count) 部")
+                            .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(accentPalette.bright)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(KinoTheme.Palette.textTertiary)
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
+                .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.72)
             }
             .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
 
@@ -204,42 +220,52 @@ struct MoreHubView: View {
                 KinoHaptics.shared.tap()
                 showingFavoritesSheet = true
             } label: {
-                statEntryCard(
-                    icon: "star.fill",
-                    title: "收藏片单",
-                    value: "\(container.store.favorites.count)"
-                )
+                VStack(alignment: .leading, spacing: 4) {
+                    Image(systemName: "star.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(accentPalette.bright)
+                        .frame(width: 32, height: 32)
+                        .background(accentPalette.glow.opacity(0.9), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    Spacer(minLength: 0)
+                    Text("\(container.store.favorites.count)")
+                        .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    Text("收藏")
+                        .font(KinoTheme.Typography.metaMedium)
+                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                }
+                .padding(14)
+                .frame(width: 96, height: 112, alignment: .leading)
+                .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.72)
             }
             .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
         }
     }
 
-    private func statEntryCard(icon: String, title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Image(systemName: icon)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(accentPalette.bright)
-                        .frame(width: 32, height: 32)
-                        .background(accentPalette.glow.opacity(0.9), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(KinoTheme.Palette.textTertiary)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(value)
-                        .font(.system(size: 23, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    Text(title)
-                        .font(KinoTheme.Typography.metaMedium)
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-                }
+    /// Up to four recent posters fanned like a hand of cards.
+    private func posterFan(_ items: [WatchHistoryItem]) -> some View {
+        let step: CGFloat = 16
+        let width: CGFloat = 50 + step * CGFloat(max(0, items.count - 1))
+        return ZStack(alignment: .leading) {
+            if items.isEmpty {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(KinoTheme.Palette.surfaceElevated)
+                    .frame(width: 50, height: 72)
+                    .overlay {
+                        Image(systemName: "film")
+                            .font(.system(size: 16, weight: .light))
+                            .foregroundStyle(KinoTheme.Palette.textTertiary)
+                    }
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.72)
+            ForEach(Array(items.enumerated().reversed()), id: \.element.id) { index, item in
+                KinoPosterImage(urlString: item.vodPic, cornerRadius: 8, placeholderIcon: "film", maxPixelSize: 200)
+                    .frame(width: 50, height: 72)
+                    .shadow(color: Color.black.opacity(0.18), radius: 4, x: 1, y: 2)
+                    .rotationEffect(.degrees(Double(index) * 4))
+                    .offset(x: step * CGFloat(index))
+            }
+        }
+        .frame(width: width, height: 84, alignment: .leading)
     }
 
     // MARK: - Appearance
@@ -268,7 +294,7 @@ struct MoreHubView: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 140)
+                    .frame(width: 204)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)

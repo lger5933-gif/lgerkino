@@ -67,7 +67,7 @@ struct WatchHistorySheet: View {
                 Button("取消", role: .cancel) {}
             }
         }
-        .preferredColorScheme(.dark)
+        .kinoThemedColorScheme()
     }
 
     private var searchBar: some View {
@@ -218,7 +218,7 @@ struct FavoritesSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .kinoThemedColorScheme()
     }
 }
 
@@ -379,7 +379,7 @@ struct DanmuConfigSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .kinoThemedColorScheme()
         .onAppear {
             settings = container.store.danmuSettings
         }

@@ -156,7 +156,7 @@ struct SyncAndBackupSheet: View {
                 .environmentObject(container)
             }
         }
-        .preferredColorScheme(.dark)
+        .kinoThemedColorScheme()
         .onAppear {
             loadPersistedSyncConfigs()
             lanClient.startBrowsing()
@@ -941,6 +941,6 @@ private struct PasteJSONImportSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .kinoThemedColorScheme()
     }
 }

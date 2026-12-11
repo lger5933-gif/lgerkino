@@ -39,7 +39,7 @@ public struct PlayerLabSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .kinoThemedColorScheme()
     }
 
     private var headerCard: some View {

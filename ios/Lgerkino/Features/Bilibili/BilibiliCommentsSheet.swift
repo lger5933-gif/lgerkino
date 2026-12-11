@@ -69,7 +69,7 @@ struct BilibiliCommentsSheet: View {
                                     } label: {
                                         HStack(spacing: 8) {
                                             if isLoading {
-                                                ProgressView().tint(accentPalette.bright)
+                                                KinoIrisLoader().tint(accentPalette.bright)
                                             }
                                             Text(isLoading ? "加载中…" : "加载更多评论")
                                                 .font(.system(size: 13, weight: .semibold))

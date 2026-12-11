@@ -196,7 +196,7 @@ struct ConfigCenterSheet: View {
             }
             #endif
         }
-        .preferredColorScheme(.dark)
+        .kinoThemedColorScheme()
         .onAppear {
             loadProviderIntoEditor(selectedProvider)
             syncMetadataCredentialEditors()
@@ -646,7 +646,7 @@ struct ConfigCenterSheet: View {
                 } label: {
                     HStack(spacing: 4) {
                         if isTesting {
-                            ProgressView().scaleEffect(0.7).tint(KinoTheme.Palette.onlineGreen)
+                            KinoIrisLoader().scaleEffect(0.7).tint(KinoTheme.Palette.onlineGreen)
                         } else {
                             Image(systemName: "checkmark.shield").font(.system(size: 11))
                         }
@@ -751,7 +751,7 @@ struct ConfigCenterSheet: View {
                 switch lanWebServer.state {
                 case .starting:
                     HStack(spacing: 10) {
-                        ProgressView().tint(KinoTheme.Palette.amber)
+                        KinoIrisLoader().tint(KinoTheme.Palette.amber)
                         Text("正在启动本地配置页面服务...")
                             .font(KinoTheme.Typography.meta)
                             .foregroundStyle(KinoTheme.Palette.textSecondary)
@@ -1374,7 +1374,7 @@ private struct MountedDriveEditorSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .kinoThemedColorScheme()
         .onAppear {
             if let existing {
                 name = existing.name

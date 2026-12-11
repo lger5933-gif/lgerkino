@@ -18,6 +18,7 @@ public enum BiliDetailTarget: Identifiable, Hashable, Sendable {
 /// Pure Obsidian + Warm Amber detail page for Bilibili UGC videos & Bangumi seasons.
 /// Features Wbi DASH 4K/HDR playback launch, 分P/合集/番剧选集 switching, and restrained Like/Coin/Favorite + Long-Press Triple Combo.
 struct BilibiliDetailView: View {
+    @Environment(\.kinoGlassTheme) private var glassTheme
     @EnvironmentObject private var container: AppContainer
     @EnvironmentObject private var bili: BilibiliClient
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -54,15 +55,15 @@ struct BilibiliDetailView: View {
     @State private var isCachingOffline: Bool = false
 
     private var canvasColor: Color {
-        coverPaint?.color ?? KinoTheme.Palette.canvas
+        KinoPaintStyle.canvas(coverPaint, glassTheme)
     }
 
     private var primaryInk: Color {
-        coverPaint?.primaryInk ?? KinoTheme.Palette.textPrimary
+        KinoPaintStyle.primaryInk(coverPaint, glassTheme)
     }
 
     private var secondaryInk: Color {
-        coverPaint?.secondaryInk ?? KinoTheme.Palette.textSecondary
+        KinoPaintStyle.secondaryInk(coverPaint, glassTheme)
     }
 
     private let qualityChoices: [(qn: Int, label: String)] = [
@@ -113,7 +114,7 @@ struct BilibiliDetailView: View {
 
                     if isLoading {
                         HStack(spacing: 10) {
-                            ProgressView().tint(accentPalette.primary)
+                            KinoIrisLoader().tint(accentPalette.primary)
                             Text("正在加载 Bilibili 详情…")
                                 .font(KinoTheme.Typography.meta)
                                 .foregroundStyle(secondaryInk)
@@ -328,14 +329,33 @@ struct BilibiliDetailView: View {
                 .foregroundStyle(primaryInk)
                 .fixedSize(horizontal: false, vertical: true)
 
-            HStack(spacing: 8) {
-                Text("\(BiliNumberFormatter.compact(detail.viewCount)) 次播放")
-                Text("·")
-                Text("\(BiliNumberFormatter.compact(detail.danmuCount)) 条弹幕")
-                if !detail.bvid.isEmpty {
-                    Text("·")
-                    Text(detail.bvid)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 12) {
+                    HStack(spacing: 3) {
+                        Image(systemName: "play.rectangle")
+                        Text(BiliNumberFormatter.compact(detail.viewCount))
+                    }
+                    HStack(spacing: 3) {
+                        Image(systemName: "text.bubble")
+                        Text(BiliNumberFormatter.compact(detail.danmuCount))
+                    }
+                    if detail.durationSeconds > 0 {
+                        HStack(spacing: 3) {
+                            Image(systemName: "clock")
+                            Text(PlayerTimeFormatter.format(TimeInterval(detail.durationSeconds)))
+                        }
+                    }
                 }
+                HStack(spacing: 8) {
+                    if detail.pubDate > 0 {
+                        Text(BiliDateText.full(detail.pubDate))
+                    }
+                    if !detail.bvid.isEmpty {
+                        Text(detail.bvid)
+                            .textSelection(.enabled)
+                    }
+                }
+                .opacity(0.8)
             }
             .font(.system(size: 12, weight: .medium, design: .rounded).monospacedDigit())
             .foregroundStyle(secondaryInk)
@@ -992,29 +1012,16 @@ struct BilibiliVideoGridCard: View {
                             .strokeBorder(KinoTheme.Palette.hairline, lineWidth: 0.5)
                     }
 
-                HStack(spacing: 6) {
-                    if card.viewCount > 0 {
-                        HStack(spacing: 3) {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 8.5))
-                            Text(card.formattedViews)
-                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                        }
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2.5)
-                        .background(Color.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                    }
-
-                    Spacer()
-
+                // List cards stay quiet: only the duration. Plays, danmaku and upload time live on the detail page.
+                HStack {
+                    Spacer(minLength: 0)
                     if !card.formattedDuration.isEmpty {
                         Text(card.formattedDuration)
-                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.white)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2.5)
-                            .background(Color.black.opacity(0.66), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                     }
                 }
                 .padding(6)
@@ -1042,9 +1049,15 @@ struct BilibiliVideoGridCard: View {
                 .frame(minHeight: 36, alignment: .topLeading)
 
             HStack(spacing: 5) {
-                Image(systemName: "person.circle")
-                    .font(.system(size: 11))
+                Text("UP")
+                    .font(.system(size: 8, weight: .heavy))
                     .foregroundStyle(KinoTheme.Palette.textTertiary)
+                    .padding(.horizontal, 2.5)
+                    .padding(.vertical, 0.5)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                            .strokeBorder(KinoTheme.Palette.textTertiary, lineWidth: 0.7)
+                    }
                 Text(card.authorName.isEmpty ? "Bilibili" : card.authorName)
                     .font(KinoTheme.Typography.meta)
                     .foregroundStyle(KinoTheme.Palette.textSecondary)
@@ -1057,5 +1070,39 @@ struct BilibiliVideoGridCard: View {
                 }
             }
         }
+    }
+}
+
+/// Bilibili-style dates: "刚刚 / 5分钟前 / 3小时前 / 昨天 / 12-01 / 2023-12-01" and a full "2024-12-01 18:30".
+enum BiliDateText {
+    private static func formatter(_ pattern: String) -> DateFormatter {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = pattern
+        return f
+    }
+
+    private static let dayFormatter = formatter("MM-dd")
+    private static let yearFormatter = formatter("yyyy-MM-dd")
+    private static let fullFormatter = formatter("yyyy-MM-dd HH:mm")
+
+    static func relative(_ timestamp: TimeInterval, now: Date = Date()) -> String {
+        guard timestamp > 0 else { return "" }
+        let date = Date(timeIntervalSince1970: timestamp)
+        let diff = now.timeIntervalSince(date)
+        if diff < 60 { return "刚刚" }
+        if diff < 3600 { return "\(Int(diff / 60))分钟前" }
+        if diff < 86_400 { return "\(Int(diff / 3600))小时前" }
+        let calendar = Calendar.current
+        if calendar.isDateInYesterday(date) { return "昨天" }
+        if calendar.component(.year, from: date) == calendar.component(.year, from: now) {
+            return dayFormatter.string(from: date)
+        }
+        return yearFormatter.string(from: date)
+    }
+
+    static func full(_ timestamp: TimeInterval) -> String {
+        guard timestamp > 0 else { return "" }
+        return fullFormatter.string(from: Date(timeIntervalSince1970: timestamp))
     }
 }

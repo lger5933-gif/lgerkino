@@ -65,7 +65,7 @@ struct CatVodLANFixSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .kinoThemedColorScheme()
         .onAppear {
             localIP = CatVodLANScanner.localWiFiIPv4()
             subnetPrefix = CatVodLANScanner.subnetPrefix()

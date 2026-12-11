@@ -7,6 +7,7 @@ import SwiftUI
 /// - Dynamic Category pills + collapsible multi-dimensional Filter drawer
 /// - Adaptive poster grid with infinite scroll pagination
 struct CinemaView: View {
+    @Environment(\.kinoGlassTheme) private var glassTheme
     @EnvironmentObject private var container: AppContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dismiss) private var dismiss
@@ -322,7 +323,7 @@ struct CinemaView: View {
             } label: {
                 HStack(spacing: 6) {
                     if isRefreshingSWR || isLoading {
-                        ProgressView()
+                        KinoIrisLoader()
                             .scaleEffect(0.65)
                             .tint(KinoTheme.Palette.amber)
                     } else if isAggregatedActive {
@@ -921,7 +922,7 @@ struct CinemaView: View {
                 if isLoadingMore {
                     HStack {
                         Spacer()
-                        ProgressView()
+                        KinoIrisLoader()
                             .tint(KinoTheme.Palette.amber)
                         Spacer()
                     }

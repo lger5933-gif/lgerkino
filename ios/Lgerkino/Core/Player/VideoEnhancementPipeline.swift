@@ -667,10 +667,16 @@ public final class VideoEnhancementController: ObservableObject {
         if playerLayer?.isHidden == true {
             playerLayer?.isHidden = false
         }
-        let showOverlay = effective.anyEnabled && allowed && status.active && !pipeline.isStarved()
+        let starvedNow = pipeline.isStarved()
+        let showOverlay = effective.anyEnabled && allowed && status.active && !starvedNow
         if displayLayer.isHidden == showOverlay {
             displayLayer.isHidden = !showOverlay
         }
+        recoverStalledOutputIfNeeded(
+            starved: starvedNow,
+            wanted: effective.anyEnabled && allowed && sourceIsHDR != true,
+            playing: player.timeControlStatus == .playing
+        )
 
         let desiredItem: AVPlayerItem? = effective.anyEnabled ? player.currentItem : nil
         if desiredItem !== currentItem || (desiredItem != nil && videoOutput == nil) {
@@ -703,6 +709,29 @@ public final class VideoEnhancementController: ObservableObject {
         }
 
         pipeline.setOptions(effective)
+    }
+
+    private var lastFreshOverlayAt: CFTimeInterval = 0
+    private var lastOutputRebuildAt: CFTimeInterval = 0
+
+    /// AVPlayerItemVideoOutput occasionally stops vending frames after a seek. The native layer underneath keeps
+    /// the picture moving, but enhancement would stay off: once frames have been fresh and then stall for 1.2s
+    /// of playback, re-create the output (at most every 3s, and only once per fresh period -> no loops).
+    private func recoverStalledOutputIfNeeded(starved: Bool, wanted: Bool, playing: Bool) {
+        guard !externalMode, wanted, playing, videoOutput != nil else { return }
+        let now = CACurrentMediaTime()
+        if !starved {
+            lastFreshOverlayAt = now
+            return
+        }
+        guard lastFreshOverlayAt > 0,
+              now - lastFreshOverlayAt > 1.2,
+              now - lastOutputRebuildAt > 3 else { return }
+        lastOutputRebuildAt = now
+        lastFreshOverlayAt = 0
+        detachOutput()
+        pipeline.discontinuity()
+        // refreshState (next 120ms tick) attaches a fresh output and timebase.
     }
 
     private func applyStatus(_ next: VideoEnhancementStatus) {
@@ -948,6 +977,8 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     private var lastSinkEnqueueAt: CFTimeInterval = 0
     /// Host time the current uninterrupted run of enqueued frames started (hysteresis for overlay hand-off).
     private var feedStartAt: CFTimeInterval = 0
+    /// Highest presentation time handed to the display layer since the last flush (item seconds).
+    private var lastEnqueuedPTS: Double = -.infinity
 
     // Metal GPU processors (iOS 16+)
     #if canImport(Metal)
@@ -1120,11 +1151,25 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         pendingLock.lock()
         let last = lastSinkEnqueueAt
         let start = feedStartAt
+        let newestPTS = lastEnqueuedPTS
         pendingLock.unlock()
         // Paused: the overlay may keep its still image, unless it was flushed (seek) and has nothing new yet.
-        guard CMTimebaseGetRate(sink.timebase) > 0 else { return last == 0 }
+        let rate = Double(CMTimebaseGetRate(sink.timebase))
+        guard rate > 0 else { return last == 0 }
         let now = CACurrentMediaTime()
-        return now - last > Self.starvedAfterSeconds || now - start < Self.presentableAfterSeconds
+        if now - last > Self.starvedAfterSeconds || now - start < Self.presentableAfterSeconds {
+            return true
+        }
+        // Frames still arrive but are behind the clock: the layer drops them and the picture freezes while
+        // audio runs (seen after +10s seeks). Treat as starved and require a fresh run before showing again.
+        let clock = CMTimebaseGetTime(sink.timebase).seconds
+        if clock.isFinite, newestPTS.isFinite, clock - newestPTS > 0.3 * max(rate, 1) {
+            pendingLock.lock()
+            feedStartAt = now
+            pendingLock.unlock()
+            return true
+        }
+        return false
     }
 
     func setOptions(_ next: PipelineRuntimeOptions) {
@@ -1192,6 +1237,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         pauseSnapDone = false
         lastSinkEnqueueAt = 0
         feedStartAt = 0
+        lastEnqueuedPTS = -.infinity
         pendingLock.unlock()
         sink.flush(removingImage: removingImage)
     }
@@ -1228,6 +1274,9 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             pauseSnapDone = true
         } else {
             pauseSnapDone = false
+        }
+        if let newest = ready.map({ CMSampleBufferGetPresentationTimeStamp($0.sample).seconds }).max(), newest.isFinite {
+            lastEnqueuedPTS = max(lastEnqueuedPTS, newest)
         }
         if !ready.isEmpty || pauseSnap != nil {
             let hostNow = CACurrentMediaTime()
