@@ -130,6 +130,8 @@ struct WatchNowView: View {
     @State private var scrollOffset: CGFloat = 0
     @State private var selectedHeroIndex: Int = 0
     @State private var heroPaint: KinoCoverPaint?
+    @State private var heroRestOffset: CGFloat?
+    @State private var heroRestDeadline = Date().addingTimeInterval(1.2)
     @State private var biliRecentHistory: [BiliVideoCard] = []
     @State private var showingConfigCenter: Bool = false
 
@@ -170,6 +172,20 @@ struct WatchNowView: View {
                     .ignoresSafeArea()
                     .animation(.easeInOut(duration: 0.38), value: heroPaint?.red)
 
+                if !upNextEntries.isEmpty {
+                    KinoHeroBackdropStage(
+                        urls: upNextEntries.map { KinoHeroArtwork.highResPoster($0.posterURL) },
+                        index: safeHeroIndex,
+                        height: heroStageHeight,
+                        scrollDelta: heroScrollDelta,
+                        mistStart: 0.46,
+                        onPaintResolved: { paint in
+                            heroPaint = paint
+                            KinoAmbientLight.shared.update(from: paint)
+                        }
+                    )
+                }
+
                 ScrollView(showsIndicators: false) {
                     VStack(spacing: 0) {
                         heroSection
@@ -199,9 +215,17 @@ struct WatchNowView: View {
                 }
                 .coordinateSpace(name: "watchNowScroll")
                 .onPreferenceChange(WatchNowScrollOffsetKey.self) { value in
-                    scrollOffset = value
+                    if heroRestOffset == nil || Date() < heroRestDeadline {
+                        heroRestOffset = value
+                    }
+                    let floor = (heroRestOffset ?? 0) - heroStageHeight - 120
+                    let clamped = max(value, floor)
+                    if abs(clamped - scrollOffset) > 0.5 {
+                        scrollOffset = clamped
+                    }
                 }
                 .ignoresSafeArea(edges: .top)
+                .kinoSoftScrollEdge()
             }
             .readViewportWidth($viewportWidth)
             .navigationDestination(for: Route.self) { route in
@@ -249,71 +273,59 @@ struct WatchNowView: View {
 
     // MARK: - Full-Bleed Up Next Hero Carousel
 
+    private var heroStageHeight: CGFloat {
+        if horizontalSizeClass == .regular { return 560 }
+        return min(max(viewportWidth * 1.42, 500), 640)
+    }
+
+    private var safeHeroIndex: Int {
+        guard !upNextEntries.isEmpty else { return 0 }
+        return min(max(0, selectedHeroIndex), upNextEntries.count - 1)
+    }
+
+    private var heroScrollDelta: CGFloat {
+        scrollOffset - (heroRestOffset ?? scrollOffset)
+    }
+
     private var heroSection: some View {
-        ZStack(alignment: .top) {
-            if let entry = activeHeroEntry {
-                KinoFullBleedBackdrop(
-                    urlString: entry.posterURL,
-                    height: heroHeight,
-                    scrollOffset: scrollOffset,
-                    onPaintResolved: { paint in
-                        heroPaint = paint
-                        KinoAmbientLight.shared.update(from: paint)
-                    }
-                )
+        let hPad = KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular)
+        let contentStartsBelowSafeArea = (heroRestOffset ?? 0) > 1
+        return VStack(spacing: 0) {
+            topBarOverlay
+                .padding(.top, contentStartsBelowSafeArea ? 6 : (horizontalSizeClass == .regular ? 20 : 54))
+                .padding(.horizontal, hPad)
+
+            Spacer(minLength: 20)
+
+            if upNextEntries.isEmpty {
+                emptyHeroContent
             } else {
-                LinearGradient(
-                    colors: glassTheme == .daylight
-                        ? [accentPalette.primary.opacity(0.20), KinoTheme.Palette.canvas]
-                        : [
-                            accentPalette.deep.opacity(0.45),
-                            Color(hex: 0x0F172A),
-                            KinoTheme.Palette.canvas
-                        ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: heroHeight)
-                .ignoresSafeArea(edges: .top)
-            }
-
-            VStack(spacing: 0) {
-                topBarOverlay
-                    .padding(.top, horizontalSizeClass == .regular ? 20 : 54)
-                    .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
-
-                Spacer(minLength: 20)
-
-                if upNextEntries.isEmpty {
-                    emptyHeroContent
-                } else {
-                    TabView(selection: $selectedHeroIndex) {
-                        ForEach(Array(upNextEntries.enumerated()), id: \.element.id) { index, entry in
-                            heroEntryContent(entry)
-                                .tag(index)
-                        }
-                    }
-                    .tabViewStyle(.page(indexDisplayMode: .never))
-                    .frame(height: 270)
-
-                    if upNextEntries.count > 1 {
-                        heroPageDots
-                            .padding(.top, 6)
+                TabView(selection: $selectedHeroIndex) {
+                    ForEach(Array(upNextEntries.enumerated()), id: \.element.id) { index, entry in
+                        heroEntryContent(entry)
+                            .tag(index)
                     }
                 }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .frame(height: 262)
+
+                if upNextEntries.count > 1 {
+                    heroPageDots
+                        .padding(.top, 4)
+                }
             }
-            .padding(.bottom, 22)
-            .frame(height: heroHeight)
         }
+        .padding(.bottom, 20)
+        .frame(height: max(340, heroStageHeight - (heroRestOffset ?? 0)))
     }
 
     private var topBarOverlay: some View {
         HStack {
             Text("现在观看")
-                .font(.system(size: 16, weight: .semibold, design: .rounded))
-                .foregroundStyle(primaryInk.opacity(0.92))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
+                .font(.system(size: 17, weight: .semibold, design: .rounded))
+                .foregroundStyle(KinoTheme.Palette.textPrimary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
                 .kinoLiquidGlass(interactive: false, in: Capsule(style: .continuous))
 
             Spacer()
@@ -350,60 +362,68 @@ struct WatchNowView: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(primaryInk)
-                    .frame(width: 38, height: 38)
+                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    .frame(width: 40, height: 40)
                     .kinoLiquidGlass(interactive: true, in: Circle())
             }
         }
     }
 
     private func heroEntryContent(_ entry: WatchNowEntry) -> some View {
-        VStack(spacing: 10) {
-            Text("待播清单")
-                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                .tracking(1.2)
+        VStack(spacing: 9) {
+            Text(entry.kind == .bilibili ? "继续观看 · 哔哩哔哩" : "继续观看 · \(entry.sourceName)")
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .tracking(0.6)
                 .foregroundStyle(secondaryInk)
+                .lineLimit(1)
+                .padding(.horizontal, 32)
 
             Text(entry.title)
                 .font(KinoTheme.Typography.heroDisplay)
                 .foregroundStyle(primaryInk)
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
+                .minimumScaleFactor(0.8)
                 .padding(.horizontal, 24)
 
-            Text("\(KinoEpisodeTitle.clean(entry.episodeLabel)) · \(entry.sourceName)")
-                .font(.system(size: 13.5, weight: .medium))
-                .foregroundStyle(secondaryInk)
-                .lineLimit(1)
-
-            if entry.duration > 0 {
-                VStack(spacing: 6) {
-                    GeometryReader { barGeo in
-                        ZStack(alignment: .leading) {
-                            Capsule(style: .continuous)
-                                .fill(primaryInk.opacity(0.22))
-                            Capsule(style: .continuous)
-                                .fill(accentPalette.primary)
-                                .frame(width: max(8, barGeo.size.width * entry.progressFraction))
-                        }
-                    }
-                    .frame(width: 148, height: 4)
-
-                    Text(entry.resumeTimeText)
-                        .font(.system(size: 12, weight: .medium, design: .rounded).monospacedDigit())
-                        .foregroundStyle(secondaryInk)
-                }
-                .padding(.top, 2)
+            let episode = KinoEpisodeTitle.clean(entry.episodeLabel)
+            if !episode.isEmpty {
+                Text(episode)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(secondaryInk)
+                    .lineLimit(1)
+                    .padding(.horizontal, 32)
             }
 
             KinoCapsulePlayButton(
-                title: "继续",
+                title: "继续播放",
                 systemImage: "play.fill",
                 accentColor: accentPalette.primary
             ) {
                 openWatchNowEntry(entry)
             }
-            .padding(.top, 6)
+            .padding(.top, 4)
+
+            if entry.duration > 0 {
+                HStack(spacing: 8) {
+                    GeometryReader { barGeo in
+                        ZStack(alignment: .leading) {
+                            Capsule(style: .continuous)
+                                .fill(primaryInk.opacity(0.20))
+                            Capsule(style: .continuous)
+                                .fill(primaryInk.opacity(0.88))
+                                .frame(width: max(4, barGeo.size.width * entry.progressFraction))
+                        }
+                    }
+                    .frame(width: 120, height: 3.5)
+
+                    Text(entry.resumeTimeText)
+                        .font(.system(size: 11.5, weight: .medium, design: .rounded).monospacedDigit())
+                        .foregroundStyle(secondaryInk)
+                        .lineLimit(1)
+                }
+                .padding(.top, 2)
+            }
         }
         .frame(maxWidth: .infinity)
     }
@@ -458,18 +478,18 @@ struct WatchNowView: View {
         HStack(spacing: 6) {
             ForEach(0..<upNextEntries.count, id: \.self) { idx in
                 Capsule(style: .continuous)
-                    .fill(idx == selectedHeroIndex ? primaryInk : primaryInk.opacity(0.32))
-                    .frame(width: idx == selectedHeroIndex ? 16 : 6, height: 6)
+                    .fill(idx == safeHeroIndex ? primaryInk : primaryInk.opacity(0.30))
+                    .frame(width: idx == safeHeroIndex ? 16 : 6, height: 6)
                     .animation(KinoTheme.Motion.snappy, value: selectedHeroIndex)
             }
         }
     }
 
-    // MARK: - Continue Watching Shelf (16:9 Cards + Progress Ring Badge + Heart Button)
+    // MARK: - Continue Watching Shelf (TV-app style 16:9 cards with inline progress)
 
     private var continueWatchingShelf: some View {
         let hPad = KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular)
-        let cardWidth: CGFloat = horizontalSizeClass == .regular ? 248 : 220
+        let cardWidth: CGFloat = horizontalSizeClass == .regular ? 280 : 236
         let cardHeight: CGFloat = cardWidth * 9 / 16
 
         return VStack(alignment: .leading, spacing: 12) {
@@ -479,71 +499,88 @@ struct WatchNowView: View {
             .padding(.horizontal, hPad)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 14) {
+                LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(container.store.history.prefix(16)) { hist in
                         let isFav = container.store.isFavorited(showId: hist.id)
-                        VStack(alignment: .leading, spacing: 7) {
-                            ZStack {
-                                KinoPosterImage(
-                                    urlString: hist.vodPic,
-                                    cornerRadius: 14,
-                                    maxPixelSize: 480,
-                                    showBorder: true
-                                )
-                                .frame(width: cardWidth, height: cardHeight)
-
-                                VStack {
-                                    HStack {
-                                        Button {
-                                            KinoHaptics.shared.tap()
-                                            _ = container.store.toggleFavorite(from: hist.asVodItem)
-                                        } label: {
-                                            Image(systemName: isFav ? "heart.fill" : "heart")
-                                                .font(.system(size: 12, weight: .semibold))
-                                                .foregroundStyle(isFav ? accentPalette.primary : .white)
-                                                .frame(width: 28, height: 28)
-                                                .kinoLiquidGlass(interactive: true, in: Circle())
-                                        }
-                                        .buttonStyle(.plain)
-
-                                        Spacer()
-                                    }
-                                    Spacer()
-                                    HStack {
-                                        Spacer()
-                                        HStack(spacing: 5) {
-                                            CircularProgressGlyph(
-                                                progress: hist.progressFraction,
-                                                tint: accentPalette.bright
-                                            )
-                                            Text("\(Int((hist.progressFraction * 100).rounded()))%")
-                                                .font(KinoTheme.Typography.progressMetric)
-                                                .foregroundStyle(.white)
-                                        }
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 4)
-                                        .background(Color.black.opacity(0.66), in: Capsule(style: .continuous))
-                                    }
-                                }
-                                .padding(8)
-                            }
-                            .frame(width: cardWidth, height: cardHeight)
-
-                            Text(hist.vodName)
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(primaryInk)
-                                .lineLimit(1)
-
-                            Text("\(KinoEpisodeTitle.clean(hist.episodeName)) · \(hist.siteName)")
-                                .font(.system(size: 11.5, weight: .regular))
-                                .foregroundStyle(secondaryInk)
-                                .lineLimit(1)
-                        }
-                        .frame(width: cardWidth, alignment: .leading)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
+                        Button {
                             KinoHaptics.shared.tap()
                             navPath.append(.vodDetail(VodDetailRoute(item: hist.asVodItem)))
+                        } label: {
+                            VStack(alignment: .leading, spacing: 7) {
+                                ZStack(alignment: .bottomLeading) {
+                                    KinoPosterImage(
+                                        urlString: hist.vodPic,
+                                        cornerRadius: 16,
+                                        maxPixelSize: 480,
+                                        showBorder: true
+                                    )
+                                    .frame(width: cardWidth, height: cardHeight)
+
+                                    LinearGradient(
+                                        colors: [Color.clear, Color.black.opacity(0.66)],
+                                        startPoint: UnitPoint(x: 0.5, y: 0.45),
+                                        endPoint: .bottom
+                                    )
+                                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    .allowsHitTesting(false)
+
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        HStack(spacing: 5) {
+                                            if isFav {
+                                                Image(systemName: "heart.fill")
+                                                    .font(.system(size: 9.5, weight: .bold))
+                                                    .foregroundStyle(accentPalette.bright)
+                                            }
+                                            Text(KinoEpisodeTitle.clean(hist.episodeName))
+                                                .font(.system(size: 11.5, weight: .semibold))
+                                                .foregroundStyle(Color.white.opacity(0.94))
+                                                .lineLimit(1)
+                                            Spacer(minLength: 4)
+                                            Text("\(Int((hist.progressFraction * 100).rounded()))%")
+                                                .font(KinoTheme.Typography.progressMetric)
+                                                .foregroundStyle(Color.white.opacity(0.84))
+                                        }
+                                        GeometryReader { bar in
+                                            ZStack(alignment: .leading) {
+                                                Capsule(style: .continuous)
+                                                    .fill(Color.white.opacity(0.28))
+                                                Capsule(style: .continuous)
+                                                    .fill(Color.white)
+                                                    .frame(width: max(4, bar.size.width * hist.progressFraction))
+                                            }
+                                        }
+                                        .frame(height: 3.5)
+                                    }
+                                    .padding(.horizontal, 11)
+                                    .padding(.bottom, 10)
+                                }
+                                .frame(width: cardWidth, height: cardHeight)
+
+                                Text(hist.vodName)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(primaryInk)
+                                    .lineLimit(1)
+
+                                Text(hist.siteName)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(secondaryInk)
+                                    .lineLimit(1)
+                            }
+                            .frame(width: cardWidth, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
+                        .contextMenu {
+                            Button {
+                                _ = container.store.toggleFavorite(from: hist.asVodItem)
+                            } label: {
+                                Label(isFav ? "取消收藏" : "收藏", systemImage: isFav ? "heart.slash" : "heart")
+                            }
+                            Button(role: .destructive) {
+                                container.store.removeHistory(id: hist.id)
+                            } label: {
+                                Label("从继续观看移除", systemImage: "trash")
+                            }
                         }
                     }
                 }
@@ -665,7 +702,7 @@ struct WatchNowView: View {
                                 }
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
-                                .kinoLiquidGlass(interactive: true, in: Capsule(style: .continuous))
+                                .kinoGlassCard(cornerRadius: 16, tintOpacity: 0.62)
                             }
                             .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
                         }
@@ -717,7 +754,7 @@ struct WatchNowView: View {
         } label: {
             HStack(spacing: 4) {
                 Text(title)
-                    .font(.system(size: 19, weight: .bold))
+                    .font(.system(size: 21, weight: .bold))
                     .foregroundStyle(primaryInk)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 13, weight: .bold))

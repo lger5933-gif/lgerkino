@@ -508,7 +508,7 @@ struct MoreHubView: View {
             VStack(spacing: 0) {
                 toggleRow(icon: "waveform.path.ecg", title: "120Hz ProMotion 高刷", isOn: $container.proMotion120HzEnabled)
                 rowDivider
-                toggleRow(icon: "sparkles.tv", title: "智能补帧 30fps", isOn: $container.smartFrameInterpolation60FPS)
+                toggleRow(icon: "sparkles.tv", title: "智能补帧（30/60fps 自适应）", isOn: $container.smartFrameInterpolation60FPS)
                 rowDivider
                 toggleRow(icon: "wand.and.stars", title: "原生画质增强 (超分/锐化)", isOn: $container.nativeQualityEnhancement)
                 rowDivider

@@ -68,6 +68,17 @@ public enum KinoGlassTheme: String, CaseIterable, Identifiable, Codable, Sendabl
     }
 }
 
+public extension KinoGlassTheme {
+    /// The glass actually drawn in a given color scheme. A light theme rendered inside a forced-dark
+    /// context (player, its sheets, inline video chrome) must draw dark glass: text colors follow the
+    /// trait's scheme, so white "daylight" glass there produced white-on-white, unreadable labels.
+    func resolved(for scheme: ColorScheme) -> KinoGlassTheme {
+        if scheme == .dark && self == .daylight { return .obsidian }
+        if scheme == .light && self != .daylight { return .daylight }
+        return self
+    }
+}
+
 private struct KinoGlassThemeKey: EnvironmentKey {
     static let defaultValue: KinoGlassTheme = .obsidian
 }

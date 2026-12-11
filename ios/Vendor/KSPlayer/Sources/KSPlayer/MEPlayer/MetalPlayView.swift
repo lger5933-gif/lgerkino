@@ -237,6 +237,8 @@ extension MetalPlayView {
                 metalView.draw(pixelBuffer: pixelBuffer, display: options.display, size: size)
             }
             renderSource?.setVideo(time: cmtime, position: frame.position)
+            // [Lgerkino] frozen-picture watchdog heartbeat
+            options.videoFrameRendered?(cmtime)
         }
     }
 

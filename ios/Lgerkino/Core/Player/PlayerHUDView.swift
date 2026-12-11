@@ -1448,10 +1448,10 @@ struct PlayerHUDView: View {
             VStack(spacing: 10) {
                 Toggle(isOn: $container.smartFrameInterpolation60FPS) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("智能补帧 30fps")
+                        Text("智能补帧")
                             .font(KinoTheme.Typography.cardTitle)
                             .foregroundStyle(KinoTheme.Palette.textPrimary)
-                        Text("24/25fps 片源轻量补帧至 30fps，流畅度约等于 1.25 倍速；1.2 倍速及以上自动停用")
+                        Text("24/25fps 片源补到 30fps；设备够快时自动升到 60fps 均匀节拍，发热或跟不上时自动降级")
                             .font(KinoTheme.Typography.micro)
                             .foregroundStyle(KinoTheme.Palette.textTertiary)
                     }

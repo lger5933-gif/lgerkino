@@ -24,6 +24,9 @@ struct DiscoverView: View {
     @State private var scrollOffset: CGFloat = 0
     @State private var selectedHeroIndex: Int = 0
     @State private var heroPaint: KinoCoverPaint?
+    /// Resting scroll offset (content inset differs per device); the hero stage is driven by the delta from it.
+    @State private var heroRestOffset: CGFloat?
+    @State private var heroRestDeadline = Date().addingTimeInterval(1.2)
 
     @State private var activeMediaFilter: DiscoverMediaType? = nil
     @State private var showingFilterSheet: Bool = false
@@ -94,6 +97,20 @@ struct DiscoverView: View {
                     .ignoresSafeArea()
                     .animation(.easeInOut(duration: 0.38), value: heroPaint?.red)
 
+                if !heroCandidates.isEmpty {
+                    KinoHeroBackdropStage(
+                        urls: heroCandidates.map { heroArtwork(for: $0) },
+                        index: safeHeroIndex,
+                        height: heroStageHeight,
+                        scrollDelta: heroScrollDelta,
+                        mistStart: horizontalSizeClass == .regular ? 0.40 : 0.50,
+                        onPaintResolved: { paint in
+                            heroPaint = paint
+                            KinoAmbientLight.shared.update(from: paint)
+                        }
+                    )
+                }
+
                 ScrollView(showsIndicators: false) {
                     VStack(spacing: 0) {
                         heroSection
@@ -128,8 +145,15 @@ struct DiscoverView: View {
                 }
                 .coordinateSpace(name: "discoverScroll")
                 .onPreferenceChange(DiscoverScrollOffsetKey.self) { val in
-                    // Clamp scrollOffset past heroHeight to lock 120Hz scrolling on shelves
-                    scrollOffset = min(val, heroHeight)
+                    if heroRestOffset == nil || Date() < heroRestDeadline {
+                        heroRestOffset = val
+                    }
+                    // Stop invalidating the hero stage once it is fully scrolled away (keeps shelves at 120Hz).
+                    let floor = (heroRestOffset ?? 0) - heroStageHeight - 120
+                    let clamped = max(val, floor)
+                    if abs(clamped - scrollOffset) > 0.5 {
+                        scrollOffset = clamped
+                    }
                 }
                 .refreshable {
                     await discover.loadAll(
@@ -142,6 +166,7 @@ struct DiscoverView: View {
                     )
                 }
                 .ignoresSafeArea(edges: .top)
+                .kinoSoftScrollEdge()
 
                 floatingTopControls
                     .padding(.top, horizontalSizeClass == .regular ? 14 : 6)
@@ -281,27 +306,31 @@ struct DiscoverView: View {
 
     // MARK: - Full-Bleed Hero Carousel
 
+    private var heroStageHeight: CGFloat {
+        if horizontalSizeClass == .regular { return 560 }
+        // Portrait key art (2:3) on iPhone: show nearly the whole poster instead of a centre crop of a 16:9 still.
+        return min(max(viewportWidth * 1.42, 500), 640)
+    }
+
+    private var safeHeroIndex: Int {
+        guard !heroCandidates.isEmpty else { return 0 }
+        return min(max(0, selectedHeroIndex), heroCandidates.count - 1)
+    }
+
+    private var heroScrollDelta: CGFloat {
+        scrollOffset - (heroRestOffset ?? scrollOffset)
+    }
+
+    private func heroArtwork(for item: DiscoverItem) -> String {
+        if horizontalSizeClass != .regular, !item.posterURL.isEmpty {
+            return KinoHeroArtwork.highResPoster(item.posterURL)
+        }
+        return item.heroArtworkURL
+    }
+
     private var heroSection: some View {
         ZStack(alignment: .bottom) {
-            if let hero = activeHeroItem {
-                KinoFullBleedBackdrop(
-                    urlString: hero.heroArtworkURL,
-                    height: heroHeight,
-                    scrollOffset: scrollOffset,
-                    onPaintResolved: { paint in
-                        heroPaint = paint
-                        KinoAmbientLight.shared.update(from: paint)
-                    }
-                )
-            } else {
-                LinearGradient(
-                    colors: glassTheme == .daylight ? [accentPalette.primary.opacity(0.20), KinoTheme.Palette.canvas] : [accentPalette.deep.opacity(0.42), Color(hex: 0x0F172A), KinoTheme.Palette.canvas],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: heroHeight)
-                .ignoresSafeArea(edges: .top)
-            }
+            Color.clear
 
             if !heroCandidates.isEmpty {
                 VStack(spacing: 8) {
@@ -329,7 +358,8 @@ struct DiscoverView: View {
                 .padding(.bottom, 64)
             }
         }
-        .frame(height: heroHeight)
+        // The artwork stage is pinned behind the ScrollView; this transparent block only reserves its space.
+        .frame(height: max(260, heroStageHeight - (heroRestOffset ?? 0)))
     }
 
     private func heroSlideContent(_ item: DiscoverItem) -> some View {

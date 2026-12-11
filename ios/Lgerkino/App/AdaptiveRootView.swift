@@ -83,7 +83,8 @@ struct AdaptiveRootView: View {
         .fullScreenCover(item: $container.activePlaybackRequest) { request in
             FullScreenPlayerView(request: request)
                 .environmentObject(container)
-                .environment(\.kinoGlassTheme, container.glassTheme)
+                // Daylight glass inside the always-dark player made white text sit on white cards.
+                .environment(\.kinoGlassTheme, container.glassTheme.resolved(for: .dark))
                 .environment(\.kinoAccentPalette, container.accentPalette)
                 // The cinema player is always dark, whatever the app theme.
                 .environment(\.colorScheme, .dark)
@@ -455,7 +456,8 @@ struct AdaptiveRootView: View {
 // MARK: - Silky Floating Liquid Glass Dock
 
 private struct FloatingGlassDock: View {
-    @Environment(\.kinoGlassTheme) private var glassTheme
+    @Environment(\.kinoGlassTheme) private var rawGlassTheme
+    @Environment(\.colorScheme) private var dockScheme
 
     let tabs: [AppTab]
     let selectedTab: AppTab
@@ -464,55 +466,133 @@ private struct FloatingGlassDock: View {
     var isWideIsland: Bool = false
     let onSelect: (AppTab) -> Void
 
+    /// Finger-tracking index while the user drags across the dock (system tab-bar behaviour).
+    @State private var scrubIndex: Int?
+    @State private var scrubStartIndex: Int?
+    @State private var dockWidth: CGFloat = 0
+
+    private var glassTheme: KinoGlassTheme { rawGlassTheme.resolved(for: dockScheme) }
+    /// One spring for every pill movement: critically-damped enough to never wobble, fast enough to feel direct.
+    private static let glide = Animation.spring(response: 0.34, dampingFraction: 0.82)
+
     var body: some View {
         let isTranslucent = glassTheme.isLightGlass
+        let selectedIndex = tabs.firstIndex(of: selectedTab) ?? 0
+        let highlighted = scrubIndex ?? selectedIndex
+        let isScrubbing = scrubIndex != nil
         KinoGlassGroup(spacing: 6) {
             HStack(spacing: isWideIsland ? 6 : 2) {
-                ForEach(tabs) { tab in
-                    let isSelected = selectedTab == tab
+                ForEach(Array(tabs.enumerated()), id: \.offset) { idx, tab in
+                    let isOn = idx == highlighted
                     Button {
                         onSelect(tab)
                     } label: {
                         VStack(spacing: 3) {
-                            Image(systemName: isSelected ? tab.selectedSystemImage : tab.systemImage)
-                                .font(.system(size: 16.5, weight: isSelected ? .semibold : .regular))
-                                .scaleEffect(isSelected ? 1.10 : 1.0)
-                                .animation(KinoTheme.Motion.bouncy, value: isSelected)
+                            Image(systemName: isOn ? tab.selectedSystemImage : tab.systemImage)
+                                .font(.system(size: 16.5, weight: isOn ? .semibold : .regular))
+                                .scaleEffect(isOn ? (isScrubbing ? 1.16 : 1.08) : 1.0)
                                 .frame(height: 19)
 
                             Text(tab.title)
-                                .font(.system(size: 9.5, weight: isSelected ? .semibold : .medium))
+                                .font(.system(size: 9.5, weight: isOn ? .semibold : .medium))
                                 .lineLimit(1)
                         }
-                        .foregroundStyle(isSelected ? accentPalette.bright : KinoTheme.Palette.ink.opacity(0.86))
+                        .foregroundStyle(isOn ? accentPalette.bright : KinoTheme.Palette.ink.opacity(0.92))
                         .frame(maxWidth: .infinity)
                         .frame(height: 48)
                         .background {
-                            if isSelected {
+                            if isOn {
                                 Capsule(style: .continuous)
-                                    .fill(glassTheme == .daylight ? Color.black.opacity(0.06) : Color.white.opacity(isTranslucent ? 0.20 : 0.13))
+                                    .fill(pillFill(isTranslucent: isTranslucent, scrubbing: isScrubbing))
                                     .overlay {
                                         Capsule(style: .continuous)
-                                            .strokeBorder(glassTheme == .daylight ? Color.white.opacity(0.85) : Color.white.opacity(isTranslucent ? 0.28 : 0.14), lineWidth: 0.5)
+                                            .strokeBorder(pillRim(isTranslucent: isTranslucent), lineWidth: 0.5)
                                     }
-                                    .padding(.horizontal, 4)
-                                    .padding(.vertical, 3)
+                                    .padding(.horizontal, isScrubbing ? 1 : 4)
+                                    .padding(.vertical, isScrubbing ? 0 : 3)
                                     .matchedGeometryEffect(id: "dockPill", in: namespace)
                             }
                         }
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(idx == selectedIndex ? .isSelected : [])
                 }
             }
+            .animation(Self.glide, value: highlighted)
+            .animation(Self.glide, value: isScrubbing)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
+            .background {
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear { dockWidth = geo.size.width }
+                        .onChange(of: geo.size.width) { dockWidth = $0 }
+                }
+            }
+            .simultaneousGesture(scrubGesture)
             .kinoLiquidGlass(
                 tint: isTranslucent ? Color?.none : Color(hex: 0x0B101C).opacity(0.36),
                 interactive: true,
                 in: Capsule(style: .continuous)
             )
-            .shadow(color: Color.black.opacity(glassTheme == .daylight ? 0.10 : (isTranslucent ? 0.14 : 0.32)), radius: 18, x: 0, y: 8)
+            .modifier(DockDepthModifier(theme: glassTheme))
+        }
+    }
+
+    private var scrubGesture: some Gesture {
+        DragGesture(minimumDistance: 12, coordinateSpace: .local)
+            .onChanged { value in
+                guard dockWidth > 16, !tabs.isEmpty else { return }
+                let inner = dockWidth - 16
+                let x = min(max(0, value.location.x - 8), inner - 0.5)
+                let idx = min(tabs.count - 1, max(0, Int(x / (inner / CGFloat(tabs.count)))))
+                if scrubStartIndex == nil {
+                    let startX = min(max(0, value.startLocation.x - 8), inner - 0.5)
+                    scrubStartIndex = min(tabs.count - 1, max(0, Int(startX / (inner / CGFloat(tabs.count)))))
+                }
+                if scrubIndex != idx {
+                    if scrubIndex != nil { KinoHaptics.shared.selection() }
+                    scrubIndex = idx
+                }
+            }
+            .onEnded { _ in
+                // Only commit when the finger ended on a different tab than it started on; a drag that
+                // returns to its start tab is delivered as a normal tap by that tab's Button.
+                if let idx = scrubIndex, let start = scrubStartIndex, idx != start,
+                   tabs.indices.contains(idx), tabs[idx] != selectedTab {
+                    onSelect(tabs[idx])
+                }
+                scrubIndex = nil
+                scrubStartIndex = nil
+            }
+    }
+
+    private func pillFill(isTranslucent: Bool, scrubbing: Bool) -> Color {
+        if glassTheme == .daylight {
+            return Color.black.opacity(scrubbing ? 0.09 : 0.06)
+        }
+        return Color.white.opacity(scrubbing ? 0.24 : (isTranslucent ? 0.20 : 0.13))
+    }
+
+    private func pillRim(isTranslucent: Bool) -> Color {
+        glassTheme == .daylight ? Color.white.opacity(0.85) : Color.white.opacity(isTranslucent ? 0.28 : 0.14)
+    }
+}
+
+/// iOS 26 Liquid Glass already renders its own depth & shadow; stacking a large blurred shadow under it
+/// costs an offscreen pass every frame and makes the dock look heavier than system bars.
+private struct DockDepthModifier: ViewModifier {
+    let theme: KinoGlassTheme
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content
+        } else {
+            content.shadow(
+                color: Color.black.opacity(theme == .daylight ? 0.10 : (theme.isLightGlass ? 0.14 : 0.32)),
+                radius: 18, x: 0, y: 8
+            )
         }
     }
 }

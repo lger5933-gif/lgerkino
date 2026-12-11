@@ -520,6 +520,8 @@ public final class JSBridgeRuntime: @unchecked Sendable {
     private let defaultSession: URLSession
     private let noRedirectSession: URLSession
     private let noRedirectDelegate: NoRedirectSessionDelegate
+    /// Cookie-less session for `Host.http.probe` (reads the first bytes of a stream, then cancels).
+    private let probeSession: URLSession
 
     private var vm: JSVirtualMachine?
     private var context: JSContext?
@@ -548,6 +550,11 @@ public final class JSBridgeRuntime: @unchecked Sendable {
         let noRedirectCfg = URLSessionConfiguration.ephemeral
         noRedirectCfg.httpShouldSetCookies = false
         self.noRedirectSession = URLSession(configuration: noRedirectCfg, delegate: delegate, delegateQueue: nil)
+        let probeCfg = URLSessionConfiguration.ephemeral
+        probeCfg.httpShouldSetCookies = false
+        probeCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        probeCfg.httpMaximumConnectionsPerHost = 6
+        self.probeSession = URLSession(configuration: probeCfg)
 
         var initError: Error?
         queue.sync {
@@ -582,6 +589,7 @@ public final class JSBridgeRuntime: @unchecked Sendable {
             self.context = nil
             self.vm = nil
             self.noRedirectSession.invalidateAndCancel()
+            self.probeSession.invalidateAndCancel()
         }
     }
 
@@ -827,6 +835,14 @@ public final class JSBridgeRuntime: @unchecked Sendable {
         }
         ctx.setObject(httpBlock, forKeyedSubscript: "__nativeHttpRequest" as NSString)
 
+        // 8b. Native stream probe (`Host.http.probe`): status + first N bytes, then cancel.
+        // Live FLV never ends, so plugins cannot verify it with a normal GET.
+        let probeBlock: @convention(block) (String, String) -> Void = { [weak self] reqId, reqJSON in
+            guard let self else { return }
+            self.handleNativeHTTPProbe(reqId: reqId, reqJSON: reqJSON)
+        }
+        ctx.setObject(probeBlock, forKeyedSubscript: "__nativeHttpProbe" as NSString)
+
         // 9. Native Plugin Call Completion Bridge
         let completeCallBlock: @convention(block) (String, String, String, String) -> Void = { [weak self] callId, okJSON, errCode, errMsg in
             guard let self else { return }
@@ -1001,6 +1017,91 @@ public final class JSBridgeRuntime: @unchecked Sendable {
             } catch {
                 self.dispatchHTTPResolution(reqId: reqId, responseJSON: nil, errorMessage: error.localizedDescription)
             }
+        }
+    }
+
+    private func handleNativeHTTPProbe(reqId: String, reqJSON: String) {
+        let transport = self.httpTransport
+        let session = self.probeSession
+        Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self else { return }
+            var payload: [String: Any] = ["status": 0, "statusCode": 0, "bytesBase64": "", "headers": [String: String]()]
+            do {
+                guard let data = reqJSON.data(using: .utf8),
+                      let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let urlString = obj["url"] as? String,
+                      let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                    throw URLError(.badURL)
+                }
+                let timeout = max(2.0, min(15.0, (obj["timeout"] as? Double) ?? 6.0))
+                let maxBytes = max(1, min(65_536, (obj["maxBytes"] as? Int) ?? 16))
+                var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+                req.httpShouldHandleCookies = false
+                if let headers = obj["headers"] as? [String: Any] {
+                    for (k, v) in headers where !(v is NSNull) {
+                        req.setValue("\(v)", forHTTPHeaderField: k)
+                    }
+                }
+                let result: (status: Int, headers: [String: String], head: Data, finalURL: String)
+                if let transport {
+                    let (body, resp) = try await transport(req, true)
+                    result = (resp.statusCode, Self.flatHeaders(resp), body.prefix(maxBytes), resp.url?.absoluteString ?? urlString)
+                } else {
+                    result = try await Self.probeStream(request: req, maxBytes: maxBytes, timeout: timeout, session: session)
+                }
+                payload = [
+                    "status": result.status,
+                    "statusCode": result.status,
+                    "url": result.finalURL,
+                    "finalUrl": result.finalURL,
+                    "headers": result.headers,
+                    "bytesBase64": Data(result.head).base64EncodedString()
+                ]
+            } catch {
+                payload["error"] = error.localizedDescription
+            }
+            let encoded = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{\"status\":0}".utf8)
+            self.dispatchHTTPResolution(reqId: reqId, responseJSON: String(decoding: encoded, as: UTF8.self), errorMessage: nil)
+        }
+    }
+
+    private static func flatHeaders(_ http: HTTPURLResponse) -> [String: String] {
+        var out: [String: String] = [:]
+        for (k, v) in http.allHeaderFields {
+            out["\(k)".lowercased()] = "\(v)"
+        }
+        return out
+    }
+
+    /// Opens the stream, reads at most `maxBytes` (only on 2xx), and cancels the transfer — safe for
+    /// endless live FLV / TS responses. Bounded by `timeout`.
+    private static func probeStream(
+        request: URLRequest,
+        maxBytes: Int,
+        timeout: Double,
+        session: URLSession
+    ) async throws -> (status: Int, headers: [String: String], head: Data, finalURL: String) {
+        try await withThrowingTaskGroup(of: (status: Int, headers: [String: String], head: Data, finalURL: String).self) { group in
+            group.addTask {
+                let (bytes, response) = try await session.bytes(for: request)
+                defer { bytes.task.cancel() }
+                guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+                var head = Data()
+                if (200..<300).contains(http.statusCode) {
+                    for try await byte in bytes {
+                        head.append(byte)
+                        if head.count >= maxBytes { break }
+                    }
+                }
+                return (http.statusCode, Self.flatHeaders(http), head, http.url?.absoluteString ?? (request.url?.absoluteString ?? ""))
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                throw URLError(.timedOut)
+            }
+            guard let first = try await group.next() else { throw URLError(.timedOut) }
+            group.cancelAll()
+            return first
         }
     }
 
@@ -1299,6 +1400,7 @@ public final class JSBridgeRuntime: @unchecked Sendable {
       // Angel Live Host Bridge
       g.Host = {
         capabilities: {
+          httpProbe: true,
           loginTransaction: false,
           loginChallengeProtocol: 0,
           loginChallengePush: false
@@ -1357,6 +1459,20 @@ public final class JSBridgeRuntime: @unchecked Sendable {
               _httpCallbacks[reqId] = { resolve: resolve, reject: reject };
               try {
                 __nativeHttpRequest(reqId, JSON.stringify(rawReq || {}));
+              } catch (e) {
+                delete _httpCallbacks[reqId];
+                reject(e);
+              }
+            });
+          },
+          // Resolves { status, headers, bytesBase64, url } after reading the first `maxBytes` bytes
+          // (default 16). Never rejects for HTTP/network failures: status is 0 and `error` is set.
+          probe: function (rawReq) {
+            return new Promise(function (resolve, reject) {
+              var reqId = 'probe-' + (_httpSeq++);
+              _httpCallbacks[reqId] = { resolve: resolve, reject: reject };
+              try {
+                __nativeHttpProbe(reqId, JSON.stringify(rawReq || {}));
               } catch (e) {
                 delete _httpCallbacks[reqId];
                 reject(e);

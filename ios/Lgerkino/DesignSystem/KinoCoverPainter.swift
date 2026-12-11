@@ -408,7 +408,9 @@ public struct KinoFullBleedBackdrop: View {
 
     @State private var paint: KinoCoverPaint?
     @State private var isLoadingSlow: Bool = false
-    @Environment(\.kinoGlassTheme) private var glassTheme
+    @Environment(\.kinoGlassTheme) private var rawGlassTheme
+    @Environment(\.colorScheme) private var kinoGlassScheme
+    private var glassTheme: KinoGlassTheme { rawGlassTheme.resolved(for: kinoGlassScheme) }
 
     public init(
         urlString: String,

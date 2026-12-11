@@ -365,6 +365,50 @@ public struct PlaybackClockSyncEngine: Sendable {
     }
 }
 
+/// Thread-safe "a video frame was just rendered" marker. Written by the engine's renderer (any thread),
+/// read by the frozen-picture watchdog on the main actor.
+final class VideoFrameHeartbeat: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last: CFTimeInterval = 0
+    private var overlayOwns: Bool = false
+
+    /// True while the enhancement overlay presents frames instead of KSPlayer. KSPlayer still reports every
+    /// decoded frame as "rendered" then, which used to hide an overlay freeze from the watchdog; the beat
+    /// must come from the overlay's presenter in that case.
+    var overlayOwnsFrames: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return overlayOwns
+        }
+        set {
+            lock.lock()
+            overlayOwns = newValue
+            lock.unlock()
+        }
+    }
+
+    func beat() {
+        let now = CACurrentMediaTime()
+        lock.lock()
+        last = now
+        lock.unlock()
+    }
+
+    func reset() {
+        lock.lock()
+        last = 0
+        lock.unlock()
+    }
+
+    /// Host time of the most recent rendered frame (0 = none yet for the current item).
+    var lastBeat: CFTimeInterval {
+        lock.lock()
+        defer { lock.unlock() }
+        return last
+    }
+}
+
 #if canImport(KSPlayer)
 /// Custom `KSOptions` subclass providing rate-aware A/V clock synchronization and dynamic decoded frame buffers.
 private final class LgerkinoKSOptions: KSOptions {
@@ -560,6 +604,12 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     private var angelLiveRecoveryInFlight = false
     private var angelLiveRecoveryStartedAt: CFTimeInterval = 0
     private var angelLiveStallWatchdog: Task<Void, Never>?
+    /// VOD auto-recovery state (startup that never reaches the first frame / long mid-playback stalls).
+    private var vodStartupWatchdog: Task<Void, Never>?
+    private var vodStallWatchdog: Task<Void, Never>?
+    private var vodRecoveryStage: Int = 0
+    private var didReachFirstFrame: Bool = false
+    private var lastVodStallReloadAt: CFTimeInterval = 0
     private var previousRequestId: String?
     private var lastHistoryCheckpointAt: Date = .distantPast
     private var lastBackendRate: Float = 0
@@ -568,6 +618,20 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     private var resumeTarget: TimeInterval?
     private var resumeConfirmed: Bool = true
     private var resumeRetryCount: Int = 0
+
+    // Frozen-picture watchdog: after a (mostly long, swipe/scrub) seek the video renderer sometimes stops
+    // producing frames while audio keeps playing; a pause/resume or another seek un-wedges it. The watchdog
+    // detects "audio advances, no new video frame" and performs that re-seek automatically.
+    private let videoHeartbeat = VideoFrameHeartbeat()
+    private var freezeSuspect: (at: CFTimeInterval, mediaTime: TimeInterval, lastBeat: CFTimeInterval)?
+    private var freezeRecoveryCount: Int = 0
+    private var lastFreezeRecoveryAt: CFTimeInterval = 0
+    private var isFreezeRecoverySeek: Bool = false
+    /// AVPlayer engine: only trusted once `currentVideoFrameRate` has reported real frames for this item.
+    private var avFrameRateSignalSeen: Bool = false
+    /// Stale transport-flag healing (see `healStaleTransportFlags`).
+    private var lastTickMediaTime: TimeInterval = -1
+    private var staleFlagTicks: Int = 0
 
     #if canImport(KSPlayer)
     private var ksLayer: KSPlayerLayer?
@@ -637,10 +701,17 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
             resumeConfirmed = true
         }
         resumeRetryCount = 0
+        freezeSuspect = nil
+        freezeRecoveryCount = 0
+        lastFreezeRecoveryAt = 0
+        avFrameRateSignalSeen = false
+        videoHeartbeat.reset()
         if request.id != previousRequestId {
             didAttemptBiliMP4Fallback = false
             angelLiveRecoveryLog = []
             angelLiveRecoveryInFlight = false
+            vodRecoveryStage = 0
+            lastVodStallReloadAt = 0
         }
         angelLiveStallWatchdog?.cancel()
         angelLiveStallWatchdog = nil
@@ -648,6 +719,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         // previously scheduled-but-cancelled recovery must not keep the in-flight latch set.
         angelLiveRecoveryInFlight = false
         previousRequestId = request.id
+        armVodStartupWatchdog(for: request)
         lastHistoryCheckpointAt = .distantPast
         audioTracks = []
         subtitleTracks = []
@@ -1012,6 +1084,85 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         return true
     }
 
+    // MARK: - VOD startup / stall auto-recovery
+    //
+    // "Opens, shows a spinner, never plays": the engine never reaches readyToPlay (container probing hangs,
+    // resume-seek on a non-seekable proxy, CDN stalls). Instead of spinning forever: switch engine once,
+    // then retry from the start, then surface a clear error.
+
+    private func armVodStartupWatchdog(for request: PlaybackMediaRequest) {
+        vodStartupWatchdog?.cancel()
+        vodStartupWatchdog = nil
+        vodStallWatchdog?.cancel()
+        vodStallWatchdog = nil
+        didReachFirstFrame = false
+        guard !request.isLive else { return }
+        let generation = activeLoadGeneration
+        vodStartupWatchdog = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 16_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self,
+                      self.activeLoadGeneration == generation,
+                      !self.didReachFirstFrame,
+                      self.errorMessage == nil,
+                      self.currentRequest?.isLive == false else { return }
+                self.recoverStalledVodStartup()
+            }
+        }
+    }
+
+    private func markVodFirstFrame() {
+        didReachFirstFrame = true
+        vodStartupWatchdog?.cancel()
+        vodStartupWatchdog = nil
+        vodStallWatchdog?.cancel()
+        vodStallWatchdog = nil
+    }
+
+    private func recoverStalledVodStartup() {
+        guard currentRequest?.isLive == false else { return }
+        switch vodRecoveryStage {
+        case 0:
+            vodRecoveryStage = 1
+            let next: PlayerEnginePreference = activeEngineLabel == "FFmpeg" ? .auto : .ffmpeg
+            showToast(next == .ffmpeg ? "加载超时，改用 FFmpeg 内核重试…" : "加载超时，改用系统内核重试…")
+            switchEngine(next)
+        case 1:
+            vodRecoveryStage = 2
+            showToast("仍未出画，跳过续播位置从头加载…")
+            currentTime = 0
+            timelineState.currentTime = 0
+            switchEngine(.ffmpeg)
+        default:
+            isBuffering = false
+            isPlaying = false
+            errorMessage = "视频加载超时：片源可能已失效或网络太慢，请换一条线路重试"
+        }
+    }
+
+    /// Mid-playback stall (> 22 s buffering after the first frame): reconnect at the current position.
+    private func armVodStallWatchdog() {
+        guard didReachFirstFrame, currentRequest?.isLive == false, vodStallWatchdog == nil else { return }
+        let generation = activeLoadGeneration
+        vodStallWatchdog = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 22_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self else { return }
+                self.vodStallWatchdog = nil
+                guard self.activeLoadGeneration == generation,
+                      self.isBuffering,
+                      self.currentRequest?.isLive == false else { return }
+                let now = CACurrentMediaTime()
+                guard now - self.lastVodStallReloadAt > 60 else { return }
+                self.lastVodStallReloadAt = now
+                self.showToast("网络卡住了，正在重新连接…")
+                self.switchEngine(self.enginePreference)
+            }
+        }
+    }
+
     /// Live stall watchdog: if an Angel Live stream stays in buffering for too long (CDN stuck / token
     /// silently rejected mid-stream), force a re-sign instead of spinning forever.
     private func armAngelLiveStallWatchdog() {
@@ -1246,6 +1397,10 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         angelLiveStallWatchdog?.cancel()
         angelLiveStallWatchdog = nil
         angelLiveRecoveryInFlight = false
+        vodStartupWatchdog?.cancel()
+        vodStartupWatchdog = nil
+        vodStallWatchdog?.cancel()
+        vodStallWatchdog = nil
         telemetryTimer?.invalidate()
         telemetryTimer = nil
         toastDismissTask?.cancel()
@@ -1357,6 +1512,11 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         currentTime = clamped
         timelineState.currentTime = clamped
         lastSeekRequestAt = CACurrentMediaTime()
+        freezeSuspect = nil
+        if !isFreezeRecoverySeek {
+            // A new user seek gets its own recovery budget.
+            freezeRecoveryCount = 0
+        }
         if !resumeConfirmed, let target = resumeTarget, abs(clamped - target) > 6 {
             // User moved elsewhere on purpose: that becomes the position to keep.
             resumeConfirmed = true
@@ -1811,6 +1971,14 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
                 return self.handleKSFrame(buffer, time: time, options: options)
             }
         }
+        #endif
+        let heartbeat = videoHeartbeat
+        heartbeat.overlayOwnsFrames = false
+        options.videoFrameRendered = { _ in
+            if !heartbeat.overlayOwnsFrames { heartbeat.beat() }
+        }
+        #if canImport(UIKit)
+        videoEnhancer.setFramePresentedHandler { heartbeat.beat() }
         #endif
         self.ksOptions = options
         let layer = KSPlayerLayer(url: request.url, isAutoPlay: true, options: options, delegate: self)
@@ -2412,9 +2580,11 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
             isBuffering = true
             noteStallBegan()
             armAngelLiveStallWatchdog()
+            armVodStallWatchdog()
         case .readyToPlay:
             noteStallEnded()
             disarmAngelLiveStallWatchdog()
+            markVodFirstFrame()
             isBuffering = false
             bufferingSpeedText = nil
             duration = layer.player.duration
@@ -2428,7 +2598,8 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
             surfaceRevision &+= 1
             if let target = resumeTarget, !resumeConfirmed {
                 let now = layer.player.currentPlaybackTime
-                if !now.isFinite || abs(now - target) > 3 {
+                // Capped: an engine that keeps ignoring the resume seek must not be re-seeked forever.
+                if (!now.isFinite || abs(now - target) > 3) && resumeRetryCount < 2 {
                     resumeRetryCount += 1
                     seek(to: target, autoPlay: true)
                 } else {
@@ -2449,6 +2620,7 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
         case .bufferFinished:
             noteStallEnded()
             disarmAngelLiveStallWatchdog()
+            markVodFirstFrame()
             isBuffering = false
             isPlaying = true
             applyAspectModeToBackend()
@@ -2488,7 +2660,9 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
             clockNow: options.currentClockSeconds(),
             rate: rate
         )
-        options.interpolationLead = presenting ? 0.12 : 0
+        videoHeartbeat.overlayOwnsFrames = presenting
+        // Async VT needs the pair earlier than the old 0.12s (research doc §3.5).
+        options.interpolationLead = presenting ? 0.25 : 0
         return presenting
         #else
         return false
@@ -2497,6 +2671,8 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
 
     public func player(layer: KSPlayerLayer, currentTime: TimeInterval, totalTime: TimeInterval) {
         evaluateResume(at: currentTime)
+        healStaleTransportFlags(layer: layer, mediaTime: currentTime)
+        evaluateVideoFreeze(layer: layer, mediaTime: currentTime)
         if abs(currentTime - self.currentTime) >= 0.2 || currentTime < self.currentTime {
             self.currentTime = currentTime
             self.timelineState.currentTime = currentTime
@@ -2519,6 +2695,115 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
 
         emitProgressCheckpoint(force: false)
         evaluateAutoOutroSkip(currentTime: currentTime)
+    }
+
+    // MARK: Stale Transport Flags
+
+    /// After a swipe/scrub seek KSPlayer sometimes resumes without emitting `.bufferFinished`; `isBuffering`
+    /// stayed true / `isPlaying` false although audio and the clock run. Everything keyed off those flags
+    /// (overlay clock, watchdog, HUD spinner) then misbehaved until a manual pause/+10s.
+    private func healStaleTransportFlags(layer: KSPlayerLayer, mediaTime: TimeInterval) {
+        defer { lastTickMediaTime = mediaTime }
+        guard layer.player.isPlaying,
+              mediaTime.isFinite,
+              lastTickMediaTime >= 0,
+              mediaTime - lastTickMediaTime > 0.03,
+              mediaTime - lastTickMediaTime < 2,
+              isBuffering || !isPlaying else {
+            staleFlagTicks = 0
+            return
+        }
+        staleFlagTicks += 1
+        guard staleFlagTicks >= 3 else { return }
+        staleFlagTicks = 0
+        noteStallEnded()
+        isBuffering = false
+        isPlaying = true
+        bufferingSpeedText = nil
+        syncExternalEnhancerClockRate()
+        updateNowPlayingInfo()
+    }
+
+    // MARK: Frozen-Picture Watchdog
+
+    /// Picture must stay frozen this long (after a 0.5s suspicion delay) while audio advances before recovering.
+    private static let freezeConfirmSeconds: CFTimeInterval = 1.6
+    private static let freezeMaxRecoveries = 2
+
+    /// Runs at ~10Hz from KSPlayerLayer's time callback (only while playing).
+    private func evaluateVideoFreeze(layer: KSPlayerLayer, mediaTime: TimeInterval) {
+        let now = CACurrentMediaTime()
+        let player = layer.player
+
+        // Video-progress signal. FFmpeg engine: renderer heartbeat (every drawn frame).
+        // AVPlayer engine: the item's actual video frame rate (0 while its video renderer is wedged).
+        if let av = player as? KSAVPlayer {
+            if let fps = Self.currentVideoFrameRate(of: av.player.currentItem), fps > 1 {
+                videoHeartbeat.beat()
+                avFrameRateSignalSeen = true
+            }
+        }
+
+        let isVOD: Bool = currentRequest?.isLive == false
+        // Engine truth, not the app flags: those can stay stale after a swipe seek (that was exactly the
+        // frozen-picture case the watchdog never armed for). Real buffering is excluded by the media-time check.
+        let isSteadyPlayback: Bool = player.isPlaying && (layer.state == .bufferFinished || layer.state == .buffering)
+        let isLocalScreen: Bool = !isPiPActive && !player.isExternalPlaybackActive
+        let seekSettled: Bool = (now - lastSeekRequestAt) > 1.0
+        // FFmpeg: at least one frame seen for this item (audio-only streams never arm).
+        let hasVideoSignal: Bool = videoHeartbeat.lastBeat > 0
+        var eligible: Bool = isVOD && isSteadyPlayback && isLocalScreen && seekSettled && hasVideoSignal && mediaTime.isFinite
+        if player is KSAVPlayer {
+            eligible = eligible && avFrameRateSignalSeen
+        }
+        #if canImport(UIKit)
+        // No display-link ticks in background: frames legitimately stop while audio continues.
+        eligible = eligible && UIApplication.shared.applicationState == .active
+        #endif
+        guard eligible else {
+            freezeSuspect = nil
+            return
+        }
+
+        let lastBeat = videoHeartbeat.lastBeat
+        guard let suspect = freezeSuspect else {
+            if now - lastBeat >= 0.5 {
+                freezeSuspect = (at: now, mediaTime: mediaTime, lastBeat: lastBeat)
+            }
+            return
+        }
+        if lastBeat > suspect.lastBeat || mediaTime < suspect.mediaTime - 0.5 {
+            // A new frame arrived (or the timeline jumped back): not frozen.
+            freezeSuspect = nil
+            return
+        }
+        guard now - suspect.at >= Self.freezeConfirmSeconds,
+              mediaTime - suspect.mediaTime >= 1.0 else { return }
+
+        // Healthy for a minute since the last recovery -> fresh budget for a new freeze later in the episode.
+        if lastFreezeRecoveryAt > 0, now - lastFreezeRecoveryAt > 60 {
+            freezeRecoveryCount = 0
+        }
+        guard freezeRecoveryCount < Self.freezeMaxRecoveries else { return }
+        freezeRecoveryCount += 1
+        lastFreezeRecoveryAt = now
+        freezeSuspect = nil
+
+        let engine = player is KSAVPlayer ? "AV" : "FF"
+        publishStallSummary(String(format: "画面冻结#%d %@ 已自动恢复 @%.1fs", freezeRecoveryCount, engine, mediaTime))
+        KSLog("[Lgerkino] frozen picture detected (audio advanced \(mediaTime - suspect.mediaTime)s without video), re-seeking to \(mediaTime)")
+        // Same thing a manual pause/resume or +10s does: re-sync the video renderer at the audio position.
+        isFreezeRecoverySeek = true
+        seek(to: mediaTime, autoPlay: true)
+        isFreezeRecoverySeek = false
+    }
+
+    private static func currentVideoFrameRate(of item: AVPlayerItem?) -> Float? {
+        guard let item else { return nil }
+        for track in item.tracks where track.isEnabled && track.assetTrack?.mediaType == .video {
+            return track.currentVideoFrameRate
+        }
+        return nil
     }
 
     private func evaluateAutoOutroSkip(currentTime: TimeInterval) {
@@ -2547,6 +2832,11 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
                !didAttemptBiliMP4Fallback,
                bilibiliFallbackResolver != nil {
                 retryWithBilibiliMP4Fallback()
+                return
+            }
+            // A VOD that fails before its first frame gets the same engine-switch / restart ladder.
+            if currentRequest?.isLive == false, !didReachFirstFrame, vodRecoveryStage < 2 {
+                recoverStalledVodStartup()
                 return
             }
             errorMessage = error.localizedDescription

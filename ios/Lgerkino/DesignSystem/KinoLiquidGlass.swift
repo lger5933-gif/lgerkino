@@ -191,3 +191,15 @@ public struct KinoCapsulePlayButton: View {
         .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
     }
 }
+
+public extension View {
+    /// iOS 26 soft scroll-edge (content dissolves under the status bar / floating chrome like system apps).
+    @ViewBuilder
+    func kinoSoftScrollEdge() -> some View {
+        if #available(iOS 26.0, *) {
+            self.scrollEdgeEffectStyle(.soft, for: .top)
+        } else {
+            self
+        }
+    }
+}

@@ -206,6 +206,8 @@ public struct VideoEnhancementStatus: Equatable, Sendable {
     public var heldPercent: Int = 0
     /// Why neural interpolation is / isn't running (shown in the telemetry card).
     public var engineNote: String = ""
+    /// VT proved fast enough on this stream to run the even 60fps grid (24->60 / 30->60) instead of 30fps.
+    public var fastInterpolation: Bool = false
 
     public var active: Bool {
         isSmoothing || isUpscaling || isConvertingHDR
@@ -433,6 +435,9 @@ public final class VideoEnhancementController: ObservableObject {
     private var externalMode: Bool = false
     private var externalTimebase: CMTimebase?
     private var externalProcessingEnabled: Bool = false
+    /// Last KSPlayer clock seen by `ingestExternalFrame` (detects "engine plays while app flags say paused").
+    private var lastIngestClock: Double = .nan
+    private var lastNonZeroRate: Double = 1.0
 
     private var config = VideoEnhancementConfig()
     private var displaySize: CGSize = .zero
@@ -542,8 +547,20 @@ public final class VideoEnhancementController: ObservableObject {
                 CMTimebaseSetTime(timebase, time: CMTime(seconds: clockNow, preferredTimescale: 90_000))
             }
         }
-        if CMTimebaseGetRate(timebase) != rate {
-            CMTimebaseSetRate(timebase, rate: rate)
+        // Scrub-freeze fix: after a swipe seek the coordinator's isBuffering/isPlaying flags can stay stale while
+        // KSPlayer already plays again. The overlay timebase then sat at rate 0: frames piled up unseen, the
+        // overlay still claimed the screen (KSPlayer skipped its own drawing) -> frozen picture, running audio,
+        // until a pause/+10s re-synced the flags. The engine's own clock is the truth: if it advances, run.
+        var effectiveRate = rate
+        if rate > 0 {
+            lastNonZeroRate = rate
+        } else if clockNow.isFinite, lastIngestClock.isFinite,
+                  clockNow - lastIngestClock > 0.004, clockNow - lastIngestClock < 0.5 {
+            effectiveRate = lastNonZeroRate
+        }
+        lastIngestClock = clockNow
+        if CMTimebaseGetRate(timebase) != effectiveRate {
+            CMTimebaseSetRate(timebase, rate: effectiveRate)
         }
         guard externalProcessingEnabled else { return false }
         pipeline.pushExternalFrame(buffer, time: time)
@@ -600,6 +617,26 @@ public final class VideoEnhancementController: ObservableObject {
         pipeline.discontinuity()
     }
 
+    /// Called (presenter queue) whenever enhanced frames actually reach the display layer. The frozen-picture
+    /// watchdog uses this as its heartbeat while the overlay owns the screen.
+    public func setFramePresentedHandler(_ handler: (@Sendable () -> Void)?) {
+        pipeline.setPresentedHandler(handler)
+    }
+
+    /// Thermal tiers (research doc §6): serious -> keep only interpolation; critical -> everything off.
+    private static var isThermallyConstrained: Bool {
+        ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+    }
+
+    /// 30fps light grid by default; the even 60fps grid only when VT proved fast on this stream and the
+    /// device is thermally nominal (fast to degrade, slow to recover: the flag is sticky until ruled out).
+    private static func gridRate(for status: VideoEnhancementStatus) -> Double {
+        if status.fastInterpolation && ProcessInfo.processInfo.thermalState == .nominal {
+            return VideoFrameRateGrid.outputRate(forSourceFPS: status.sourceFPS)
+        }
+        return VideoFrameRateGrid.lightOutputRate(forSourceFPS: status.sourceFPS)
+    }
+
     private var currentDisplaySupportsHDR: Bool {
         let screen = hostView?.window?.screen ?? UIScreen.main
         return screen.potentialEDRHeadroom > 1.0 && AVPlayer.eligibleForHDRPlayback
@@ -644,14 +681,15 @@ public final class VideoEnhancementController: ObservableObject {
         let allowed = !isSuspended
             && !player.isExternalPlaybackActive
             && !ProcessInfo.processInfo.isLowPowerModeEnabled
+            && ProcessInfo.processInfo.thermalState != .critical
 
         var effective = PipelineRuntimeOptions(
             smoothMotion60FPS: allowed && config.smoothMotion60FPS && sourceIsHDR != true && VideoEnhancementCapabilities.canSmooth60FPS,
-            nativeQualityEnhancement: allowed && config.nativeQualityEnhancement && sourceIsHDR != true && VideoEnhancementCapabilities.canEnhanceQuality,
-            sdrToHDR: allowed && config.sdrToHDR && sourceIsHDR == false && currentDisplaySupportsHDR,
+            nativeQualityEnhancement: allowed && !Self.isThermallyConstrained && config.nativeQualityEnhancement && sourceIsHDR != true && VideoEnhancementCapabilities.canEnhanceQuality,
+            sdrToHDR: allowed && !Self.isThermallyConstrained && config.sdrToHDR && sourceIsHDR == false && currentDisplaySupportsHDR,
             hdrStrength: config.hdrStrength,
             targetPixelSize: displaySize,
-            outputRate: VideoFrameRateGrid.lightOutputRate(forSourceFPS: status.sourceFPS)
+            outputRate: Self.gridRate(for: status)
         )
 
         if !effective.anyEnabled {
@@ -749,15 +787,17 @@ public final class VideoEnhancementController: ObservableObject {
     }
 
     private func refreshExternalState() {
-        let allowed = !isSuspended && !ProcessInfo.processInfo.isLowPowerModeEnabled
+        let allowed = !isSuspended
+            && !ProcessInfo.processInfo.isLowPowerModeEnabled
+            && ProcessInfo.processInfo.thermalState != .critical
         // HDR sources are detected per frame inside the pipeline and passed through untouched.
         let effective = PipelineRuntimeOptions(
             smoothMotion60FPS: allowed && config.smoothMotion60FPS && VideoEnhancementCapabilities.canSmooth60FPS,
-            nativeQualityEnhancement: allowed && config.nativeQualityEnhancement && VideoEnhancementCapabilities.canEnhanceQuality,
-            sdrToHDR: allowed && config.sdrToHDR && currentDisplaySupportsHDR,
+            nativeQualityEnhancement: allowed && !Self.isThermallyConstrained && config.nativeQualityEnhancement && VideoEnhancementCapabilities.canEnhanceQuality,
+            sdrToHDR: allowed && !Self.isThermallyConstrained && config.sdrToHDR && currentDisplaySupportsHDR,
             hdrStrength: config.hdrStrength,
             targetPixelSize: displaySize,
-            outputRate: VideoFrameRateGrid.lightOutputRate(forSourceFPS: status.sourceFPS)
+            outputRate: Self.gridRate(for: status)
         )
         externalProcessingEnabled = effective.anyEnabled
         pipeline.setOptions(effective)
@@ -864,7 +904,8 @@ private struct PipelineRuntimeOptions: Equatable, Sendable {
 }
 
 private final class EnhancementFramePipeline: @unchecked Sendable {
-    private static let lookaheadSeconds: Double = 0.15
+    /// Must exceed one source interval + VT time + enhancement time (research doc §3.5); was 0.15.
+    private static let lookaheadSeconds: Double = 0.40
     private static let slotSnap: Double = VideoFrameRateGrid.lightSnap
     /// Frames are handed to `AVSampleBufferDisplayLayer` this far ahead of their PTS so the layer itself
     /// latches every frame on the right VSync against the item timebase. The old 4ms just-in-time feed
@@ -937,6 +978,8 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     private var metalUnreliableStreak: Int = 0
     private var casRuledOut: Bool = false
     private var hdrShedForSpeed: Bool = false
+    private var lowOutputStrikes: Int = 0
+    private var lastCadenceCheckAt: CFTimeInterval = 0
     // diagnostics window
     private var diagPairs: Int = 0
     private var diagHeldPairs: Int = 0
@@ -1001,6 +1044,26 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     private var mlObservedMaxPhases: Int = 0
     private var phaseCountCache: (interval: Double, rate: Double, count: Int)?
 
+    // Async VT interpolation (one pair in flight, late results dropped)
+    private enum MLSubmitOutcome {
+        case submitted([QueuedFrame])
+        case busy
+        case notNeeded
+        case failed
+    }
+    private let mlQueue = DispatchQueue(label: "com.lgerkino.video-enhancement.ml", qos: .userInteractive)
+    private var mlJobInFlight: Bool = false
+    /// Bumped on every flush: results of a job started before a seek are discarded.
+    private var mlGeneration: Int = 0
+    private var mlJobs: Int = 0
+    private var mlPairMsEMA: Double = 0
+    private var lastMLStageKey: String = ""
+    private var fastRateRuledOut: Bool = false
+    /// Enhancement applied to the real frames of the current stream, mirrored onto synthesized frames.
+    private var realsHadCAS: Bool = false
+    private var realsHadHDR: Bool = false
+    private var presentedHandler: (@Sendable () -> Void)?
+
     init(sink: SampleBufferDisplaySink) {
         self.sink = sink
         #if canImport(Metal)
@@ -1028,6 +1091,12 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     deinit {
         pullTimer?.cancel()
         presentTimer?.cancel()
+    }
+
+    func setPresentedHandler(_ handler: (@Sendable () -> Void)?) {
+        callbackLock.lock()
+        presentedHandler = handler
+        callbackLock.unlock()
     }
 
     func setOutput(_ newOutput: AVPlayerItemVideoOutput?) {
@@ -1097,6 +1166,13 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         hdrRuledOut = false
         casRuledOut = false
         hdrShedForSpeed = false
+        mlJobInFlight = false
+        mlJobs = 0
+        mlPairMsEMA = 0
+        lastMLStageKey = ""
+        fastRateRuledOut = false
+        realsHadCAS = false
+        realsHadHDR = false
         processMsAverage = 0
         reportLatePerSec = 0
         reportHeldPercent = 0
@@ -1144,7 +1220,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     /// leaving a frozen overlay on screen while audio keeps playing.
     /// Overlay hand-off: starved after 0.3s without a frame; presentable again only after 0.4s of steady
     /// output, so a slow engine cannot make the picture flip between the two surfaces.
-    static let starvedAfterSeconds: CFTimeInterval = 0.3
+    static let starvedAfterSeconds: CFTimeInterval = 0.6
     static let presentableAfterSeconds: CFTimeInterval = 0.4
 
     func isStarved() -> Bool {
@@ -1155,7 +1231,14 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         pendingLock.unlock()
         // Paused: the overlay may keep its still image, unless it was flushed (seek) and has nothing new yet.
         let rate = Double(CMTimebaseGetRate(sink.timebase))
-        guard rate > 0 else { return last == 0 }
+        guard rate > 0 else {
+            pendingLock.lock()
+            let backlog = pending.count
+            pendingLock.unlock()
+            // Frames keep arriving while the overlay clock says "paused": the engine is really playing and
+            // nothing reaches the screen. Hand the picture back instead of showing a frozen image.
+            return last == 0 || backlog > 8
+        }
         let now = CACurrentMediaTime()
         if now - last > Self.starvedAfterSeconds || now - start < Self.presentableAfterSeconds {
             return true
@@ -1231,6 +1314,8 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     }
 
     private func flush(removingImage: Bool) {
+        mlGeneration &+= 1
+        mlJobInFlight = false
         pendingLock.lock()
         pending.removeAll()
         recentEnqueued.removeAll()
@@ -1289,6 +1374,12 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
 
         for item in ready {
             sink.enqueue(item.sample)
+        }
+        if !ready.isEmpty {
+            callbackLock.lock()
+            let handler = presentedHandler
+            callbackLock.unlock()
+            handler?()
         }
         if let pauseSnap,
            let imageBuffer = CMSampleBufferGetImageBuffer(pauseSnap),
@@ -1423,11 +1514,17 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         var didSmooth = false
         var didUpscale = false
         var didHDR = false
+        var didCAS = false
 
         let playbackRate = Double(CMTimebaseGetRate(sink.timebase))
         let canSmoothNow = options.smoothMotion60FPS
             && !smoothingRuledOut
-            && sourceInterval.map { VideoFrameRateGrid.needsLightSmoothing(sourceInterval: $0, playbackRate: playbackRate) } == true
+            && sourceInterval.map {
+                options.outputRate > 45
+                    ? VideoFrameRateGrid.isSmoothable(sourceInterval: $0, playbackRate: playbackRate)
+                    : VideoFrameRateGrid.needsLightSmoothing(sourceInterval: $0, playbackRate: playbackRate)
+            } == true
+        var asyncSmoothPending = false
 
         // 1. Smart 60fps Frame Interpolation (engine locked per stream: Apple iOS 26 VT ML, else Metal GPU MEMC)
         if canSmoothNow, let last = previous {
@@ -1459,10 +1556,16 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
                 }
                 let currentReady = current.work != nil || mlStage.takes(current.buffer)
                 let priorReady = prior.work != nil || mlStage.takes(prior.buffer)
-                if currentReady && priorReady,
-                   let mlFrames = runAppleMLInterpolation(from: prior, to: current, stage: mlStage) {
-                    interpolated = mlFrames
-                    usedTag = "VT 补帧 \(width)×\(height)"
+                if currentReady && priorReady {
+                    switch submitAppleMLInterpolation(from: prior, to: current, stage: mlStage, tag: "VT 补帧 \(width)×\(height)") {
+                    case .submitted(let realSlots):
+                        interpolated = realSlots
+                        asyncSmoothPending = true
+                    case .busy, .notNeeded:
+                        break
+                    case .failed:
+                        handleMLStageFailure(mlStage)
+                    }
                 } else {
                     handleMLStageFailure(mlStage)
                 }
@@ -1478,7 +1581,10 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             }
             #endif
 
-            if let interpolated, !interpolated.isEmpty {
+            if asyncSmoothPending {
+                // Real frames on their grid slots now; the VT in-betweens are inserted when they come back.
+                frames = interpolated ?? []
+            } else if let interpolated, !interpolated.isEmpty {
                 frames = interpolated
                 didSmooth = true
                 if let usedTag { smoothTag = usedTag }
@@ -1490,14 +1596,14 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         let smoothSpent = CACurrentMediaTime() - started
         if canSmoothNow && previous != nil {
             diagPairs += 1
-            if !frames.contains(where: { !$0.isReal }) { diagHeldPairs += 1 }
+            if !asyncSmoothPending && !frames.contains(where: { !$0.isReal }) { diagHeldPairs += 1 }
         }
 
         // 2. Native Image Quality Enhancement (Apple iOS 26 VT Super Resolution -> Metal CAS Clarity Fallback)
         if options.nativeQualityEnhancement {
             var usedAppleSR = false
             #if !targetEnvironment(simulator)
-            if #available(iOS 26.0, *), let srStage = mlScalerBox as? VTMLStage {
+            if #available(iOS 26.0, *), !canSmoothNow, let srStage = mlScalerBox as? VTMLStage {
                 var allSucceeded = true
                 let scaled = frames.map { item -> QueuedFrame in
                     guard srStage.accepts(item.buffer) else {
@@ -1530,6 +1636,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
                     frames = enhanced
                     didUpscale = true
                     upscaleTag = "Metal 原生锐化"
+                    didCAS = true
                 }
             }
             #endif
@@ -1554,6 +1661,8 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
 
         let totalSpent = CACurrentMediaTime() - started
         previous = current
+        realsHadCAS = didCAS
+        realsHadHDR = didHDR
 
         smoothHold = didSmooth ? Self.liveHoldFrames : max(0, smoothHold - 1)
         upscaleHold = didUpscale ? Self.liveHoldFrames : max(0, upscaleHold - 1)
@@ -1607,8 +1716,11 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         diagnosed.lateFramesPerSec = reportLatePerSec
         diagnosed.heldPercent = reportHeldPercent
         diagnosed.engineNote = vtNote
+        diagnosed.fastInterpolation = !fastRateRuledOut
+            && (options.outputRate > 45 || (mlJobs >= 90 && mlPairMsEMA > 0 && mlPairMsEMA < 9))
         publishStatus(diagnosed)
         evaluateFrameBudget(totalSpent: totalSpent, smoothSpent: smoothSpent, pixels: pixels)
+        evaluateOutputCadence(sourceFPS: srcFPS, smoothing: showSmooth, upscaling: showUpscale, surfaceLive: surfaceLive)
     }
 
     /// Max interior phases any pair needs for this cadence (simulated over 24 pairs, cached).
@@ -1694,6 +1806,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     /// on the main thread while playing, which itself caused dropped frames.
     private func publishStatus(_ next: VideoEnhancementStatus, force: Bool = false) {
         let flagsChanged = next.isSmoothing != status.isSmoothing
+            || next.fastInterpolation != status.fastInterpolation
             || next.isUpscaling != status.isUpscaling
             || next.isConvertingHDR != status.isConvertingHDR
             || next.backendTag != status.backendTag
@@ -1756,6 +1869,41 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
                     smoothingRuledOut = true
                 }
             }
+        }
+    }
+
+    /// Output cadence guard: when what actually reaches the screen falls below the SOURCE frame rate
+    /// (e.g. 22 fps shown for a 24/25 fps film with "smooth to 30fps" on), the enhancement makes playback
+    /// worse than none at all. Shed the heaviest stage for this stream, one step per ~2.4 s of evidence.
+    private func evaluateOutputCadence(sourceFPS: Double, smoothing: Bool, upscaling: Bool, surfaceLive: Bool) {
+        let now = CACurrentMediaTime()
+        guard now - lastCadenceCheckAt >= 0.6 else { return }
+        lastCadenceCheckAt = now
+        guard surfaceLive, sourceFPS > 1, measuredOutputFPS > 1, smoothing || upscaling else {
+            lowOutputStrikes = 0
+            return
+        }
+        let onFastGrid = options.outputRate > 45 && !fastRateRuledOut
+        let floorFPS = onFastGrid ? options.outputRate * 0.8 : sourceFPS * 0.92
+        lowOutputStrikes = measuredOutputFPS < floorFPS ? lowOutputStrikes + 1 : 0
+        guard lowOutputStrikes >= 4 else { return }
+        lowOutputStrikes = 0
+        if onFastGrid {
+            fastRateRuledOut = true
+            vtNote = "60fps 跟不上，已退回 30fps"
+            return
+        }
+        if mlScalerBox != nil {
+            if let key = wantedMLScaleKey { refusedMLKeys.insert(key) }
+            mlScalerBox = nil
+            vtNote = "输出帧率低于片源，已停用超分"
+        } else if options.nativeQualityEnhancement && !casRuledOut {
+            casRuledOut = true
+            vtNote = "输出帧率低于片源，已停用锐化"
+        } else if smoothing && !smoothingRuledOut {
+            smoothingRuledOut = true
+            mlInterpolatorBox = nil
+            vtNote = "输出帧率低于片源，已停用补帧"
         }
     }
 
@@ -2106,6 +2254,199 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             }
             return QueuedFrame(buffer: slot.phase < 0.5 ? last.buffer : current.buffer, time: cm, isReal: true)
         }
+    }
+
+    /// Research doc P0: the VT call no longer blocks the frame pipeline. Real frames are queued on their grid
+    /// slots immediately; the in-betweens are computed on `mlQueue` (at most one pair in flight) and inserted
+    /// into the presenter queue by PTS when they come back. Late results are dropped — the previous frame simply
+    /// stays on screen one slot longer — and a busy engine skips the pair instead of making later frames wait.
+    @available(iOS 26.0, *)
+    private func submitAppleMLInterpolation(
+        from last: QueuedFrame,
+        to current: QueuedFrame,
+        stage: VTMLStage,
+        tag: String
+    ) -> MLSubmitOutcome {
+        let slots = VideoFrameRateGrid.computeSlots(
+            start: last.time.seconds,
+            end: current.time.seconds,
+            origin: gridOrigin,
+            outputRate: itemGridRate,
+            snap: Self.slotSnap
+        )
+        guard !slots.isEmpty else { return .notNeeded }
+        let phases = Array(Set(slots.map(\.phase).filter { $0 > 0 && $0 < 1 })).sorted()
+        guard !phases.isEmpty else { return .notNeeded }
+        let wanted = stage.interpolatedFrameCount
+        guard wanted > 0 else { return .failed }
+        guard phases.count <= wanted else {
+            mlObservedMaxPhases = max(mlObservedMaxPhases, min(3, phases.count))
+            return .notNeeded
+        }
+        guard !mlJobInFlight else { return .busy }
+
+        var requested = phases
+        let fillers: [Float] = [0.5, 0.25, 0.75, 0.125, 0.875, 0.375, 0.625]
+        for filler in fillers where requested.count < wanted {
+            if !requested.contains(where: { abs($0 - filler) < 0.02 }) {
+                requested.append(filler)
+            }
+        }
+        guard requested.count == wanted else { return .failed }
+        requested.sort()
+
+        let start = last.time.seconds
+        let span = current.time.seconds - start
+        guard let sourceFrame = VTFrameProcessorFrame(buffer: current.work ?? current.buffer, presentationTimeStamp: current.time),
+              let priorFrame = VTFrameProcessorFrame(buffer: last.work ?? last.buffer, presentationTimeStamp: last.time) else {
+            return .failed
+        }
+        var buffers: [CVPixelBuffer] = []
+        var destinations: [VTFrameProcessorFrame] = []
+        for phase in requested {
+            guard let buf = stage.makeOutputBuffer(),
+                  let dest = VTFrameProcessorFrame(
+                    buffer: buf,
+                    presentationTimeStamp: CMTime(seconds: start + Double(phase) * span, preferredTimescale: 90_000)
+                  ) else {
+                return .failed
+            }
+            buffers.append(buf)
+            destinations.append(dest)
+        }
+        guard let params = VTLowLatencyFrameInterpolationParameters(
+            sourceFrame: sourceFrame,
+            previousFrame: priorFrame,
+            interpolationPhase: requested,
+            destinationFrames: destinations
+        ) else {
+            return .failed
+        }
+
+        var slotTimes: [Float: Double] = [:]
+        for slot in slots where slot.phase > 0 && slot.phase < 1 {
+            slotTimes[slot.phase] = slot.time
+        }
+        let picks: [(phase: Float, index: Int)] = phases.compactMap { p in
+            requested.firstIndex(of: p).map { (phase: p, index: $0) }
+        }
+        guard picks.count == phases.count else { return .failed }
+
+        let realSlots = slots
+            .filter { !($0.phase > 0 && $0.phase < 1) }
+            .map { slot in
+                QueuedFrame(
+                    buffer: slot.phase < 0.5 ? last.buffer : current.buffer,
+                    time: CMTime(seconds: slot.time, preferredTimescale: 90_000),
+                    isReal: true
+                )
+            }
+
+        mlJobInFlight = true
+        let outputBuffers = buffers
+        let phaseSlotTimes = slotTimes
+        let generation = mlGeneration
+        let health = Self.sharedHealth
+        let attachSource = current.buffer
+        let expectW = CVPixelBufferGetWidth(last.buffer)
+        let expectH = CVPixelBufferGetHeight(last.buffer)
+        let submittedAt = CACurrentMediaTime()
+        mlQueue.async { [weak self] in
+            var made: [(time: Double, buffer: CVPixelBuffer)]?
+            if stage.run(params, healthLock: health) {
+                var out: [(time: Double, buffer: CVPixelBuffer)] = []
+                for pick in picks {
+                    guard let time = phaseSlotTimes[pick.phase],
+                          let back = stage.convertBack(outputBuffers[pick.index]),
+                          CVPixelBufferGetWidth(back) == expectW,
+                          CVPixelBufferGetHeight(back) == expectH else {
+                        out = []
+                        break
+                    }
+                    CVBufferPropagateAttachments(attachSource, back)
+                    out.append((time: time, buffer: back))
+                }
+                made = out.isEmpty ? nil : out
+            }
+            let elapsedMs = (CACurrentMediaTime() - submittedAt) * 1000
+            let finished = made
+            self?.processQueue.async { [weak self] in
+                self?.completeAppleMLInterpolation(finished, generation: generation, stage: stage, tag: tag, elapsedMs: elapsedMs)
+            }
+        }
+        return .submitted(realSlots)
+    }
+
+    @available(iOS 26.0, *)
+    private func completeAppleMLInterpolation(
+        _ result: [(time: Double, buffer: CVPixelBuffer)]?,
+        generation: Int,
+        stage: VTMLStage,
+        tag: String,
+        elapsedMs: Double
+    ) {
+        // A seek / flush happened while VT was working: these frames belong to the old timeline.
+        guard generation == mlGeneration else { return }
+        mlJobInFlight = false
+        guard var made = result, !made.isEmpty else {
+            diagHeldPairs += 1
+            handleMLStageFailure(stage)
+            return
+        }
+        // Consecutive-failure counter: one slow call no longer counts towards destroying the session.
+        stage.failures = 0
+        mlJobs += 1
+        if lastMLStageKey != stage.key {
+            lastMLStageKey = stage.key
+            mlPairMsEMA = 0
+        }
+        if stage.successes > 5 {
+            mlPairMsEMA = mlPairMsEMA <= 0 ? elapsedMs : mlPairMsEMA * 0.9 + elapsedMs * 0.1
+        }
+        if options.outputRate > 45, stage.successes > 30, mlPairMsEMA > 16, !fastRateRuledOut {
+            fastRateRuledOut = true
+            vtNote = "60fps 跟不上，已退回 30fps"
+        }
+
+        #if canImport(Metal)
+        if realsHadCAS, let cas = metalEnhancer {
+            made = made.map { item in (time: item.time, buffer: cas.enhance(item.buffer) ?? item.buffer) }
+        }
+        if realsHadHDR {
+            guard let hdrConv = metalHDRConverter,
+                  let converted = hdrConv.convert(made.map(\.buffer), strength: options.hdrStrength),
+                  converted.count == made.count else { return }
+            made = zip(made, converted).map { (time: $0.time, buffer: $1) }
+        }
+        #endif
+
+        smoothHold = Self.liveHoldFrames
+        smoothTag = tag
+        guard timebaseReady else { return }
+        let now = CMTimebaseGetTime(sink.timebase).seconds
+        guard now.isFinite else { return }
+        let rate = max(20.0, itemGridRate)
+        let duration = CMTime(seconds: 1.0 / rate, preferredTimescale: 90_000)
+        var inserted = 0
+        pendingLock.lock()
+        for item in made {
+            // Already due / already behind what the layer was given: showing it now would step backwards.
+            guard item.time > now + 0.004, item.time > lastEnqueuedPTS else {
+                diagLate += 1
+                continue
+            }
+            guard let sample = Self.makeScheduledSampleBuffer(
+                buffer: item.buffer,
+                pts: CMTime(seconds: item.time, preferredTimescale: 90_000),
+                duration: duration,
+                displayImmediately: false
+            ) else { continue }
+            let idx = pending.firstIndex { CMSampleBufferGetPresentationTimeStamp($0.sample).seconds > item.time } ?? pending.count
+            pending.insert((sample: sample, isReal: false), at: idx)
+            inserted += 1
+        }
+        pendingLock.unlock()
+        shownCount += inserted
     }
 
     @available(iOS 26.0, *)

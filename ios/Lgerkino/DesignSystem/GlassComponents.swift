@@ -5,7 +5,9 @@ import SwiftUI
 /// Full-bleed OLED cinema backdrop providing restrained tonal depth for frosted glass layers.
 /// Rendered via `.drawingGroup(opaque: true)` into a single GPU texture — mounted ONCE at the root shell.
 public struct ObsidianBackdrop: View {
-    @Environment(\.kinoGlassTheme) private var glassTheme
+    @Environment(\.kinoGlassTheme) private var rawGlassTheme
+    @Environment(\.colorScheme) private var kinoGlassScheme
+    private var glassTheme: KinoGlassTheme { rawGlassTheme.resolved(for: kinoGlassScheme) }
     @Environment(\.kinoAccentPalette) private var accentPalette
     public var accentIntensity: Double = 1.0
 
@@ -189,7 +191,9 @@ public final class KinoAmbientLight: ObservableObject {
 /// - Default `liveBlur: false` renders a crisp, zero-offscreen-blur specular optical surface locked at 120fps inside ScrollViews & Lists.
 /// - Pass `liveBlur: true` ONLY on stationary chrome overlays (floating Dock, TopBar, Modal Sheets, Player Controls) where real backdrop blur shines.
 public struct KinoGlassModifier: ViewModifier {
-    @Environment(\.kinoGlassTheme) private var glassTheme
+    @Environment(\.kinoGlassTheme) private var rawGlassTheme
+    @Environment(\.colorScheme) private var kinoGlassScheme
+    private var glassTheme: KinoGlassTheme { rawGlassTheme.resolved(for: kinoGlassScheme) }
 
     public var cornerRadius: CGFloat
     public var material: Material
@@ -585,7 +589,9 @@ public struct KinoAmberButton: View {
 // MARK: - Secondary Frosted Glass Capsule Button
 
 public struct KinoGlassButton: View {
-    @Environment(\.kinoGlassTheme) private var glassTheme
+    @Environment(\.kinoGlassTheme) private var rawGlassTheme
+    @Environment(\.colorScheme) private var kinoGlassScheme
+    private var glassTheme: KinoGlassTheme { rawGlassTheme.resolved(for: kinoGlassScheme) }
 
     public let title: String
     public let icon: String?
@@ -631,7 +637,9 @@ public struct KinoGlassButton: View {
 // MARK: - Interactive Filter Pill (120Hz Zero-Blur Optical Pill)
 
 public struct KinoFilterPill: View {
-    @Environment(\.kinoGlassTheme) private var glassTheme
+    @Environment(\.kinoGlassTheme) private var rawGlassTheme
+    @Environment(\.colorScheme) private var kinoGlassScheme
+    private var glassTheme: KinoGlassTheme { rawGlassTheme.resolved(for: kinoGlassScheme) }
 
     public let title: String
     public let icon: String?
@@ -913,7 +921,9 @@ public struct KinoBrandMark: View {
 // MARK: - Ambient Glow Card
 
 public struct KinoAmbientGlowCard<Content: View>: View {
-    @Environment(\.kinoGlassTheme) private var glassTheme
+    @Environment(\.kinoGlassTheme) private var rawGlassTheme
+    @Environment(\.colorScheme) private var kinoGlassScheme
+    private var glassTheme: KinoGlassTheme { rawGlassTheme.resolved(for: kinoGlassScheme) }
 
     public let accent: Color
     public let content: () -> Content

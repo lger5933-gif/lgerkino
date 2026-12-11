@@ -80,6 +80,9 @@ open class KSOptions {
     /// show (pixel buffer, presentation time, source fps). Return true when an external renderer presents the
     /// frame itself; the built-in display layer then skips it.
     public var videoFrameTap: ((CVPixelBuffer, CMTime, Float) -> Bool)?
+    /// [Lgerkino] Called after every frame the plane renderer hands out (display-layer or Metal path), with its
+    /// presentation time. Heartbeat for the host app's frozen-picture watchdog; may be called off the main thread.
+    public var videoFrameRendered: ((CMTime) -> Void)?
     /// [Lgerkino] True when the clock passed to `videoClockSync` is the audio clock
     /// (false while audio is stalled/absent and video drives the clock).
     public internal(set) var isAudioMasterClock = false
