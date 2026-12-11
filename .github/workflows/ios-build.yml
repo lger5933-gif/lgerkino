@@ -92,6 +92,13 @@ jobs:
           if [ -z "$BUILD_NUM" ]; then
             BUILD_NUM="${{ github.run_number }}"
           fi
+          # SideStore only offers an update when the version string changes: two builds both called "2.7.0"
+          # (b54 -> b55) never reached the phone. Keep major.minor from project.yml, patch = build number.
+          BASE_VERSION=$(sed -n 's/^ *MARKETING_VERSION: *"\{0,1\}\([0-9.]*\)"\{0,1\}.*/\1/p' project.yml | head -n 1)
+          MAJOR_MINOR=$(echo "$BASE_VERSION" | cut -d. -f1-2)
+          if [ -z "$MAJOR_MINOR" ]; then MAJOR_MINOR="2.7"; fi
+          APP_VERSION="${MAJOR_MINOR}.${BUILD_NUM}"
+          echo "Marketing version: ${APP_VERSION} (base ${BASE_VERSION}, build ${BUILD_NUM})"
           xcodebuild archive \
             -project Lgerkino.xcodeproj \
             -scheme Lgerkino \
@@ -99,6 +106,7 @@ jobs:
             -sdk iphoneos \
             -archivePath "$RUNNER_TEMP/Lgerkino.xcarchive" \
             CURRENT_PROJECT_VERSION="$BUILD_NUM" \
+            MARKETING_VERSION="$APP_VERSION" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
