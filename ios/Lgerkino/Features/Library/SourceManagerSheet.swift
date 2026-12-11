@@ -149,7 +149,7 @@ struct SourceManagerSheet: View {
             }
             #endif
         }
-        .preferredColorScheme(.dark)
+        .kinoThemedColorScheme()
     }
 
     // MARK: - Cards
@@ -338,7 +338,7 @@ struct SourceManagerSheet: View {
                         } label: {
                             HStack(spacing: 5) {
                                 if isRefreshing {
-                                    ProgressView().scaleEffect(0.7).tint(KinoTheme.Palette.amber)
+                                    KinoIrisLoader().scaleEffect(0.7).tint(KinoTheme.Palette.amber)
                                 } else {
                                     Image(systemName: "arrow.clockwise")
                                         .font(.system(size: 11.5, weight: .semibold))
@@ -390,7 +390,7 @@ struct SourceManagerSheet: View {
                         } label: {
                             HStack(spacing: 5) {
                                 if isProbing {
-                                    ProgressView().scaleEffect(0.7).tint(KinoTheme.Palette.onlineGreen)
+                                    KinoIrisLoader().scaleEffect(0.7).tint(KinoTheme.Palette.onlineGreen)
                                 } else {
                                     Image(systemName: "bolt.heart")
                                         .font(.system(size: 11.5, weight: .semibold))
@@ -721,7 +721,7 @@ private struct MultiRepoPickerSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .kinoThemedColorScheme()
     }
 }
 
@@ -779,7 +779,7 @@ private struct SubscriptionEditorSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .kinoThemedColorScheme()
         .onAppear {
             if let existing {
                 name = existing.name

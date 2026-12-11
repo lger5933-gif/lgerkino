@@ -898,15 +898,27 @@ public final class JSBridgeRuntime: @unchecked Sendable {
                     }
                 }
 
-                let envPlatform = ((envelope?["platformId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
-                    .flatMap { $0.isEmpty ? nil : $0 } ?? fallbackPlatform
-                let authMode = envelope?["authMode"] as? String
-                let storedCookie = provider(envPlatform)
-                if !storedCookie.isEmpty && authMode == "platform_cookie" {
-                    let hasCookie = headerMap.keys.contains { $0.lowercased() == "cookie" }
-                    if !hasCookie {
+                // A plugin may only use its own platform credential (never another plugin's vault entry).
+                let envPlatform = fallbackPlatform
+                // `authMode` is accepted both inside the `{request: …}` envelope and on the flat request object
+                // (`Host.http.request({ url, authMode: "platform_cookie" })`, which is what plugins actually send).
+                // Previously only the envelope form was read, so platform cookies were silently never injected.
+                let authMode = (envelope?["authMode"] as? String)
+                    ?? (reqDict["authMode"] as? String)
+                    ?? (rawObj["authMode"] as? String)
+                let hasExplicitCookie = headerMap.keys.contains { $0.lowercased() == "cookie" }
+                if authMode == "platform_cookie" {
+                    // Host-managed credential: never mix in cookies from the shared system jar.
+                    urlReq.httpShouldHandleCookies = false
+                    let storedCookie = provider(envPlatform)
+                    if !storedCookie.isEmpty,
+                       !hasExplicitCookie,
+                       Self.platformCookieAllowed(host: url.host, platform: envPlatform) {
                         headerMap["Cookie"] = storedCookie
                     }
+                } else if hasExplicitCookie {
+                    // Plugin supplied its own Cookie header (e.g. anonymous ttwid): send exactly that.
+                    urlReq.httpShouldHandleCookies = false
                 }
 
                 for (k, v) in headerMap {
@@ -990,6 +1002,21 @@ public final class JSBridgeRuntime: @unchecked Sendable {
                 self.dispatchHTTPResolution(reqId: reqId, responseJSON: nil, errorMessage: error.localizedDescription)
             }
         }
+    }
+
+    /// Registrable domains a platform's stored login cookie may be sent to.
+    /// Unknown platforms keep the previous behaviour (any host requested by that plugin).
+    private static let platformCookieDomains: [String: [String]] = [
+        "bilibili": ["bilibili.com", "bilivideo.com", "biliapi.net"],
+        "douyu": ["douyu.com", "douyucdn.cn", "douyucdn2.cn"],
+        "douyin": ["douyin.com", "amemv.com", "douyincdn.com"],
+        "huya": ["huya.com"]
+    ]
+
+    static func platformCookieAllowed(host: String?, platform: String) -> Bool {
+        guard let host = host?.lowercased(), !host.isEmpty else { return false }
+        guard let domains = platformCookieDomains[platform.lowercased()] else { return true }
+        return domains.contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
     private func dispatchHTTPResolution(reqId: String, responseJSON: String?, errorMessage: String?) {

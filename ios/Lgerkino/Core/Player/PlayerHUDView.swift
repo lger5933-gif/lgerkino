@@ -239,15 +239,21 @@ struct PlayerHUDView: View {
                             topBar(viewportWidth: viewportWidth, isLandscape: isLandscape)
                             Spacer(minLength: 0)
 
-                            VStack(spacing: 7) {
-                                centerTransportCluster(isLandscape: isLandscape || viewportWidth >= 700)
-                                if coordinator.isBuffering {
-                                    Text(coordinator.bufferingSpeedText ?? "缓冲中")
-                                        .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
-                                        .foregroundStyle(.white.opacity(0.88))
-                                        .shadow(color: .black.opacity(0.7), radius: 2, y: 1)
+                            // The buffering caption hangs below the cluster as an overlay: it must never change the
+                            // cluster's layout height (that used to push the play/pause button up and down).
+                            centerTransportCluster(isLandscape: isLandscape || viewportWidth >= 700)
+                                .overlay(alignment: .bottom) {
+                                    if coordinator.isBuffering {
+                                        Text(coordinator.bufferingSpeedText ?? "缓冲中")
+                                            .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
+                                            .foregroundStyle(.white.opacity(0.88))
+                                            .shadow(color: .black.opacity(0.7), radius: 2, y: 1)
+                                            .fixedSize()
+                                            .offset(y: 16)
+                                            .allowsHitTesting(false)
+                                            .transition(.opacity)
+                                    }
                                 }
-                            }
 
                             Spacer(minLength: 0)
 
@@ -482,14 +488,16 @@ struct PlayerHUDView: View {
                         if coordinator.isBuffering {
                             KinoOrbitSpinner(size: mainSize + 14, lineWidth: 2.2)
                         }
+                        // Only the glyph changes; the glass disc keeps its identity and position. (Re-creating the
+                        // whole disc with .id + a scale transition made the iOS 26 glass container re-morph it,
+                        // which looked like the button jumping.)
                         Image(systemName: coordinator.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 28, weight: .bold))
                             .foregroundStyle(.white)
                             .shadow(color: Color.black.opacity(0.28), radius: 2, y: 1)
+                            .modifier(KinoSymbolReplaceTransition())
                             .offset(x: coordinator.isPlaying ? 0 : 2)
-                            .id(coordinator.isPlaying)
-                            .transition(.scale(scale: 0.72).combined(with: .opacity))
-                            .animation(KinoTheme.Motion.bouncy, value: coordinator.isPlaying)
+                            .animation(KinoTheme.Motion.snappy, value: coordinator.isPlaying)
                             .frame(width: mainSize, height: mainSize)
                             .contentShape(Circle())
                             .playerChromeGlass(in: Circle())
@@ -2025,6 +2033,17 @@ private struct PlayerIntroSkipBanner: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
             .transition(.move(edge: .trailing).combined(with: .opacity))
+        }
+    }
+}
+
+/// SF Symbol "replace" morph on iOS 17+ (pause <-> play), plain swap on iOS 16.
+struct KinoSymbolReplaceTransition: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 17.0, *) {
+            content.contentTransition(.symbolEffect(.replace))
+        } else {
+            content
         }
     }
 }

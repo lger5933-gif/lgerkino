@@ -433,7 +433,7 @@ struct VodDetailView: View {
                         .foregroundStyle(KinoTheme.Palette.textPrimary)
 
                     if isDiscoveringSources {
-                        ProgressView()
+                        KinoIrisLoader()
                             .scaleEffect(0.68)
                             .tint(KinoTheme.Palette.amber)
                     } else if matchedSources.count > 1 {
@@ -544,7 +544,7 @@ struct VodDetailView: View {
         VStack(alignment: .leading, spacing: 14) {
             if isLoadingDetail && detail == nil {
                 HStack(spacing: 10) {
-                    ProgressView()
+                    KinoIrisLoader()
                         .tint(KinoTheme.Palette.amber)
                     Text("正在加载线路...")
                         .font(KinoTheme.Typography.body)
@@ -803,7 +803,7 @@ struct VodDetailView: View {
         ZStack {
             Color.black.opacity(0.45).ignoresSafeArea()
             VStack(spacing: 12) {
-                ProgressView()
+                KinoIrisLoader()
                     .tint(KinoTheme.Palette.amber)
                     .scaleEffect(1.1)
                 Text("正在解析...")
@@ -1186,7 +1186,7 @@ private struct ShowMemoryEditorSheet: View {
                 preferredSpeed = current.preferredSpeed
             }
         }
-        .preferredColorScheme(.dark)
+        .kinoThemedColorScheme()
     }
 
     private func presetChips(values: [Double], selected: Double, suffix: String, onSelect: @escaping (Double) -> Void) -> some View {

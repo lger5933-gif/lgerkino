@@ -108,6 +108,7 @@ public enum WatchNowAggregator {
 // MARK: - Watch Now Home View (Screenshot 3 Yingxia Reconstruction)
 
 struct WatchNowView: View {
+    @Environment(\.kinoGlassTheme) private var glassTheme
     @EnvironmentObject private var container: AppContainer
     @EnvironmentObject private var bili: BilibiliClient
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -147,15 +148,15 @@ struct WatchNowView: View {
     }
 
     private var canvasColor: Color {
-        heroPaint?.color ?? KinoTheme.Palette.canvas
+        KinoPaintStyle.canvas(heroPaint, glassTheme)
     }
 
     private var primaryInk: Color {
-        heroPaint?.primaryInk ?? KinoTheme.Palette.textPrimary
+        KinoPaintStyle.primaryInk(heroPaint, glassTheme)
     }
 
     private var secondaryInk: Color {
-        heroPaint?.secondaryInk ?? KinoTheme.Palette.textSecondary
+        KinoPaintStyle.secondaryInk(heroPaint, glassTheme)
     }
 
     private var heroHeight: CGFloat {
@@ -257,15 +258,18 @@ struct WatchNowView: View {
                     scrollOffset: scrollOffset,
                     onPaintResolved: { paint in
                         heroPaint = paint
+                        KinoAmbientLight.shared.update(from: paint)
                     }
                 )
             } else {
                 LinearGradient(
-                    colors: [
-                        accentPalette.deep.opacity(0.45),
-                        Color(hex: 0x0F172A),
-                        KinoTheme.Palette.canvas
-                    ],
+                    colors: glassTheme == .daylight
+                        ? [accentPalette.primary.opacity(0.20), KinoTheme.Palette.canvas]
+                        : [
+                            accentPalette.deep.opacity(0.45),
+                            Color(hex: 0x0F172A),
+                            KinoTheme.Palette.canvas
+                        ],
                     startPoint: .top,
                     endPoint: .bottom
                 )

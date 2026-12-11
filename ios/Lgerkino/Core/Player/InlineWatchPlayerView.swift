@@ -196,6 +196,13 @@ struct InlineWatchPlayerView: View {
     @State private var hudHideTask: Task<Void, Never>?
 
     var body: some View {
+        inlineBody
+            // Video chrome stays dark in every app theme.
+            .environment(\.colorScheme, .dark)
+    }
+
+    @ViewBuilder
+    private var inlineBody: some View {
         ZStack {
             Color.black
 

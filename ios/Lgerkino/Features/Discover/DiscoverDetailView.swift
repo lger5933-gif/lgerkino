@@ -3,6 +3,7 @@ import SwiftUI
 /// Full-bleed cover-painted Discover Detail page with multi-platform rating badges,
 /// season selector, cast carousel, and background silent cross-source aggregation.
 struct DiscoverDetailView: View {
+    @Environment(\.kinoGlassTheme) private var glassTheme
     @EnvironmentObject private var container: AppContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.kinoAccentPalette) private var accentPalette
@@ -42,19 +43,19 @@ struct DiscoverDetailView: View {
     }
 
     private var canvasColor: Color {
-        heroPaint?.color ?? KinoTheme.Palette.canvas
+        KinoPaintStyle.canvas(heroPaint, glassTheme)
     }
 
     private var primaryInk: Color {
-        heroPaint?.primaryInk ?? KinoTheme.Palette.textPrimary
+        KinoPaintStyle.primaryInk(heroPaint, glassTheme)
     }
 
     private var secondaryInk: Color {
-        heroPaint?.secondaryInk ?? KinoTheme.Palette.textSecondary
+        KinoPaintStyle.secondaryInk(heroPaint, glassTheme)
     }
 
     private var isDarkCanvas: Bool {
-        heroPaint?.isDark ?? true
+        KinoPaintStyle.isDarkCanvas(heroPaint, glassTheme)
     }
 
     private var effectiveTitle: String {
@@ -335,7 +336,7 @@ struct DiscoverDetailView: View {
                             .font(KinoTheme.Typography.sectionTitle)
                             .foregroundStyle(primaryInk)
                         if isDiscoveringSources {
-                            ProgressView()
+                            KinoIrisLoader()
                                 .scaleEffect(0.75)
                                 .tint(primaryInk)
                         }
@@ -553,7 +554,7 @@ struct DiscoverDetailView: View {
                     }
                 }
             } else if isLoadingEpisodes {
-                ProgressView().tint(primaryInk)
+                KinoIrisLoader().tint(primaryInk)
             }
         }
     }

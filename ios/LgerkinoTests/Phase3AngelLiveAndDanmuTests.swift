@@ -75,7 +75,7 @@ final class Phase3AngelLiveAndDanmuTests: XCTestCase {
             const b64 = Host.crypto.base64Decode(Host.crypto.base64Encode('暖琥珀'));
             const inflated = Host.runtime.inflateGzip(args.gzBytes);
             const inflatedText = new TextDecoder().decode(new Uint8Array(inflated));
-            const u = new URL('https://api.example.com/room?id=100');
+            const u = new URL('https://api.live.bilibili.com/room?id=100');
             u.searchParams.set('qn', '10000');
             const httpRes = await Host.http.request({
               authMode: 'platform_cookie',
@@ -102,7 +102,50 @@ final class Phase3AngelLiveAndDanmuTests: XCTestCase {
         XCTAssertEqual(dict["b64"] as? String, "暖琥珀")
         XCTAssertEqual(dict["inflatedText"] as? String, "hello-gzip")
         XCTAssertEqual(dict["cookieEcho"] as? String, "SESSDATA=secret123")
-        XCTAssertEqual(dict["urlEcho"] as? String, "https://api.example.com/room?id=100&qn=10000")
+        XCTAssertEqual(dict["urlEcho"] as? String, "https://api.live.bilibili.com/room?id=100&qn=10000")
+    }
+
+    /// Plugins send `authMode` on the flat request object; the platform cookie must be injected for the
+    /// plugin's own domains only, and never leak to foreign hosts.
+    func testJSBridgeFlatPlatformCookieInjectionAndDomainAllowlist() async throws {
+        let stubTransport: JSHttpTransport = { request, _ in
+            let cookieHeader = request.value(forHTTPHeaderField: "Cookie") ?? ""
+            let body = #"{"cookie":"\#(cookieHeader)"}"#
+            let resp = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [:])!
+            return (Data(body.utf8), resp)
+        }
+        let runtime = try JSBridgeRuntime(
+            platformId: "douyu",
+            displayName: "斗鱼",
+            cookieProvider: { pid in pid == "douyu" ? "acf_auth=abc; acf_uid=1" : "SHOULD_NOT_LEAK" },
+            httpTransport: stubTransport
+        )
+        defer { runtime.invalidate() }
+        let script = """
+        globalThis.LiveParsePlugin = {
+          async probe() {
+            const own = await Host.http.request({ url: 'https://www.douyu.com/lapi/live/getH5PlayV1/1', method: 'POST', body: 'a=1', authMode: 'platform_cookie' });
+            const foreign = await Host.http.request({ url: 'https://evil.example.com/x', authMode: 'platform_cookie' });
+            const spoof = await Host.http.request({ url: 'https://api.bilibili.com/x', authMode: 'platform_cookie', platformId: 'bilibili' });
+            const anon = await Host.http.request({ url: 'https://www.douyu.com/betard/1' });
+            return {
+              own: JSON.parse(own.bodyText).cookie,
+              foreign: JSON.parse(foreign.bodyText).cookie,
+              spoof: JSON.parse(spoof.bodyText).cookie,
+              anon: JSON.parse(anon.bodyText).cookie
+            };
+          }
+        };
+        """
+        try runtime.evaluateScript(script, sourceName: "index.js")
+        let probeResult = try await runtime.callPluginMethod("probe", argument: [:])
+        let dict = try XCTUnwrap(probeResult as? [String: Any])
+        XCTAssertEqual(dict["own"] as? String, "acf_auth=abc; acf_uid=1")
+        XCTAssertEqual(dict["foreign"] as? String, "")
+        XCTAssertEqual(dict["spoof"] as? String, "")
+        XCTAssertEqual(dict["anon"] as? String, "")
+        XCTAssertTrue(JSBridgeRuntime.platformCookieAllowed(host: "hw-h5.douyucdn2.cn", platform: "douyu"))
+        XCTAssertFalse(JSBridgeRuntime.platformCookieAllowed(host: "douyu.com.evil.cn", platform: "douyu"))
     }
 
     @MainActor

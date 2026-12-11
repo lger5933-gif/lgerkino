@@ -38,7 +38,7 @@ struct BilibiliSearchSheet: View {
                         VStack(alignment: .leading, spacing: 14) {
                             if isSearching && currentResultsEmpty {
                                 HStack(spacing: 10) {
-                                    ProgressView().tint(KinoTheme.Palette.amber)
+                                    KinoIrisLoader().tint(KinoTheme.Palette.amber)
                                     Text("正在检索 Bilibili…")
                                         .font(KinoTheme.Typography.meta)
                                         .foregroundStyle(KinoTheme.Palette.textSecondary)

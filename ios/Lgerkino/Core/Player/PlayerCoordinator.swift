@@ -555,6 +555,11 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     private var didApplyIntroSkip = false
     private var didApplyOutroSkip = false
     private var didAttemptBiliMP4Fallback = false
+    /// Angel Live auto-recovery: timestamps of recent re-sign attempts (sliding window) for the current room.
+    private var angelLiveRecoveryLog: [CFTimeInterval] = []
+    private var angelLiveRecoveryInFlight = false
+    private var angelLiveRecoveryStartedAt: CFTimeInterval = 0
+    private var angelLiveStallWatchdog: Task<Void, Never>?
     private var previousRequestId: String?
     private var lastHistoryCheckpointAt: Date = .distantPast
     private var lastBackendRate: Float = 0
@@ -634,7 +639,14 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         resumeRetryCount = 0
         if request.id != previousRequestId {
             didAttemptBiliMP4Fallback = false
+            angelLiveRecoveryLog = []
+            angelLiveRecoveryInFlight = false
         }
+        angelLiveStallWatchdog?.cancel()
+        angelLiveStallWatchdog = nil
+        // A new stream is being loaded (recovery result, manual quality switch, new room): any
+        // previously scheduled-but-cancelled recovery must not keep the in-flight latch set.
+        angelLiveRecoveryInFlight = false
         previousRequestId = request.id
         lastHistoryCheckpointAt = .distantPast
         audioTracks = []
@@ -870,6 +882,161 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         }
     }
 
+    // MARK: - Angel Live automatic stream recovery
+    //
+    // Live CDN URLs from Douyu / Bilibili / Huya carry short-lived or single-use tokens. When a token expires,
+    // the anchor re-pushes, or FFmpeg reconnects with the stale URL, the CDN answers HTTP 403/404 and the player
+    // used to surface "没有访问资源的许可". Instead, re-run the plugin's `getPlayback` for the SAME route/quality
+    // to obtain a freshly signed URL and reload transparently; after two failed re-signs, rotate to the next route.
+
+    /// Returns `true` when a recovery attempt has been scheduled (callers must not surface the error).
+    @discardableResult
+    private func attemptAngelLiveRecovery(reason: String) -> Bool {
+        guard let req = currentRequest, req.isLive,
+              let ctx = req.liveContext,
+              case .angelLive(let pluginKey, let platform, let platformName, let roomId, let userId, let anchorName, let routes, let activeRouteIndex, let activeQualityIndex) = ctx,
+              let resolver = angelLiveQualityResolver,
+              routes.indices.contains(activeRouteIndex),
+              routes[activeRouteIndex].qualitys.indices.contains(activeQualityIndex) else { return false }
+        let now = CACurrentMediaTime()
+        // Latch expires after 25 s so a recovery cancelled by a manual quality switch can never wedge it.
+        if angelLiveRecoveryInFlight, now - angelLiveRecoveryStartedAt < 25 { return true }
+
+        angelLiveRecoveryLog = angelLiveRecoveryLog.filter { now - $0 < 120 }
+        let maxAttempts = 6
+        guard angelLiveRecoveryLog.count < maxAttempts else { return false }
+        angelLiveRecoveryLog.append(now)
+        let attempt = angelLiveRecoveryLog.count
+
+        let currentQuality = routes[activeRouteIndex].qualitys[activeQualityIndex]
+        // Attempts 1-2 re-sign the same route; later attempts walk through the other routes (CDNs).
+        let targetRouteIndex: Int
+        if attempt <= 2 || routes.count <= 1 {
+            targetRouteIndex = activeRouteIndex
+        } else {
+            targetRouteIndex = (activeRouteIndex + (attempt - 2)) % routes.count
+        }
+        let targetRoute = routes[targetRouteIndex]
+        let targetQuality = targetRoute.qualitys.first(where: { $0.qn == currentQuality.qn && currentQuality.qn != 0 })
+            ?? targetRoute.qualitys.first(where: { $0.title == currentQuality.title })
+            ?? targetRoute.qualitys.first
+            ?? currentQuality
+
+        angelLiveRecoveryInFlight = true
+        angelLiveRecoveryStartedAt = now
+        angelLiveStallWatchdog?.cancel()
+        angelLiveStallWatchdog = nil
+        isBuffering = true
+        errorMessage = nil
+        if attempt == 1 {
+            showToast("直播流已失效，正在重新获取…")
+        } else if targetRouteIndex != activeRouteIndex {
+            showToast("切换线路：\(targetRoute.displayName)（\(attempt)/\(maxAttempts)）")
+        } else {
+            showToast("正在重连直播（\(attempt)/\(maxAttempts)）…")
+        }
+
+        let requestId = req.id
+        let requestTitle = req.title
+        let fallbackEngine = enginePreference
+        episodeResolveTask?.cancel()
+        episodeResolveTask = Task { [weak self] in
+            if attempt > 1 {
+                try? await Task.sleep(nanoseconds: UInt64(min(attempt, 4)) * 800_000_000)
+            }
+            guard !Task.isCancelled else { return }
+            do {
+                let refreshed = try await resolver(pluginKey, roomId, userId, targetRoute, targetQuality)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self else { return }
+                    self.angelLiveRecoveryInFlight = false
+                    guard self.currentRequest?.id == requestId else { return }
+                    let rIdx = refreshed.firstIndex(where: { $0.cdn == targetRoute.cdn }) ?? 0
+                    guard refreshed.indices.contains(rIdx), !refreshed[rIdx].qualitys.isEmpty else {
+                        if !self.attemptAngelLiveRecovery(reason: "empty-routes") {
+                            self.isBuffering = false
+                            self.errorMessage = "直播流重连失败：插件未返回可用线路"
+                        }
+                        return
+                    }
+                    let qIdx = refreshed[rIdx].qualitys.firstIndex(where: { $0.qn == targetQuality.qn && targetQuality.qn != 0 })
+                        ?? refreshed[rIdx].qualitys.firstIndex(where: { $0.title == targetQuality.title })
+                        ?? 0
+                    let chosen = refreshed[rIdx].qualitys[qIdx]
+                    guard let streamURL = URL(string: chosen.url) else {
+                        self.isBuffering = false
+                        self.errorMessage = "直播流重连失败：地址无效"
+                        return
+                    }
+                    let updatedCtx: LivePlaybackKind = .angelLive(
+                        pluginKey: pluginKey,
+                        platform: platform,
+                        platformName: platformName,
+                        roomId: roomId,
+                        userId: userId,
+                        anchorName: anchorName,
+                        routes: refreshed,
+                        activeRouteIndex: rIdx,
+                        activeQualityIndex: qIdx
+                    )
+                    let nextReq = PlaybackMediaRequest(
+                        id: requestId,
+                        title: requestTitle,
+                        subtitle: "\(platformName) · \(anchorName) · \(chosen.title)",
+                        url: streamURL,
+                        headers: chosen.headers ?? [:],
+                        isLive: true,
+                        preferredEngine: chosen.url.lowercased().contains(".flv") ? .ffmpeg : fallbackEngine,
+                        liveContext: updatedCtx
+                    )
+                    self.load(request: nextReq)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self else { return }
+                    self.angelLiveRecoveryInFlight = false
+                    guard self.currentRequest?.id == requestId else { return }
+                    let message = error.localizedDescription
+                    let isTerminal = message.contains("未开播") || message.contains("下播")
+                    if !isTerminal, self.attemptAngelLiveRecovery(reason: "resolver-error") {
+                        return
+                    }
+                    self.isBuffering = false
+                    self.isPlaying = false
+                    self.errorMessage = isTerminal ? "主播已下播" : "直播流重连失败：\(message)"
+                }
+            }
+        }
+        return true
+    }
+
+    /// Live stall watchdog: if an Angel Live stream stays in buffering for too long (CDN stuck / token
+    /// silently rejected mid-stream), force a re-sign instead of spinning forever.
+    private func armAngelLiveStallWatchdog() {
+        guard let req = currentRequest, req.isLive,
+              let ctx = req.liveContext,
+              case .angelLive = ctx,
+              angelLiveStallWatchdog == nil else { return }
+        let generation = activeLoadGeneration
+        angelLiveStallWatchdog = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self else { return }
+                self.angelLiveStallWatchdog = nil
+                guard self.activeLoadGeneration == generation, self.isBuffering else { return }
+                self.attemptAngelLiveRecovery(reason: "stall")
+            }
+        }
+    }
+
+    private func disarmAngelLiveStallWatchdog() {
+        angelLiveStallWatchdog?.cancel()
+        angelLiveStallWatchdog = nil
+    }
+
     public func selectBilibiliQuality(qn: Int, audioId: Int? = nil) {
         guard let req = currentRequest,
               let biliCtx = req.bilibiliContext,
@@ -1076,6 +1243,9 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         fileSizeProbeTask = nil
         episodeResolveTask?.cancel()
         episodeResolveTask = nil
+        angelLiveStallWatchdog?.cancel()
+        angelLiveStallWatchdog = nil
+        angelLiveRecoveryInFlight = false
         telemetryTimer?.invalidate()
         telemetryTimer = nil
         toastDismissTask?.cancel()
@@ -1706,6 +1876,9 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
                     self.refreshTracks()
                     self.sampleTelemetry(force: true)
                 case .failed:
+                    if self.currentRequest?.isLive == true, self.attemptAngelLiveRecovery(reason: "av-failed") {
+                        return
+                    }
                     if self.currentRequest?.bilibiliContext != nil,
                        !self.didAttemptBiliMP4Fallback,
                        self.bilibiliFallbackResolver != nil {
@@ -2238,8 +2411,10 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
         case .buffering:
             isBuffering = true
             noteStallBegan()
+            armAngelLiveStallWatchdog()
         case .readyToPlay:
             noteStallEnded()
+            disarmAngelLiveStallWatchdog()
             isBuffering = false
             bufferingSpeedText = nil
             duration = layer.player.duration
@@ -2273,6 +2448,7 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
             updateNowPlayingInfo()
         case .bufferFinished:
             noteStallEnded()
+            disarmAngelLiveStallWatchdog()
             isBuffering = false
             isPlaying = true
             applyAspectModeToBackend()
@@ -2360,6 +2536,11 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
     }
 
     public func player(layer: KSPlayerLayer, finish error: Error?) {
+        // Angel Live: a live stream never "finishes" on its own — EOF or HTTP 403/404 means the signed URL
+        // expired or the anchor re-pushed. Re-sign and reload transparently instead of showing an error.
+        if currentRequest?.isLive == true, attemptAngelLiveRecovery(reason: error == nil ? "eof" : "error") {
+            return
+        }
         if let error {
             // Auto-fallback to proxied direct MP4 once if a Bilibili DASH/HLS session encounters a playback error
             if currentRequest?.bilibiliContext != nil,

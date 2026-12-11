@@ -16,6 +16,14 @@ struct AngelLiveConfigSheet: View {
 
     @State private var editingCookiePlatform: CookiePlatformTarget?
     @State private var cookieDraft: String = ""
+    @State private var qrLoginTarget: QRLoginTarget?
+    @State private var showingBilibiliQRLogin = false
+    @State private var validatingPlatform: String?
+
+    private struct QRLoginTarget: Identifiable {
+        let id: String
+        let profile: AngelLiveWebLoginProfile
+    }
 
     private struct CookiePlatformTarget: Identifiable {
         let id: String
@@ -28,17 +36,17 @@ struct AngelLiveConfigSheet: View {
             "bilibili": CookiePlatformTarget(
                 id: "bilibili",
                 displayName: "哔哩哔哩",
-                hint: "包含 SESSDATA、bili_jct、DedeUserID；与 B 站模块共享 Keychain 登录态"
+                hint: "点右侧「扫码」用哔哩哔哩 App 登录，解锁原画 / 蓝光；与 B 站模块共享登录态"
             ),
             "douyin": CookiePlatformTarget(
                 id: "douyin",
                 displayName: "抖音直播",
-                hint: "包含 sessionid / sid_guard，可解锁抖音直播搜索与原画"
+                hint: "点右侧「扫码」用抖音 App 登录，启用搜索与更稳定的取流；也可手动粘贴 Cookie"
             ),
             "douyu": CookiePlatformTarget(
                 id: "douyu",
                 displayName: "斗鱼直播",
-                hint: "包含 acf_auth / acf_jwt_token，可解锁部分房间原画与长效取流"
+                hint: "点右侧「扫码」用斗鱼 App 登录，解锁原画 1080P60 / 2K；也可手动粘贴 Cookie"
             ),
             "huya": CookiePlatformTarget(
                 id: "huya",
@@ -94,6 +102,20 @@ struct AngelLiveConfigSheet: View {
                 cookieEditorSheet(target: target)
                     .presentationDetents([.medium])
                     .presentationDragIndicator(.visible)
+            }
+            .sheet(item: $qrLoginTarget) { target in
+                AngelLiveQRLoginSheet(profile: target.profile) { platformId in
+                    statusBanner = "\(target.profile.displayName) 扫码登录成功，已解锁登录画质并刷新插件"
+                    _ = platformId
+                }
+                .environmentObject(container)
+            }
+            .sheet(isPresented: $showingBilibiliQRLogin, onDismiss: {
+                Task { await validateAfterLogin(platformId: "bilibili", displayName: "哔哩哔哩") }
+            }) {
+                BilibiliAuthSheet()
+                    .environmentObject(container)
+                    .environmentObject(container.bilibiliClient)
             }
         }
     }
@@ -301,35 +323,59 @@ struct AngelLiveConfigSheet: View {
             VStack(spacing: 0) {
                 ForEach(Array(knownCookiePlatforms.enumerated()), id: \.element.id) { idx, item in
                     let hasCookie = !container.angelLiveManager.resolvedCookie(for: item.id).isEmpty
-                    Button {
-                        KinoHaptics.shared.tap()
-                        cookieDraft = container.angelLiveManager.resolvedCookie(for: item.id)
-                        editingCookiePlatform = item
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: hasCookie ? "key.fill" : "key")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(hasCookie ? KinoTheme.Palette.onlineGreen : KinoTheme.Palette.textSecondary)
-                                .frame(width: 30, height: 30)
-                                .background(KinoTheme.Palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    let supportsQR = item.id == "bilibili" || AngelLiveWebLoginProfile.profile(for: item.id) != nil
+                    HStack(spacing: 8) {
+                        Button {
+                            KinoHaptics.shared.tap()
+                            cookieDraft = container.angelLiveManager.resolvedCookie(for: item.id)
+                            editingCookiePlatform = item
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: hasCookie ? "key.fill" : "key")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(hasCookie ? KinoTheme.Palette.onlineGreen : KinoTheme.Palette.textSecondary)
+                                    .frame(width: 30, height: 30)
+                                    .background(KinoTheme.Palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.displayName)
-                                    .font(KinoTheme.Typography.cardTitle)
-                                    .foregroundStyle(KinoTheme.Palette.textPrimary)
-                                Text(item.hint)
-                                    .font(KinoTheme.Typography.micro)
-                                    .foregroundStyle(KinoTheme.Palette.textSecondary)
-                                    .lineLimit(2)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.displayName)
+                                        .font(KinoTheme.Typography.cardTitle)
+                                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                                    Text(item.hint)
+                                        .font(KinoTheme.Typography.micro)
+                                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                                        .lineLimit(2)
+                                }
+
+                                Spacer(minLength: 6)
+
+                                KinoTelemetryBadge(
+                                    validatingPlatform == item.id ? "校验中" : (hasCookie ? "已登录" : "未登录"),
+                                    tone: hasCookie ? .online : .neutral
+                                )
                             }
-
-                            Spacer(minLength: 6)
-
-                            KinoTelemetryBadge(hasCookie ? "已配置" : "未配置", tone: hasCookie ? .online : .neutral)
                         }
-                        .padding(13)
+                        .buttonStyle(.plain)
+
+                        if supportsQR {
+                            Button {
+                                KinoHaptics.shared.tap()
+                                startQRLogin(for: item)
+                            } label: {
+                                VStack(spacing: 3) {
+                                    Image(systemName: "qrcode.viewfinder")
+                                        .font(.system(size: 17, weight: .semibold))
+                                    Text("扫码")
+                                        .font(KinoTheme.Typography.micro)
+                                }
+                                .foregroundStyle(KinoTheme.Palette.amberBright)
+                                .frame(width: 50, height: 46)
+                                .background(KinoTheme.Palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    .buttonStyle(.plain)
+                    .padding(13)
 
                     if idx < knownCookiePlatforms.count - 1 {
                         Rectangle()
@@ -390,6 +436,32 @@ struct AngelLiveConfigSheet: View {
                         .foregroundStyle(KinoTheme.Palette.textSecondary)
                 }
             }
+        }
+    }
+
+    private func startQRLogin(for item: CookiePlatformTarget) {
+        if item.id == "bilibili" {
+            // Native Bilibili passport QR (shares Keychain with the Bilibili module and the Angel Live plugin)
+            showingBilibiliQRLogin = true
+            return
+        }
+        guard let profile = AngelLiveWebLoginProfile.profile(for: item.id) else { return }
+        qrLoginTarget = QRLoginTarget(id: item.id, profile: profile)
+    }
+
+    @MainActor
+    private func validateAfterLogin(platformId: String, displayName: String) async {
+        guard !container.angelLiveManager.resolvedCookie(for: platformId).isEmpty else { return }
+        validatingPlatform = platformId
+        defer { validatingPlatform = nil }
+        guard let result = await container.angelLiveManager.validateCredential(forPlatform: platformId) else { return }
+        switch result.state {
+        case "valid":
+            statusBanner = "\(displayName)：\(result.message.isEmpty ? "登录有效" : result.message)"
+        case "expired", "invalid":
+            errorBanner = "\(displayName) 登录未生效：\(result.message)"
+        default:
+            break
         }
     }
 

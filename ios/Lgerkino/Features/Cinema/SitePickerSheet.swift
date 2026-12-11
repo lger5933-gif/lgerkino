@@ -129,7 +129,7 @@ struct SitePickerSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .kinoThemedColorScheme()
     }
 
     // MARK: - Aggregated Multi-Source Option

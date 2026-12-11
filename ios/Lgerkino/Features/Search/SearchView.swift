@@ -5,6 +5,7 @@ import SwiftUI
 /// Supports streaming partial results, per-source timeout circuit-breaker telemetry,
 /// source exclusion management, BV-code direct jump, and iPad Split View adaptive grids.
 struct SearchView: View {
+    @Environment(\.kinoGlassTheme) private var glassTheme
     @EnvironmentObject private var container: AppContainer
     @EnvironmentObject private var aggregator: SearchAggregator
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -174,7 +175,7 @@ struct SearchView: View {
                     aggregator.cancelSearch()
                 } label: {
                     HStack(spacing: 4) {
-                        ProgressView()
+                        KinoIrisLoader()
                             .scaleEffect(0.75)
                             .tint(KinoTheme.Palette.amber)
                         Text("停止")
@@ -266,7 +267,7 @@ struct SearchView: View {
 
         return HStack(spacing: 8) {
             if aggregator.isSearching {
-                ProgressView()
+                KinoIrisLoader()
                     .scaleEffect(0.7)
                     .tint(KinoTheme.Palette.amber)
                 Text("检索中 \(completed)/\(total)")
@@ -710,7 +711,7 @@ struct SearchView: View {
     private var emptyOrLoadingResultsCard: some View {
         VStack(spacing: 12) {
             if aggregator.isSearching {
-                ProgressView()
+                KinoIrisLoader()
                     .tint(KinoTheme.Palette.amber)
                     .scaleEffect(1.05)
                 Text("正在搜索「\(aggregator.activeQuery)」…")
@@ -735,7 +736,7 @@ struct SearchView: View {
         ZStack {
             Color.black.opacity(0.55).ignoresSafeArea()
             VStack(spacing: 12) {
-                ProgressView().tint(KinoTheme.Palette.amber)
+                KinoIrisLoader().tint(KinoTheme.Palette.amber)
                 Text("正在解析直播流…")
                     .font(KinoTheme.Typography.cardTitle)
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
@@ -889,6 +890,6 @@ private struct SearchSourceExclusionSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .kinoThemedColorScheme()
     }
 }

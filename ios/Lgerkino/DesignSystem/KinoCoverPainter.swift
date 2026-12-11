@@ -45,6 +45,45 @@ public struct KinoCoverPaint: @unchecked Sendable {
     }
 }
 
+// MARK: - Theme-aware canvas & ink for poster-lit pages
+
+public extension KinoCoverPaint {
+    /// The poster's dominant color dissolved into pearl: the daylight page canvas under a hero.
+    var mistColor: Color {
+        let t = 0.78
+        return Color(
+            .sRGB,
+            red: red * (1 - t) + 0.972 * t,
+            green: green * (1 - t) + 0.965 * t,
+            blue: blue * (1 - t) + 0.955 * t,
+            opacity: 1
+        )
+    }
+}
+
+public enum KinoPaintStyle {
+    public static let daylightInk = Color(hex: 0x15181F)
+
+    public static func canvas(_ paint: KinoCoverPaint?, _ theme: KinoGlassTheme) -> Color {
+        if theme == .daylight {
+            return paint?.mistColor ?? KinoTheme.Palette.canvas
+        }
+        return paint?.color ?? KinoTheme.Palette.canvas
+    }
+
+    public static func primaryInk(_ paint: KinoCoverPaint?, _ theme: KinoGlassTheme) -> Color {
+        theme == .daylight ? daylightInk : (paint?.primaryInk ?? KinoTheme.Palette.textPrimary)
+    }
+
+    public static func secondaryInk(_ paint: KinoCoverPaint?, _ theme: KinoGlassTheme) -> Color {
+        theme == .daylight ? daylightInk.opacity(0.62) : (paint?.secondaryInk ?? KinoTheme.Palette.textSecondary)
+    }
+
+    public static func isDarkCanvas(_ paint: KinoCoverPaint?, _ theme: KinoGlassTheme) -> Bool {
+        theme == .daylight ? false : (paint?.isDark ?? true)
+    }
+}
+
 // MARK: - Background Actor Cover Painter (vImage + Saturation-Weighted Palette Extraction)
 
 public actor KinoCoverPainter {
@@ -369,6 +408,7 @@ public struct KinoFullBleedBackdrop: View {
 
     @State private var paint: KinoCoverPaint?
     @State private var isLoadingSlow: Bool = false
+    @Environment(\.kinoGlassTheme) private var glassTheme
 
     public init(
         urlString: String,
@@ -398,18 +438,38 @@ public struct KinoFullBleedBackdrop: View {
                                 .resizable()
                                 .scaledToFill()
                         }
+                        .overlay {
+                            if glassTheme == .daylight {
+                                // Daylight: the poster dissolves into pearl mist; a soft top veil keeps the
+                                // dark status bar text readable over dark artwork.
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: Color.white.opacity(0.30), location: 0),
+                                        .init(color: Color.clear, location: 0.14),
+                                        .init(color: Color.clear, location: 0.30),
+                                        .init(color: paint.mistColor.opacity(0.84), location: 0.56),
+                                        .init(color: paint.mistColor, location: 0.80)
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                                .allowsHitTesting(false)
+                            }
+                        }
                         .clipped()
                         .transition(.opacity.animation(.easeOut(duration: 0.28)))
                 } else {
                     LinearGradient(
-                        colors: [Color(hex: 0x161D2E), Color(hex: 0x090C14)],
+                        colors: glassTheme == .daylight
+                            ? [Color(hex: 0xEDEBE7), Color(hex: 0xF4F2EF)]
+                            : [Color(hex: 0x161D2E), Color(hex: 0x090C14)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
                     .frame(height: height + stretch)
                     .overlay {
                         if isLoadingSlow {
-                            KinoBreathingDotsView()
+                            KinoIrisLoader(size: 30)
                         }
                     }
                 }

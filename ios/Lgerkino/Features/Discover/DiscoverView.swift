@@ -6,6 +6,7 @@ import SwiftUI
 /// - Bangumi Today Anime + Airing Series + Douban Hot Charts + optional TMDB Trending shelves
 /// - Vector multi-platform rating badges & customizable shelf layout
 struct DiscoverView: View {
+    @Environment(\.kinoGlassTheme) private var glassTheme
     @EnvironmentObject private var container: AppContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.kinoAccentPalette) private var accentPalette
@@ -52,19 +53,19 @@ struct DiscoverView: View {
     }
 
     private var canvasColor: Color {
-        heroPaint?.color ?? KinoTheme.Palette.canvas
+        KinoPaintStyle.canvas(heroPaint, glassTheme)
     }
 
     private var primaryInk: Color {
-        heroPaint?.primaryInk ?? KinoTheme.Palette.textPrimary
+        KinoPaintStyle.primaryInk(heroPaint, glassTheme)
     }
 
     private var secondaryInk: Color {
-        heroPaint?.secondaryInk ?? KinoTheme.Palette.textSecondary
+        KinoPaintStyle.secondaryInk(heroPaint, glassTheme)
     }
 
     private var isDarkCanvas: Bool {
-        heroPaint?.isDark ?? true
+        KinoPaintStyle.isDarkCanvas(heroPaint, glassTheme)
     }
 
     private var visibleShelves: [DiscoverShelfKind] {
@@ -289,11 +290,12 @@ struct DiscoverView: View {
                     scrollOffset: scrollOffset,
                     onPaintResolved: { paint in
                         heroPaint = paint
+                        KinoAmbientLight.shared.update(from: paint)
                     }
                 )
             } else {
                 LinearGradient(
-                    colors: [accentPalette.deep.opacity(0.42), Color(hex: 0x0F172A), KinoTheme.Palette.canvas],
+                    colors: glassTheme == .daylight ? [accentPalette.primary.opacity(0.20), KinoTheme.Palette.canvas] : [accentPalette.deep.opacity(0.42), Color(hex: 0x0F172A), KinoTheme.Palette.canvas],
                     startPoint: .top,
                     endPoint: .bottom
                 )
@@ -584,6 +586,7 @@ private struct DiscoverScrollOffsetKey: PreferenceKey {
 // MARK: - See All Grid View
 
 private struct DiscoverShelfSeeAllView: View {
+    @Environment(\.kinoGlassTheme) private var glassTheme
     @EnvironmentObject private var container: AppContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -602,11 +605,11 @@ private struct DiscoverShelfSeeAllView: View {
     }
 
     var body: some View {
-        let primaryInk = heroPaint?.primaryInk ?? KinoTheme.Palette.textPrimary
-        let secondaryInk = heroPaint?.secondaryInk ?? KinoTheme.Palette.textSecondary
+        let primaryInk = KinoPaintStyle.primaryInk(heroPaint, glassTheme)
+        let secondaryInk = KinoPaintStyle.secondaryInk(heroPaint, glassTheme)
 
         ZStack {
-            (heroPaint?.color ?? KinoTheme.Palette.canvas)
+            (KinoPaintStyle.canvas(heroPaint, glassTheme))
                 .ignoresSafeArea()
 
             ScrollView(showsIndicators: false) {

@@ -71,7 +71,7 @@ struct BilibiliCreatorSpaceView: View {
                                 Task { await loadVideos(reset: false) }
                             } label: {
                                 HStack(spacing: 8) {
-                                    if isLoading { ProgressView().tint(accentPalette.bright) }
+                                    if isLoading { KinoIrisLoader().tint(accentPalette.bright) }
                                     Text(isLoading ? "加载中…" : "加载更多投稿")
                                         .font(.system(size: 13.5, weight: .semibold))
                                         .foregroundStyle(accentPalette.bright)

@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // MARK: - Color Hex Initializer
 
@@ -37,13 +40,22 @@ public extension Color {
 public enum KinoGlassTheme: String, CaseIterable, Identifiable, Codable, Sendable {
     case obsidian
     case translucent
+    /// Light pearl canvas + white frosted glass (light color scheme).
+    case daylight
 
     public var id: String { rawValue }
+
+    /// Themes whose glass is light/white (translucent crystal or daylight pearl).
+    public var isLightGlass: Bool { self != .obsidian }
+
+    /// System color scheme the app renders in for this theme.
+    public var colorScheme: ColorScheme { self == .daylight ? .light : .dark }
 
     public var displayName: String {
         switch self {
         case .obsidian: return "暗黑"
         case .translucent: return "通透"
+        case .daylight: return "晨光"
         }
     }
 
@@ -51,6 +63,7 @@ public enum KinoGlassTheme: String, CaseIterable, Identifiable, Codable, Sendabl
         switch self {
         case .obsidian: return "moon.fill"
         case .translucent: return "sparkles"
+        case .daylight: return "sun.max.fill"
         }
     }
 }
@@ -116,7 +129,8 @@ public enum KinoAccentPalette: String, CaseIterable, Identifiable, Codable, Send
     }
 
     public var primary: Color { Color(hex: primaryHex) }
-    public var bright: Color { Color(hex: brightHex) }
+    /// Bright accent for ink/icons; on the light (daylight) scheme it resolves to the deep tone for contrast.
+    public var bright: Color { KinoDynamicColor.make(dark: brightHex, light: deepHex) }
     public var deep: Color { Color(hex: deepHex) }
     public var glow: Color { Color(hex: primaryHex, opacity: 0.18) }
     public var stroke: Color { Color(hex: primaryHex, opacity: 0.42) }
@@ -190,26 +204,70 @@ public extension View {
     }
 }
 
+// MARK: - Scheme-Adaptive Colors
+
+/// Colors that resolve per color scheme. The dark/translucent themes render in `.dark`, so their values are
+/// exactly the previous constants; only the daylight theme (`.light`) picks the light values.
+public enum KinoDynamicColor {
+    public static func make(dark: UInt32, darkOpacity: Double = 1, light: UInt32, lightOpacity: Double = 1) -> Color {
+        #if canImport(UIKit)
+        return Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .light
+                ? uiColor(light, lightOpacity)
+                : uiColor(dark, darkOpacity)
+        })
+        #else
+        return Color(hex: dark, opacity: darkOpacity)
+        #endif
+    }
+
+    #if canImport(UIKit)
+    private static func uiColor(_ hex: UInt32, _ alpha: Double) -> UIColor {
+        UIColor(
+            red: CGFloat((hex >> 16) & 0xFF) / 255.0,
+            green: CGFloat((hex >> 8) & 0xFF) / 255.0,
+            blue: CGFloat(hex & 0xFF) / 255.0,
+            alpha: CGFloat(alpha)
+        )
+    }
+    #endif
+}
+
+/// Sheets follow the app theme's color scheme (they used to force `.dark`).
+public struct KinoThemedColorSchemeModifier: ViewModifier {
+    @Environment(\.kinoGlassTheme) private var theme
+
+    public func body(content: Content) -> some View {
+        content.preferredColorScheme(theme.colorScheme)
+    }
+}
+
+public extension View {
+    func kinoThemedColorScheme() -> some View {
+        modifier(KinoThemedColorSchemeModifier())
+    }
+}
+
 // MARK: - Lgerkino Design Tokens
 
 public enum KinoTheme {
     // MARK: Palette
     public enum Palette {
         /// Primary OLED-friendly obsidian backdrop (`#06070A`)
-        public static let canvas = Color(hex: 0x06070A)
+        public static let canvas = KinoDynamicColor.make(dark: 0x06070A, light: 0xF4F2EF)
         /// Secondary recessed canvas layer (`#0C0E14`)
-        public static let canvasRecessed = Color(hex: 0x0C0E14)
+        public static let canvasRecessed = KinoDynamicColor.make(dark: 0x0C0E14, light: 0xECEAE6)
         /// Primary elevated surface (`#12151D`)
-        public static let surface = Color(hex: 0x12151D)
+        public static let surface = KinoDynamicColor.make(dark: 0x12151D, light: 0xFFFFFF, lightOpacity: 0.72)
         /// Higher elevation card/popover surface (`#1A1E29`)
-        public static let surfaceElevated = Color(hex: 0x1A1E29)
+        public static let surfaceElevated = KinoDynamicColor.make(dark: 0x1A1E29, light: 0xFFFFFF, lightOpacity: 0.82)
         /// Interactive hover/pressed fill (`#222736`)
-        public static let surfaceInteractive = Color(hex: 0x222736)
+        public static let surfaceInteractive = KinoDynamicColor.make(dark: 0x222736, light: 0xE6E8EE)
 
         /// Primary Warm Amber accent (`#E5A95C`) — focus, progress, ember focal glow
-        public static let amber = Color(hex: 0xE5A95C)
+        public static let amber = KinoDynamicColor.make(dark: 0xE5A95C, light: 0xD4943F)
         /// Luminous ember core highlight (`#F4C482`)
-        public static let amberBright = Color(hex: 0xF4C482)
+        public static let amberBright = KinoDynamicColor.make(dark: 0xF4C482, light: 0xA8691F)
         /// Deep burnished amber for gradients (`#B87D38`)
         public static let amberDeep = Color(hex: 0xB87D38)
         /// Subtle warm amber ambient glow (`rgba(229, 169, 92, 0.16)`)
@@ -218,11 +276,11 @@ public enum KinoTheme {
         public static let amberStroke = Color(hex: 0xE5A95C, opacity: 0.38)
 
         /// Primary high-contrast ink (`#F5F6F8`)
-        public static let textPrimary = Color(hex: 0xF5F6F8)
+        public static let textPrimary = KinoDynamicColor.make(dark: 0xF5F6F8, light: 0x15181F)
         /// Secondary metadata ink (`#969EAD`)
-        public static let textSecondary = Color(hex: 0xAAB2C0)
+        public static let textSecondary = KinoDynamicColor.make(dark: 0xAAB2C0, light: 0x5A6170)
         /// Tertiary subtle caption ink (`#61697A`)
-        public static let textTertiary = Color(hex: 0x80899A)
+        public static let textTertiary = KinoDynamicColor.make(dark: 0x80899A, light: 0x8A90A0)
 
         /// Semantic status hues
         public static let liveRed = Color(hex: 0xE05252)
@@ -231,9 +289,9 @@ public enum KinoTheme {
         public static let warningAmber = Color(hex: 0xE89B4C)
 
         /// Precision hairlines (0.5pt)
-        public static let hairline = Color.white.opacity(0.09)
-        public static let hairlineStrong = Color.white.opacity(0.18)
-        public static let hairlineSubtle = Color.white.opacity(0.06)
+        public static let hairline = KinoDynamicColor.make(dark: 0xFFFFFF, darkOpacity: 0.09, light: 0x000000, lightOpacity: 0.07)
+        public static let hairlineStrong = KinoDynamicColor.make(dark: 0xFFFFFF, darkOpacity: 0.18, light: 0x000000, lightOpacity: 0.13)
+        public static let hairlineSubtle = KinoDynamicColor.make(dark: 0xFFFFFF, darkOpacity: 0.06, light: 0x000000, lightOpacity: 0.05)
 
         /// Top-lit specular glass rim gradient (directional light reflection)
         public static let glassRimGradient = LinearGradient(
@@ -259,9 +317,38 @@ public enum KinoTheme {
             endPoint: .bottomTrailing
         )
 
+        /// Daylight pearl glass rim: bright top-left edge, faint dark base for definition on light canvases.
+        public static let pearlRimGradient = LinearGradient(
+            colors: [
+                Color.white.opacity(0.95),
+                Color.white.opacity(0.45),
+                Color.black.opacity(0.04),
+                Color.black.opacity(0.08)
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+
         /// Theme-aware glass specular rim
         public static func glassRim(for theme: KinoGlassTheme) -> LinearGradient {
-            theme == .translucent ? crystalRimGradient : glassRimGradient
+            switch theme {
+            case .obsidian: return glassRimGradient
+            case .translucent: return crystalRimGradient
+            case .daylight: return pearlRimGradient
+            }
+        }
+
+        /// Ink drawn directly on glass: white on the dark schemes, near-black on daylight.
+        public static let ink = KinoDynamicColor.make(dark: 0xFFFFFF, light: 0x15181F)
+
+        /// White frost fill; the daylight scheme needs a denser white to read as glass on a light canvas.
+        public static func frost(_ opacity: Double) -> Color {
+            KinoDynamicColor.make(dark: 0xFFFFFF, darkOpacity: opacity, light: 0xFFFFFF, lightOpacity: min(0.9, 0.46 + opacity * 1.6))
+        }
+
+        /// Hairline rim for frosted chips (white on dark schemes, faint dark on daylight).
+        public static func frostRim(_ opacity: Double) -> Color {
+            KinoDynamicColor.make(dark: 0xFFFFFF, darkOpacity: opacity, light: 0x000000, lightOpacity: min(0.10, 0.03 + opacity * 0.3))
         }
 
         /// Warm amber metallic button fill

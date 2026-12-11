@@ -85,6 +85,9 @@ struct AdaptiveRootView: View {
                 .environmentObject(container)
                 .environment(\.kinoGlassTheme, container.glassTheme)
                 .environment(\.kinoAccentPalette, container.accentPalette)
+                // The cinema player is always dark, whatever the app theme.
+                .environment(\.colorScheme, .dark)
+                .preferredColorScheme(.dark)
         }
     }
 
@@ -256,7 +259,7 @@ struct AdaptiveRootView: View {
     }
 
     private var iPadSidebar: some View {
-        let isTranslucent = glassTheme == .translucent
+        let isTranslucent = glassTheme.isLightGlass
         return VStack(alignment: .leading, spacing: 0) {
             // One stable view tree. The label collapses through frame/opacity
             // instead of replacing the header with a different branch.
@@ -398,7 +401,7 @@ struct AdaptiveRootView: View {
 
     private func iPadSidebarRow(tab: AppTab) -> some View {
         let isSelected = container.selectedTab == tab
-        let isTranslucent = glassTheme == .translucent
+        let isTranslucent = glassTheme.isLightGlass
         return Button {
             selectOrPop(tab)
         } label: {
@@ -462,7 +465,7 @@ private struct FloatingGlassDock: View {
     let onSelect: (AppTab) -> Void
 
     var body: some View {
-        let isTranslucent = glassTheme == .translucent
+        let isTranslucent = glassTheme.isLightGlass
         KinoGlassGroup(spacing: 6) {
             HStack(spacing: isWideIsland ? 6 : 2) {
                 ForEach(tabs) { tab in
@@ -481,16 +484,16 @@ private struct FloatingGlassDock: View {
                                 .font(.system(size: 9.5, weight: isSelected ? .semibold : .medium))
                                 .lineLimit(1)
                         }
-                        .foregroundStyle(isSelected ? accentPalette.bright : Color.white.opacity(0.88))
+                        .foregroundStyle(isSelected ? accentPalette.bright : KinoTheme.Palette.ink.opacity(0.86))
                         .frame(maxWidth: .infinity)
                         .frame(height: 48)
                         .background {
                             if isSelected {
                                 Capsule(style: .continuous)
-                                    .fill(Color.white.opacity(isTranslucent ? 0.20 : 0.13))
+                                    .fill(glassTheme == .daylight ? Color.black.opacity(0.06) : Color.white.opacity(isTranslucent ? 0.20 : 0.13))
                                     .overlay {
                                         Capsule(style: .continuous)
-                                            .strokeBorder(Color.white.opacity(isTranslucent ? 0.28 : 0.14), lineWidth: 0.5)
+                                            .strokeBorder(glassTheme == .daylight ? Color.white.opacity(0.85) : Color.white.opacity(isTranslucent ? 0.28 : 0.14), lineWidth: 0.5)
                                     }
                                     .padding(.horizontal, 4)
                                     .padding(.vertical, 3)
@@ -509,7 +512,7 @@ private struct FloatingGlassDock: View {
                 interactive: true,
                 in: Capsule(style: .continuous)
             )
-            .shadow(color: Color.black.opacity(isTranslucent ? 0.14 : 0.32), radius: 18, x: 0, y: 8)
+            .shadow(color: Color.black.opacity(glassTheme == .daylight ? 0.10 : (isTranslucent ? 0.14 : 0.32)), radius: 18, x: 0, y: 8)
         }
     }
 }

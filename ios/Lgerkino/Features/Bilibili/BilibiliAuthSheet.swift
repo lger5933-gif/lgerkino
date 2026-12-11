@@ -198,7 +198,7 @@ struct BilibiliAuthSheet: View {
                     .shadow(color: KinoTheme.Palette.amber.opacity(0.18), radius: 16)
 
                 if isGeneratingQR {
-                    ProgressView()
+                    KinoIrisLoader()
                         .tint(KinoTheme.Palette.canvas)
                 } else if let qrSession, let qrImage = generateQRImage(from: qrSession.url) {
                     Image(uiImage: qrImage)

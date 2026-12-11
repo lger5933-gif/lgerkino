@@ -331,6 +331,8 @@ public struct KinoPosterImage: View {
     @State private var loadedImage: UIImage?
     #endif
     @State private var failed: Bool = false
+    /// False while a freshly downloaded image develops from blurred to sharp.
+    @State private var revealed: Bool = true
 
     public init(
         urlString: String,
@@ -366,7 +368,9 @@ public struct KinoPosterImage: View {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFill()
-                    .transition(.opacity)
+                    .blur(radius: revealed ? 0 : 7)
+                    .opacity(revealed ? 1 : 0.35)
+                    .scaleEffect(revealed ? 1 : 1.04)
             } else {
                 Image(systemName: failed ? "photo.slash" : placeholderIcon)
                     .font(.system(size: 18, weight: .light))
@@ -398,14 +402,18 @@ public struct KinoPosterImage: View {
             failed = false
             if let cached = KinoImageCache.shared.memoryCachedImage(for: urlString, maxPixelSize: maxPixelSize) {
                 loadedImage = cached
+                revealed = true
                 return
             }
             if loadedImage != nil {
                 loadedImage = nil
             }
             if let fetched = await KinoImageCache.shared.loadImage(from: urlString, maxPixelSize: maxPixelSize) {
-                withAnimation(.easeOut(duration: 0.18)) {
-                    loadedImage = fetched
+                revealed = false
+                loadedImage = fetched
+                try? await Task.sleep(nanoseconds: 16_000_000)
+                withAnimation(.easeOut(duration: 0.38)) {
+                    revealed = true
                 }
             } else {
                 failed = true
