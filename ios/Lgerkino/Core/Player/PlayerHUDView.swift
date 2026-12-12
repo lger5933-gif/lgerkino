@@ -941,9 +941,20 @@ struct PlayerHUDView: View {
 
             if liveDanmuService.status.state != .idle {
                 HStack(spacing: 10) {
-                    Text(liveDanmuService.status.label)
-                        .font(KinoTheme.Typography.cardTitle)
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(liveDanmuService.status.label)
+                            .font(KinoTheme.Typography.cardTitle)
+                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        // Show the real failure reason (plugin error / network) instead of only "连接失败".
+                        if let reason = liveDanmuService.status.error, !reason.isEmpty,
+                           liveDanmuService.status.state != .connected {
+                            Text(reason)
+                                .font(KinoTheme.Typography.meta)
+                                .foregroundStyle(KinoTheme.Palette.textSecondary)
+                                .lineLimit(3)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                     Spacer()
                     if liveDanmuService.status.count > 0 {
                         KinoTelemetryBadge("\(liveDanmuService.status.count)", tone: .online)
