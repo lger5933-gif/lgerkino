@@ -946,8 +946,7 @@ struct PlayerHUDView: View {
                             .font(KinoTheme.Typography.cardTitle)
                             .foregroundStyle(KinoTheme.Palette.textPrimary)
                         // Show the real failure reason (plugin error / network) instead of only "连接失败".
-                        if let reason = liveDanmuService.status.error, !reason.isEmpty,
-                           liveDanmuService.status.state != .connected {
+                        if let reason = liveDanmuService.status.error, !reason.isEmpty {
                             Text(reason)
                                 .font(KinoTheme.Typography.meta)
                                 .foregroundStyle(KinoTheme.Palette.textSecondary)

@@ -151,6 +151,14 @@ public final class LiveDanmuService: ObservableObject {
     private var seq: Int = 0
     private var reconnectAttempt: Int = 0
 
+    // Seamless keep-alive: when a healthy connection (open >= 8s) is dropped by the server,
+    // reconnect immediately without showing "重连中" or burning a reconnect attempt.
+    private var connectedAt: Date?
+    private var messagesThisConnection: Int = 0
+    private var resumeTimestamps: [Date] = []
+    private var resumeCount: Int = 0
+    private var lastDropDetail: String?
+
     private static let maxReconnectAttempts = 4
     private static let reconnectDelaysNs: [UInt64] = [
         2_000_000_000,
@@ -189,6 +197,9 @@ public final class LiveDanmuService: ObservableObject {
         teardownConnection()
         activeTarget = target
         reconnectAttempt = 0
+        resumeTimestamps.removeAll()
+        resumeCount = 0
+        lastDropDetail = nil
         await openSession(target: target, mySeq: mySeq)
     }
 
@@ -235,14 +246,19 @@ public final class LiveDanmuService: ObservableObject {
         }
     }
 
-    private func openSession(target: AngelLiveDanmuTarget, mySeq: Int) async {
-        status = LiveDanmuStatus(
-            state: .connecting,
-            label: "正在连接 \(target.platformName) 实时弹幕…",
-            platformName: target.platformName,
-            roomId: target.roomId,
-            count: status.count
-        )
+    private func openSession(target: AngelLiveDanmuTarget, mySeq: Int, silent: Bool = false) async {
+        connectedAt = nil
+        messagesThisConnection = 0
+        if !silent {
+            status = LiveDanmuStatus(
+                state: .connecting,
+                label: "正在连接 \(target.platformName) 实时弹幕…",
+                platformName: target.platformName,
+                roomId: target.roomId,
+                count: status.count,
+                error: lastDropDetail
+            )
+        }
 
         do {
             let plan = try await angelLive.getDanmakuPlan(
@@ -279,7 +295,7 @@ public final class LiveDanmuService: ObservableObject {
                 return
             }
 
-            var wsRequest = URLRequest(url: wsURL, timeoutInterval: 15)
+            var wsRequest = URLRequest(url: wsURL, timeoutInterval: 30)
             if let planHeaders = plan["headers"] as? [String: Any] {
                 for (k, v) in planHeaders {
                     let s = "\(v)"
@@ -293,6 +309,7 @@ public final class LiveDanmuService: ObservableObject {
             let cfg = URLSessionConfiguration.ephemeral
             let wsSession = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
             let task = wsSession.webSocketTask(with: wsRequest)
+            task.maximumMessageSize = 8 * 1024 * 1024
 
             self.wsDelegate = delegate
             self.wsSession = wsSession
@@ -306,12 +323,17 @@ public final class LiveDanmuService: ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let self, mySeq == self.seq, self.wsTask === task else { return }
                     self.reconnectAttempt = 0
+                    self.connectedAt = Date()
+                    self.messagesThisConnection = 0
                     self.status = LiveDanmuStatus(
                         state: .connected,
-                        label: "\(target.platformName) 实时弹幕已连接",
+                        label: self.resumeCount > 0
+                            ? "\(target.platformName) 实时弹幕已连接 · 自动续连 \(self.resumeCount) 次"
+                            : "\(target.platformName) 实时弹幕已连接",
                         platformName: target.platformName,
                         roomId: target.roomId,
-                        count: self.status.count
+                        count: self.status.count,
+                        error: self.lastDropDetail
                     )
                     do {
                         let openRes = try await self.angelLive.onDanmakuOpen(
@@ -326,8 +348,7 @@ public final class LiveDanmuService: ObservableObject {
                         self.enqueueMessages(openRes["messages"] as? [[String: Any]], mySeq: mySeq)
                     } catch {
                         guard mySeq == self.seq else { return }
-                        self.teardownConnection()
-                        self.scheduleReconnect(target: target, mySeq: mySeq, reason: error.localizedDescription)
+                        self.handleConnectionDrop(target: target, mySeq: mySeq, reason: Self.describe(error))
                     }
                 }
             }
@@ -335,11 +356,10 @@ public final class LiveDanmuService: ObservableObject {
             delegate.onClose = { [weak self] _, reason in
                 Task { @MainActor [weak self] in
                     guard let self, mySeq == self.seq, self.wsTask === task else { return }
-                    self.teardownConnection()
-                    self.scheduleReconnect(
+                    self.handleConnectionDrop(
                         target: target,
                         mySeq: mySeq,
-                        reason: reason.isEmpty ? "弹幕连接已关闭" : reason
+                        reason: reason.isEmpty ? "服务器关闭了弹幕连接" : reason
                     )
                 }
             }
@@ -349,6 +369,11 @@ public final class LiveDanmuService: ObservableObject {
         } catch {
             guard mySeq == seq else { return }
             teardownConnection()
+            if silent {
+                // A silent resume failed (e.g. room-info request hiccup): fall back to normal back-off.
+                scheduleReconnect(target: target, mySeq: mySeq, reason: Self.describe(error))
+                return
+            }
             status = LiveDanmuStatus(
                 state: .error,
                 label: "\(target.platformName) 弹幕连接失败",
@@ -406,8 +431,7 @@ public final class LiveDanmuService: ObservableObject {
                     }
                 } catch {
                     guard mySeq == self.seq && self.wsTask === task else { break }
-                    self.teardownConnection()
-                    self.scheduleReconnect(target: target, mySeq: mySeq, reason: error.localizedDescription)
+                    self.handleConnectionDrop(target: target, mySeq: mySeq, reason: Self.describe(error))
                     break
                 }
             }
@@ -467,6 +491,7 @@ public final class LiveDanmuService: ObservableObject {
         guard !items.isEmpty else { return }
 
         status.count += items.count
+        messagesThisConnection += items.count
         pendingBatch.append(contentsOf: items)
         if pendingBatch.count > 120 {
             pendingBatch.removeFirst(pendingBatch.count - 120)
@@ -485,6 +510,42 @@ public final class LiveDanmuService: ObservableObject {
                 self.danmuEngine?.emitRealtimeBullet(bullet)
             }
         }
+    }
+
+    private static func describe(_ error: Error) -> String {
+        let ns = error as NSError
+        return "\(ns.localizedDescription)（\(ns.domain) \(ns.code)）"
+    }
+
+    /// A connection that stayed up for a while and then got dropped (Huya closes idle / un-heartbeated
+    /// sockets on a fixed cycle) is resumed immediately and silently; anything that fails fast goes
+    /// through the normal back-off with the 4-attempt limit.
+    private func handleConnectionDrop(target: AngelLiveDanmuTarget, mySeq: Int, reason: String) {
+        guard mySeq == seq else { return }
+        let alive = connectedAt.map { Date().timeIntervalSince($0) } ?? 0
+        let received = messagesThisConnection
+        teardownConnection()
+        connectedAt = nil
+
+        if alive > 0 {
+            lastDropDetail = "上次连接 \(Int(alive.rounded())) 秒后断开（本次收到 \(received) 条）：\(reason)"
+        }
+
+        let now = Date()
+        resumeTimestamps.removeAll { now.timeIntervalSince($0) > 600 }
+        if alive >= 8, resumeTimestamps.count < 40 {
+            resumeTimestamps.append(now)
+            resumeCount += 1
+            reconnectAttempt = 0
+            reconnectTask?.cancel()
+            reconnectTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                guard !Task.isCancelled, let self, mySeq == self.seq else { return }
+                await self.openSession(target: target, mySeq: mySeq, silent: true)
+            }
+            return
+        }
+        scheduleReconnect(target: target, mySeq: mySeq, reason: lastDropDetail ?? reason)
     }
 
     private func scheduleReconnect(target: AngelLiveDanmuTarget, mySeq: Int, reason: String) {
