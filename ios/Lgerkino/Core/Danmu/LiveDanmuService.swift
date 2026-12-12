@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 // MARK: - Live Danmu Target & Message Normalizer
 
@@ -102,28 +103,153 @@ public enum LiveDanmuMessageNormalizer {
     }
 }
 
-// MARK: - Native URLSessionWebSocketTask Live Danmu Driver (plugin_js_v1)
+// MARK: - Network.framework WebSocket Transport (plugin_js_v1)
 
-private final class LiveWSDelegate: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
-    var onOpen: (() -> Void)?
-    var onClose: ((URLSessionWebSocketTask.CloseCode, String) -> Void)?
+public enum LiveWSMessage: Sendable {
+    case data(Data)
+    case string(String)
+}
 
-    func urlSession(
-        _ session: URLSession,
-        webSocketTask: URLSessionWebSocketTask,
-        didOpenWithProtocol protocol: String?
-    ) {
-        onOpen?()
+struct LiveWSClosed: LocalizedError {
+    let reason: String
+    var errorDescription: String? { reason }
+}
+
+/// WebSocket transport built on Network.framework instead of `URLSessionWebSocketTask`.
+///
+/// `URLSessionWebSocketTask` offers `permessage-deflate`, and Apple's inflater fails on larger
+/// compressed frames with `NSPOSIXErrorDomain 100 "Protocol error"` — Huya's push burst trips it
+/// about one second after joining, so every connection died immediately and kept reconnecting.
+/// `NWProtocolWebSocket` never offers the extension, so servers send plain frames.
+final class LiveWebSocketTransport: @unchecked Sendable {
+    let messages: AsyncThrowingStream<LiveWSMessage, Error>
+    var onOpen: (@Sendable () -> Void)?
+
+    private let connection: NWConnection
+    private let continuation: AsyncThrowingStream<LiveWSMessage, Error>.Continuation
+    private let queue = DispatchQueue(label: "com.lgerkino.livedanmu.websocket")
+    private let lock = NSLock()
+    private var finished = false
+
+    init(url: URL, headers: [String: String], maximumMessageSize: Int = 8 * 1024 * 1024) {
+        var cont: AsyncThrowingStream<LiveWSMessage, Error>.Continuation?
+        messages = AsyncThrowingStream<LiveWSMessage, Error> { cont = $0 }
+        continuation = cont!
+
+        let ws = NWProtocolWebSocket.Options()
+        ws.autoReplyPing = true
+        ws.maximumMessageSize = maximumMessageSize
+        if !headers.isEmpty {
+            ws.setAdditionalHeaders(headers.map { (name: $0.key, value: $0.value) })
+        }
+        let params: NWParameters = url.scheme?.lowercased() == "wss" ? .tls : .tcp
+        params.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
+        connection = NWConnection(to: .url(url), using: params)
     }
 
-    func urlSession(
-        _ session: URLSession,
-        webSocketTask: URLSessionWebSocketTask,
-        didCloseWith closeCode: URLSessionWebSocketTask.CloseCode,
-        reason: Data?
-    ) {
-        let reasonStr = reason.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-        onClose?(closeCode, reasonStr)
+    func start() {
+        connection.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            switch state {
+            case .ready:
+                self.onOpen?()
+                self.receiveNext()
+            case .waiting(let error):
+                self.finish(LiveWSClosed(reason: "无法连接弹幕服务器：\(error.debugDescription)"))
+            case .failed(let error):
+                self.finish(LiveWSClosed(reason: "弹幕连接失败：\(error.debugDescription)"))
+            case .cancelled:
+                self.finish(LiveWSClosed(reason: "弹幕连接已关闭"))
+            default:
+                break
+            }
+        }
+        connection.start(queue: queue)
+        queue.asyncAfter(deadline: .now() + 20) { [weak self] in
+            guard let self, self.connection.state != .ready else { return }
+            self.finish(LiveWSClosed(reason: "连接弹幕服务器超时"))
+        }
+    }
+
+    private func receiveNext() {
+        connection.receiveMessage { [weak self] content, context, isComplete, error in
+            guard let self else { return }
+            if let error {
+                self.finish(LiveWSClosed(reason: "弹幕连接中断：\(error.debugDescription)"))
+                return
+            }
+            let meta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+            switch meta?.opcode {
+            case .some(.binary):
+                self.continuation.yield(.data(content ?? Data()))
+            case .some(.text):
+                self.continuation.yield(.string(String(decoding: content ?? Data(), as: UTF8.self)))
+            case .some(.close):
+                let code = meta.map { "\($0.closeCode)" } ?? "-"
+                self.finish(LiveWSClosed(reason: "服务器关闭了弹幕连接（\(code)）"))
+                return
+            case .none:
+                if isComplete && (content?.isEmpty ?? true) {
+                    self.finish(LiveWSClosed(reason: "服务器结束了弹幕连接"))
+                    return
+                }
+            default:
+                break
+            }
+            if !self.isFinished { self.receiveNext() }
+        }
+    }
+
+    func send(_ message: LiveWSMessage) async throws {
+        let payload: Data
+        let opcode: NWProtocolWebSocket.Opcode
+        switch message {
+        case .data(let d):
+            payload = d
+            opcode = .binary
+        case .string(let s):
+            payload = Data(s.utf8)
+            opcode = .text
+        }
+        let meta = NWProtocolWebSocket.Metadata(opcode: opcode)
+        let context = NWConnection.ContentContext(identifier: "lgerkino.livedanmu.send", metadata: [meta])
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            connection.send(
+                content: payload,
+                contentContext: context,
+                isComplete: true,
+                completion: .contentProcessed { error in
+                    if let error {
+                        cont.resume(throwing: error)
+                    } else {
+                        cont.resume()
+                    }
+                }
+            )
+        }
+    }
+
+    func cancel() {
+        onOpen = nil
+        finish(LiveWSClosed(reason: "弹幕连接已取消"))
+    }
+
+    private var isFinished: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return finished
+    }
+
+    private func finish(_ error: Error) {
+        lock.lock()
+        if finished {
+            lock.unlock()
+            return
+        }
+        finished = true
+        lock.unlock()
+        continuation.finish(throwing: error)
+        connection.cancel()
     }
 }
 
@@ -139,9 +265,7 @@ public final class LiveDanmuService: ObservableObject {
 
     private var activeTarget: AngelLiveDanmuTarget?
     private var activeConnId: String?
-    private var wsSession: URLSession?
-    private var wsDelegate: LiveWSDelegate?
-    private var wsTask: URLSessionWebSocketTask?
+    private var wsTask: LiveWebSocketTransport?
     private var receiveTask: Task<Void, Never>?
     private var heartbeatTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
@@ -225,13 +349,8 @@ public final class LiveDanmuService: ObservableObject {
 
         if let task = wsTask {
             wsTask = nil
-            task.cancel(with: .normalClosure, reason: nil)
+            task.cancel()
         }
-        if let session = wsSession {
-            wsSession = nil
-            session.invalidateAndCancel()
-        }
-        wsDelegate = nil
 
         if let connId = activeConnId, let target = activeTarget {
             activeConnId = nil
@@ -295,31 +414,25 @@ public final class LiveDanmuService: ObservableObject {
                 return
             }
 
-            var wsRequest = URLRequest(url: wsURL, timeoutInterval: 30)
+            var wsHeaders: [String: String] = [:]
             if let planHeaders = plan["headers"] as? [String: Any] {
                 for (k, v) in planHeaders {
                     let s = "\(v)"
                     if !s.isEmpty {
-                        wsRequest.setValue(s, forHTTPHeaderField: k)
+                        wsHeaders[k] = s
                     }
                 }
             }
 
-            let delegate = LiveWSDelegate()
-            let cfg = URLSessionConfiguration.ephemeral
-            let wsSession = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
-            let task = wsSession.webSocketTask(with: wsRequest)
-            task.maximumMessageSize = 8 * 1024 * 1024
-
-            self.wsDelegate = delegate
-            self.wsSession = wsSession
+            let task = LiveWebSocketTransport(url: wsURL, headers: wsHeaders)
             self.wsTask = task
 
             if let timerSpec = createRes["timer"] as? [String: Any] {
                 applyTimer(timerSpec, pluginKey: target.pluginKey, connId: connId, mySeq: mySeq)
             }
 
-            delegate.onOpen = { [weak self] in
+            task.onOpen = { [weak self, weak task] in
+                guard let task else { return }
                 Task { @MainActor [weak self] in
                     guard let self, mySeq == self.seq, self.wsTask === task else { return }
                     self.reconnectAttempt = 0
@@ -353,18 +466,7 @@ public final class LiveDanmuService: ObservableObject {
                 }
             }
 
-            delegate.onClose = { [weak self] _, reason in
-                Task { @MainActor [weak self] in
-                    guard let self, mySeq == self.seq, self.wsTask === task else { return }
-                    self.handleConnectionDrop(
-                        target: target,
-                        mySeq: mySeq,
-                        reason: reason.isEmpty ? "服务器关闭了弹幕连接" : reason
-                    )
-                }
-            }
-
-            task.resume()
+            task.start()
             startReceiveLoop(task: task, target: target, connId: connId, mySeq: mySeq)
         } catch {
             guard mySeq == seq else { return }
@@ -386,18 +488,16 @@ public final class LiveDanmuService: ObservableObject {
     }
 
     private func startReceiveLoop(
-        task: URLSessionWebSocketTask,
+        task: LiveWebSocketTransport,
         target: AngelLiveDanmuTarget,
         connId: String,
         mySeq: Int
     ) {
         receiveTask?.cancel()
         receiveTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            while !Task.isCancelled && mySeq == self.seq && self.wsTask === task {
-                do {
-                    let message = try await task.receive()
-                    guard mySeq == self.seq && self.wsTask === task else { break }
+            do {
+                for try await message in task.messages {
+                    guard let self, !Task.isCancelled, mySeq == self.seq, self.wsTask === task else { return }
 
                     let payload: [String: Any]
                     switch message {
@@ -413,8 +513,6 @@ public final class LiveDanmuService: ObservableObject {
                             "frameType": "text",
                             "text": text
                         ]
-                    @unknown default:
-                        continue
                     }
 
                     // Keep stream alive even if a single malformed frame fails to decode
@@ -422,23 +520,24 @@ public final class LiveDanmuService: ObservableObject {
                         pluginKey: target.pluginKey,
                         payload: payload
                     ) {
-                        guard mySeq == self.seq && self.wsTask === task else { break }
+                        guard mySeq == self.seq && self.wsTask === task else { return }
                         await self.applyWrites(frameRes["writes"] as? [[String: Any]], on: task)
                         if let t = frameRes["timer"] as? [String: Any], self.heartbeatTask == nil {
                             self.applyTimer(t, pluginKey: target.pluginKey, connId: connId, mySeq: mySeq)
                         }
                         self.enqueueMessages(frameRes["messages"] as? [[String: Any]], mySeq: mySeq)
                     }
-                } catch {
-                    guard mySeq == self.seq && self.wsTask === task else { break }
-                    self.handleConnectionDrop(target: target, mySeq: mySeq, reason: Self.describe(error))
-                    break
                 }
+                guard let self, !Task.isCancelled, mySeq == self.seq, self.wsTask === task else { return }
+                self.handleConnectionDrop(target: target, mySeq: mySeq, reason: "弹幕连接已结束")
+            } catch {
+                guard let self, mySeq == self.seq, self.wsTask === task else { return }
+                self.handleConnectionDrop(target: target, mySeq: mySeq, reason: Self.describe(error))
             }
         }
     }
 
-    private func applyWrites(_ writes: [[String: Any]]?, on task: URLSessionWebSocketTask) async {
+    private func applyWrites(_ writes: [[String: Any]]?, on task: LiveWebSocketTransport) async {
         guard let writes, !writes.isEmpty else { return }
         for w in writes {
             let kind = w["kind"] as? String
@@ -513,6 +612,8 @@ public final class LiveDanmuService: ObservableObject {
     }
 
     private static func describe(_ error: Error) -> String {
+        if let closed = error as? LiveWSClosed { return closed.reason }
+        if let nw = error as? NWError { return nw.debugDescription }
         let ns = error as NSError
         return "\(ns.localizedDescription)（\(ns.domain) \(ns.code)）"
     }
