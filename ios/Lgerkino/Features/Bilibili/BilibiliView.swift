@@ -21,7 +21,7 @@ struct BilibiliView: View {
 
     // Feed State
     @State private var recommendItems: [BiliVideoCard] = []
-    @State private var recommendPage: Int = 1
+    @State private var recommendPage: Int = 0
 
     @State private var dynamicItems: [BiliVideoCard] = []
     @State private var dynamicOffset: String?
@@ -124,7 +124,11 @@ struct BilibiliView: View {
         }
         .readViewportWidth($viewportWidth)
         .refreshable {
-            await loadFeed(activeFeed, reset: true)
+            // Run in an unstructured Task: SwiftUI cancels the refresh gesture's own task as soon as a state change
+            // re-renders the ScrollView, which aborted the requests (URLError -999) and made pull-to-refresh look dead.
+            await Task { @MainActor in
+                await loadFeed(activeFeed, reset: true)
+            }.value
         }
         .background(ObsidianBackdrop(accentIntensity: 0.7))
         .toolbar(.hidden, for: .navigationBar)
@@ -530,7 +534,9 @@ struct BilibiliView: View {
         do {
             switch feed {
             case .recommend:
-                let targetPage = reset ? 1 : recommendPage + 1
+                // `fresh_idx` must advance on every refresh too, otherwise Bilibili returns the same batch
+                // and pull-to-refresh appears to do nothing.
+                let targetPage = recommendPage + 1
                 let items = try await bili.fetchRecommendations(page: targetPage)
                 recommendPage = targetPage
                 if reset {
@@ -600,8 +606,16 @@ struct BilibiliView: View {
                 }
             }
         } catch {
+            if Self.isCancellation(error) { return }
             errorMessage = error.localizedDescription
         }
+    }
+
+    private static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        let ns = error as NSError
+        return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
     }
 
     private func loadFavoriteFolder(_ folderId: Int64, reset: Bool) async {
@@ -617,6 +631,7 @@ struct BilibiliView: View {
                 favoriteItems.append(contentsOf: res.items.filter { !existing.contains($0.id) })
             }
         } catch {
+            if Self.isCancellation(error) { return }
             errorMessage = error.localizedDescription
         }
     }

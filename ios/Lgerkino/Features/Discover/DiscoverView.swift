@@ -156,14 +156,18 @@ struct DiscoverView: View {
                     }
                 }
                 .refreshable {
-                    await discover.loadAll(
-                        tmdbToken: container.tmdbToken,
-                        forceRefresh: true,
-                        omdbApiKey: container.omdbApiKey,
-                        mdblistApiKey: container.mdblistApiKey,
-                        baseURL: container.tmdbCustomBaseURL,
-                        imageBaseURL: container.tmdbCustomImageBaseURL
-                    )
+                    // Run in an unstructured Task: SwiftUI cancels the refresh gesture's own task as soon as a state change
+                    // re-renders the ScrollView, which aborted the requests (URLError -999) and made pull-to-refresh look dead.
+                    await Task { @MainActor in
+                        await discover.loadAll(
+                            tmdbToken: container.tmdbToken,
+                            forceRefresh: true,
+                            omdbApiKey: container.omdbApiKey,
+                            mdblistApiKey: container.mdblistApiKey,
+                            baseURL: container.tmdbCustomBaseURL,
+                            imageBaseURL: container.tmdbCustomImageBaseURL
+                        )
+                    }.value
                 }
                 .ignoresSafeArea(edges: .top)
                 .kinoSoftScrollEdge()

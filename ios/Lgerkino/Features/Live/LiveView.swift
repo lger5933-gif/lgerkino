@@ -112,14 +112,19 @@ struct LiveView: View {
             }
             .readViewportWidth($viewportWidth)
             .refreshable {
-                switch mode {
-                case .following:
-                    await refreshFollowedLiveStatuses()
-                case .platforms:
-                    await reloadCurrentAngelPlugin(forceSyncCategories: true)
-                case .iptv:
-                    await reloadActiveIPTVSource(force: true)
-                }
+                // Run in an unstructured Task: SwiftUI cancels the refresh gesture's own task as soon as a state change
+                // re-renders the ScrollView, which aborted the requests (URLError -999) and made pull-to-refresh look dead.
+                let currentMode = mode
+                await Task { @MainActor in
+                    switch currentMode {
+                    case .following:
+                        await refreshFollowedLiveStatuses()
+                    case .platforms:
+                        await reloadCurrentAngelPlugin(forceSyncCategories: true)
+                    case .iptv:
+                        await reloadActiveIPTVSource(force: true)
+                    }
+                }.value
             }
             .background(ObsidianBackdrop(accentIntensity: 0.78))
 

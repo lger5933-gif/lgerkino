@@ -134,7 +134,9 @@ struct CloudFilesBrowserView: View {
                             .padding(.bottom, 44)
                         }
                         .refreshable {
-                            await loadCurrentDirectory()
+                            await Task { @MainActor in
+                                await loadCurrentDirectory()
+                            }.value
                         }
                     }
                 }

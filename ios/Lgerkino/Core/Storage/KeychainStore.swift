@@ -14,6 +14,12 @@ public enum KeychainKey: String, Sendable {
     case mdblistApiKey = "lgerkino.discover.mdblist.key"
     case tmdbCustomBaseURL = "lgerkino.discover.tmdb.baseurl"
     case tmdbCustomImageBaseURL = "lgerkino.discover.tmdb.imagebaseurl"
+    case dandanplayAppId = "lgerkino.danmu.dandanplay.appid"
+    case dandanplayAppSecret = "lgerkino.danmu.dandanplay.appsecret"
+    case subtitleAssrtToken = "lgerkino.subtitle.assrt.token"
+    case subtitleOpenSubtitlesApiKey = "lgerkino.subtitle.opensubtitles.key"
+    case subtitleLLMApiKey = "lgerkino.subtitle.llm.key"
+    case subtitleWhisperApiKey = "lgerkino.subtitle.whisper.key"
 }
 
 public enum KeychainError: Error, LocalizedError, Equatable {

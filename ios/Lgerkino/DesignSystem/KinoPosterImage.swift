@@ -368,9 +368,9 @@ public struct KinoPosterImage: View {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFill()
-                    .blur(radius: revealed ? 0 : 7)
-                    .opacity(revealed ? 1 : 0.35)
-                    .scaleEffect(revealed ? 1 : 1.04)
+                    // Opacity-only reveal: animating a Gaussian blur + scale on every newly loaded cell
+                    // forced an offscreen render pass per poster while scrolling (visible stutter in grids).
+                    .opacity(revealed ? 1 : 0)
             } else {
                 Image(systemName: failed ? "photo.slash" : placeholderIcon)
                     .font(.system(size: 18, weight: .light))
@@ -412,7 +412,7 @@ public struct KinoPosterImage: View {
                 revealed = false
                 loadedImage = fetched
                 try? await Task.sleep(nanoseconds: 16_000_000)
-                withAnimation(.easeOut(duration: 0.38)) {
+                withAnimation(.easeOut(duration: 0.22)) {
                     revealed = true
                 }
             } else {

@@ -90,6 +90,11 @@ struct BilibiliCreatorSpaceView: View {
                 .padding(.bottom, 40)
             }
             .readViewportWidth($viewportWidth)
+            .refreshable {
+                await Task { @MainActor in
+                    await loadVideos(reset: true)
+                }.value
+            }
 
             if let toastText {
                 Text(toastText)

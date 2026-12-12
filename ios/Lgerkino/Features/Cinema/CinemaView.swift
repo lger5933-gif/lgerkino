@@ -248,7 +248,11 @@ struct CinemaView: View {
         }
         .readViewportWidth($viewportWidth)
         .refreshable {
-            await reloadContent(forceRefresh: true)
+            // Run in an unstructured Task: SwiftUI cancels the refresh gesture's own task as soon as a state change
+            // re-renders the ScrollView, which aborted the requests (URLError -999) and made pull-to-refresh look dead.
+            await Task { @MainActor in
+                await reloadContent(forceRefresh: true)
+            }.value
         }
         .background(ObsidianBackdrop())
         .toolbar(.hidden, for: .navigationBar)

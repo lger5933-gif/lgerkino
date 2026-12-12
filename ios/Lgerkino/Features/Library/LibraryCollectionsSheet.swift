@@ -232,6 +232,10 @@ struct DanmuConfigSheet: View {
     @State private var newServerName: String = ""
     @State private var newServerURL: String = ""
     @State private var newBlockWord: String = ""
+    @State private var ddpAppId: String = ""
+    @State private var ddpAppSecret: String = ""
+    @State private var ddpHasSavedSecret: Bool = false
+    @State private var ddpStatus: String?
 
     var body: some View {
         NavigationStack {
@@ -282,12 +286,12 @@ struct DanmuConfigSheet: View {
                             }
 
                             VStack(spacing: 8) {
-                                TextField("弹幕源名称（如：自建 danmu_api）", text: $newServerName)
+                                TextField("弹幕源名称（如：我的 danmu_api）", text: $newServerName)
                                     .font(KinoTheme.Typography.body)
                                     .foregroundStyle(KinoTheme.Palette.textPrimary)
                                     .padding(10)
                                     .kinoGlassCard(cornerRadius: KinoTheme.Radius.small, tintOpacity: 0.78)
-                                TextField("接口地址（如：https://danmu.example.com）", text: $newServerURL)
+                                TextField("接口地址（如：https://xxx.vercel.app/你的TOKEN 或 http://192.168.1.7:9321/你的TOKEN）", text: $newServerURL)
                                     .font(KinoTheme.Typography.body)
                                     .foregroundStyle(KinoTheme.Palette.textPrimary)
                                     .autocorrectionDisabled()
@@ -302,7 +306,7 @@ struct DanmuConfigSheet: View {
                                         DanmuServerConfig(
                                             id: "danmu-\(Int(Date().timeIntervalSince1970 * 1000))",
                                             name: name.isEmpty ? "自定义弹幕源" : name,
-                                            url: url,
+                                            url: DandanplayAuth.normalizeBaseURL(url),
                                             enabled: true
                                         )
                                     )
@@ -316,6 +320,8 @@ struct DanmuConfigSheet: View {
                             .padding(14)
                             .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.68)
                         }
+
+                        dandanplayCredentialSection
 
                         // Block Words Section
                         VStack(alignment: .leading, spacing: 10) {
@@ -382,11 +388,105 @@ struct DanmuConfigSheet: View {
         .kinoThemedColorScheme()
         .onAppear {
             settings = container.store.danmuSettings
+            loadDandanplayCredentials()
         }
     }
 
     private func save() {
         container.store.updateDanmuSettings(settings)
+    }
+
+    // MARK: Dandanplay Open Platform Credentials (Keychain only, never written to backup JSON)
+
+    private var dandanplayCredentialSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            KinoSectionHeader("弹弹play 开放平台凭证", badge: ddpHasSavedSecret ? "已配置" : "未配置")
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("官方接口 api.dandanplay.net 现在要求每个请求携带 AppId 签名，否则返回 403、弹幕全部为空。请在弹弹play 开发者中心（doc.dandanplay.com/open）申请 AppId / AppSecret 后填入。凭证仅保存在本机 Keychain，不会写入备份或同步文件；自建 danmu_api 源无需填写。")
+                    .font(KinoTheme.Typography.meta)
+                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                TextField("AppId", text: $ddpAppId)
+                    .font(KinoTheme.Typography.body)
+                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .padding(10)
+                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.small, tintOpacity: 0.78)
+
+                SecureField(ddpHasSavedSecret ? "AppSecret（已保存，留空则保持不变）" : "AppSecret", text: $ddpAppSecret)
+                    .font(KinoTheme.Typography.body)
+                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .padding(10)
+                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.small, tintOpacity: 0.78)
+
+                if let ddpStatus {
+                    Text(ddpStatus)
+                        .font(KinoTheme.Typography.meta)
+                        .foregroundStyle(KinoTheme.Palette.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                HStack(spacing: 8) {
+                    KinoAmberButton("保存凭证", icon: "key.fill") {
+                        saveDandanplayCredentials()
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    if ddpHasSavedSecret {
+                        Button(role: .destructive) {
+                            clearDandanplayCredentials()
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 14))
+                                .foregroundStyle(KinoTheme.Palette.liveRed.opacity(0.85))
+                                .frame(width: 40, height: 40)
+                        }
+                    }
+                }
+            }
+            .padding(14)
+            .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.68)
+        }
+    }
+
+    private func loadDandanplayCredentials() {
+        let stored = DandanplayAuth.storedKeychainCredentials()
+        ddpAppId = stored.appId
+        ddpAppSecret = ""
+        ddpHasSavedSecret = !stored.appSecret.isEmpty
+    }
+
+    private func saveDandanplayCredentials() {
+        let appId = ddpAppId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typedSecret = ddpAppSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        let secret = typedSecret.isEmpty ? DandanplayAuth.storedKeychainCredentials().appSecret : typedSecret
+        guard !appId.isEmpty, !secret.isEmpty else {
+            ddpStatus = "AppId 和 AppSecret 都需要填写"
+            return
+        }
+        do {
+            try DandanplayAuth.saveCredentials(appId: appId, appSecret: secret)
+            loadDandanplayCredentials()
+            ddpStatus = "已安全保存到 Keychain，重新打开播放页即可加载弹幕"
+            KinoHaptics.shared.success()
+        } catch {
+            ddpStatus = "保存失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func clearDandanplayCredentials() {
+        do {
+            try DandanplayAuth.clearCredentials()
+            loadDandanplayCredentials()
+            ddpStatus = "已清除弹弹play 凭证"
+        } catch {
+            ddpStatus = "清除失败：\(error.localizedDescription)"
+        }
     }
 }
 

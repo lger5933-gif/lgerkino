@@ -54,9 +54,23 @@ public enum DanmuParser {
     public static func parseDandanplayComments(data: Data) throws -> [DanmuItem] {
         struct Response: Decodable {
             struct Comment: Decodable {
-                let cid: Int64?
+                let cid: String?
                 let p: String
                 let m: String
+
+                private enum CodingKeys: String, CodingKey { case cid, p, m }
+
+                init(from decoder: Decoder) throws {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    // Official Dandanplay returns a number; self-hosted danmu_api forks may return a string.
+                    if let n = try? c.decodeIfPresent(Int64.self, forKey: .cid) {
+                        cid = String(n)
+                    } else {
+                        cid = try? c.decodeIfPresent(String.self, forKey: .cid)
+                    }
+                    p = (try? c.decode(String.self, forKey: .p)) ?? ""
+                    m = (try? c.decode(String.self, forKey: .m)) ?? ""
+                }
             }
             let comments: [Comment]
         }
@@ -82,7 +96,7 @@ public enum DanmuParser {
             let rgbInt = UInt32(parts[2]) ?? 0xFFFFFF
             let colorHex = String(format: "#%06X", rgbInt & 0xFFFFFF)
             let uid = parts.count > 3 ? String(parts[3]) : nil
-            let cid = c.cid.map(String.init) ?? "\(index)"
+            let cid = c.cid ?? "\(index)"
 
             items.append(
                 DanmuItem(
@@ -176,6 +190,29 @@ public struct DanmuRateLimiter: Sendable {
     }
 }
 
+// MARK: - VOD Danmu Fetch Errors
+
+public enum DanmuFetchError: LocalizedError, Equatable {
+    case http(status: Int, message: String?)
+    case api(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case let .http(status, message):
+            let detail = (message?.isEmpty == false) ? "（\(message!)）" : ""
+            if status == 401 || status == 403 {
+                return "鉴权失败 HTTP \(status)\(detail)，请检查 AppId / AppSecret 以及设备时间是否准确"
+            }
+            if status == -1 {
+                return "无效的服务器响应"
+            }
+            return "HTTP \(status)\(detail)"
+        case let .api(message):
+            return message
+        }
+    }
+}
+
 // MARK: - Danmu Pipeline Coordinator
 
 @MainActor
@@ -186,6 +223,8 @@ public final class DanmuEngine: ObservableObject {
     @Published public private(set) var isLoading: Bool = false
     @Published public private(set) var activeBulletCount: Int = 0
     @Published public private(set) var droppedForBackpressureCount: Int = 0
+    /// Human-readable reason of the last failed VOD danmu match (nil when matched or not attempted).
+    @Published public private(set) var lastMatchError: String?
 
     /// Realtime live bullet publisher (used by Phase 3 Angel Live WebSocket & Phase 1 Stress Lab).
     public let realtimeBulletSubject = PassthroughSubject<DanmuItem, Never>()
@@ -194,6 +233,8 @@ public final class DanmuEngine: ObservableObject {
 
     private let session: URLSession
     private var realtimeRateLimiter: DanmuRateLimiter
+    private var commentCache: [String: [DanmuItem]] = [:]
+    private var commentCacheOrder: [String] = []
     private var rendererDroppedCount: Int = 0
 
     public init(
@@ -216,6 +257,7 @@ public final class DanmuEngine: ObservableObject {
     public func clear() {
         timelineItems = []
         sourceLabel = "未匹配弹幕"
+        lastMatchError = nil
         activeBulletCount = 0
         rendererDroppedCount = 0
         realtimeRateLimiter.reset()
@@ -292,57 +334,197 @@ public final class DanmuEngine: ObservableObject {
     }
 
     /// Searches and loads VOD danmu from configured Dandanplay / `danmu_api` servers.
+    ///
+    /// - Official `api.dandanplay.net` requests are signed with the AppId/AppSecret stored in Keychain
+    ///   (the open API returns HTTP 403 for unsigned requests, which made all danmu disappear).
+    /// - Self-hosted `danmu_api` servers are called without auth headers.
+    /// - Falls back from `episode=N` filtered search to a full episode list, and from the raw VOD title
+    ///   to a cleaned keyword; failures are surfaced through `sourceLabel` / `lastMatchError` instead of silently swallowed.
     public func autoMatchVodDanmu(keyword: String, episodeNumber: Int = 1) async {
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let activeServers = settings.servers.filter(\.enabled)
-        guard !activeServers.isEmpty else { return }
+        guard !activeServers.isEmpty else {
+            reportMatchFailure("未启用任何弹幕接口源")
+            return
+        }
 
         isLoading = true
         defer { isLoading = false }
+        lastMatchError = nil
+
+        let credentials = DandanplayAuth.storedCredentials()
+        let keywords = DanmuKeywordCleaner.candidates(for: trimmed)
+        let safeEpisode = max(1, episodeNumber)
+        var failures: [String] = []
 
         for server in activeServers {
-            let base = server.url.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            guard var comps = URLComponents(string: "\(base)/api/v2/search/episodes") else { continue }
-            comps.queryItems = [
-                URLQueryItem(name: "anime", value: trimmed),
-                URLQueryItem(name: "episode", value: "\(episodeNumber)")
-            ]
-            guard let searchURL = comps.url else { continue }
-
-            do {
-                var req = URLRequest(url: searchURL, timeoutInterval: 8)
-                req.setValue("application/json", forHTTPHeaderField: "Accept")
-                let (data, resp) = try await session.data(for: req)
-                guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { continue }
-
-                struct SearchResp: Decodable {
-                    struct Anime: Decodable {
-                        struct Ep: Decodable {
-                            let episodeId: Int
-                            let episodeTitle: String
-                        }
-                        let animeTitle: String
-                        let episodes: [Ep]
-                    }
-                    let animes: [Anime]?
-                }
-
-                let decoded = try JSONDecoder().decode(SearchResp.self, from: data)
-                if let firstAnime = decoded.animes?.first, let ep = firstAnime.episodes.first {
-                    if let commentURL = URL(string: "\(base)/api/v2/comment/\(ep.episodeId)?withRelated=true") {
-                        let (cData, cResp) = try await session.data(for: URLRequest(url: commentURL, timeoutInterval: 8))
-                        if let cHttp = cResp as? HTTPURLResponse, (200..<300).contains(cHttp.statusCode) {
-                            let bullets = try DanmuParser.parseDandanplayComments(data: cData)
-                            loadTimeline(bullets, label: "\(firstAnime.animeTitle) · \(server.name)")
-                            return
-                        }
-                    }
-                }
-            } catch {
+            if Task.isCancelled { return }
+            let base = DandanplayAuth.normalizeBaseURL(server.url)
+            guard let baseURL = URL(string: base), baseURL.host != nil else {
+                failures.append("\(server.name)：接口地址无效（\(server.url)）")
                 continue
             }
+            let isOfficial = DandanplayAuth.isOfficialHost(baseURL)
+            if isOfficial && credentials == nil {
+                failures.append("\(server.name)：弹弹play 官方接口需要 AppId（收费），已跳过；可在「弹幕设置」添加免费的自建 danmu_api 源")
+                continue
+            }
+            let auth = isOfficial ? credentials : nil
+
+            do {
+                guard let match = try await searchEpisode(
+                    base: base,
+                    keywords: keywords,
+                    episodeNumber: safeEpisode,
+                    credentials: auth
+                ) else {
+                    failures.append("\(server.name)：未搜索到「\(trimmed)」第 \(safeEpisode) 集")
+                    continue
+                }
+                if Task.isCancelled { return }
+
+                let bullets = try await fetchComments(base: base, episodeId: match.episodeId, credentials: auth)
+                if Task.isCancelled { return }
+                guard !bullets.isEmpty else {
+                    failures.append("\(server.name)：「\(match.animeTitle)」暂无弹幕")
+                    continue
+                }
+                loadTimeline(bullets, label: "\(match.animeTitle) · \(match.episodeTitle) · \(server.name)")
+                return
+            } catch is CancellationError {
+                return
+            } catch let urlError as URLError where urlError.code == .cancelled {
+                return
+            } catch {
+                failures.append("\(server.name)：\(error.localizedDescription)")
+            }
         }
+
+        reportMatchFailure(failures.isEmpty ? "未匹配到弹幕" : failures.joined(separator: "；"))
+    }
+
+    private func reportMatchFailure(_ message: String) {
+        lastMatchError = message
+        sourceLabel = "弹幕加载失败：\(message)"
+    }
+
+    // MARK: Dandanplay / danmu_api networking
+
+    private struct EpisodeMatch {
+        let episodeId: Int
+        let animeTitle: String
+        let episodeTitle: String
+    }
+
+    private struct SearchEpisodesResponse: Decodable {
+        struct Anime: Decodable {
+            struct Ep: Decodable {
+                let episodeId: Int
+                let episodeTitle: String?
+            }
+            let animeTitle: String?
+            let episodes: [Ep]?
+        }
+        let animes: [Anime]?
+        let success: Bool?
+        let errorMessage: String?
+    }
+
+    private func performDanmuRequest(_ url: URL, credentials: DandanplayCredentials?) async throws -> Data {
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let credentials {
+            DandanplayAuth.authorize(&req, credentials: credentials)
+        }
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse else {
+            throw DanmuFetchError.http(status: -1, message: nil)
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw DanmuFetchError.http(status: http.statusCode, message: http.value(forHTTPHeaderField: "X-Error-Message"))
+        }
+        return data
+    }
+
+    private func searchEpisode(
+        base: String,
+        keywords: [String],
+        episodeNumber: Int,
+        credentials: DandanplayCredentials?
+    ) async throws -> EpisodeMatch? {
+        let episodeFilters: [String?] = [String(episodeNumber), nil]
+        for kw in keywords {
+            for episodeParam in episodeFilters {
+                if Task.isCancelled { throw CancellationError() }
+                guard var comps = URLComponents(string: "\(base)/api/v2/search/episodes") else { return nil }
+                var query = [URLQueryItem(name: "anime", value: kw)]
+                if let episodeParam {
+                    query.append(URLQueryItem(name: "episode", value: episodeParam))
+                }
+                comps.queryItems = query
+                guard let url = comps.url else { continue }
+
+                let data = try await performDanmuRequest(url, credentials: credentials)
+                let decoded = try JSONDecoder().decode(SearchEpisodesResponse.self, from: data)
+                if decoded.success == false, let msg = decoded.errorMessage, !msg.isEmpty {
+                    throw DanmuFetchError.api(msg)
+                }
+
+                let animes = (decoded.animes ?? []).filter { !($0.episodes ?? []).isEmpty }
+                guard let anime = animes.first, let eps = anime.episodes, !eps.isEmpty else { continue }
+
+                let picked: SearchEpisodesResponse.Anime.Ep
+                if eps.count == 1 {
+                    picked = eps[0]
+                } else if let byTitle = eps.first(where: { Self.episodeTitle($0.episodeTitle, matches: episodeNumber) }) {
+                    picked = byTitle
+                } else if eps.indices.contains(episodeNumber - 1) {
+                    picked = eps[episodeNumber - 1]
+                } else {
+                    continue
+                }
+                return EpisodeMatch(
+                    episodeId: picked.episodeId,
+                    animeTitle: anime.animeTitle ?? kw,
+                    episodeTitle: picked.episodeTitle ?? "第\(episodeNumber)集"
+                )
+            }
+        }
+        return nil
+    }
+
+    /// Matches "第3集" / "第03话" / "EP03" / "3" style episode titles against the requested number.
+    private static func episodeTitle(_ title: String?, matches number: Int) -> Bool {
+        guard let title, !title.isEmpty else { return false }
+        let pattern = "(?:第\\s*0*\(number)\\s*[集话話期]|(?i:ep?)\\s*0*\(number)(?!\\d)|^\\s*0*\(number)\\s*$)"
+        return title.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    private func fetchComments(base: String, episodeId: Int, credentials: DandanplayCredentials?) async throws -> [DanmuItem] {
+        let cacheKey = "\(base)#\(episodeId)"
+        if let cached = commentCache[cacheKey] { return cached }
+
+        guard var comps = URLComponents(string: "\(base)/api/v2/comment/\(episodeId)") else { return [] }
+        comps.queryItems = [
+            URLQueryItem(name: "withRelated", value: "true"),
+            URLQueryItem(name: "chConvert", value: "1"),
+            URLQueryItem(name: "format", value: "json")
+        ]
+        guard let url = comps.url else { return [] }
+
+        let data = try await performDanmuRequest(url, credentials: credentials)
+        let bullets = try DanmuParser.parseDandanplayComments(data: data)
+
+        // Dandanplay asks clients to cache comment payloads; keep a small LRU so re-opening an episode is free.
+        commentCache[cacheKey] = bullets
+        commentCacheOrder.removeAll { $0 == cacheKey }
+        commentCacheOrder.append(cacheKey)
+        while commentCacheOrder.count > 12 {
+            let evicted = commentCacheOrder.removeFirst()
+            commentCache.removeValue(forKey: evicted)
+        }
+        return bullets
     }
 
     /// Only publish render stats to SwiftUI when telemetry overlay or danmu panel is visible (zero HUD redraw churn).

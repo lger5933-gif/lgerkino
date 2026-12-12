@@ -224,6 +224,11 @@ struct WatchNowView: View {
                         scrollOffset = clamped
                     }
                 }
+                .refreshable {
+                    await Task { @MainActor in
+                        await refreshWatchNow()
+                    }.value
+                }
                 .ignoresSafeArea(edges: .top)
                 .kinoSoftScrollEdge()
             }
@@ -268,6 +273,17 @@ struct WatchNowView: View {
                     biliRecentHistory = []
                 }
             }
+        }
+    }
+
+    /// Pull-to-refresh: re-sync Bilibili cloud history (local history / favorites are already live).
+    private func refreshWatchNow() async {
+        guard bili.isAuthenticated else {
+            biliRecentHistory = []
+            return
+        }
+        if let res = try? await bili.fetchCloudHistory() {
+            biliRecentHistory = Array(res.items.prefix(5))
         }
     }
 

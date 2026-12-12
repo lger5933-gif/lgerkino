@@ -636,6 +636,32 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     #if canImport(KSPlayer)
     private var ksLayer: KSPlayerLayer?
     private var ksOptions: LgerkinoKSOptions?
+
+    /// Lgerkino AI subtitles: same URL + FFmpeg network options as playback, for the look-ahead speech reader.
+    public var speechAudioSource: SpeechAudioSource? {
+        guard let request = currentRequest else { return nil }
+        var options = ksOptions?.formatContextOptions ?? [:]
+        if ksOptions == nil {
+            var headerLines = ""
+            for (key, value) in request.headers {
+                if key.lowercased() == "user-agent" {
+                    options["user_agent"] = value
+                } else {
+                    headerLines += "\(key):\(value)\r\n"
+                }
+            }
+            if !headerLines.isEmpty { options["headers"] = headerLines }
+            options["reconnect"] = 1
+            options["reconnect_streamed"] = 1
+        }
+        options["rw_timeout"] = 20_000_000
+        return SpeechAudioSource(
+            url: request.url,
+            formatOptions: options,
+            isLive: request.isLive,
+            currentTime: { [weak self] in self?.currentTime ?? 0 }
+        )
+    }
     #endif
 
     // Native AVPlayer fallback (also used when KSPlayer is not linked in lightweight tests)

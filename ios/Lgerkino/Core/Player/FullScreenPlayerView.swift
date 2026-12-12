@@ -67,6 +67,11 @@ public struct FullScreenPlayerView: View {
                     .frame(width: screenGeo.size.width, height: screenGeo.size.height)
                     #endif
 
+                    // 2b. External / online / translated subtitles (driven by the isolated 5Hz timeline state)
+                    TimelineSubtitleOverlayView(timeline: coordinator.timelineState)
+                        .frame(width: screenGeo.size.width, height: screenGeo.size.height)
+                        .allowsHitTesting(false)
+
                     // 3. Zero-Conflict Gesture Overlay + Pinch-to-Fill
                     PlayerGestureOverlayView(
                         coordinator: coordinator,
@@ -159,7 +164,11 @@ public struct FullScreenPlayerView: View {
         .onChange(of: isTransientControlOpen) { open in
             if !open { scheduleAutoHide() }
         }
+        .onReceive(coordinator.$currentRequest) { activeRequest in
+            bindExternalSubtitles(to: activeRequest)
+        }
         .onDisappear {
+            SpeechSubtitleGenerator.shared.stop()
             closeTask?.cancel()
             autoHideTask?.cancel()
             danmuMatchTask?.cancel()
@@ -183,6 +192,46 @@ public struct FullScreenPlayerView: View {
                 triggerDanmuForRequest(activeReq)
             }
         }
+    }
+
+    /// Keeps external subtitles tied to the playing episode; optionally re-matches when the show moves to the next episode.
+    private func bindExternalSubtitles(to activeRequest: PlaybackMediaRequest?) {
+        guard let activeRequest else { return }
+        let manager = ExternalSubtitleManager.shared
+        let keys = SubtitleQueryBuilder.keys(for: activeRequest)
+        let speech = SpeechSubtitleGenerator.shared
+        let speechWasOnOtherEpisode = speech.isActive && speech.activeMediaKey != nil && speech.activeMediaKey != keys.media
+        let speechShow = speech.activeShowKey
+        let result = manager.bind(mediaKey: keys.media, showKey: keys.show)
+        let settings = SubtitleServiceSettings.shared
+
+        if speechWasOnOtherEpisode {
+            speech.stop()
+            if speechShow == keys.show, settings.speechContinueNextEpisode, !activeRequest.isLive {
+                let requestID = activeRequest.id
+                let title = SubtitleQueryBuilder.query(from: activeRequest).title
+                Task { @MainActor in
+                    // Give the coordinator a moment to rebuild its FFmpeg options for the new episode.
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    guard coordinator.currentRequest?.id == requestID,
+                          let source = coordinator.speechAudioSource else { return }
+                    speech.start(source: source, mediaKey: keys.media, showKey: keys.show, title: title)
+                }
+            }
+            return
+        }
+        guard result.cleared,
+              result.sameShow,
+              result.previousSource == .online,
+              settings.autoMatchNextEpisode,
+              !activeRequest.isLive else { return }
+        SubtitleSmartMatcher.shared.autoMatch(
+            SubtitleQueryBuilder.query(from: activeRequest),
+            mediaKey: keys.media,
+            showKey: keys.show,
+            manager: manager,
+            settings: settings
+        )
     }
 
     private func configureCoordinatorBindings() {

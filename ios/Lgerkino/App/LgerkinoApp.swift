@@ -9,8 +9,10 @@ final class LgerkinoAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        // Eliminate iOS UIScrollView's ~150ms touch delay so every button inside ScrollViews reacts instantaneously
-        UIScrollView.appearance().delaysContentTouches = false
+        // NOTE: `UIScrollView.appearance().delaysContentTouches = false` was removed on purpose.
+        // With it, every scroll that started on a card immediately triggered the button press-down
+        // (scale animation + haptic via KinoPressButtonStyle) before UIKit cancelled it, which made
+        // scrolling feel sticky/janky across all grids. Keep UIKit's default touch-delay behaviour.
         return true
     }
 
@@ -32,11 +34,7 @@ struct LgerkinoApp: App {
     @StateObject private var container = AppContainer()
     @Environment(\.scenePhase) private var scenePhase
 
-    init() {
-        #if canImport(UIKit)
-        UIScrollView.appearance().delaysContentTouches = false
-        #endif
-    }
+    init() {}
 
     var body: some Scene {
         WindowGroup {

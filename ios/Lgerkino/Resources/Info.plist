@@ -51,6 +51,8 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Lgerkino 需要使用语音识别，为没有字幕的视频自动生成字幕（只识别正在播放的视频声音，不会使用麦克风）。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Lgerkino 需要访问局域网以支持 iPhone 与 iPad 局域网免账号直连同步，以及发现 DLNA 投屏设备。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
@@ -76,5 +78,9 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>DandanplayAppId</key>
+	<string>$(DANDANPLAY_APP_ID)</string>
+	<key>DandanplayAppSecret</key>
+	<string>$(DANDANPLAY_APP_SECRET)</string>
 </dict>
 </plist>

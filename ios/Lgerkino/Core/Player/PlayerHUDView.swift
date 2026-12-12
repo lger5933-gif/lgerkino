@@ -15,6 +15,7 @@ struct PlayerHUDView: View {
     @ObservedObject var liveDanmuService: LiveDanmuService
     @ObservedObject var orientation = OrientationManager.shared
     @ObservedObject var proMotion = ProMotionDisplayPacer.shared
+    @ObservedObject var subtitleManager = ExternalSubtitleManager.shared
     #if canImport(UIKit)
     @ObservedObject var videoEnhancer: VideoEnhancementController
     #endif
@@ -418,8 +419,8 @@ struct PlayerHUDView: View {
             }
 
             playerChromeIcon(
-                coordinator.subtitleTracks.isEmpty && coordinator.audioTracks.isEmpty ? "text.bubble" : "text.bubble.fill",
-                active: !coordinator.subtitleTracks.isEmpty || !coordinator.audioTracks.isEmpty
+                coordinator.subtitleTracks.isEmpty && coordinator.audioTracks.isEmpty && !subtitleManager.hasSubtitle ? "text.bubble" : "text.bubble.fill",
+                active: !coordinator.subtitleTracks.isEmpty || !coordinator.audioTracks.isEmpty || subtitleManager.hasSubtitle
             ) {
                 activeDrawer = .tracks
             }
@@ -1316,6 +1317,18 @@ struct PlayerHUDView: View {
                     trackOptionRow(track)
                 }
             }
+
+            Divider()
+                .overlay(KinoTheme.Palette.textTertiary.opacity(0.3))
+                .padding(.vertical, 4)
+
+            // External / online / AI-translated subtitles rendered by Lgerkino's own overlay
+            SubtitlePanelSection(
+                context: SubtitlePanelContext.from(
+                    request: coordinator.currentRequest,
+                    speechSource: coordinator.speechAudioSource
+                )
+            )
         }
     }
 

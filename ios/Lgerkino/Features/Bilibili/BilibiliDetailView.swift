@@ -53,6 +53,7 @@ struct BilibiliDetailView: View {
     @State private var showingCommentsSheet: Bool = false
     @State private var showingCreatorSpace: Bool = false
     @State private var isCachingOffline: Bool = false
+    @State private var showingSubtitlePanel: Bool = false
 
     private var canvasColor: Color {
         KinoPaintStyle.canvas(coverPaint, glassTheme)
@@ -240,9 +241,21 @@ struct BilibiliDetailView: View {
                     onBack: { dismiss() },
                     onExpandFullscreen: { resumeSec in
                         Task { await launchPlayback(partIndex: selectedPartIndex, startPosition: resumeSec) }
-                    }
+                    },
+                    onOpenSubtitlePicker: { showingSubtitlePanel = true }
                 )
                 .clipShape(RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous))
+                .sheet(isPresented: $showingSubtitlePanel) {
+                    SubtitlePanelSheet(
+                        context: SubtitlePanelContext(
+                            query: SubtitleQueryBuilder.query(
+                                title: heroTitle,
+                                episodeLabel: nil,
+                                fallbackEpisodeIndex: nil
+                            )
+                        )
+                    )
+                }
             } else {
                 heroCoverSection
             }
