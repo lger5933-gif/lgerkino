@@ -8,6 +8,7 @@ import SwiftUI
 struct DiscoverView: View {
     @Environment(\.kinoGlassTheme) private var glassTheme
     @EnvironmentObject private var container: AppContainer
+    @EnvironmentObject private var discover: DiscoverCatalogService
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.kinoAccentPalette) private var accentPalette
 
@@ -33,8 +34,6 @@ struct DiscoverView: View {
     @State private var showingSearchSheet: Bool = false
     @State private var showingLayoutEditor: Bool = false
     @State private var showingTokenConfig: Bool = false
-
-    private var discover: DiscoverCatalogService { container.discoverService }
 
     private var heroCandidates: [DiscoverItem] {
         let base = discover.heroItems
@@ -233,7 +232,7 @@ struct DiscoverView: View {
                     navPath.removeAll()
                 }
             }
-            .task(id: container.tmdbToken) {
+            .task(id: "\(container.tmdbToken)|\(container.tmdbCustomBaseURL)|\(container.tmdbCustomImageBaseURL)") {
                 await discover.loadAll(
                     tmdbToken: container.tmdbToken,
                     forceRefresh: false,

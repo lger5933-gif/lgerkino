@@ -152,6 +152,23 @@ public final class VodSourceAggregator: ObservableObject {
         return Array(sorted.prefix(max(1, limit)))
     }
 
+    /// Selects prioritized searchable VOD sites, applying `searchable` and exclusion filters BEFORE
+    /// enforcing `limit` so non-searchable or excluded sites never crowd out valid searchable sources.
+    nonisolated public static func prioritizedSearchableSites(
+        from sites: [SiteConfig],
+        excludedSourceIds: Set<String> = [],
+        excludingSiteIds: Set<String> = [],
+        limit: Int = 20
+    ) -> [SiteConfig] {
+        let filtered = sites.filter { site in
+            site.searchable
+                && !excludingSiteIds.contains(site.id)
+                && !excludedSourceIds.contains("vod::\(site.id)")
+                && !excludedSourceIds.contains(site.id)
+        }
+        return prioritizedAggregationSites(from: filtered, limit: limit)
+    }
+
     /// Merges VOD items from multiple sites into deduplicated `AggregatedVodItem` entries.
     nonisolated public static func mergeItems(_ items: [VodItem]) -> [AggregatedVodItem] {
         var order: [String] = []
@@ -300,11 +317,12 @@ public final class VodSourceAggregator: ObservableObject {
             return order.compactMap { bySiteId[$0] }
         }
 
-        let searchableSites = Self.prioritizedAggregationSites(from: allSites, limit: 16).filter { site in
-            site.searchable
-                && bySiteId[site.id] == nil
-                && !excludedSourceIds.contains("vod::\(site.id)")
-        }
+        let searchableSites = Self.prioritizedSearchableSites(
+            from: allSites,
+            excludedSourceIds: excludedSourceIds,
+            excludingSiteIds: Set(bySiteId.keys),
+            limit: 20
+        )
 
         guard !searchableSites.isEmpty else {
             let final = order.compactMap { bySiteId[$0] }
@@ -400,7 +418,7 @@ public final class VodSourceAggregator: ObservableObject {
         targetYear: String?
     ) async -> VodItem? {
         do {
-            let hits = try await SearchQueryHelpers.withTimeout(seconds: 4.5) {
+            let hits = try await SearchQueryHelpers.withTimeout(seconds: 6.5) {
                 try await client.search(site: site, keyword: keyword, page: 1)
             }
             let scored = hits.compactMap { cand -> (VodItem, Int)? in
@@ -441,9 +459,11 @@ public final class VodSourceAggregator: ObservableObject {
             return cached.items
         }
 
-        let searchableSites = Self.prioritizedAggregationSites(from: allSites, limit: 16).filter { site in
-            site.searchable && !excludedSourceIds.contains("vod::\(site.id)")
-        }
+        let searchableSites = Self.prioritizedSearchableSites(
+            from: allSites,
+            excludedSourceIds: excludedSourceIds,
+            limit: 20
+        )
         guard !searchableSites.isEmpty else { return [] }
 
         let client = self.tvboxClient
@@ -518,7 +538,7 @@ public final class VodSourceAggregator: ObservableObject {
         for kw in keywords.prefix(2) {
             if Task.isCancelled { return nil }
             do {
-                let hits = try await SearchQueryHelpers.withTimeout(seconds: 4.5) {
+                let hits = try await SearchQueryHelpers.withTimeout(seconds: 6.5) {
                     try await client.search(site: site, keyword: kw, page: 1)
                 }
                 let scored = hits.compactMap { cand -> (VodItem, Int)? in

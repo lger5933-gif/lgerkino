@@ -33,6 +33,7 @@ struct DiscoverDetailView: View {
     @State private var matchedVodSources: [VodItem] = []
     @State private var matchedBiliTargets: [(label: String, subtitle: String, cover: String, target: BiliDetailTarget)] = []
     @State private var isDiscoveringSources: Bool = false
+    @State private var hasCompletedSourceDiscovery: Bool = false
     @State private var sourceTask: Task<Void, Never>?
 
     @State private var selectedVodRoute: VodDetailRoute?
@@ -174,8 +175,21 @@ struct DiscoverDetailView: View {
         }
         .task(id: item.id) {
             selectedSeason = SeasonTitles.parse(item.title).season ?? 1
-            await loadMetadata()
+            // Start cross-source matching immediately using the Discover item title/year
+            // instead of blocking behind potentially slow TMDB/Douban/OMDb metadata requests.
             startSourceDiscovery()
+            await loadMetadata()
+            // If metadata resolved a canonical/original title we didn't have yet and nothing matched, retry once.
+            if !Task.isCancelled && matchedVodSources.isEmpty && !isDiscoveringSources {
+                let metaTitle = metadata?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let metaOrig = metadata?.originalTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let itemOrig = item.originalTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let hasRefinedTitle = (!metaTitle.isEmpty && metaTitle != item.title)
+                    || (!metaOrig.isEmpty && metaOrig != itemOrig)
+                if hasRefinedTitle {
+                    startSourceDiscovery()
+                }
+            }
         }
         .task(id: "\(item.id)-s\(selectedSeason)") {
             await loadSeasonEpisodesIfNeeded()
@@ -192,6 +206,9 @@ struct DiscoverDetailView: View {
             if !didTrackDetailPush {
                 didTrackDetailPush = true
                 container.pushDetailView()
+            }
+            if !hasCompletedSourceDiscovery && !isDiscoveringSources && matchedVodSources.isEmpty && matchedBiliTargets.isEmpty {
+                startSourceDiscovery()
             }
         }
         .onDisappear {
@@ -292,22 +309,34 @@ struct DiscoverDetailView: View {
                     ) {
                         selectedBiliTarget = primaryBili.target
                     }
-                } else {
+                } else if isDiscoveringSources {
                     HStack(spacing: 10) {
-                        if isDiscoveringSources {
-                            KinoBreathingDotsView(color: primaryInk)
-                        } else {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(primaryInk)
-                        }
-                        Text(isDiscoveringSources ? "正在并发匹配全站片源…" : "暂无自动匹配结果")
+                        KinoBreathingDotsView(color: primaryInk)
+                        Text("正在并发匹配全站片源…")
                             .font(.system(size: 14, weight: .semibold, design: .rounded))
                             .foregroundStyle(primaryInk)
                     }
                     .padding(.horizontal, 20)
                     .padding(.vertical, 12)
                     .kinoLiquidGlass(interactive: false, in: Capsule(style: .continuous))
+                } else {
+                    Button {
+                        KinoHaptics.shared.tap()
+                        startSourceDiscovery()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(primaryInk)
+                            Text("暂无自动匹配结果 · 点击重试")
+                                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                .foregroundStyle(primaryInk)
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
+                        .kinoLiquidGlass(interactive: true, in: Capsule(style: .continuous))
+                    }
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
                 }
 
                 Spacer()
@@ -629,9 +658,11 @@ struct DiscoverDetailView: View {
     private func startSourceDiscovery() {
         stopSourceDiscovery()
         isDiscoveringSources = true
+        hasCompletedSourceDiscovery = false
 
         let allSites = container.store.mergedSites(includeHidden: false)
         let excluded = Set(container.store.document.searchPrefs.excludedSiteIds)
+            .union(container.searchAggregator.excludedSourceIds)
         let title = effectiveTitle
         let orig = effectiveOriginalTitle
         let year = metadata?.year ?? item.year
@@ -675,6 +706,9 @@ struct DiscoverDetailView: View {
                         if results.count >= 3 { break }
                     }
                 }
+                if !Task.isCancelled && !results.isEmpty {
+                    matchedBiliTargets = results
+                }
                 return results
             }()
 
@@ -684,6 +718,7 @@ struct DiscoverDetailView: View {
                 matchedVodSources = finalVod
                 matchedBiliTargets = finalBili
                 isDiscoveringSources = false
+                hasCompletedSourceDiscovery = true
             }
         }
     }

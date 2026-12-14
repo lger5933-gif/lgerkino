@@ -253,4 +253,52 @@ final class Phase11DiscoverAndRatingsTests: XCTestCase {
         let reloaded = AppContainer(userDefaults: suite, keychain: KeychainStore(service: suiteName))
         XCTAssertTrue(reloaded.discoverLayout.hiddenShelves.contains(.doubanHotVariety))
     }
+
+    func testPrioritizedSearchableSitesFiltersBeforeApplyingLimit() {
+        var sites: [SiteConfig] = []
+        // 20 non-searchable 4K sites that would previously crowd out searchable sites when limit was applied first
+        for i in 0..<20 {
+            sites.append(SiteConfig(
+                id: "nonsearch-\(i)",
+                subscriptionId: "sub1",
+                subscriptionName: "Sub",
+                subscriptionType: .tvbox,
+                key: "ns_\(i)",
+                name: "4K 不可搜 \(i)",
+                api: "https://example.com/api/\(i)",
+                searchable: false,
+                order: i
+            ))
+        }
+        // 2 searchable sites after them (one excluded by bare id, one valid)
+        sites.append(SiteConfig(
+            id: "excluded-site",
+            subscriptionId: "sub1",
+            subscriptionName: "Sub",
+            subscriptionType: .tvbox,
+            key: "ex",
+            name: "已排除站点",
+            api: "https://example.com/ex",
+            searchable: true,
+            order: 21
+        ))
+        sites.append(SiteConfig(
+            id: "valid-site",
+            subscriptionId: "sub1",
+            subscriptionName: "Sub",
+            subscriptionType: .tvbox,
+            key: "valid",
+            name: "可用影院",
+            api: "https://example.com/valid",
+            searchable: true,
+            order: 22
+        ))
+
+        let selected = VodSourceAggregator.prioritizedSearchableSites(
+            from: sites,
+            excludedSourceIds: ["excluded-site"],
+            limit: 16
+        )
+        XCTAssertEqual(selected.map(\.id), ["valid-site"])
+    }
 }

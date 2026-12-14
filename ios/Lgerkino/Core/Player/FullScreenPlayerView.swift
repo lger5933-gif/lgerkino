@@ -200,13 +200,15 @@ public struct FullScreenPlayerView: View {
         let manager = ExternalSubtitleManager.shared
         let keys = SubtitleQueryBuilder.keys(for: activeRequest)
         let speech = SpeechSubtitleGenerator.shared
-        let speechWasOnOtherEpisode = speech.isActive && speech.activeMediaKey != nil && speech.activeMediaKey != keys.media
+        let speechWasOnOtherEpisode = (speech.isActive || speech.phase == .finished)
+            && speech.activeMediaKey != nil
+            && speech.activeMediaKey != keys.media
         let speechShow = speech.activeShowKey
         let result = manager.bind(mediaKey: keys.media, showKey: keys.show)
         let settings = SubtitleServiceSettings.shared
 
         if speechWasOnOtherEpisode {
-            speech.stop()
+            speech.stop(resetPhase: true)
             if speechShow == keys.show, settings.speechContinueNextEpisode, !activeRequest.isLive {
                 let requestID = activeRequest.id
                 let title = SubtitleQueryBuilder.query(from: activeRequest).title
@@ -219,6 +221,8 @@ public struct FullScreenPlayerView: View {
                 }
             }
             return
+        } else if speech.activeMediaKey != nil && speech.activeMediaKey != keys.media {
+            speech.stop(resetPhase: true)
         }
         guard result.cleared,
               result.sameShow,

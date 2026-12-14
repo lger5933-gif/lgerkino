@@ -42,6 +42,7 @@ struct LgerkinoApp: App {
                 .environmentObject(container)
                 .environmentObject(container.bilibiliClient)
                 .environmentObject(container.searchAggregator)
+                .environmentObject(container.discoverService)
                 .environment(\.kinoGlassTheme, container.glassTheme)
                 .environment(\.kinoAccentPalette, container.accentPalette)
                 .preferredColorScheme(container.glassTheme.colorScheme)

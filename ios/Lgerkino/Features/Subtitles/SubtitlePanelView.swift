@@ -75,6 +75,11 @@ struct SubtitlePanelSection: View {
             settingsSection
         }
         .onAppear(perform: seedIfNeeded)
+        .onChange(of: context.mediaKey) { _ in
+            searchTitle = context.query.title
+            seasonText = context.query.season.map(String.init) ?? ""
+            episodeText = context.query.episode.map(String.init) ?? ""
+        }
         .fileImporter(
             isPresented: $showFileImporter,
             allowedContentTypes: Self.subtitleTypes,

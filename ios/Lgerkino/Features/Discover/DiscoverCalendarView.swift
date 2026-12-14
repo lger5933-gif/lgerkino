@@ -4,6 +4,7 @@ import SwiftUI
 struct DiscoverCalendarView: View {
     @Environment(\.kinoGlassTheme) private var glassTheme
     @EnvironmentObject private var container: AppContainer
+    @EnvironmentObject private var discover: DiscoverCatalogService
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.kinoAccentPalette) private var accentPalette
 
@@ -28,7 +29,7 @@ struct DiscoverCalendarView: View {
     }
 
     private var week: BangumiCalendarWeek? {
-        container.discoverService.bangumiWeek
+        discover.bangumiWeek
     }
 
     private var activeDay: BangumiCalendarDay? {
@@ -38,9 +39,9 @@ struct DiscoverCalendarView: View {
     private var displayedItems: [DiscoverItem] {
         switch mode {
         case .anime:
-            return activeDay?.items ?? container.discoverService.shelfItems[.todayAnime] ?? []
+            return activeDay?.items ?? discover.shelfItems[.todayAnime] ?? []
         case .series:
-            return container.discoverService.shelfItems[.todaySeries] ?? []
+            return discover.shelfItems[.todaySeries] ?? []
         }
     }
 

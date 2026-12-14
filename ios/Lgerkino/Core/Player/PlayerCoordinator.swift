@@ -640,27 +640,49 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     /// Lgerkino AI subtitles: same URL + FFmpeg network options as playback, for the look-ahead speech reader.
     public var speechAudioSource: SpeechAudioSource? {
         guard let request = currentRequest else { return nil }
-        var options = ksOptions?.formatContextOptions ?? [:]
-        if ksOptions == nil {
-            var headerLines = ""
-            for (key, value) in request.headers {
-                if key.lowercased() == "user-agent" {
-                    options["user_agent"] = value
-                } else {
-                    headerLines += "\(key):\(value)\r\n"
-                }
-            }
-            if !headerLines.isEmpty { options["headers"] = headerLines }
-            options["reconnect"] = 1
-            options["reconnect_streamed"] = 1
-        }
-        options["rw_timeout"] = 20_000_000
         return SpeechAudioSource(
             url: request.url,
-            formatOptions: options,
+            formatOptions: Self.speechFormatOptions(for: request),
             isLive: request.isLive,
             currentTime: { [weak self] in self?.currentTime ?? 0 }
         )
+    }
+
+    /// Builds FFmpeg `AVFormatContext` options matching `request.url` and `request.headers`
+    /// even when active playback was routed through the local cloud accelerator proxy (whose `ksOptions` strip headers).
+    nonisolated public static func speechFormatOptions(for request: PlaybackMediaRequest) -> [String: Any] {
+        var options: [String: Any] = [
+            "reconnect": 1,
+            "reconnect_streamed": 1,
+            "reconnect_delay_max": 3,
+            "reconnect_on_network_error": 1,
+            "rw_timeout": 20_000_000
+        ]
+        if !request.isLive {
+            options["seekable"] = 1
+        }
+        let hostLower = (request.url.host ?? "").lowercased()
+        let isLocalLoopbackProxy = hostLower == "127.0.0.1" || hostLower == "localhost"
+        if !isLocalLoopbackProxy && !request.headers.isEmpty {
+            var headerLines = ""
+            for (key, value) in request.headers {
+                let trimmedValue = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmedValue.isEmpty else { continue }
+                if key.lowercased() == "user-agent" {
+                    options["user_agent"] = trimmedValue
+                } else {
+                    headerLines += "\(key): \(trimmedValue)\r\n"
+                }
+            }
+            if !headerLines.isEmpty {
+                options["headers"] = headerLines
+            }
+        }
+        if request.url.isFileURL && request.url.pathExtension.lowercased() == "mpd" {
+            options["protocol_whitelist"] = "file,http,https,tcp,tls,crypto,async,cache,data,httpproxy"
+            options["allowed_extensions"] = "ALL"
+        }
+        return options
     }
     #endif
 

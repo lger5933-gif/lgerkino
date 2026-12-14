@@ -408,8 +408,10 @@ public final class ExternalSubtitleManager: ObservableObject {
     /// Language code handed to Apple Translation (`nil` lets the system auto-detect).
     public var appleSourceLanguageCode: String? {
         switch detectedLanguage {
-        case "en", "ja", "ko", "ru", "th": return detectedLanguage
-        default: return nil
+        case "en", "ja", "ko", "fr", "de", "es", "ru", "th", "vi", "it", "pt":
+            return detectedLanguage
+        default:
+            return nil
         }
     }
 

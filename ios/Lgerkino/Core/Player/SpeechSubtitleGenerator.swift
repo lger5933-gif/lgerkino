@@ -478,25 +478,65 @@ public final class AppleSpeechChunkTranscriber: SpeechChunkTranscriber {
             }
         }
 
+        let chunkDuration = Double(samples.count) / sampleRate
+        do {
+            return try await runRecognition(
+                buffer: buffer,
+                chunkDuration: chunkDuration,
+                requiresOnDevice: recognizer.supportsOnDeviceRecognition
+            )
+        } catch {
+            // If on-device recognition failed (e.g. offline speech pack not downloaded yet), retry once via server.
+            if recognizer.supportsOnDeviceRecognition, !(error is CancellationError) {
+                return try await runRecognition(
+                    buffer: buffer,
+                    chunkDuration: chunkDuration,
+                    requiresOnDevice: false
+                )
+            }
+            throw error
+        }
+    }
+
+    private func runRecognition(
+        buffer: AVAudioPCMBuffer,
+        chunkDuration: TimeInterval,
+        requiresOnDevice: Bool
+    ) async throws -> [SpeechTimedText] {
         let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = false
-        request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
+        request.shouldReportPartialResults = true
+        request.requiresOnDeviceRecognition = requiresOnDevice
         request.addsPunctuation = true
         request.taskHint = .dictation
         request.append(buffer)
         request.endAudio()
 
-        let chunkDuration = Double(samples.count) / sampleRate
         let recognizer = self.recognizer
-        let box = RecognitionBox()
+        let box = RecognitionBox(chunkDuration: chunkDuration)
+        let timeoutTask = Task {
+            try? await Task.sleep(nanoseconds: 45_000_000_000)
+            guard !Task.isCancelled else { return }
+            box.timeout()
+        }
+        defer { timeoutTask.cancel() }
+
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[SpeechTimedText], Error>) in
                 box.install(continuation)
                 let task = recognizer.recognitionTask(with: request) { result, error in
-                    if let result, result.isFinal {
-                        box.finish(.success(Self.timedTexts(from: result, chunkDuration: chunkDuration)))
-                    } else if let error {
-                        box.finish(Self.isNoSpeech(error) ? .success([]) : .failure(error))
+                    if let result {
+                        box.recordPartial(result)
+                        if result.isFinal {
+                            box.finish(.success(Self.timedTexts(from: result, chunkDuration: chunkDuration)))
+                            return
+                        }
+                    }
+                    if let error {
+                        if let fallback = box.bestPartialLines() {
+                            box.finish(.success(fallback))
+                        } else {
+                            box.finish(Self.isNoSpeech(error) ? .success([]) : .failure(error))
+                        }
                     }
                 }
                 box.attach(task)
@@ -529,12 +569,18 @@ public final class AppleSpeechChunkTranscriber: SpeechChunkTranscriber {
     }
 }
 
-/// Resumes the continuation exactly once and forwards cancellation to the recognition task.
+/// Resumes the continuation exactly once and forwards cancellation / timeout to the recognition task.
 private final class RecognitionBox: @unchecked Sendable {
     private let lock = NSLock()
+    private let chunkDuration: TimeInterval
     private var continuation: CheckedContinuation<[SpeechTimedText], Error>?
     private var task: SFSpeechRecognitionTask?
+    private var latestPartial: SFSpeechRecognitionResult?
     private var cancelled = false
+
+    init(chunkDuration: TimeInterval) {
+        self.chunkDuration = chunkDuration
+    }
 
     func install(_ continuation: CheckedContinuation<[SpeechTimedText], Error>) {
         lock.lock()
@@ -555,12 +601,41 @@ private final class RecognitionBox: @unchecked Sendable {
         if shouldCancel { task.cancel() }
     }
 
+    func recordPartial(_ result: SFSpeechRecognitionResult) {
+        let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        lock.lock()
+        latestPartial = result
+        lock.unlock()
+    }
+
+    func bestPartialLines() -> [SpeechTimedText]? {
+        lock.lock()
+        let partial = latestPartial
+        lock.unlock()
+        guard let partial else { return nil }
+        let lines = AppleSpeechChunkTranscriber.timedTexts(from: partial, chunkDuration: chunkDuration)
+        return lines.isEmpty ? nil : lines
+    }
+
     func finish(_ result: Result<[SpeechTimedText], Error>) {
         lock.lock()
         let pending = continuation
         continuation = nil
         lock.unlock()
         pending?.resume(with: result)
+    }
+
+    func timeout() {
+        lock.lock()
+        let running = task
+        lock.unlock()
+        running?.cancel()
+        if let fallback = bestPartialLines() {
+            finish(.success(fallback))
+        } else {
+            finish(.failure(SpeechSubtitleError.recognizerUnavailable))
+        }
     }
 
     func cancel() {
@@ -694,7 +769,7 @@ public final class SpeechSubtitleGenerator: ObservableObject {
         }
     }
 
-    public func stop() {
+    public func stop(resetPhase: Bool = false) {
         runToken = UUID()
         task?.cancel()
         task = nil
@@ -703,7 +778,13 @@ public final class SpeechSubtitleGenerator: ObservableObject {
             SpeechReaderQueue.queue.async { reader.close() }
         }
         currentReader = nil
-        if isActive { phase = .idle }
+        if isActive || resetPhase {
+            phase = .idle
+            if resetPhase {
+                recognizedUntil = 0
+                lineCount = 0
+            }
+        }
         activeMediaKey = nil
         activeShowKey = nil
     }
@@ -786,7 +867,9 @@ public final class SpeechSubtitleGenerator: ObservableObject {
             do {
                 try await SpeechReaderQueue.run {
                     try reader.open()
-                    reader.seek(to: startAt)
+                    if startAt > 0.5 {
+                        reader.seek(to: startAt)
+                    }
                 }
                 openFailures = 0
             } catch {
@@ -822,6 +905,8 @@ public final class SpeechSubtitleGenerator: ObservableObject {
                 }
                 if readHead - now > maxLead {
                     phase = .buffered
+                    // Translate any newly recognized cues that arrived while an earlier translation batch was busy.
+                    triggerTranslation(manager: manager, settings: settings, title: title)
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
                     continue reading
                 }

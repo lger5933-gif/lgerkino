@@ -123,4 +123,47 @@ final class Phase19SpeechSubtitleTests: XCTestCase {
         XCTAssertEqual(manager.appendGeneratedCues([ExternalSubtitleCue(startTime: 1, endTime: 2, text: "x")], trackID: track), 0)
         XCTAssertFalse(manager.hasSubtitle)
     }
+
+    func testSpeechFormatOptionsPreservesCloudHeadersAndMPDWhitelist() {
+        let cloudRequest = PlaybackMediaRequest(
+            title: "Cloud Movie",
+            url: URL(string: "https://cdn.quark.cn/video/sample.mp4")!,
+            headers: [
+                "User-Agent": "CustomUA/1.0",
+                "Cookie": "sid=abc123",
+                "Referer": "https://pan.quark.cn/"
+            ]
+        )
+        let cloudOpts = PlayerCoordinator.speechFormatOptions(for: cloudRequest)
+        XCTAssertEqual(cloudOpts["user_agent"] as? String, "CustomUA/1.0")
+        let headers = cloudOpts["headers"] as? String ?? ""
+        XCTAssertTrue(headers.contains("Cookie: sid=abc123\r\n"))
+        XCTAssertTrue(headers.contains("Referer: https://pan.quark.cn/\r\n"))
+        XCTAssertEqual(cloudOpts["seekable"] as? Int, 1)
+
+        let loopbackRequest = PlaybackMediaRequest(
+            title: "Loopback",
+            url: URL(string: "http://127.0.0.1:18080/cloud/1")!,
+            headers: ["Cookie": "should-not-forward"]
+        )
+        let loopbackOpts = PlayerCoordinator.speechFormatOptions(for: loopbackRequest)
+        XCTAssertNil(loopbackOpts["headers"])
+
+        let mpdRequest = PlaybackMediaRequest(
+            title: "Bili DASH",
+            url: URL(fileURLWithPath: "/tmp/stream.mpd")
+        )
+        let mpdOpts = PlayerCoordinator.speechFormatOptions(for: mpdRequest)
+        XCTAssertEqual(mpdOpts["allowed_extensions"] as? String, "ALL")
+        XCTAssertNotNil(mpdOpts["protocol_whitelist"] as? String)
+    }
+
+    @MainActor
+    func testAppleSourceLanguageCodeSupportsEuropeanAndSEA() {
+        let manager = ExternalSubtitleManager()
+        _ = manager.beginGeneratedTrack(name: "AI · 法语", languageHint: "fr", mediaKey: "m1", showKey: "s1")
+        XCTAssertEqual(manager.appleSourceLanguageCode, "fr")
+        _ = manager.beginGeneratedTrack(name: "AI · 越南语", languageHint: "vi", mediaKey: "m2", showKey: "s2")
+        XCTAssertEqual(manager.appleSourceLanguageCode, "vi")
+    }
 }
