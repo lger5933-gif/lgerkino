@@ -13,7 +13,7 @@ public enum PlayerGestureFeedback: Equatable {
     case brightness(Float)      // 0...1
     case volume(Float)          // 0...1
     case seek(target: TimeInterval, delta: TimeInterval, duration: TimeInterval)
-    case holdSpeed(Float)
+    case holdSpeed(rate: Float, lockProgress: CGFloat, isLockArmed: Bool)
     case playPausePulse(isPlaying: Bool)
     case quickSkip(delta: Int, burstId: Int)
 }
@@ -79,7 +79,16 @@ public struct PlayerGestureOverlayView: View {
                 onHoldSpeedBegin: {
                     coordinator.beginHoldSpeed()
                     withAnimation(KinoTheme.Motion.snappy) {
-                        feedback = .holdSpeed(coordinator.activeHoldSpeed)
+                        feedback = .holdSpeed(rate: coordinator.activeHoldSpeed, lockProgress: 0, isLockArmed: false)
+                    }
+                },
+                onHoldSpeedDrag: { progress, armed in
+                    feedback = .holdSpeed(rate: coordinator.activeHoldSpeed, lockProgress: progress, isLockArmed: armed)
+                },
+                onHoldSpeedLock: {
+                    coordinator.lockHoldSpeed()
+                    withAnimation(KinoTheme.Motion.snappy) {
+                        feedback = .none
                     }
                 },
                 onHoldSpeedEnd: {
@@ -126,17 +135,44 @@ public struct PlayerGestureOverlayView: View {
         case .none:
             EmptyView()
 
-        case .holdSpeed(let rate):
-            VStack {
+        case .holdSpeed(let rate, let lockProgress, let isLockArmed):
+            VStack(spacing: 8) {
                 HStack(spacing: 8) {
-                    HoldSpeedChevronWave()
+                    if isLockArmed {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundStyle(KinoTheme.Palette.amberBright)
+                    } else {
+                        HoldSpeedChevronWave()
+                    }
                     Text(String(format: "%.1fx", rate))
                         .font(.system(size: 13.5, weight: .bold).monospacedDigit())
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        .foregroundStyle(isLockArmed ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary)
+
+                    Rectangle()
+                        .fill(Color.white.opacity(0.22))
+                        .frame(width: 1, height: 12)
+
+                    HStack(spacing: 4) {
+                        Image(systemName: isLockArmed ? "checkmark.circle.fill" : "arrow.down")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(isLockArmed ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary)
+                            .offset(y: isLockArmed ? 0 : lockProgress * 2.5)
+                        Text(isLockArmed ? "松手锁定" : "下滑锁定")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(isLockArmed ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary)
+                    }
                 }
                 .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .kinoLiquidGlass(tint: nil, interactive: false, clear: true, in: Capsule(style: .continuous))
+                .padding(.vertical, 8.5)
+                .kinoLiquidGlass(
+                    tint: isLockArmed ? KinoTheme.Palette.amber.opacity(0.32) : nil,
+                    interactive: false,
+                    clear: true,
+                    in: Capsule(style: .continuous)
+                )
+                .scaleEffect(isLockArmed ? 1.04 : 1.0)
+                .animation(KinoTheme.Motion.snappy, value: isLockArmed)
                 .padding(.top, isHUDVisible ? 68 : 26)
                 Spacer()
             }
@@ -312,6 +348,8 @@ private struct UIKitPlayerGestureSurface: UIViewRepresentable {
     var onSingleTap: () -> Void
     var onDoubleTapAtZone: (PlayerTapZone) -> Void
     var onHoldSpeedBegin: () -> Void
+    var onHoldSpeedDrag: (CGFloat, Bool) -> Void
+    var onHoldSpeedLock: () -> Void
     var onHoldSpeedEnd: () -> Void
     var onBrightnessChange: (Float) -> Void
     var onVolumeChange: (Float) -> Void
@@ -379,6 +417,11 @@ private struct UIKitPlayerGestureSurface: UIViewRepresentable {
         private var pendingSingleTapWork: DispatchWorkItem?
         private var lastTapTimestamp: CFTimeInterval = 0
         private var lastTapPoint: CGPoint = .zero
+        private var isHoldingSpeed: Bool = false
+        private var holdStartPoint: CGPoint = .zero
+        private var isHoldLockArmed: Bool = false
+        private var lastReportedLockProgress: Int = -1
+        private static let holdLockSwipeThreshold: CGFloat = 56
 
         init(parent: UIKitPlayerGestureSurface) {
             self.parent = parent
@@ -438,13 +481,48 @@ private struct UIKitPlayerGestureSurface: UIViewRepresentable {
         }
 
         @objc func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
-            guard !parent.isLocked, !parent.isLive else { return }
+            guard !parent.isLocked, !parent.isLive, let view = gesture.view else { return }
             pendingSingleTapWork?.cancel()
             pendingSingleTapWork = nil
             switch gesture.state {
             case .began:
+                isHoldingSpeed = true
+                isHoldLockArmed = false
+                lastReportedLockProgress = 0
+                holdStartPoint = gesture.location(in: view)
                 parent.onHoldSpeedBegin()
-            case .ended, .cancelled, .failed:
+            case .changed:
+                guard isHoldingSpeed else { return }
+                let dy = gesture.location(in: view).y - holdStartPoint.y
+                let progress = min(max(dy / Self.holdLockSwipeThreshold, 0), 1)
+                let armed = dy >= Self.holdLockSwipeThreshold
+                if armed != isHoldLockArmed {
+                    isHoldLockArmed = armed
+                    MainActor.assumeIsolated {
+                        KinoHaptics.shared.selection()
+                    }
+                }
+                let quantized = Int((progress * 20).rounded())
+                if quantized != lastReportedLockProgress || armed {
+                    lastReportedLockProgress = quantized
+                    parent.onHoldSpeedDrag(progress, armed)
+                }
+            case .ended:
+                guard isHoldingSpeed else { return }
+                let shouldLock = isHoldLockArmed
+                isHoldingSpeed = false
+                isHoldLockArmed = false
+                lastReportedLockProgress = -1
+                if shouldLock {
+                    parent.onHoldSpeedLock()
+                } else {
+                    parent.onHoldSpeedEnd()
+                }
+            case .cancelled, .failed:
+                guard isHoldingSpeed else { return }
+                isHoldingSpeed = false
+                isHoldLockArmed = false
+                lastReportedLockProgress = -1
                 parent.onHoldSpeedEnd()
             default:
                 break
@@ -452,7 +530,7 @@ private struct UIKitPlayerGestureSurface: UIViewRepresentable {
         }
 
         @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
-            guard !parent.isLocked, let view = gesture.view else { return }
+            guard !parent.isLocked, !isHoldingSpeed, let view = gesture.view else { return }
             pendingSingleTapWork?.cancel()
             pendingSingleTapWork = nil
             let translation = gesture.translation(in: view)

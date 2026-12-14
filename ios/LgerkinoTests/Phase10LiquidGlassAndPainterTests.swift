@@ -231,7 +231,8 @@ final class Phase10LiquidGlassAndPainterTests: XCTestCase {
             thermalState: .nominal,
             isLowPowerMode: false
         )
-        XCTAssertEqual(browsing120, ProMotionFrameRateSpec(minimum: 80, maximum: 120, preferred: 120))
+        // Smart LTPO browsing: allows 24Hz standby while ramping up to full 120Hz on touch/scroll
+        XCTAssertEqual(browsing120, ProMotionFrameRateSpec(minimum: 24, maximum: 120, preferred: 120))
 
         let playback120 = ProMotionRatePolicy.resolveRange(
             screenMaxFPS: 120,

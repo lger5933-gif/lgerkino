@@ -208,6 +208,7 @@ public final class DanmuCanvasUIView: UIView {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] item in
                 self?.spawn(item: item)
+                self?.syncDisplayLinkPauseState()
             }
             .store(in: &cancellables)
 
@@ -215,6 +216,14 @@ public final class DanmuCanvasUIView: UIView {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] seekTime in
                 self?.resetForSeek(to: seekTime)
+                self?.syncDisplayLinkPauseState()
+            }
+            .store(in: &cancellables)
+
+        engine.$timelineItems
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.syncDisplayLinkPauseState()
             }
             .store(in: &cancellables)
 
@@ -254,10 +263,13 @@ public final class DanmuCanvasUIView: UIView {
     }
 
     private func syncDisplayLinkPauseState() {
-        let shouldRun = !isAppInBackground && currentSettings.enabled && (isPlaying || !activeBullets.isEmpty)
+        let hasTimelineWork = isPlaying && !(engine?.timelineItems.isEmpty ?? true)
+        let shouldRun = !isAppInBackground && currentSettings.enabled && (!activeBullets.isEmpty || hasTimelineWork)
         displayLink?.isPaused = !shouldRun
         if !shouldRun {
             lastFrameTimestamp = 0
+        } else if let link = displayLink {
+            configureAdaptiveFrameRate(for: link)
         }
     }
 
@@ -354,14 +366,37 @@ public final class DanmuCanvasUIView: UIView {
         displayLink = link
     }
 
+    private var isLowFrequencyWaitMode: Bool = false
+
     private func configureAdaptiveFrameRate(for link: CADisplayLink) {
+        // When no bullets are currently on screen and the next timeline bullet is >1.2s away,
+        // drop the display link to 10Hz instead of waking the main thread 120 times/sec for nothing.
+        if activeBullets.isEmpty {
+            let timeline = engine?.timelineItems ?? []
+            let nextDueDelta: TimeInterval
+            if timelineCursor < timeline.count {
+                let effectiveTime = playbackTime + currentSettings.timeOffset
+                nextDueDelta = timeline[timelineCursor].time - effectiveTime
+            } else {
+                nextDueDelta = .infinity
+            }
+            if nextDueDelta > 1.2 {
+                if !isLowFrequencyWaitMode {
+                    isLowFrequencyWaitMode = true
+                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 5, maximum: 15, preferred: 10)
+                }
+                return
+            }
+        }
+        isLowFrequencyWaitMode = false
+
         let screenMax = UIScreen.main.maximumFramesPerSecond
         let thermalState = ProcessInfo.processInfo.thermalState
         let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
 
-        // 120Hz iPhone Pro runs silky 120fps unless device is hot or Low Power Mode is active;
-        // 60Hz iPad locks cleanly to 60fps with zero wasted ticks.
-        if screenMax >= 120 && !lowPower && thermalState != .serious && thermalState != .critical {
+        // Keep danmu at 120Hz only when thermally nominal; step down to smooth 60Hz when fair/warm or low-power
+        // to save GPU composition power during long video sessions.
+        if screenMax >= 120 && !lowPower && thermalState == .nominal {
             link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         } else {
             link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
@@ -379,14 +414,15 @@ public final class DanmuCanvasUIView: UIView {
 
         guard currentSettings.enabled, bounds.width > 40, bounds.height > 40 else { return }
 
-        // Periodically adapt frame rate if thermal state changes
-        if now - lastStatReportTime >= 1.0 {
+        // Periodically adapt frame rate if thermal state or bullet activity changes
+        if now - lastStatReportTime >= 0.5 {
             configureAdaptiveFrameRate(for: link)
             engine?.reportRenderStats(active: activeBullets.count, dropped: droppedCount)
             lastStatReportTime = now
         }
 
         if isPlaying {
+            let wasEmpty = activeBullets.isEmpty
             if let provider = playbackTimeProvider {
                 let latest = provider()
                 let delta = latest - lastPlaybackTime
@@ -398,6 +434,12 @@ public final class DanmuCanvasUIView: UIView {
             }
             drainTimelineBullets()
             advanceActiveBullets(dt: dt, now: now)
+            if wasEmpty != activeBullets.isEmpty {
+                configureAdaptiveFrameRate(for: link)
+            }
+            if activeBullets.isEmpty && (engine?.timelineItems.isEmpty ?? true) {
+                syncDisplayLinkPauseState()
+            }
         } else if activeBullets.isEmpty {
             syncDisplayLinkPauseState()
         }

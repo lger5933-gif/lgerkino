@@ -97,9 +97,81 @@ public struct VideoEnhancementConfig: Equatable, Codable, Sendable {
     }
 }
 
+/// Pure, unit-testable work-resolution planner for 60fps VideoToolbox neural interpolation.
+/// Always prefers native resolution up to the active work tier, stepping cleanly down for 4K sources
+/// (Native 4K -> 1080p -> 720p) when a chip's VT session refuses 4K or exceeds the 60fps pair budget.
+public enum Video4KSmoothPlanner {
+    public enum WorkTier: Int, CaseIterable, Comparable, Sendable {
+        case native = 0
+        case p1080 = 1
+        case p720 = 2
+
+        public static func < (lhs: WorkTier, rhs: WorkTier) -> Bool {
+            lhs.rawValue < rhs.rawValue
+        }
+
+        public var maxLongEdge: Int {
+            switch self {
+            case .native: return 4096
+            case .p1080: return 1920
+            case .p720: return 1280
+            }
+        }
+
+        public var maxPixels: Int {
+            switch self {
+            case .native: return 4096 * 2160
+            case .p1080: return 1920 * 1088
+            case .p720: return 1280 * 720
+            }
+        }
+
+        public var nextLower: WorkTier? {
+            WorkTier(rawValue: rawValue + 1)
+        }
+    }
+
+    /// Computes 16x2-aligned VT interpolation dimensions for a source frame under the given tier.
+    public static func dimensions(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        tier: WorkTier
+    ) -> (width: Int, height: Int) {
+        guard sourceWidth > 0, sourceHeight > 0 else { return (sourceWidth, sourceHeight) }
+        let longEdge = max(sourceWidth, sourceHeight)
+        let pixels = sourceWidth * sourceHeight
+        if longEdge <= tier.maxLongEdge && pixels <= tier.maxPixels {
+            return (sourceWidth, sourceHeight)
+        }
+        let edgeScale = Double(tier.maxLongEdge) / Double(longEdge)
+        let pixelScale = (Double(tier.maxPixels) / Double(pixels)).squareRoot()
+        let scale = min(edgeScale, pixelScale)
+        let w = max(64, (Int((Double(sourceWidth) * scale).rounded()) / 16) * 16)
+        let h = max(64, (Int((Double(sourceHeight) * scale).rounded()) / 2) * 2)
+        return (w, h)
+    }
+
+    /// Returns whether a pixel format is 10-bit YCbCr bi-planar (requires `.r16Unorm`/`.rg16Unorm` in Metal).
+    public static func is10BitBiPlanar(_ format: OSType) -> Bool {
+        format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            || format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+            || format == kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange
+            || format == kCVPixelFormatType_422YpCbCr10BiPlanarFullRange
+            || format == kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange
+            || format == kCVPixelFormatType_444YpCbCr10BiPlanarFullRange
+    }
+
+    /// Returns whether a pixel format is 8-bit YCbCr bi-planar (`.r8Unorm`/`.rg8Unorm` in Metal).
+    public static func is8BitBiPlanar(_ format: OSType) -> Bool {
+        format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            || format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+    }
+}
+
 /// Adaptive pixel budget tracker for 60fps interpolation so slower chips automatically step down
 /// from 720p work copy -> 540p work copy instead of stuttering repeatedly across episodes.
 public struct VideoSmoothingLimits: Sendable {
+    public static let full1080 = 1920 * 1080
     public static let full = 1280 * 720
     public static let reduced = 960 * 540
     public var lifetime: Double = 1800.0
@@ -249,9 +321,28 @@ public enum VideoFrameRateGrid {
         return 30.0
     }
 
+    /// Strict snap threshold for true 60fps grids (<= 1.2ms at 24fps): preserves EVERY interior
+    /// interpolated phase so 24->60fps and 30->60fps motion stays silky even without skipping frames.
+    public static let fullSnap: Double = 0.03
+
     /// Output slots within this fraction of a source frame reuse that real frame instead of synthesizing one
-    /// (<= 8ms timing error at 24fps). On the 30Hz grid this halves the VT calls: 12 per second at 24fps.
+    /// (<= 8ms timing error at 24fps). Used only on legacy 30Hz grids.
     public static let lightSnap: Double = 0.22
+
+    /// Picks the right phase-snap threshold for the active target output rate.
+    public static func snapThreshold(forOutputRate outputRate: Double) -> Double {
+        outputRate > 45 ? fullSnap : lightSnap
+    }
+
+    /// Evaluates whether a frame pair is a hard scene cut vs a coherent panoramic camera pan.
+    /// Wide panoramic pans (e.g. high-contrast landscapes) shift many pixels locally (`highDeltaRatio`)
+    /// while keeping the global luma distribution similar (`histDiff` low) — requiring histogram corroboration
+    /// prevents false scene-cut holds that cause severe stutter during pans.
+    public static func isHardSceneCut(histDiff: Double, meanDiff: Double, highDeltaRatio: Double) -> Bool {
+        histDiff > 0.44
+            || (meanDiff > 26.0 && histDiff > 0.22)
+            || (highDeltaRatio > 0.62 && histDiff > 0.16)
+    }
 
     /// Light mode only interpolates when the picture on screen is under ~28.5fps (24/25fps at < 1.2x).
     public static func needsLightSmoothing(sourceInterval: Double, playbackRate: Double) -> Bool {
@@ -476,7 +567,7 @@ public final class VideoEnhancementController: ObservableObject {
         refreshTask = Task { [weak self] in
             while !Task.isCancelled, self != nil {
                 self?.refreshState()
-                try? await Task.sleep(nanoseconds: 120_000_000)
+                try? await Task.sleep(nanoseconds: 400_000_000)
             }
         }
         refreshState()
@@ -530,10 +621,16 @@ public final class VideoEnhancementController: ObservableObject {
         refreshTask = Task { [weak self] in
             while !Task.isCancelled, self != nil {
                 self?.refreshState()
-                try? await Task.sleep(nanoseconds: 120_000_000)
+                try? await Task.sleep(nanoseconds: 400_000_000)
             }
         }
         refreshState()
+    }
+
+    /// Smoothly bypasses new interpolation during transient hold-to-2x speed without flushing the display layer,
+    /// avoiding the visible freeze/hitch previously caused by `notifyDiscontinuity()` on press/release.
+    public func setTransientBypass(_ active: Bool) {
+        pipeline.setTransientBypass(active)
     }
 
     /// Main thread, once per hardware-decoded KSMEPlayer frame. Keeps the overlay timebase on the engine's
@@ -623,18 +720,16 @@ public final class VideoEnhancementController: ObservableObject {
         pipeline.setPresentedHandler(handler)
     }
 
-    /// Thermal tiers (research doc §6): serious -> keep only interpolation; critical -> everything off.
+    /// Thermal tiers: nominal & fair run full 60fps + extras; serious sheds HDR/sharpening first to protect 60fps;
+    /// critical disables all enhancement cleanly.
     private static var isThermallyConstrained: Bool {
         ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
     }
 
-    /// 30fps light grid by default; the even 60fps grid only when VT proved fast on this stream and the
-    /// device is thermally nominal (fast to degrade, slow to recover: the flag is sticky until ruled out).
+    /// Always targets the true 60fps (59.94Hz for NTSC 23.976/29.97fps, 60Hz for 24/25/30fps) cadence grid.
+    /// Adaptive work-resolution scaling (Native -> 1080p -> 720p) handles GPU/ANE load instead of dropping to 30fps.
     private static func gridRate(for status: VideoEnhancementStatus) -> Double {
-        if status.fastInterpolation && ProcessInfo.processInfo.thermalState == .nominal {
-            return VideoFrameRateGrid.outputRate(forSourceFPS: status.sourceFPS)
-        }
-        return VideoFrameRateGrid.lightOutputRate(forSourceFPS: status.sourceFPS)
+        VideoFrameRateGrid.outputRate(forSourceFPS: status.sourceFPS)
     }
 
     private var currentDisplaySupportsHDR: Bool {
@@ -904,13 +999,14 @@ private struct PipelineRuntimeOptions: Equatable, Sendable {
 }
 
 private final class EnhancementFramePipeline: @unchecked Sendable {
-    /// Must exceed one source interval + VT time + enhancement time (research doc §3.5); was 0.15.
-    private static let lookaheadSeconds: Double = 0.40
-    private static let slotSnap: Double = VideoFrameRateGrid.lightSnap
+    /// Must exceed one source interval + VT time + enhancement time; 0.45s gives async 4K/1080p VT plenty of
+    /// headroom so synthesized frames are always inserted BEFORE the real frame reaches the display layer.
+    private static let lookaheadSeconds: Double = 0.45
     /// Frames are handed to `AVSampleBufferDisplayLayer` this far ahead of their PTS so the layer itself
-    /// latches every frame on the right VSync against the item timebase. The old 4ms just-in-time feed
-    /// missed VSyncs whenever the presenter queue was a little late, which showed up as dropped/uneven frames.
-    private static let presentLeadSeconds: Double = 0.05
+    /// latches every frame on the right VSync against the item timebase.
+    private static let presentLeadSeconds: Double = 0.055
+    /// Minimum pixel buffers kept in each pool so AVSampleBufferDisplayLayer never races with recycled surfaces.
+    private static let poolMinimumBufferCount: Int = 8
     /// How many source frames an enhancement stays "live" after its last successful pass. Single-frame misses
     /// (first frame after a seek, one slow ML call) no longer flip the picture back to the native AVPlayerLayer,
     /// which used to flash/tear and change sharpness every few frames.
@@ -945,8 +1041,11 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
 
     private var pullTimer: DispatchSourceTimer?
     private var presentTimer: DispatchSourceTimer?
+    private let presentTimerLock = NSLock()
+    private var isPresentTimerSuspended: Bool = false
     private var output: AVPlayerItemVideoOutput?
     private var options = PipelineRuntimeOptions()
+    private var transientBypass: Bool = false
     private var timebaseReady: Bool = false
     /// Push mode: frames come from KSMEPlayer (FFmpeg engine) instead of an AVPlayerItemVideoOutput.
     private var externalActive: Bool = false
@@ -961,10 +1060,14 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     private var sourceIsHDR: Bool = false
     private var gridOrigin: Double = 0
 
-    // Adaptive smoothing budget
+    // Adaptive smoothing budget & 4K work-resolution ladder (Native -> 1080p -> 720p)
     private var workBudget: Int = VideoSmoothingLimits.full
+    private var workTier: Video4KSmoothPlanner.WorkTier = .native
     private var limitedForPixels: Int = 0
     private var smoothingRuledOut: Bool = false
+    private var activeSnap: Double {
+        VideoFrameRateGrid.snapThreshold(forOutputRate: options.outputRate)
+    }
     private var slowFrameCount: Int = 0
     private var spentEMA: Double = 0
     private var smoothSpentEMA: Double = 0
@@ -1090,7 +1193,53 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
 
     deinit {
         pullTimer?.cancel()
-        presentTimer?.cancel()
+        cancelPresentTimer()
+    }
+
+    private func resumePresentTimerIfNeeded() {
+        presentTimerLock.lock()
+        if let timer = presentTimer, isPresentTimerSuspended {
+            isPresentTimerSuspended = false
+            timer.resume()
+        }
+        presentTimerLock.unlock()
+    }
+
+    private func suspendPresentTimerIfNeeded() {
+        presentTimerLock.lock()
+        if let timer = presentTimer, !isPresentTimerSuspended {
+            isPresentTimerSuspended = true
+            timer.suspend()
+        }
+        presentTimerLock.unlock()
+    }
+
+    private func cancelPresentTimer() {
+        presentTimerLock.lock()
+        if let timer = presentTimer {
+            if isPresentTimerSuspended {
+                isPresentTimerSuspended = false
+                timer.resume()
+            }
+            timer.cancel()
+            presentTimer = nil
+        }
+        presentTimerLock.unlock()
+    }
+
+    func setTransientBypass(_ active: Bool) {
+        processQueue.async { [self] in
+            guard transientBypass != active else { return }
+            transientBypass = active
+            if active {
+                // Stop accepting in-flight results from 1x cadence without flushing the displayed frame
+                mlGeneration &+= 1
+                mlJobInFlight = false
+                previous = nil
+            } else {
+                previous = nil
+            }
+        }
     }
 
     func setPresentedHandler(_ handler: (@Sendable () -> Void)?) {
@@ -1148,6 +1297,8 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         spentEMA = 0
         smoothSpentEMA = 0
         workBudget = VideoSmoothingLimits.full
+        workTier = .native
+        transientBypass = false
         limitedForPixels = 0
         smoothingRuledOut = false
         smoothEngine = .undecided
@@ -1190,21 +1341,25 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         if newOutput == nil && !external {
             pullTimer?.cancel()
             pullTimer = nil
-            presentTimer?.cancel()
-            presentTimer = nil
+            cancelPresentTimer()
             return
         }
-        if presentTimer == nil {
+        presentTimerLock.lock()
+        let needsPresentTimer = (presentTimer == nil)
+        presentTimerLock.unlock()
+        if needsPresentTimer {
             let timer = DispatchSource.makeTimerSource(queue: presentQueue)
-            timer.schedule(deadline: .now(), repeating: .milliseconds(4), leeway: .milliseconds(1))
+            timer.schedule(deadline: .now(), repeating: .milliseconds(8), leeway: .milliseconds(2))
             timer.setEventHandler { [weak self] in self?.presentDueFrames() }
-            timer.resume()
+            presentTimerLock.lock()
             presentTimer = timer
+            isPresentTimerSuspended = true
+            presentTimerLock.unlock()
         }
         if newOutput != nil {
             if pullTimer == nil {
                 let timer = DispatchSource.makeTimerSource(queue: processQueue)
-                timer.schedule(deadline: .now(), repeating: .milliseconds(4), leeway: .milliseconds(1))
+                timer.schedule(deadline: .now(), repeating: .milliseconds(8), leeway: .milliseconds(2))
                 timer.setEventHandler { [weak self] in self?.pullNextFrame() }
                 timer.resume()
                 pullTimer = timer
@@ -1391,12 +1546,22 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
            ) {
             sink.enqueue(immediate)
         }
+        // Zero-idle power: suspend presenter timer when nothing remains queued (resumes immediately on next enqueue).
+        pendingLock.lock()
+        let queueEmpty = pending.isEmpty && (isPaused ? pauseSnapDone : true)
+        pendingLock.unlock()
+        if queueEmpty {
+            suspendPresentTimerIfNeeded()
+        }
     }
 
-    // MARK: 4ms Pull & Process Loop
+    // MARK: Cadence-Aware Pull & Process Loop
 
     private func pullNextFrame() {
         guard let output else { return }
+        if CMTimebaseGetRate(sink.timebase) == 0 && previous != nil {
+            return
+        }
         if sink.needsFlush {
             flush(removingImage: false)
         }
@@ -1518,6 +1683,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
 
         let playbackRate = Double(CMTimebaseGetRate(sink.timebase))
         let canSmoothNow = options.smoothMotion60FPS
+            && !transientBypass
             && !smoothingRuledOut
             && sourceInterval.map {
                 options.outputRate > 45
@@ -1557,7 +1723,10 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
                 let currentReady = current.work != nil || mlStage.takes(current.buffer)
                 let priorReady = prior.work != nil || mlStage.takes(prior.buffer)
                 if currentReady && priorReady {
-                    switch submitAppleMLInterpolation(from: prior, to: current, stage: mlStage, tag: "VT 补帧 \(width)×\(height)") {
+                    let stageTag = (mlStage.sourceSize.width == width && mlStage.sourceSize.height == height)
+                        ? "VT 60fps \(width)×\(height)"
+                        : "VT 60fps \(width)×\(height)(\(mlStage.sourceSize.width)p)"
+                    switch submitAppleMLInterpolation(from: prior, to: current, stage: mlStage, tag: stageTag) {
                     case .submitted(let realSlots):
                         interpolated = realSlots
                         asyncSmoothPending = true
@@ -1716,8 +1885,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         diagnosed.lateFramesPerSec = reportLatePerSec
         diagnosed.heldPercent = reportHeldPercent
         diagnosed.engineNote = vtNote
-        diagnosed.fastInterpolation = !fastRateRuledOut
-            && (options.outputRate > 45 || (mlJobs >= 90 && mlPairMsEMA > 0 && mlPairMsEMA < 9))
+        diagnosed.fastInterpolation = options.outputRate > 45 && !fastRateRuledOut
         publishStatus(diagnosed)
         evaluateFrameBudget(totalSpent: totalSpent, smoothSpent: smoothSpent, pixels: pixels)
         evaluateOutputCadence(sourceFPS: srcFPS, smoothing: showSmooth, upscaling: showUpscale, surfaceLive: surfaceLive)
@@ -1730,9 +1898,10 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             return cached.count
         }
         var best = 1
+        let snap = activeSnap
         for index in 0..<24 {
             let start = Double(index) * interval
-            let count = VideoFrameRateGrid.computeSlots(start: start, end: start + interval, origin: 0, outputRate: rate, snap: Self.slotSnap)
+            let count = VideoFrameRateGrid.computeSlots(start: start, end: start + interval, origin: 0, outputRate: rate, snap: snap)
                 .filter { $0.phase > 0 && $0.phase < 1 }
                 .count
             best = max(best, count)
@@ -1749,7 +1918,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             end: current.time.seconds,
             origin: gridOrigin,
             outputRate: itemGridRate,
-            snap: Self.slotSnap
+            snap: activeSnap
         )
         guard !slots.isEmpty else { return [current] }
         return slots.map { slot in
@@ -1797,6 +1966,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             pendingLock.lock()
             pending.append((sample, item.isReal))
             pendingLock.unlock()
+            resumePresentTimerIfNeeded()
             shownCount += 1
         }
     }
@@ -1889,9 +2059,23 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         guard lowOutputStrikes >= 4 else { return }
         lowOutputStrikes = 0
         if onFastGrid {
-            fastRateRuledOut = true
-            vtNote = "60fps 跟不上，已退回 30fps"
-            return
+            if let lower = workTier.nextLower {
+                workTier = lower
+                mlInterpolatorBox = nil
+                vtNote = "负载较高，自动切至 \(lower == .p1080 ? "1080p" : "720p") 稳 60fps"
+                return
+            }
+            if options.nativeQualityEnhancement && !casRuledOut {
+                casRuledOut = true
+                vtNote = "保护 60fps 流畅度，已停用锐化"
+                return
+            }
+            if options.sdrToHDR && !hdrRuledOut {
+                hdrRuledOut = true
+                hdrShedForSpeed = true
+                vtNote = "保护 60fps 流畅度，已停用 HDR"
+                return
+            }
         }
         if mlScalerBox != nil {
             if let key = wantedMLScaleKey { refusedMLKeys.insert(key) }
@@ -1928,7 +2112,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             end: current.time.seconds,
             origin: gridOrigin,
             outputRate: itemGridRate,
-            snap: Self.slotSnap
+            snap: activeSnap
         )
         guard !slots.isEmpty else { return nil }
 
@@ -2010,11 +2194,11 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         let framesPerPair: Int? = sourceInterval.map { interval in
             min(3, max(maxInterpolatedPhases(interval: interval), mlObservedMaxPhases))
         }
-        // ML interpolation only at the source's own resolution. The old 720p work copy made every synthesized
-        // frame of a 1080p pan soft (3 of every 5 frames on screen at 24fps). Larger sources, or a refused /
-        // too-slow session, use the full-resolution Metal MEMC path instead.
-        let smoothSize = (width: width, height: height)
-        let fitsMLSmooth = max(width, height) <= 1920 && (width * height) <= (1920 * 1088)
+        // Plan VT interpolation work size along the 4K-capable ladder: Native -> 1080p -> 720p.
+        // Hardware-supported 4K runs natively; if a chip rejects native 4K or exceeds the 60fps pair budget,
+        // it automatically steps down to 1080p/720p work copy + 10-bit-safe full-res still-region composition.
+        let smoothSize = Video4KSmoothPlanner.dimensions(sourceWidth: width, sourceHeight: height, tier: workTier)
+        let fitsMLSmooth = max(width, height) <= 4096 && width >= 64 && height >= 64
         var smoothKey: String?
         if let framesPerPair,
            options.smoothMotion60FPS,
@@ -2032,12 +2216,12 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             } else if smoothingRuledOut {
                 vtNote = "VT 处理太慢已停用"
             } else if !fitsMLSmooth {
-                vtNote = "片源超过 1080p，VT 不处理"
+                vtNote = "片源超出 4K 范围，VT 不处理"
             } else if framesPerPair == nil {
                 vtNote = "正在测量片源帧率"
             }
         } else if smoothKey != nil && mlInterpolatorBox == nil && vtNote.isEmpty {
-            vtNote = "VT 启动中"
+            vtNote = "VT 60fps 启动中"
         }
 
         wantedMLScaleKey = scaleKey
@@ -2123,7 +2307,12 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
                 case .failure(let error):
                     self.refusedMLKeys.insert(key)
                     if kind == .smooth {
-                        self.vtNote = "VT 会话创建失败：\(error)"
+                        if let lower = self.workTier.nextLower {
+                            self.workTier = lower
+                            self.vtNote = "芯片不支持原分辨率补帧，自动切至 \(lower == .p1080 ? "1080p" : "720p") 60fps"
+                        } else {
+                            self.vtNote = "VT 会话创建失败：\(error)"
+                        }
                     }
                 }
             }
@@ -2162,7 +2351,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             end: current.time.seconds,
             origin: gridOrigin,
             outputRate: itemGridRate,
-            snap: Self.slotSnap
+            snap: activeSnap
         )
         guard !slots.isEmpty else { return nil }
 
@@ -2272,7 +2461,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             end: current.time.seconds,
             origin: gridOrigin,
             outputRate: itemGridRate,
-            snap: Self.slotSnap
+            snap: activeSnap
         )
         guard !slots.isEmpty else { return .notNeeded }
         let phases = Array(Set(slots.map(\.phase).filter { $0 > 0 && $0 < 1 })).sorted()
@@ -2350,23 +2539,57 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         let attachSource = current.buffer
         let expectW = CVPixelBufferGetWidth(last.buffer)
         let expectH = CVPixelBufferGetHeight(last.buffer)
+        let prevFull = last.buffer
+        let nextFull = current.buffer
+        #if canImport(Metal)
+        let composer = stillComposer
+        #endif
         let submittedAt = CACurrentMediaTime()
         mlQueue.async { [weak self] in
             var made: [(time: Double, buffer: CVPixelBuffer)]?
             if stage.run(params, healthLock: health) {
-                var out: [(time: Double, buffer: CVPixelBuffer)] = []
+                var rawBuffers: [CVPixelBuffer] = []
+                var rawPhases: [Float] = []
+                var rawTimes: [Double] = []
+                var valid = true
                 for pick in picks {
                     guard let time = phaseSlotTimes[pick.phase],
-                          let back = stage.convertBack(outputBuffers[pick.index]),
-                          CVPixelBufferGetWidth(back) == expectW,
-                          CVPixelBufferGetHeight(back) == expectH else {
-                        out = []
+                          let back = stage.convertBack(outputBuffers[pick.index]) else {
+                        valid = false
                         break
                     }
-                    CVBufferPropagateAttachments(attachSource, back)
-                    out.append((time: time, buffer: back))
+                    rawBuffers.append(back)
+                    rawPhases.append(pick.phase)
+                    rawTimes.append(time)
                 }
-                made = out.isEmpty ? nil : out
+                if valid, !rawBuffers.isEmpty {
+                    let sameSize = CVPixelBufferGetWidth(rawBuffers[0]) == expectW
+                        && CVPixelBufferGetHeight(rawBuffers[0]) == expectH
+                    let finalBuffers: [CVPixelBuffer]?
+                    if sameSize {
+                        finalBuffers = rawBuffers
+                    } else {
+                        #if canImport(Metal)
+                        // 4K work-copy path: compose 1080p/720p VT motion frame into full-res 4K with 10-bit-safe Metal composer
+                        finalBuffers = composer?.compose(previous: prevFull, next: nextFull, made: rawBuffers, phases: rawPhases)
+                        #else
+                        finalBuffers = nil
+                        #endif
+                    }
+                    if let finalBuffers, finalBuffers.count == rawTimes.count {
+                        var out: [(time: Double, buffer: CVPixelBuffer)] = []
+                        for (time, buf) in zip(rawTimes, finalBuffers) {
+                            guard CVPixelBufferGetWidth(buf) == expectW,
+                                  CVPixelBufferGetHeight(buf) == expectH else {
+                                out = []
+                                break
+                            }
+                            CVBufferPropagateAttachments(attachSource, buf)
+                            out.append((time: time, buffer: buf))
+                        }
+                        made = out.isEmpty ? nil : out
+                    }
+                }
             }
             let elapsedMs = (CACurrentMediaTime() - submittedAt) * 1000
             let finished = made
@@ -2403,9 +2626,16 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         if stage.successes > 5 {
             mlPairMsEMA = mlPairMsEMA <= 0 ? elapsedMs : mlPairMsEMA * 0.9 + elapsedMs * 0.1
         }
-        if options.outputRate > 45, stage.successes > 30, mlPairMsEMA > 16, !fastRateRuledOut {
-            fastRateRuledOut = true
-            vtNote = "60fps 跟不上，已退回 30fps"
+        // Keep true 60fps by stepping down VT work resolution (Native 4K -> 1080p -> 720p) if per-pair latency
+        // exceeds 78% of a source frame interval, instead of dropping back to 30fps.
+        let pairBudgetMs = ((sourceInterval ?? (1.0 / 24.0)) * 1000.0 / max(gridPlaybackSpeed, 1.0)) * 0.78
+        if options.outputRate > 45, stage.successes > 20, mlPairMsEMA > pairBudgetMs {
+            if let lower = workTier.nextLower {
+                workTier = lower
+                mlInterpolatorBox = nil
+                mlPairMsEMA = 0
+                vtNote = "单帧耗时偏高，自动切至 \(lower == .p1080 ? "1080p" : "720p") 稳 60fps"
+            }
         }
 
         #if canImport(Metal)
@@ -2446,6 +2676,9 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             inserted += 1
         }
         pendingLock.unlock()
+        if inserted > 0 {
+            resumePresentTimerIfNeeded()
+        }
         shownCount += inserted
     }
 
@@ -2520,9 +2753,11 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         let histDiff = Double(zip(ha, hb).reduce(0) { $0 + abs($1.0 - $1.1) }) / Double(count)
         let meanDiff = Double(totalDiff) / Double(count)
         let highDeltaRatio = Double(highDeltaCount) / Double(count)
-        return histDiff > 0.42
-            || (meanDiff > 24.0 && histDiff > 0.20)
-            || highDeltaRatio > 0.52
+        return VideoFrameRateGrid.isHardSceneCut(
+            histDiff: histDiff,
+            meanDiff: meanDiff,
+            highDeltaRatio: highDeltaRatio
+        )
     }
 
     private static func makeScheduledSampleBuffer(
@@ -2632,8 +2867,11 @@ private final class VTMLStage: @unchecked Sendable {
         attrs[kCVPixelBufferIOSurfacePropertiesKey as String] = attrs[kCVPixelBufferIOSurfacePropertiesKey as String] ?? [String: String]()
         attrs[kCVPixelBufferMetalCompatibilityKey as String] = true
 
+        let poolAttrs: [String: Any] = [
+            kCVPixelBufferPoolMinimumBufferCountKey as String: 8
+        ]
         var pool: CVPixelBufferPool?
-        guard CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &pool) == kCVReturnSuccess,
+        guard CVPixelBufferPoolCreate(kCFAllocatorDefault, poolAttrs as CFDictionary, attrs as CFDictionary, &pool) == kCVReturnSuccess,
               let pool else {
             throw VTStageError.poolCreationFailed
         }
@@ -2677,7 +2915,10 @@ private final class VTMLStage: @unchecked Sendable {
             attrs[kCVPixelBufferPixelFormatTypeKey as String] = pixelFormat
             attrs[kCVPixelBufferIOSurfacePropertiesKey as String] = attrs[kCVPixelBufferIOSurfacePropertiesKey as String] ?? [String: String]()
             attrs[kCVPixelBufferMetalCompatibilityKey as String] = true
-            CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &sourcePool)
+            let poolAttrs: [String: Any] = [
+                kCVPixelBufferPoolMinimumBufferCountKey as String: 8
+            ]
+            CVPixelBufferPoolCreate(kCFAllocatorDefault, poolAttrs as CFDictionary, attrs as CFDictionary, &sourcePool)
         }
         if transferSession == nil {
             VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &transferSession)
@@ -2708,8 +2949,11 @@ private final class VTMLStage: @unchecked Sendable {
                 kCVPixelBufferIOSurfacePropertiesKey as String: [String: String](),
                 kCVPixelBufferMetalCompatibilityKey as String: true
             ]
+            let poolAttrs: [String: Any] = [
+                kCVPixelBufferPoolMinimumBufferCountKey as String: 8
+            ]
             var made: CVPixelBufferPool?
-            CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &made)
+            CVPixelBufferPoolCreate(kCFAllocatorDefault, poolAttrs as CFDictionary, attrs as CFDictionary, &made)
             backPool = made.map { (w, h, $0) }
         }
         if backTransfer == nil {
@@ -2803,13 +3047,15 @@ private final class MetalStillRegionsComposer: @unchecked Sendable {
     }
     """
 
-    private static let threshold: Float = 0.04
+    /// Lower threshold (0.016 vs old 0.04) with soft feather prevents patchy static/moving seams on smooth
+    /// panoramic camera pans (e.g. sky/meadows) while still keeping stationary subtitles & logos razor sharp.
+    private static let threshold: Float = 0.016
     private let device: MTLDevice
     private let queue: MTLCommandQueue
     private let motionPipeline: MTLComputePipelineState
     private let composePipeline: MTLComputePipelineState
     private let cache: CVMetalTextureCache
-    private var pool: (width: Int, height: Int, pool: CVPixelBufferPool)?
+    private var pool: (width: Int, height: Int, format: OSType, pool: CVPixelBufferPool)?
     private var motionTexture: MTLTexture?
 
     init?() {
@@ -2911,13 +3157,22 @@ private final class MetalStillRegionsComposer: @unchecked Sendable {
     }
 
     private func makeTexture(_ buffer: CVPixelBuffer, plane: Int, keep: inout [CVMetalTexture]) -> MTLTexture? {
+        let pixelFormat = CVPixelBufferGetPixelFormatType(buffer)
+        let metalFormat: MTLPixelFormat
+        if Video4KSmoothPlanner.is10BitBiPlanar(pixelFormat) {
+            metalFormat = (plane == 0) ? .r16Unorm : .rg16Unorm
+        } else if Video4KSmoothPlanner.is8BitBiPlanar(pixelFormat) {
+            metalFormat = (plane == 0) ? .r8Unorm : .rg8Unorm
+        } else {
+            return nil
+        }
         var cvTex: CVMetalTexture?
         CVMetalTextureCacheCreateTextureFromImage(
             kCFAllocatorDefault,
             cache,
             buffer,
             nil,
-            plane == 0 ? .r8Unorm : .rg8Unorm,
+            metalFormat,
             CVPixelBufferGetWidthOfPlane(buffer, plane),
             CVPixelBufferGetHeightOfPlane(buffer, plane),
             plane,
@@ -2929,8 +3184,11 @@ private final class MetalStillRegionsComposer: @unchecked Sendable {
     }
 
     private func makeBuffer(width: Int, height: Int, format: OSType) -> CVPixelBuffer? {
-        if pool?.width != width || pool?.height != height {
+        if pool?.width != width || pool?.height != height || pool?.format != format {
             var made: CVPixelBufferPool?
+            let poolAttrs: [String: Any] = [
+                kCVPixelBufferPoolMinimumBufferCountKey as String: 8
+            ]
             let attrs: [String: Any] = [
                 kCVPixelBufferWidthKey as String: width,
                 kCVPixelBufferHeightKey as String: height,
@@ -2938,8 +3196,8 @@ private final class MetalStillRegionsComposer: @unchecked Sendable {
                 kCVPixelBufferIOSurfacePropertiesKey as String: [String: String](),
                 kCVPixelBufferMetalCompatibilityKey as String: true
             ]
-            CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &made)
-            pool = made.map { (width, height, $0) }
+            CVPixelBufferPoolCreate(kCFAllocatorDefault, poolAttrs as CFDictionary, attrs as CFDictionary, &made)
+            pool = made.map { (width, height, format, $0) }
         }
         guard let pool else { return nil }
         var out: CVPixelBuffer?
@@ -3229,7 +3487,7 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
     private var mvSmooth: MTLTexture?
     private var mvPrior: MTLTexture?
     private var priorValid: Bool = false
-    private var pool: (width: Int, height: Int, pool: CVPixelBufferPool)?
+    private var pool: (width: Int, height: Int, format: OSType, pool: CVPixelBufferPool)?
 
     init?() {
         guard let device = MTLCreateSystemDefaultDevice(),
@@ -3430,13 +3688,22 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
     }
 
     private func makeTexture(_ buffer: CVPixelBuffer, plane: Int, keep: inout [CVMetalTexture]) -> MTLTexture? {
+        let pixelFormat = CVPixelBufferGetPixelFormatType(buffer)
+        let metalFormat: MTLPixelFormat
+        if Video4KSmoothPlanner.is10BitBiPlanar(pixelFormat) {
+            metalFormat = (plane == 0) ? .r16Unorm : .rg16Unorm
+        } else if Video4KSmoothPlanner.is8BitBiPlanar(pixelFormat) {
+            metalFormat = (plane == 0) ? .r8Unorm : .rg8Unorm
+        } else {
+            return nil
+        }
         var cvTex: CVMetalTexture?
         CVMetalTextureCacheCreateTextureFromImage(
             kCFAllocatorDefault,
             cache,
             buffer,
             nil,
-            plane == 0 ? .r8Unorm : .rg8Unorm,
+            metalFormat,
             CVPixelBufferGetWidthOfPlane(buffer, plane),
             CVPixelBufferGetHeightOfPlane(buffer, plane),
             plane,
@@ -3448,8 +3715,11 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
     }
 
     private func makeBuffer(width: Int, height: Int, format: OSType) -> CVPixelBuffer? {
-        if pool?.width != width || pool?.height != height {
+        if pool?.width != width || pool?.height != height || pool?.format != format {
             var made: CVPixelBufferPool?
+            let poolAttrs: [String: Any] = [
+                kCVPixelBufferPoolMinimumBufferCountKey as String: 8
+            ]
             let attrs: [String: Any] = [
                 kCVPixelBufferWidthKey as String: width,
                 kCVPixelBufferHeightKey as String: height,
@@ -3457,8 +3727,8 @@ private final class MetalMotionInterpolator: @unchecked Sendable {
                 kCVPixelBufferIOSurfacePropertiesKey as String: [String: String](),
                 kCVPixelBufferMetalCompatibilityKey as String: true
             ]
-            CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &made)
-            pool = made.map { (width, height, $0) }
+            CVPixelBufferPoolCreate(kCFAllocatorDefault, poolAttrs as CFDictionary, attrs as CFDictionary, &made)
+            pool = made.map { (width, height, format, $0) }
         }
         guard let pool else { return nil }
         var out: CVPixelBuffer?
@@ -3597,6 +3867,9 @@ private final class MetalCASDetailEnhancer: @unchecked Sendable {
     private func makeBuffer(width: Int, height: Int, format: OSType) -> CVPixelBuffer? {
         if pool?.width != width || pool?.height != height {
             var made: CVPixelBufferPool?
+            let poolAttrs: [String: Any] = [
+                kCVPixelBufferPoolMinimumBufferCountKey as String: 8
+            ]
             let attrs: [String: Any] = [
                 kCVPixelBufferWidthKey as String: width,
                 kCVPixelBufferHeightKey as String: height,
@@ -3604,7 +3877,7 @@ private final class MetalCASDetailEnhancer: @unchecked Sendable {
                 kCVPixelBufferIOSurfacePropertiesKey as String: [String: String](),
                 kCVPixelBufferMetalCompatibilityKey as String: true
             ]
-            CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &made)
+            CVPixelBufferPoolCreate(kCFAllocatorDefault, poolAttrs as CFDictionary, attrs as CFDictionary, &made)
             pool = made.map { (width, height, $0) }
         }
         guard let pool else { return nil }
@@ -3806,6 +4079,9 @@ private final class MetalSDRToHDRConverter: @unchecked Sendable {
     private func makeBuffer(width: Int, height: Int) -> CVPixelBuffer? {
         if pool?.width != width || pool?.height != height {
             var made: CVPixelBufferPool?
+            let poolAttrs: [String: Any] = [
+                kCVPixelBufferPoolMinimumBufferCountKey as String: 8
+            ]
             let attrs: [String: Any] = [
                 kCVPixelBufferWidthKey as String: width,
                 kCVPixelBufferHeightKey as String: height,
@@ -3813,7 +4089,7 @@ private final class MetalSDRToHDRConverter: @unchecked Sendable {
                 kCVPixelBufferIOSurfacePropertiesKey as String: [String: String](),
                 kCVPixelBufferMetalCompatibilityKey as String: true
             ]
-            CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &made)
+            CVPixelBufferPoolCreate(kCFAllocatorDefault, poolAttrs as CFDictionary, attrs as CFDictionary, &made)
             pool = made.map { (width, height, $0) }
         }
         guard let pool else { return nil }

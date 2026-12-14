@@ -110,6 +110,35 @@ struct PlayerHUDView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topLeading)))
                 }
 
+                // Persistent tappable pill when 2x hold speed is locked via swipe-down
+                if coordinator.isHoldSpeedLocked && !isScreenLocked {
+                    VStack {
+                        Button {
+                            coordinator.unlockHoldSpeed()
+                            onInteraction()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "lock.fill")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(KinoTheme.Palette.amberBright)
+                                Text(String(format: "%.1fx", coordinator.activeHoldSpeed))
+                                    .font(.system(size: 12.5, weight: .bold).monospacedDigit())
+                                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                                Text("· 点击恢复")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7.5)
+                            .playerChromeGlass(in: Capsule(style: .continuous))
+                        }
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
+                        .padding(.top, isHUDVisible ? 64 : 18)
+                        Spacer()
+                    }
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+
                 // Toast notification pill
                 if let toast = coordinator.toastBanner {
                     VStack {
@@ -119,7 +148,7 @@ struct PlayerHUDView: View {
                             .padding(.horizontal, 13)
                             .padding(.vertical, 7)
                             .playerChromeGlass(in: Capsule(style: .continuous), interactive: false)
-                            .padding(.top, isHUDVisible ? 64 : 18)
+                            .padding(.top, (isHUDVisible ? 64 : 18) + (coordinator.isHoldSpeedLocked && !isScreenLocked ? 42 : 0))
                         Spacer()
                     }
                     .allowsHitTesting(false)

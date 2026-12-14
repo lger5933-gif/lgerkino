@@ -127,7 +127,7 @@ struct WatchNowView: View {
 
     @State private var navPath: [Route] = []
     @State private var viewportWidth: CGFloat = 393
-    @State private var scrollOffset: CGFloat = 0
+    @StateObject private var heroScroll = KinoHeroScrollModel()
     @State private var selectedHeroIndex: Int = 0
     @State private var heroPaint: KinoCoverPaint?
     @State private var heroRestOffset: CGFloat?
@@ -174,10 +174,10 @@ struct WatchNowView: View {
 
                 if !upNextEntries.isEmpty {
                     KinoHeroBackdropStage(
+                        scrollModel: heroScroll,
                         urls: upNextEntries.map { KinoHeroArtwork.highResPoster($0.posterURL) },
                         index: safeHeroIndex,
                         height: heroStageHeight,
-                        scrollDelta: heroScrollDelta,
                         mistStart: 0.46,
                         onPaintResolved: { paint in
                             heroPaint = paint
@@ -216,13 +216,15 @@ struct WatchNowView: View {
                 .coordinateSpace(name: "watchNowScroll")
                 .onPreferenceChange(WatchNowScrollOffsetKey.self) { value in
                     if heroRestOffset == nil || Date() < heroRestDeadline {
-                        heroRestOffset = value
+                        if heroRestOffset == nil || abs(value - (heroRestOffset ?? 0)) > 0.5 {
+                            heroRestOffset = value
+                        }
                     }
-                    let floor = (heroRestOffset ?? 0) - heroStageHeight - 120
-                    let clamped = max(value, floor)
-                    if abs(clamped - scrollOffset) > 0.5 {
-                        scrollOffset = clamped
-                    }
+                    heroScroll.update(
+                        rawOffset: value,
+                        restOffset: heroRestOffset ?? value,
+                        stageHeight: heroStageHeight
+                    )
                 }
                 .refreshable {
                     await Task { @MainActor in
@@ -297,10 +299,6 @@ struct WatchNowView: View {
     private var safeHeroIndex: Int {
         guard !upNextEntries.isEmpty else { return 0 }
         return min(max(0, selectedHeroIndex), upNextEntries.count - 1)
-    }
-
-    private var heroScrollDelta: CGFloat {
-        scrollOffset - (heroRestOffset ?? scrollOffset)
     }
 
     private var heroSection: some View {

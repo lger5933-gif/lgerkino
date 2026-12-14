@@ -11,6 +11,36 @@ import UIKit
 /// - Main thread ONLY touches `NSCache` (zero synchronous disk reads, zero main-thread JPEG/WebP decoding).
 /// - Background `ImageIO` downsampling pre-decodes images directly to target pixel bounds (`kCGImageSourceShouldCacheImmediately`),
 ///   cutting poster RAM usage & GPU upload time by ~85% for locked 120fps scrolling.
+/// Lightweight async concurrency limiter so fast scrolling never stampedes dozens of simultaneous ImageIO decodes.
+private actor KinoImageDecodeGate {
+    private let maxConcurrent: Int
+    private var active: Int = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(maxConcurrent: Int = 4) {
+        self.maxConcurrent = max(1, maxConcurrent)
+    }
+
+    func acquire() async {
+        if active < maxConcurrent {
+            active += 1
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func release() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.resume()
+        } else {
+            active = max(0, active - 1)
+        }
+    }
+}
+
 public final class KinoImageCache: @unchecked Sendable {
     public static let shared = KinoImageCache()
 
@@ -18,6 +48,7 @@ public final class KinoImageCache: @unchecked Sendable {
     private let memoryCache = NSCache<NSString, UIImage>()
     private let inflightLock = NSLock()
     private var inflightTasks: [String: Task<UIImage?, Never>] = [:]
+    private let decodeGate = KinoImageDecodeGate(maxConcurrent: 4)
     #endif
     private let diskDirectory: URL
     private let session: URLSession
@@ -75,8 +106,12 @@ public final class KinoImageCache: @unchecked Sendable {
 
     #if canImport(UIKit)
     /// Instant O(1) memory-only lookup safe to call directly on the main thread during scrolling.
+    /// Always quantizes `maxPixelSize` to match `loadImage`'s bucket so callers like 240/460/520px never miss cache.
     public func memoryCachedImage(for urlString: String, maxPixelSize: Int = 480) -> UIImage? {
-        let key = memoryKey(for: urlString, maxPixelSize: maxPixelSize) as NSString
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let bucket = Self.quantizedPixelBucket(maxPixelSize)
+        let key = memoryKey(for: trimmed, maxPixelSize: bucket) as NSString
         return memoryCache.object(forKey: key)
     }
 
@@ -85,7 +120,7 @@ public final class KinoImageCache: @unchecked Sendable {
         memoryCachedImage(for: urlString, maxPixelSize: 480)
     }
 
-    /// Asynchronous cache + disk + network loader with off-main-thread `ImageIO` downsampling and deduplication.
+    /// Asynchronous cache + disk + network loader with off-main-thread `ImageIO` downsampling, concurrency throttling, and deduplication.
     public func loadImage(from urlString: String, maxPixelSize: Int = 480) async -> UIImage? {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -93,6 +128,7 @@ public final class KinoImageCache: @unchecked Sendable {
         if let mem = memoryCachedImage(for: trimmed, maxPixelSize: bucketSize) {
             return mem
         }
+        guard !Task.isCancelled else { return nil }
 
         let taskKey = memoryKey(for: trimmed, maxPixelSize: bucketSize)
         let task: Task<UIImage?, Never> = {
@@ -101,7 +137,7 @@ public final class KinoImageCache: @unchecked Sendable {
             if let existing = inflightTasks[taskKey] {
                 return existing
             }
-            let created = Task.detached(priority: .userInitiated) { [weak self] () -> UIImage? in
+            let created = Task.detached(priority: .utility) { [weak self] () -> UIImage? in
                 guard let self else { return nil }
                 defer {
                     self.inflightLock.lock()
@@ -112,11 +148,15 @@ public final class KinoImageCache: @unchecked Sendable {
                 let fileHash = self.diskKey(for: trimmed)
                 let fileURL = self.diskDirectory.appendingPathComponent(fileHash)
 
-                // 1. Off-main-thread disk hit -> downsample directly from disk file URL (zero full-file copy)
-                if FileManager.default.fileExists(atPath: fileURL.path),
-                   let decoded = Self.downsampleImage(at: fileURL, maxPixelSize: bucketSize) {
-                    self.storeInMemory(decoded, key: taskKey)
-                    return decoded
+                // 1. Off-main-thread disk hit -> bounded ImageIO downsample directly from disk URL
+                if FileManager.default.fileExists(atPath: fileURL.path) {
+                    await self.decodeGate.acquire()
+                    let decoded = Self.downsampleImage(at: fileURL, maxPixelSize: bucketSize)
+                    await self.decodeGate.release()
+                    if let decoded {
+                        self.storeInMemory(decoded, key: taskKey)
+                        return decoded
+                    }
                 }
 
                 // 2. Network fetch with anti-hotlink Referer/UA
@@ -156,11 +196,12 @@ public final class KinoImageCache: @unchecked Sendable {
                 }
                 guard let data = downloaded else { return nil }
 
-                // Persist raw bytes asynchronously & decode downsampled thumbnail off main thread
+                // Persist raw bytes asynchronously & decode downsampled thumbnail under bounded concurrency
                 try? data.write(to: fileURL, options: .atomic)
-                guard let decoded = Self.downsampleImage(data: data, maxPixelSize: bucketSize) ?? UIImage(data: data) else {
-                    return nil
-                }
+                await self.decodeGate.acquire()
+                let decoded = Self.downsampleImage(data: data, maxPixelSize: bucketSize) ?? UIImage(data: data)
+                await self.decodeGate.release()
+                guard let decoded else { return nil }
                 self.storeInMemory(decoded, key: taskKey)
                 return decoded
             }
@@ -181,7 +222,7 @@ public final class KinoImageCache: @unchecked Sendable {
         memoryCache.setObject(image, forKey: key as NSString, cost: pixelCost)
     }
 
-    private static func quantizedPixelBucket(_ requested: Int) -> Int {
+    public static func quantizedPixelBucket(_ requested: Int) -> Int {
         if requested <= 180 { return 160 }
         if requested <= 520 { return 480 }
         return 960
@@ -408,14 +449,22 @@ public struct KinoPosterImage: View {
             if loadedImage != nil {
                 loadedImage = nil
             }
+            let startedAt = CACurrentMediaTime()
             if let fetched = await KinoImageCache.shared.loadImage(from: urlString, maxPixelSize: maxPixelSize) {
-                revealed = false
-                loadedImage = fetched
-                try? await Task.sleep(nanoseconds: 16_000_000)
-                withAnimation(.easeOut(duration: 0.22)) {
+                guard !Task.isCancelled else { return }
+                let elapsed = CACurrentMediaTime() - startedAt
+                if elapsed < 0.045 {
+                    // Fast disk-cache hit during scrolling: render immediately without extra Task.sleep or animation churn
                     revealed = true
+                    loadedImage = fetched
+                } else {
+                    revealed = false
+                    loadedImage = fetched
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        revealed = true
+                    }
                 }
-            } else {
+            } else if !Task.isCancelled {
                 failed = true
             }
             #endif

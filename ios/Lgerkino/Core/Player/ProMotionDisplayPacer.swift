@@ -19,9 +19,10 @@ public struct ProMotionFrameRateSpec: Equatable, Sendable {
 }
 
 public enum ProMotionRatePolicy {
-    /// Resolves the actual `CAFrameRateRange` to drive on Apple ProMotion LTPO panels:
-    /// - 120Hz divides 24fps (5x), 30fps (4x), and 60fps (2x) evenly with zero 3:2 pulldown judder.
-    /// - Keeps interactive UI & playback gestures at real 120Hz when enabled and thermally safe.
+    /// Resolves the `CAFrameRateRange` for Apple ProMotion LTPO panels without defeating idle power-saving:
+    /// - Static browsing lets iOS ProMotion drop down to 10–24Hz when idle and ramp to full 120Hz on touch/scroll.
+    /// - 60fps interpolated playback requests 60...120Hz preferred 120Hz (exact 2x integer cadence).
+    /// - Standard playback allows LTPO 24...120Hz so 24/30fps video plays cleanly without locking the display at 60–120Hz.
     /// - Gracefully caps to 60Hz under Low Power Mode, serious/critical thermal pressure, or 60Hz panels.
     public static func resolveRange(
         screenMaxFPS: Int,
@@ -35,28 +36,49 @@ public enum ProMotionRatePolicy {
         let underPressure = isLowPowerMode || thermalState == .serious || thermalState == .critical
 
         guard supports120 && proMotionEnabled && !underPressure else {
-            return ProMotionFrameRateSpec(minimum: 30, maximum: 60, preferred: 60)
+            return ProMotionFrameRateSpec(minimum: 24, maximum: 60, preferred: 60)
         }
 
         if isPlaybackActive {
-            // 60...120Hz preferred 120Hz: exact integer cadence for 24/30/60fps video + 120Hz HUD/danmu.
-            return ProMotionFrameRateSpec(
-                minimum: isInterpolating60FPS ? 60 : 60,
-                maximum: 120,
-                preferred: 120
-            )
+            if isInterpolating60FPS {
+                // 60...120Hz preferred 120Hz: exact 2x integer cadence for 60fps interpolated video.
+                return ProMotionFrameRateSpec(minimum: 60, maximum: 120, preferred: 120)
+            }
+            // Non-interpolated playback: allow LTPO to match native 24/30/60fps without pinning 60Hz+ minimum.
+            return ProMotionFrameRateSpec(minimum: 24, maximum: 120, preferred: 120)
         }
 
-        // Interactive browsing & scrolling on ProMotion iPhones: lock 80...120Hz (preferred 120Hz).
-        return ProMotionFrameRateSpec(minimum: 80, maximum: 120, preferred: 120)
+        // Browsing & scrolling: never force a high minimum floor (was 80Hz, which prevented LTPO 10–24Hz standby).
+        return ProMotionFrameRateSpec(minimum: 24, maximum: 120, preferred: 120)
+    }
+
+    /// True only when an active `CADisplayLink` is genuinely needed.
+    /// During static browsing, UIKit/SwiftUI natively drives ProMotion up to 120Hz on scroll/animation and drops
+    /// to 10–24Hz at rest — keeping a permanent CADisplayLink running drained battery and heated the device.
+    public static func requiresActiveDisplayLink(
+        isAppActive: Bool,
+        screenMaxFPS: Int,
+        proMotionEnabled: Bool,
+        isPlaybackActive: Bool,
+        isInterpolating60FPS: Bool,
+        isMeasuringTelemetry: Bool,
+        thermalState: ProcessInfo.ThermalState,
+        isLowPowerMode: Bool
+    ) -> Bool {
+        guard isAppActive else { return false }
+        let underPressure = isLowPowerMode || thermalState == .serious || thermalState == .critical
+        if isPlaybackActive && isInterpolating60FPS && proMotionEnabled && screenMaxFPS >= 120 && !underPressure {
+            return true
+        }
+        return isPlaybackActive && isMeasuringTelemetry
     }
 }
 
 // MARK: - Hardware ProMotion Display Pacer
 
-/// Drives a lightweight `CADisplayLink` with real `CAFrameRateRange` requests so 120Hz ProMotion iPhones
-/// genuinely refresh at 120Hz (for browsing, gestures, and 24/30/60fps integer-cadence playback) and
-/// reports the actual measured VSync refresh rate rather than a static `maximumFramesPerSecond` label.
+/// Manages ProMotion refresh hints on LTPO panels without keeping a permanent idle `CADisplayLink` alive.
+/// - Browsing: zero CADisplayLink overhead (iOS native ProMotion ramps to 120Hz during scroll and drops to 10Hz at rest).
+/// - 60fps interpolated playback / active telemetry HUD: drives a lightweight `CADisplayLink` for integer cadence & live Hz readout.
 @MainActor
 public final class ProMotionDisplayPacer: ObservableObject {
     public static let shared = ProMotionDisplayPacer()
@@ -68,6 +90,7 @@ public final class ProMotionDisplayPacer: ObservableObject {
     public private(set) var isEnabled: Bool = true
     public private(set) var isPlaybackActive: Bool = false
     public private(set) var isInterpolating60FPS: Bool = false
+    public private(set) var isMeasuringTelemetry: Bool = false
     private var isAppActive: Bool = true
 
     #if canImport(UIKit)
@@ -136,6 +159,15 @@ public final class ProMotionDisplayPacer: ObservableObject {
         guard isPlaybackActive != active || isInterpolating60FPS != interpolating60FPS else { return }
         isPlaybackActive = active
         isInterpolating60FPS = interpolating60FPS
+        if !active {
+            isMeasuringTelemetry = false
+        }
+        reconcileDisplayLink()
+    }
+
+    public func setTelemetryMeasuring(_ measuring: Bool) {
+        guard isMeasuringTelemetry != measuring else { return }
+        isMeasuringTelemetry = measuring
         reconcileDisplayLink()
     }
 
@@ -143,19 +175,29 @@ public final class ProMotionDisplayPacer: ObservableObject {
         #if canImport(UIKit)
         let screenMax = UIScreen.main.maximumFramesPerSecond
         hardwareMaxHz = screenMax
+        let thermalState = ProcessInfo.processInfo.thermalState
+        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
 
         let spec = ProMotionRatePolicy.resolveRange(
             screenMaxFPS: screenMax,
             proMotionEnabled: isEnabled,
             isPlaybackActive: isPlaybackActive,
             isInterpolating60FPS: isInterpolating60FPS,
-            thermalState: ProcessInfo.processInfo.thermalState,
-            isLowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
+            thermalState: thermalState,
+            isLowPowerMode: lowPower
         )
         requestedHz = Int(spec.preferred.rounded())
 
-        // Only keep CADisplayLink running while app is foregrounded AND (120Hz ProMotion is requested or playback is active)
-        let shouldRun = isAppActive && (spec.preferred > 60 || isPlaybackActive)
+        let shouldRun = ProMotionRatePolicy.requiresActiveDisplayLink(
+            isAppActive: isAppActive,
+            screenMaxFPS: screenMax,
+            proMotionEnabled: isEnabled,
+            isPlaybackActive: isPlaybackActive,
+            isInterpolating60FPS: isInterpolating60FPS,
+            isMeasuringTelemetry: isMeasuringTelemetry,
+            thermalState: thermalState,
+            isLowPowerMode: lowPower
+        )
         if !shouldRun {
             stopDisplayLink()
             measuredHz = Double(min(screenMax, requestedHz))

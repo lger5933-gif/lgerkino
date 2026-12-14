@@ -539,6 +539,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
 
     @Published public var playbackRate: Float = 1.0
     @Published public private(set) var isHoldSpeedActive: Bool = false
+    @Published public private(set) var isHoldSpeedLocked: Bool = false
     @Published public private(set) var activeHoldSpeed: Float = 2.0
     @Published public var aspectMode: VideoAspectMode = .fit
     @Published public var enginePreference: PlayerEnginePreference = .auto
@@ -564,6 +565,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     /// Only publish heavy 1Hz telemetry metrics when telemetry overlay is actually displayed.
     public var isTelemetryActive: Bool = false {
         didSet {
+            ProMotionDisplayPacer.shared.setTelemetryMeasuring(isTelemetryActive)
             if isTelemetryActive {
                 sampleTelemetry(force: true)
             }
@@ -723,6 +725,8 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         currentRequest = request
         enginePreference = request.preferredEngine
         playbackRate = min(max(request.initialPlaybackRate, 0.5), 3.0)
+        isHoldSpeedActive = false
+        isHoldSpeedLocked = false
         stallCount = 0
         stallStartedAt = nil
         lastSeekRequestAt = CACurrentMediaTime()
@@ -1453,6 +1457,8 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         telemetryTimer = nil
         toastDismissTask?.cancel()
         teardownCurrentBackend()
+        isHoldSpeedActive = false
+        isHoldSpeedLocked = false
         ProMotionDisplayPacer.shared.setPlaybackState(active: false, interpolating60FPS: false)
         clearNowPlayingInfo()
     }
@@ -1611,10 +1617,10 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
 
     public func setPlaybackRate(_ rate: Float) {
         let clamped = min(max(rate, 0.5), 3.0)
+        isHoldSpeedLocked = false
+        isHoldSpeedActive = false
         playbackRate = clamped
-        if !isHoldSpeedActive {
-            applyRateToBackend(clamped)
-        }
+        applyRateToBackend(clamped, isTransientHold: false)
         if let req = currentRequest {
             onRateChanged?(clamped, req)
         }
@@ -1623,22 +1629,49 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     }
 
     public func beginHoldSpeed(overrideRate: Float? = nil) {
+        if isHoldSpeedLocked {
+            // Re-pressing while locked lets the user release to restore normal speed or drag down again to keep locked
+            isHoldSpeedLocked = false
+            KinoHaptics.shared.selection()
+            return
+        }
         guard !isHoldSpeedActive else { return }
         rateBeforeHold = playbackRate
         activeHoldSpeed = overrideRate ?? preferredHoldSpeed
         isHoldSpeedActive = true
+        isHoldSpeedLocked = false
         if !isPlaying {
             play()
         }
-        applyRateToBackend(activeHoldSpeed)
+        applyRateToBackend(activeHoldSpeed, isTransientHold: true)
         KinoHaptics.shared.lockEngage()
     }
 
-    public func endHoldSpeed() {
+    /// Locks the active hold-to-speed rate (triggered by swiping down during a long-press) so playback stays
+    /// at 2x after the user lifts their finger.
+    public func lockHoldSpeed() {
         guard isHoldSpeedActive else { return }
+        isHoldSpeedLocked = true
+        KinoHaptics.shared.lockEngage()
+        updateNowPlayingInfo()
+    }
+
+    /// Unlocks a swipe-locked 2x speed and smoothly returns to the pre-hold playback rate with zero hitch.
+    public func unlockHoldSpeed() {
+        guard isHoldSpeedActive || isHoldSpeedLocked else { return }
+        isHoldSpeedLocked = false
         isHoldSpeedActive = false
         playbackRate = rateBeforeHold
-        applyRateToBackend(rateBeforeHold)
+        applyRateToBackend(rateBeforeHold, isTransientHold: true)
+        KinoHaptics.shared.soft()
+        updateNowPlayingInfo()
+    }
+
+    public func endHoldSpeed() {
+        guard isHoldSpeedActive, !isHoldSpeedLocked else { return }
+        isHoldSpeedActive = false
+        playbackRate = rateBeforeHold
+        applyRateToBackend(rateBeforeHold, isTransientHold: true)
         KinoHaptics.shared.soft()
     }
 
@@ -1650,50 +1683,61 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         #endif
     }
 
-    private func applyRateToBackend(_ rate: Float) {
+    private func applyRateToBackend(_ rate: Float, isTransientHold: Bool = false) {
         let clamped = min(max(rate, 0.5), 3.0)
         let isLive = currentRequest?.isLive ?? false
-        let policy = PlaybackThermalPolicy.resolve(isLive: isLive, playbackRate: clamped)
         let rateChanged = lastBackendRate > 0 && abs(clamped - lastBackendRate) > 0.001
         lastBackendRate = clamped
         #if canImport(UIKit)
-        if rateChanged {
-            // Frames scheduled on the old cadence are dropped; the engine's own frames show until the
-            // enhancement surface has fresh output again (no frozen picture).
+        // Smoothly pause/resume frame interpolation without flushing AVSampleBufferDisplayLayer.
+        // Previously calling `notifyDiscontinuity()` on every hold-2x press/release flushed the screen and caused a ~0.5s hitch.
+        videoEnhancer.setTransientBypass(clamped >= 1.45)
+        if !isTransientHold && rateChanged && clamped < 1.45 {
             videoEnhancer.notifyDiscontinuity()
         }
         #endif
 
         #if canImport(KSPlayer)
         ksOptions?.activePlaybackRate = clamped
-        // KSMEPlayer: refill threshold after an underrun (read-ahead is maxBufferDuration).
-        ksOptions?.preferredForwardBufferDuration = isLive ? policy.preferredForwardBufferDuration : policy.rebufferResumeDuration
-        ksOptions?.maxBufferDuration = policy.maxBufferDuration
-        if let av = ksLayer?.player as? KSAVPlayer {
-            if av.player.automaticallyWaitsToMinimizeStalling == isLive {
-                av.player.automaticallyWaitsToMinimizeStalling = !isLive
+        if !isTransientHold {
+            let policy = PlaybackThermalPolicy.resolve(isLive: isLive, playbackRate: clamped)
+            // KSMEPlayer: refill threshold after an underrun (read-ahead is maxBufferDuration).
+            ksOptions?.preferredForwardBufferDuration = isLive ? policy.preferredForwardBufferDuration : policy.rebufferResumeDuration
+            ksOptions?.maxBufferDuration = policy.maxBufferDuration
+            if let av = ksLayer?.player as? KSAVPlayer {
+                if av.player.automaticallyWaitsToMinimizeStalling == isLive {
+                    av.player.automaticallyWaitsToMinimizeStalling = !isLive
+                }
+                Self.applyPitchAlgorithm(av.player.currentItem, rate: clamped)
+                // AVPlayer: this value IS the read-ahead (pre-buffer) target.
+                Self.applyForwardBuffer(av.player.currentItem, isLive ? policy.preferredForwardBufferDuration : policy.avForwardBufferDuration)
             }
-            Self.applyPitchAlgorithm(av.player.currentItem, rate: clamped)
-            // AVPlayer: this value IS the read-ahead (pre-buffer) target.
-            Self.applyForwardBuffer(av.player.currentItem, isLive ? policy.preferredForwardBufferDuration : policy.avForwardBufferDuration)
         }
-        ksLayer?.player.playbackRate = clamped
+        // Apply rate once cleanly: during transient 2x hold, avoid double rate/playImmediately transitions
+        // and avoid mutating buffer/audio-pitch properties so playback switches with zero frame hitch.
+        if let av = ksLayer?.player as? KSAVPlayer {
+            av.playbackRate = clamped
+            if !isLive, isPlaying, av.player.timeControlStatus != .playing,
+               let item = av.player.currentItem,
+               Self.bufferedAhead(of: item) > 2.0 {
+                av.player.playImmediately(atRate: clamped)
+            }
+        } else {
+            ksLayer?.player.playbackRate = clamped
+        }
         syncExternalEnhancerClockRate()
-        // Changing speed makes AVPlayer re-check "likely to keep up" at the new rate and it often parks in
-        // waitingToPlayAtSpecifiedRate (shown as buffering) even with plenty buffered. Start at the new rate now.
-        if !isLive, isPlaying, let av = ksLayer?.player as? KSAVPlayer,
-           let item = av.player.currentItem,
-           Self.bufferedAhead(of: item) > 2.0 {
-            av.player.playImmediately(atRate: clamped)
-        }
         #else
-        if avPlayer?.automaticallyWaitsToMinimizeStalling == isLive {
-            avPlayer?.automaticallyWaitsToMinimizeStalling = !isLive
+        if !isTransientHold {
+            let policy = PlaybackThermalPolicy.resolve(isLive: isLive, playbackRate: clamped)
+            if avPlayer?.automaticallyWaitsToMinimizeStalling == isLive {
+                avPlayer?.automaticallyWaitsToMinimizeStalling = !isLive
+            }
+            Self.applyPitchAlgorithm(avPlayer?.currentItem, rate: clamped)
+            Self.applyForwardBuffer(avPlayer?.currentItem, isLive ? policy.preferredForwardBufferDuration : policy.avForwardBufferDuration)
         }
-        Self.applyPitchAlgorithm(avPlayer?.currentItem, rate: clamped)
-        Self.applyForwardBuffer(avPlayer?.currentItem, isLive ? policy.preferredForwardBufferDuration : policy.avForwardBufferDuration)
         if isPlaying {
-            if !isLive, let item = avPlayer?.currentItem, Self.bufferedAhead(of: item) > 2.0 {
+            if !isLive, avPlayer?.timeControlStatus != .playing,
+               let item = avPlayer?.currentItem, Self.bufferedAhead(of: item) > 2.0 {
                 avPlayer?.playImmediately(atRate: clamped)
             } else {
                 avPlayer?.rate = clamped

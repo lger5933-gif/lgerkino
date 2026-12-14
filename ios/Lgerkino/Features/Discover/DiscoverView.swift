@@ -22,7 +22,7 @@ struct DiscoverView: View {
 
     @State private var navPath: [Route] = []
     @State private var viewportWidth: CGFloat = 393
-    @State private var scrollOffset: CGFloat = 0
+    @StateObject private var heroScroll = KinoHeroScrollModel()
     @State private var selectedHeroIndex: Int = 0
     @State private var heroPaint: KinoCoverPaint?
     /// Resting scroll offset (content inset differs per device); the hero stage is driven by the delta from it.
@@ -98,10 +98,10 @@ struct DiscoverView: View {
 
                 if !heroCandidates.isEmpty {
                     KinoHeroBackdropStage(
+                        scrollModel: heroScroll,
                         urls: heroCandidates.map { heroArtwork(for: $0) },
                         index: safeHeroIndex,
                         height: heroStageHeight,
-                        scrollDelta: heroScrollDelta,
                         mistStart: horizontalSizeClass == .regular ? 0.40 : 0.50,
                         onPaintResolved: { paint in
                             heroPaint = paint
@@ -145,14 +145,15 @@ struct DiscoverView: View {
                 .coordinateSpace(name: "discoverScroll")
                 .onPreferenceChange(DiscoverScrollOffsetKey.self) { val in
                     if heroRestOffset == nil || Date() < heroRestDeadline {
-                        heroRestOffset = val
+                        if heroRestOffset == nil || abs(val - (heroRestOffset ?? 0)) > 0.5 {
+                            heroRestOffset = val
+                        }
                     }
-                    // Stop invalidating the hero stage once it is fully scrolled away (keeps shelves at 120Hz).
-                    let floor = (heroRestOffset ?? 0) - heroStageHeight - 120
-                    let clamped = max(val, floor)
-                    if abs(clamped - scrollOffset) > 0.5 {
-                        scrollOffset = clamped
-                    }
+                    heroScroll.update(
+                        rawOffset: val,
+                        restOffset: heroRestOffset ?? val,
+                        stageHeight: heroStageHeight
+                    )
                 }
                 .refreshable {
                     // Run in an unstructured Task: SwiftUI cancels the refresh gesture's own task as soon as a state change
@@ -318,10 +319,6 @@ struct DiscoverView: View {
     private var safeHeroIndex: Int {
         guard !heroCandidates.isEmpty else { return 0 }
         return min(max(0, selectedHeroIndex), heroCandidates.count - 1)
-    }
-
-    private var heroScrollDelta: CGFloat {
-        scrollOffset - (heroRestOffset ?? scrollOffset)
     }
 
     private func heroArtwork(for item: DiscoverItem) -> String {

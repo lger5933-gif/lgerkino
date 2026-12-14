@@ -21,6 +21,9 @@ class VideoToolboxDecode: DecodeProtocol {
     private var startTime = Int64(0)
     private var lastPosition = Int64(0)
     private var needReconfig = false
+    /// [Lgerkino] After a decoder reconfig, skip non-keyframe packets until the next IDR keyframe arrives
+    /// so VideoToolbox never outputs green/corrupted macroblock frames from missing reference frames.
+    private var awaitingKeyFrameAfterReconfig = false
 
     init(options: KSOptions, session: DecompressionSession) {
         self.options = options
@@ -30,9 +33,21 @@ class VideoToolboxDecode: DecodeProtocol {
     func decodeFrame(from packet: Packet, completionHandler: @escaping (Result<MEFrame, Error>) -> Void) {
         if needReconfig {
             // 解决从后台切换到前台，解码失败的问题
-            session = DecompressionSession(assetTrack: session.assetTrack, options: options)!
-            doFlushCodec()
-            needReconfig = false
+            if let recreated = DecompressionSession(assetTrack: session.assetTrack, options: options) {
+                session = recreated
+                doFlushCodec()
+                needReconfig = false
+                awaitingKeyFrameAfterReconfig = !packet.isKeyFrame
+            } else {
+                return
+            }
+        }
+        if awaitingKeyFrameAfterReconfig {
+            if packet.isKeyFrame {
+                awaitingKeyFrameAfterReconfig = false
+            } else {
+                return
+            }
         }
         guard let corePacket = packet.corePacket?.pointee, let data = corePacket.data else {
             return
@@ -47,7 +62,11 @@ class VideoToolboxDecode: DecodeProtocol {
             let packetFlags = corePacket.flags
             let duration = corePacket.duration
             let size = corePacket.size
-            let status = VTDecompressionSessionDecodeFrame(session.decompressionSession, sampleBuffer: sampleBuffer, flags: flags, infoFlagsOut: &flagOut) { [weak self] status, infoFlags, imageBuffer, _, _ in
+            // [Lgerkino] Retain `packet` strongly inside the async VT callback so FFmpeg's `corePacket.data`
+            // (wrapped with kCFAllocatorNull) is NEVER freed while VideoToolbox is still decoding 4K B-frames.
+            let retainedPacket = packet
+            let status = VTDecompressionSessionDecodeFrame(session.decompressionSession, sampleBuffer: sampleBuffer, flags: flags, infoFlagsOut: &flagOut) { [weak self, retainedPacket] status, infoFlags, imageBuffer, _, _ in
+                _ = retainedPacket
                 guard let self, !infoFlags.contains(.frameDropped) else {
                     return
                 }
@@ -96,6 +115,7 @@ class VideoToolboxDecode: DecodeProtocol {
     func doFlushCodec() {
         lastPosition = 0
         startTime = 0
+        awaitingKeyFrameAfterReconfig = false
     }
 
     func shutdown() {

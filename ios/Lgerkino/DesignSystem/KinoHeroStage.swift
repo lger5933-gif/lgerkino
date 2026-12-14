@@ -11,15 +11,39 @@ import SwiftUI
 //    The stage is mounted OUTSIDE the ScrollView, pinned to the screen top, and driven by the scroll delta
 //    (parallax up, elastic stretch on pull-down), so the artwork always reaches the very top edge.
 
+/// Isolated scroll offset model observed ONLY by hero backdrop views so fast scrolling never
+/// invalidates or re-evaluates the parent page's LazyVStack, shelves, or sorted data properties.
+@MainActor
+final class KinoHeroScrollModel: ObservableObject {
+    @Published private(set) var delta: CGFloat = 0
+    @Published private(set) var clampedOffset: CGFloat = 0
+
+    func update(rawOffset: CGFloat, restOffset: CGFloat, stageHeight: CGFloat) {
+        let floor = restOffset - stageHeight - 120
+        let clamped = max(rawOffset, floor)
+        let nextDelta = clamped - restOffset
+        if abs(nextDelta - delta) > 0.75 {
+            delta = nextDelta
+        }
+    }
+
+    func updateDetailOffset(_ rawOffset: CGFloat, heroHeight: CGFloat) {
+        // Clamp both top stretch and bottom off-screen floor so scrolling below the hero produces zero updates.
+        let clamped = min(max(rawOffset, -(heroHeight + 120)), heroHeight)
+        if abs(clamped - clampedOffset) > 0.75 {
+            clampedOffset = clamped
+        }
+    }
+}
+
 struct KinoHeroBackdropStage: View {
     @Environment(\.kinoGlassTheme) private var rawTheme
     @Environment(\.colorScheme) private var stageScheme
+    @ObservedObject var scrollModel: KinoHeroScrollModel
 
     let urls: [String]
     let index: Int
     let height: CGFloat
-    /// Scroll offset relative to the resting position: negative = scrolled up, positive = pulled down.
-    let scrollDelta: CGFloat
     /// Fraction of the height where the artwork starts dissolving into the page colour.
     var mistStart: Double = 0.5
     var onPaintResolved: ((KinoCoverPaint?) -> Void)?
@@ -47,6 +71,7 @@ struct KinoHeroBackdropStage: View {
     }
 
     var body: some View {
+        let scrollDelta = scrollModel.delta
         let stretch = max(0, scrollDelta)
         let lift = min(0, scrollDelta) * 0.6
         let hidden = scrollDelta < -(height + 80)

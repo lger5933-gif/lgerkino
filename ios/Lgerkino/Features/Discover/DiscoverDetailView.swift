@@ -24,7 +24,7 @@ struct DiscoverDetailView: View {
     @State private var showsEpisodeStills: Bool = true
 
     @State private var heroPaint: KinoCoverPaint?
-    @State private var scrollOffset: CGFloat = 0
+    @StateObject private var heroScroll = KinoHeroScrollModel()
     @State private var viewportWidth: CGFloat = 393
     @State private var isSynopsisExpanded: Bool = false
     @State private var didTrackDetailPush: Bool = false
@@ -146,7 +146,7 @@ struct DiscoverDetailView: View {
             }
             .coordinateSpace(name: "discoverDetailScroll")
             .onPreferenceChange(DiscoverDetailScrollKey.self) { val in
-                scrollOffset = min(val, heroHeight)
+                heroScroll.updateDetailOffset(val, heroHeight: heroHeight)
             }
             .ignoresSafeArea(edges: .top)
         }
@@ -225,10 +225,10 @@ struct DiscoverDetailView: View {
     private var heroHeader: some View {
         let hPad = KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular)
         return ZStack(alignment: .bottomLeading) {
-            KinoFullBleedBackdrop(
+            DiscoverDetailBackdropWrapper(
+                scrollModel: heroScroll,
                 urlString: effectiveArtworkURL,
                 height: heroHeight,
-                scrollOffset: scrollOffset,
                 onPaintResolved: { paint in
                     heroPaint = paint
                 }
@@ -727,6 +727,22 @@ struct DiscoverDetailView: View {
         sourceTask?.cancel()
         sourceTask = nil
         isDiscoveringSources = false
+    }
+}
+
+private struct DiscoverDetailBackdropWrapper: View {
+    @ObservedObject var scrollModel: KinoHeroScrollModel
+    let urlString: String
+    let height: CGFloat
+    let onPaintResolved: (KinoCoverPaint?) -> Void
+
+    var body: some View {
+        KinoFullBleedBackdrop(
+            urlString: urlString,
+            height: height,
+            scrollOffset: scrollModel.clampedOffset,
+            onPaintResolved: onPaintResolved
+        )
     }
 }
 

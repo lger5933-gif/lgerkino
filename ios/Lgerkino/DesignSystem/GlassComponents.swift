@@ -380,6 +380,7 @@ public struct KinoPressButtonStyle: ButtonStyle {
 
 /// Minimalist rotating Warm Amber orbital spinner for ultra-clean buffering states.
 public struct KinoOrbitSpinner: View {
+    @Environment(\.kinoIsTabActive) private var isTabActive
     public var size: CGFloat = 18
     public var lineWidth: CGFloat = 2.2
     @State private var rotating = false
@@ -405,9 +406,19 @@ public struct KinoOrbitSpinner: View {
                 .rotationEffect(.degrees(rotating ? 360 : 0))
         }
         .frame(width: size, height: size)
-        .onAppear {
+        .onAppear { syncAnimation(active: isTabActive) }
+        .onChange(of: isTabActive) { active in syncAnimation(active: active) }
+        .onDisappear { rotating = false }
+    }
+
+    private func syncAnimation(active: Bool) {
+        if active {
             withAnimation(.linear(duration: 0.85).repeatForever(autoreverses: false)) {
                 rotating = true
+            }
+        } else {
+            withAnimation(.linear(duration: 0.01)) {
+                rotating = false
             }
         }
     }
@@ -417,6 +428,7 @@ public struct KinoOrbitSpinner: View {
 public struct KinoIrisLoader: View {
     public var size: CGFloat = 22
     @Environment(\.kinoAccentPalette) private var accentPalette
+    @Environment(\.kinoIsTabActive) private var isTabActive
     @State private var turning = false
     @State private var breathing = false
 
@@ -453,12 +465,26 @@ public struct KinoIrisLoader: View {
         }
         .frame(width: size, height: size)
         .accessibilityLabel("加载中")
-        .onAppear {
+        .onAppear { syncAnimation(active: isTabActive) }
+        .onChange(of: isTabActive) { active in syncAnimation(active: active) }
+        .onDisappear {
+            turning = false
+            breathing = false
+        }
+    }
+
+    private func syncAnimation(active: Bool) {
+        if active {
             withAnimation(.linear(duration: 1.6).repeatForever(autoreverses: false)) {
                 turning = true
             }
             withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
                 breathing = true
+            }
+        } else {
+            withAnimation(.linear(duration: 0.01)) {
+                turning = false
+                breathing = false
             }
         }
     }
@@ -466,6 +492,7 @@ public struct KinoIrisLoader: View {
 
 /// Breathing status dot with subtle halo pulse for LIVE & active stream indicators.
 public struct KinoPulseDot: View {
+    @Environment(\.kinoIsTabActive) private var isTabActive
     public var color: Color = KinoTheme.Palette.liveRed
     public var size: CGFloat = 6
     @State private var pulsing = false
@@ -487,9 +514,19 @@ public struct KinoPulseDot: View {
                 .frame(width: size, height: size)
         }
         .frame(width: size * 1.6, height: size * 1.6)
-        .onAppear {
+        .onAppear { syncAnimation(active: isTabActive) }
+        .onChange(of: isTabActive) { active in syncAnimation(active: active) }
+        .onDisappear { pulsing = false }
+    }
+
+    private func syncAnimation(active: Bool) {
+        if active {
             withAnimation(.easeOut(duration: 1.5).repeatForever(autoreverses: false)) {
                 pulsing = true
+            }
+        } else {
+            withAnimation(.linear(duration: 0.01)) {
+                pulsing = false
             }
         }
     }
@@ -497,6 +534,7 @@ public struct KinoPulseDot: View {
 
 /// Animated 3-bar cinema equalizer wave indicating active playback.
 public struct KinoPlayingWaveView: View {
+    @Environment(\.kinoIsTabActive) private var isTabActive
     public var color: Color = KinoTheme.Palette.amberBright
     public var height: CGFloat = 11
     @State private var animate = false
@@ -511,33 +549,46 @@ public struct KinoPlayingWaveView: View {
             Capsule(style: .continuous)
                 .fill(color)
                 .frame(width: 2.2, height: animate ? height : height * 0.35)
-                .animation(.easeInOut(duration: 0.42).repeatForever(autoreverses: true), value: animate)
+                .animation(animate ? .easeInOut(duration: 0.42).repeatForever(autoreverses: true) : .linear(duration: 0.01), value: animate)
             Capsule(style: .continuous)
                 .fill(color)
                 .frame(width: 2.2, height: animate ? height * 0.45 : height)
-                .animation(.easeInOut(duration: 0.36).repeatForever(autoreverses: true).delay(0.12), value: animate)
+                .animation(animate ? .easeInOut(duration: 0.36).repeatForever(autoreverses: true).delay(0.12) : .linear(duration: 0.01), value: animate)
             Capsule(style: .continuous)
                 .fill(color)
                 .frame(width: 2.2, height: animate ? height * 0.85 : height * 0.28)
-                .animation(.easeInOut(duration: 0.48).repeatForever(autoreverses: true).delay(0.22), value: animate)
+                .animation(animate ? .easeInOut(duration: 0.48).repeatForever(autoreverses: true).delay(0.22) : .linear(duration: 0.01), value: animate)
         }
         .frame(height: height, alignment: .bottom)
-        .onAppear { animate = true }
+        .onAppear { animate = isTabActive }
+        .onChange(of: isTabActive) { active in animate = active }
+        .onDisappear { animate = false }
     }
 }
 
 /// Ultra-lightweight GPU opacity breath for loading skeletons (zero GeometryReader per cell).
 public struct KinoShimmerModifier: ViewModifier {
+    @Environment(\.kinoIsTabActive) private var isTabActive
     @State private var dim = false
 
     public func body(content: Content) -> some View {
         content
             .opacity(dim ? 0.48 : 0.96)
-            .onAppear {
-                withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) {
-                    dim = true
-                }
+            .onAppear { syncAnimation(active: isTabActive) }
+            .onChange(of: isTabActive) { active in syncAnimation(active: active) }
+            .onDisappear { dim = false }
+    }
+
+    private func syncAnimation(active: Bool) {
+        if active {
+            withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) {
+                dim = true
             }
+        } else {
+            withAnimation(.linear(duration: 0.01)) {
+                dim = false
+            }
+        }
     }
 }
 
@@ -911,9 +962,7 @@ public struct KinoBrandMark: View {
         }
         .frame(width: size, height: size)
         .onAppear {
-            withAnimation(.easeInOut(duration: 2.2).repeatForever(autoreverses: true)) {
-                emberPulse = true
-            }
+            emberPulse = false
         }
     }
 }
