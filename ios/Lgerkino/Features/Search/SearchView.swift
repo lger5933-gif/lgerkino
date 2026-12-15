@@ -63,8 +63,9 @@ struct SearchView: View {
                         }
                         .padding(.horizontal, hPad)
                         .padding(.top, 10)
-                        .kinoDockClearance(sidebar: 36, extra: 0)
+                        .kinoDockClearance(sidebar: 52, extra: 26)
                     }
+                    .kinoPageEntrance(offsetY: 8)
 
                     if let resolvingTitle = resolvingLiveTitle {
                         liveResolvingOverlay(title: resolvingTitle)
@@ -438,11 +439,11 @@ struct SearchView: View {
                     if let remarks = vod.vodRemarks, !remarks.isEmpty {
                         Text(remarks)
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                            .foregroundStyle(Color.white)
                             .lineLimit(1)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 3)
-                            .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .background(Color.black.opacity(0.74), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                             .padding(6)
                     }
                 }
@@ -497,11 +498,11 @@ struct SearchView: View {
                             .frame(width: 6, height: 6)
                         Text(room.platformName)
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                            .foregroundStyle(Color.white)
                     }
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3.5)
-                    .background(Color.black.opacity(0.72), in: Capsule(style: .continuous))
+                    .background(Color.black.opacity(0.74), in: Capsule(style: .continuous))
                     .padding(7)
 
                     if let watched = room.liveWatchedCount, !watched.isEmpty {
@@ -511,10 +512,10 @@ struct SearchView: View {
                                 Spacer()
                                 Text(watched)
                                     .font(KinoTheme.Typography.telemetry)
-                                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                                    .foregroundStyle(Color.white)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2.5)
-                                    .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                    .background(Color.black.opacity(0.74), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                                     .padding(6)
                             }
                         }
@@ -575,7 +576,7 @@ struct SearchView: View {
                     if !card.formattedDuration.isEmpty {
                         Text(card.formattedDuration)
                             .font(KinoTheme.Typography.telemetry)
-                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                            .foregroundStyle(Color.white)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2.5)
                             .background(Color.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 5, style: .continuous))

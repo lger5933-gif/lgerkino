@@ -113,6 +113,7 @@ public struct CinemaStoreDocument: Codable, Equatable, Sendable {
     public var deletedRecords: DeletedRecordsSnapshot?
     public var cloudDriveConfig: CloudDriveMountConfig?
     public var followedLiveStreamers: [FollowedLiveStreamer]
+    public var bilibiliSearchHistory: [String]?
 
     public init(
         format: String? = "kino-film-backup-v1",
@@ -137,7 +138,8 @@ public struct CinemaStoreDocument: Codable, Equatable, Sendable {
         showMemories: [String: ShowPlaybackMemory] = [:],
         deletedRecords: DeletedRecordsSnapshot? = nil,
         cloudDriveConfig: CloudDriveMountConfig? = nil,
-        followedLiveStreamers: [FollowedLiveStreamer] = []
+        followedLiveStreamers: [FollowedLiveStreamer] = [],
+        bilibiliSearchHistory: [String]? = nil
     ) {
         self.format = format
         self.exportedAt = exportedAt
@@ -162,13 +164,14 @@ public struct CinemaStoreDocument: Codable, Equatable, Sendable {
         self.deletedRecords = deletedRecords
         self.cloudDriveConfig = cloudDriveConfig
         self.followedLiveStreamers = followedLiveStreamers
+        self.bilibiliSearchHistory = bilibiliSearchHistory
     }
 
     private enum CodingKeys: String, CodingKey {
         case format, exportedAt, settings, subscriptions, sitePreferences, cachedSites
         case history, favorites, lastSiteId, recentSiteIds
         case liveSources, liveFavorites, lastLiveSourceId, lastLiveChannelId, livePrefs
-        case angelLiveSources, angelLiveCookies, searchPrefs, windowBounds, showMemories, deletedRecords, cloudDriveConfig, followedLiveStreamers
+        case angelLiveSources, angelLiveCookies, searchPrefs, windowBounds, showMemories, deletedRecords, cloudDriveConfig, followedLiveStreamers, bilibiliSearchHistory
     }
 
     public init(from decoder: Decoder) throws {
@@ -196,6 +199,7 @@ public struct CinemaStoreDocument: Codable, Equatable, Sendable {
         self.deletedRecords = try? c.decodeIfPresent(DeletedRecordsSnapshot.self, forKey: .deletedRecords)
         self.cloudDriveConfig = try? c.decodeIfPresent(CloudDriveMountConfig.self, forKey: .cloudDriveConfig)
         self.followedLiveStreamers = (try? c.decodeIfPresent([FollowedLiveStreamer].self, forKey: .followedLiveStreamers)) ?? []
+        self.bilibiliSearchHistory = try? c.decodeIfPresent([String].self, forKey: .bilibiliSearchHistory)
     }
 }
 
@@ -576,6 +580,14 @@ public enum CinemaBackupCodec {
             }
             .sorted { $0.followedAt > $1.followedAt }
 
+        var mergedBiliSearches: [String] = []
+        for term in (local.bilibiliSearchHistory ?? []) + (incoming.bilibiliSearchHistory ?? []) {
+            let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && !mergedBiliSearches.contains(trimmed) {
+                mergedBiliSearches.append(trimmed)
+            }
+        }
+
         return CinemaStoreDocument(
             format: "kino-film-backup-v1",
             exportedAt: Date().timeIntervalSince1970 * 1000,
@@ -602,7 +614,8 @@ public enum CinemaBackupCodec {
             showMemories: memoryMap,
             deletedRecords: mergedDeleted.isEmpty ? nil : mergedDeleted,
             cloudDriveConfig: mergedCloudDrive,
-            followedLiveStreamers: mergedFollowedStreamers
+            followedLiveStreamers: mergedFollowedStreamers,
+            bilibiliSearchHistory: mergedBiliSearches.isEmpty ? nil : Array(mergedBiliSearches.prefix(20))
         )
     }
 

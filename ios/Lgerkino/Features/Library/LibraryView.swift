@@ -356,7 +356,7 @@ struct LibraryView: View {
                 } label: {
                     settingsRow(
                         icon: "arrow.triangle.2.circlepath",
-                        title: "双端同步",
+                        title: "iCloud 同步",
                         value: nil
                     )
                 }

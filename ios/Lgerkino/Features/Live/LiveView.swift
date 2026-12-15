@@ -108,8 +108,9 @@ struct LiveView: View {
                 }
                 .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
                 .padding(.top, 10)
-                .kinoDockClearance(sidebar: 36, extra: 0)
+                .kinoDockClearance(sidebar: 52, extra: 26)
             }
+            .kinoPageEntrance(offsetY: 8)
             .readViewportWidth($viewportWidth)
             .refreshable {
                 // Run in an unstructured Task: SwiftUI cancels the refresh gesture's own task as soon as a state change
@@ -414,21 +415,27 @@ struct LiveView: View {
                                 }
                                 Text(streamer.platformName)
                                     .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                                    .foregroundStyle(Color.white)
                             }
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(Color.black.opacity(0.62), in: Capsule())
+                            .padding(.horizontal, 7.5)
+                            .padding(.vertical, 3.5)
+                            .background(Color.black.opacity(0.72), in: Capsule())
+                            .overlay {
+                                Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
+                            }
 
                             Spacer()
 
                             if let liveState {
                                 Text(liveState ? "直播中" : "未开播")
                                     .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(liveState ? KinoTheme.Palette.onlineGreen : KinoTheme.Palette.textSecondary)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(Color.black.opacity(0.62), in: Capsule())
+                                    .foregroundStyle(liveState ? KinoTheme.Palette.onlineGreen : Color.white.opacity(0.84))
+                                    .padding(.horizontal, 7.5)
+                                    .padding(.vertical, 3.5)
+                                    .background(Color.black.opacity(0.72), in: Capsule())
+                                    .overlay {
+                                        Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
+                                    }
                             }
                         }
                         .padding(7)
@@ -795,11 +802,14 @@ struct LiveView: View {
                                 KinoPulseDot(color: KinoTheme.Palette.liveRed, size: 5)
                                 Text("LIVE")
                                     .font(.system(size: 9.5, weight: .bold).monospacedDigit())
-                                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                                    .foregroundStyle(Color.white)
                             }
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(Color.black.opacity(0.62), in: Capsule())
+                            .padding(.horizontal, 7.5)
+                            .padding(.vertical, 3.5)
+                            .background(Color.black.opacity(0.72), in: Capsule())
+                            .overlay {
+                                Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
+                            }
 
                             Spacer()
 
@@ -810,11 +820,14 @@ struct LiveView: View {
                                         .foregroundStyle(KinoTheme.Palette.amber)
                                     Text(watched)
                                         .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                                        .foregroundStyle(Color.white)
                                 }
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(Color.black.opacity(0.62), in: Capsule())
+                                .padding(.horizontal, 7.5)
+                                .padding(.vertical, 3.5)
+                                .background(Color.black.opacity(0.72), in: Capsule())
+                                .overlay {
+                                    Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
+                                }
                             }
                         }
                         .padding(7)

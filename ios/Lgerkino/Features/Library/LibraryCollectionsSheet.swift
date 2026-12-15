@@ -163,7 +163,7 @@ struct FavoritesSheet: View {
                 ObsidianBackdrop(accentIntensity: 0.72)
 
                 if container.store.favorites.isEmpty {
-                    emptyView(icon: "star", title: "尚未收藏任何影片", detail: "在影片详情页点击「收藏」，或同步桌面端与 WebDAV 收藏片单。")
+                    emptyView(icon: "star", title: "尚未收藏任何影片", detail: "在影片详情页点击「收藏」，或通过 iCloud 同步其他设备的收藏片单。")
                 } else {
                     ScrollView(showsIndicators: false) {
                         LazyVGrid(columns: columns, spacing: 14) {

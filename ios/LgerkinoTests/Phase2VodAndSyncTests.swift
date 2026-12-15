@@ -124,17 +124,30 @@ final class Phase2VodAndSyncTests: XCTestCase {
         XCTAssertEqual(routes.first?.episodes.first?.url, "https://cdn.example.com/2049.m3u8")
     }
 
-    // MARK: - WebDAV Helpers & LocalStore Persistence / Recovery
+    // MARK: - iCloud Entitlement Inspection & LocalStore Persistence / Recovery
 
-    func testWebDAVURLAndBasicAuthConstruction() throws {
-        let url = try WebDAVSyncService.buildRemoteFileURL(
-            serverURL: "https://dav.jianguoyun.com/dav/",
-            remotePath: "/Lgerkino/cinema-store.json"
+    @MainActor
+    func testICloudEntitlementProfileParsingAndFallbackMode() {
+        let paidProfile = """
+        <key>com.apple.developer.icloud-services</key><array><string>CloudKit</string></array>
+        <key>com.apple.developer.applesignin</key><array><string>Default</string></array>
+        """
+        let paidCaps = ICloudEntitlementInspector.parseProfileCapabilities(profileContent: paidProfile)
+        XCTAssertTrue(paidCaps.cloudKit)
+        XCTAssertTrue(paidCaps.appleSignIn)
+
+        let sideloadCaps = ICloudEntitlementInspector.parseProfileCapabilities(profileContent: "<dict></dict>")
+        XCTAssertFalse(sideloadCaps.cloudKit)
+        XCTAssertFalse(sideloadCaps.appleSignIn)
+
+        let keychain = KeychainStore(service: "com.lgerkino.tests.icloud.\(UUID().uuidString)")
+        let fallbackService = ICloudSyncService(
+            keychain: keychain,
+            cloudKitEntitledOverride: false,
+            appleSignInEntitledOverride: false
         )
-        XCTAssertEqual(url.absoluteString, "https://dav.jianguoyun.com/dav/Lgerkino/cinema-store.json")
-
-        let header = WebDAVSyncService.makeBasicAuthHeader(username: "kino@test.com", password: "secret")
-        XCTAssertEqual(header, "Basic " + Data("kino@test.com:secret".utf8).base64EncodedString())
+        XCTAssertEqual(fallbackService.activeMode, .iCloudDriveDocument)
+        XCTAssertFalse(fallbackService.supportsAppleSignIn)
     }
 
     @MainActor

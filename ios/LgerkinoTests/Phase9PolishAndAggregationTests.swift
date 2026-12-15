@@ -114,15 +114,15 @@ final class Phase9PolishAndAggregationTests: XCTestCase {
         defer { suite.removePersistentDomain(forName: suiteName) }
 
         let container = AppContainer(userDefaults: suite, keychain: KeychainStore(service: suiteName))
-        XCTAssertEqual(container.glassTheme, .obsidian)
+        XCTAssertEqual(container.glassTheme, .daylight)
         XCTAssertTrue(container.isCinemaAggregatedMode)
 
         container.toggleGlassTheme()
-        XCTAssertEqual(container.glassTheme, .translucent)
+        XCTAssertEqual(container.glassTheme, .obsidian)
         container.isCinemaAggregatedMode = false
 
         let reloaded = AppContainer(userDefaults: suite, keychain: KeychainStore(service: suiteName))
-        XCTAssertEqual(reloaded.glassTheme, .translucent)
+        XCTAssertEqual(reloaded.glassTheme, .obsidian)
         XCTAssertFalse(reloaded.isCinemaAggregatedMode)
     }
 

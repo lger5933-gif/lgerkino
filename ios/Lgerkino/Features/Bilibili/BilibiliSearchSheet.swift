@@ -1,23 +1,52 @@
 import SwiftUI
 
-/// Dedicated Bilibili search sheet supporting Video / Bangumi / UP User scopes and Wbi sort ordering.
-struct BilibiliSearchSheet: View {
+/// Preserves Bilibili search query, scope, sort order, and loaded results across push/pop transitions
+/// (`Bilibili Home -> BilibiliSearchView -> BilibiliDetailView -> Back -> BilibiliSearchView -> Back -> Bilibili Home`).
+@MainActor
+final class BilibiliSearchSession: ObservableObject {
+    @Published var query: String = ""
+    @Published var scope: BiliSearchScope = .video
+    @Published var order: BiliSearchOrder = .totalrank
+    @Published var videoResults: [BiliVideoCard] = []
+    @Published var bangumiResults: [BiliBangumiCard] = []
+    @Published var userResults: [BiliSearchUserItem] = []
+    @Published var currentPage: Int = 1
+    @Published var isSearching: Bool = false
+    @Published var hasSearched: Bool = false
+    @Published var errorMessage: String?
+
+    var currentResultsEmpty: Bool {
+        switch scope {
+        case .video: return videoResults.isEmpty
+        case .bangumi: return bangumiResults.isEmpty
+        case .user: return userResults.isEmpty
+        }
+    }
+
+    func clearCurrentResults() {
+        videoResults = []
+        bangumiResults = []
+        userResults = []
+        currentPage = 1
+        hasSearched = false
+        errorMessage = nil
+    }
+}
+
+/// Dedicated NavigationStack-pushed Bilibili search view supporting Video / Bangumi / UP User scopes,
+/// Wbi sort ordering, persistent iCloud-synced search history, and multi-level back navigation.
+struct BilibiliSearchView: View {
     @EnvironmentObject private var container: AppContainer
     @EnvironmentObject private var bili: BilibiliClient
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.kinoAccentPalette) private var accentPalette
 
+    @ObservedObject var session: BilibiliSearchSession
     let onSelectTarget: (BiliDetailTarget) -> Void
 
-    @State private var query: String = ""
-    @State private var scope: BiliSearchScope = .video
-    @State private var order: BiliSearchOrder = .totalrank
-    @State private var videoResults: [BiliVideoCard] = []
-    @State private var bangumiResults: [BiliBangumiCard] = []
-    @State private var userResults: [BiliSearchUserItem] = []
-    @State private var currentPage: Int = 1
-    @State private var isSearching = false
-    @State private var errorMessage: String?
+    @FocusState private var isSearchFieldFocused: Bool
+    @State private var didTrackDetailPush: Bool = false
+    @State private var didAppear: Bool = false
     @Namespace private var scopeNamespace
 
     private var gridColumns: [GridItem] {
@@ -25,34 +54,47 @@ struct BilibiliSearchSheet: View {
         return Array(repeating: GridItem(.flexible(), spacing: 12), count: count)
     }
 
+    private var searchHistory: [String] {
+        container.store.bilibiliSearchHistory
+    }
+
+    private var shouldShowHistory: Bool {
+        !session.hasSearched || session.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var body: some View {
-        NavigationStack {
-            ZStack {
-                ObsidianBackdrop(accentIntensity: 0.72)
+        ZStack {
+            ObsidianBackdrop(accentIntensity: 0.55)
 
-                VStack(spacing: 12) {
-                    searchInputBar
-                    scopeAndOrderBar
+            VStack(spacing: 12) {
+                searchInputBar
+                scopeAndOrderBar
 
-                    ScrollView(showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 14) {
-                            if isSearching && currentResultsEmpty {
-                                HStack(spacing: 10) {
-                                    KinoIrisLoader().tint(KinoTheme.Palette.amber)
-                                    Text("正在检索 Bilibili…")
-                                        .font(KinoTheme.Typography.meta)
-                                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 48)
-                            } else if let errorMessage {
-                                Text(errorMessage)
-                                    .font(KinoTheme.Typography.body)
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if shouldShowHistory && !searchHistory.isEmpty {
+                            searchHistorySection
+                                .transition(.opacity.combined(with: .move(edge: .top)))
+                        }
+
+                        if session.isSearching && session.currentResultsEmpty {
+                            HStack(spacing: 10) {
+                                KinoIrisLoader().tint(accentPalette.primary)
+                                Text("正在检索 Bilibili…")
+                                    .font(KinoTheme.Typography.meta)
                                     .foregroundStyle(KinoTheme.Palette.textSecondary)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(24)
-                                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.72)
-                            } else if currentResultsEmpty {
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 48)
+                        } else if let errorMessage = session.errorMessage {
+                            Text(errorMessage)
+                                .font(KinoTheme.Typography.body)
+                                .foregroundStyle(KinoTheme.Palette.textSecondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(24)
+                                .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.80)
+                        } else if session.currentResultsEmpty {
+                            if !session.hasSearched {
                                 VStack(spacing: 10) {
                                     Image(systemName: "magnifyingglass")
                                         .font(.system(size: 26, weight: .light))
@@ -62,66 +104,162 @@ struct BilibiliSearchSheet: View {
                                         .foregroundStyle(KinoTheme.Palette.textSecondary)
                                 }
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 52)
+                                .padding(.vertical, searchHistory.isEmpty ? 52 : 28)
                             } else {
-                                resultsContent
+                                VStack(spacing: 8) {
+                                    Image(systemName: "tray")
+                                        .font(.system(size: 24, weight: .light))
+                                        .foregroundStyle(KinoTheme.Palette.textTertiary)
+                                    Text("未找到相关内容，换个关键词试试")
+                                        .font(KinoTheme.Typography.body)
+                                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 44)
                             }
+                        } else if !shouldShowHistory {
+                            resultsContent
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 32)
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 40)
+                    .animation(KinoTheme.Motion.pageTransition, value: shouldShowHistory)
                 }
-                .padding(.top, 10)
             }
-            .navigationTitle("Bilibili 搜索")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+            .padding(.top, 10)
+            .opacity(didAppear ? 1 : 0)
+            .offset(y: didAppear ? 0 : 8)
+            .animation(KinoTheme.Motion.pageTransition, value: didAppear)
+        }
+        .navigationTitle("Bilibili 搜索")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if !didTrackDetailPush {
+                didTrackDetailPush = true
+                container.pushDetailView()
+            }
+            didAppear = true
+            if session.query.isEmpty && !session.hasSearched {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                    isSearchFieldFocused = true
                 }
+            }
+        }
+        .onDisappear {
+            if didTrackDetailPush {
+                didTrackDetailPush = false
+                container.popDetailView()
             }
         }
     }
 
-    private var currentResultsEmpty: Bool {
-        switch scope {
-        case .video: return videoResults.isEmpty
-        case .bangumi: return bangumiResults.isEmpty
-        case .user: return userResults.isEmpty
-        }
-    }
+    // MARK: - Search Input Bar
 
     private var searchInputBar: some View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
-                .foregroundStyle(KinoTheme.Palette.amber)
-            TextField("搜索视频 / BV 号 / 番剧 / UP 主", text: $query)
+                .foregroundStyle(accentPalette.primary)
+            TextField("搜索视频 / BV 号 / 番剧 / UP 主", text: $session.query)
                 .font(KinoTheme.Typography.body)
                 .foregroundStyle(KinoTheme.Palette.textPrimary)
+                .focused($isSearchFieldFocused)
                 .submitLabel(.search)
                 .onSubmit {
                     Task { await runSearch(reset: true) }
                 }
-            if !query.isEmpty {
+                .onChange(of: session.query) { newValue in
+                    if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        session.clearCurrentResults()
+                    }
+                }
+            if !session.query.isEmpty {
                 Button {
-                    query = ""
+                    KinoHaptics.shared.selection()
+                    session.query = ""
+                    session.clearCurrentResults()
+                    isSearchFieldFocused = true
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(KinoTheme.Palette.textTertiary)
                 }
             }
             Button("搜索") {
+                isSearchFieldFocused = false
                 Task { await runSearch(reset: true) }
             }
             .font(KinoTheme.Typography.metaMedium)
-            .foregroundStyle(KinoTheme.Palette.amberBright)
+            .foregroundStyle(accentPalette.primary)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.78)
+        .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.85)
         .padding(.horizontal, 16)
     }
+
+    // MARK: - Search History Chips
+
+    private var searchHistorySection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("搜索历史", systemImage: "clock.arrow.circlepath")
+                    .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                Spacer()
+                Button {
+                    KinoHaptics.shared.tap()
+                    withAnimation(KinoTheme.Motion.snappy) {
+                        container.store.clearBilibiliSearchHistory()
+                    }
+                } label: {
+                    Text("清空")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(KinoTheme.Palette.textTertiary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            BiliHistoryFlowLayout(spacing: 8) {
+                ForEach(searchHistory, id: \.self) { term in
+                    HStack(spacing: 6) {
+                        Button {
+                            KinoHaptics.shared.selection()
+                            session.query = term
+                            isSearchFieldFocused = false
+                            Task { await runSearch(reset: true) }
+                        } label: {
+                            Text(term)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(KinoTheme.Palette.textPrimary)
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            KinoHaptics.shared.selection()
+                            withAnimation(KinoTheme.Motion.snappy) {
+                                container.store.removeBilibiliSearchHistory(term)
+                            }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(KinoTheme.Palette.textTertiary)
+                                .padding(2)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("删除历史 \(term)")
+                    }
+                    .padding(.leading, 11)
+                    .padding(.trailing, 8)
+                    .padding(.vertical, 6)
+                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.82)
+                }
+            }
+        }
+        .padding(14)
+        .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.84)
+    }
+
+    // MARK: - Scope & Sort Bar
 
     private var scopeAndOrderBar: some View {
         VStack(spacing: 8) {
@@ -129,14 +267,14 @@ struct BilibiliSearchSheet: View {
                 ForEach(BiliSearchScope.allCases) { item in
                     KinoFilterPill(
                         title: item.title,
-                        isSelected: scope == item,
+                        isSelected: session.scope == item,
                         namespace: scopeNamespace,
                         matchID: "biliSearchScope"
                     ) {
                         withAnimation(KinoTheme.Motion.pillGlide) {
-                            scope = item
+                            session.scope = item
                         }
-                        if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        if !session.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Task { await runSearch(reset: true) }
                         }
                     }
@@ -145,24 +283,24 @@ struct BilibiliSearchSheet: View {
             }
             .padding(.horizontal, 16)
 
-            if scope == .video {
+            if session.scope == .video {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(BiliSearchOrder.allCases) { item in
-                            let selected = order == item
+                            let selected = session.order == item
                             Button {
                                 KinoHaptics.shared.selection()
-                                order = item
-                                if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                session.order = item
+                                if !session.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                     Task { await runSearch(reset: true) }
                                 }
                             } label: {
                                 Text(item.title)
                                     .font(KinoTheme.Typography.meta)
-                                    .foregroundStyle(selected ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary)
+                                    .foregroundStyle(selected ? accentPalette.primary : KinoTheme.Palette.textSecondary)
                                     .padding(.horizontal, 11)
                                     .padding(.vertical, 5)
-                                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.65, highlighted: selected)
+                                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.78, highlighted: selected)
                             }
                             .buttonStyle(.plain)
                         }
@@ -173,15 +311,16 @@ struct BilibiliSearchSheet: View {
         }
     }
 
+    // MARK: - Search Results
+
     @ViewBuilder
     private var resultsContent: some View {
-        switch scope {
+        switch session.scope {
         case .video:
             LazyVGrid(columns: gridColumns, spacing: 12) {
-                ForEach(videoResults) { card in
+                ForEach(session.videoResults) { card in
                     Button {
                         KinoHaptics.shared.tap()
-                        dismiss()
                         onSelectTarget(.video(bvid: card.bvid, initialCard: card))
                     } label: {
                         BilibiliVideoGridCard(card: card)
@@ -190,11 +329,11 @@ struct BilibiliSearchSheet: View {
                 }
             }
 
-            if !videoResults.isEmpty {
+            if !session.videoResults.isEmpty {
                 HStack {
                     Spacer()
-                    KinoGlassButton(isSearching ? "加载中…" : "加载更多", icon: "arrow.down.circle") {
-                        guard !isSearching else { return }
+                    KinoGlassButton(session.isSearching ? "加载中…" : "加载更多", icon: "arrow.down.circle") {
+                        guard !session.isSearching else { return }
                         Task { await runSearch(reset: false) }
                     }
                     Spacer()
@@ -204,10 +343,9 @@ struct BilibiliSearchSheet: View {
 
         case .bangumi:
             LazyVGrid(columns: gridColumns, spacing: 12) {
-                ForEach(bangumiResults) { item in
+                ForEach(session.bangumiResults) { item in
                     Button {
                         KinoHaptics.shared.tap()
-                        dismiss()
                         onSelectTarget(.bangumi(seasonId: item.seasonId, epId: item.epId, title: item.title, cover: item.cover))
                     } label: {
                         BilibiliBangumiGridCard(card: item)
@@ -218,7 +356,7 @@ struct BilibiliSearchSheet: View {
 
         case .user:
             LazyVStack(spacing: 10) {
-                ForEach(userResults) { user in
+                ForEach(session.userResults) { user in
                     HStack(spacing: 12) {
                         KinoPosterImage(urlString: user.face, cornerRadius: 22, placeholderIcon: "person.circle")
                             .frame(width: 44, height: 44)
@@ -241,59 +379,103 @@ struct BilibiliSearchSheet: View {
                         Spacer()
                     }
                     .padding(12)
-                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.72)
+                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.80)
                 }
             }
         }
     }
 
     private func runSearch(reset: Bool) async {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = session.query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        // Direct BV number shortcut
+        container.store.addBilibiliSearchHistory(trimmed)
+
+        // Direct BV number shortcut (keeps search view on the stack so Back returns here)
         if trimmed.uppercased().hasPrefix("BV") && trimmed.count >= 10 && trimmed.count <= 14 && !trimmed.contains(" ") {
-            dismiss()
             onSelectTarget(.video(bvid: trimmed, initialCard: nil))
             return
         }
 
-        isSearching = true
-        errorMessage = nil
+        session.isSearching = true
+        session.hasSearched = true
+        session.errorMessage = nil
         if reset {
-            currentPage = 1
+            session.currentPage = 1
         } else {
-            currentPage += 1
+            session.currentPage += 1
         }
 
         do {
-            switch scope {
+            switch session.scope {
             case .video:
-                let items = try await bili.searchVideos(keyword: trimmed, order: order, page: currentPage)
+                let items = try await bili.searchVideos(keyword: trimmed, order: session.order, page: session.currentPage)
                 if reset {
-                    videoResults = items
+                    session.videoResults = items
                 } else {
-                    videoResults.append(contentsOf: items)
+                    session.videoResults.append(contentsOf: items)
                 }
             case .bangumi:
-                let items = try await bili.searchBangumi(keyword: trimmed, page: currentPage)
+                let items = try await bili.searchBangumi(keyword: trimmed, page: session.currentPage)
                 if reset {
-                    bangumiResults = items
+                    session.bangumiResults = items
                 } else {
-                    bangumiResults.append(contentsOf: items)
+                    session.bangumiResults.append(contentsOf: items)
                 }
             case .user:
-                let items = try await bili.searchUsers(keyword: trimmed, page: currentPage)
+                let items = try await bili.searchUsers(keyword: trimmed, page: session.currentPage)
                 if reset {
-                    userResults = items
+                    session.userResults = items
                 } else {
-                    userResults.append(contentsOf: items)
+                    session.userResults.append(contentsOf: items)
                 }
             }
         } catch {
-            errorMessage = error.localizedDescription
+            session.errorMessage = error.localizedDescription
         }
-        isSearching = false
+        session.isSearching = false
+    }
+}
+
+/// Lightweight wrapping flow layout for search history chips (iOS 16+ `Layout` protocol).
+private struct BiliHistoryFlowLayout: Layout {
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? 340
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0 && x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: maxWidth, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
     }
 }
 
@@ -314,7 +496,7 @@ struct BilibiliBangumiGridCard: View {
                     }
 
                 LinearGradient(
-                    colors: [Color.clear, Color.black.opacity(0.75)],
+                    colors: [Color.clear, Color.black.opacity(0.78)],
                     startPoint: .center,
                     endPoint: .bottom
                 )
@@ -323,8 +505,8 @@ struct BilibiliBangumiGridCard: View {
                 HStack {
                     if !card.indexShow.isEmpty {
                         Text(card.indexShow)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color.white)
                             .lineLimit(1)
                     }
                     Spacer()

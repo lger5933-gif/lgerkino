@@ -13,42 +13,49 @@ final class Phase6BugfixTests: XCTestCase {
         XCTAssertFalse(LocalStore.isLoopbackAddress("https://catvod.example.com"))
     }
 
-    // MARK: - Nutstore WebDAV root folder resolution
+    // MARK: - Bilibili Search History & Hero Scroll Isolation
 
-    func testNutstoreRootDetection() {
-        XCTAssertTrue(WebDAVSyncService.isNutstoreRoot(serverURL: "https://dav.jianguoyun.com/dav/"))
-        XCTAssertTrue(WebDAVSyncService.isNutstoreRoot(serverURL: "https://dav.jianguoyun.com/dav"))
-        XCTAssertFalse(WebDAVSyncService.isNutstoreRoot(serverURL: "https://dav.jianguoyun.com/dav/我的坚果云/"))
-        XCTAssertFalse(WebDAVSyncService.isNutstoreRoot(serverURL: "https://example.com/dav/"))
+    @MainActor
+    func testBilibiliSearchHistoryAddDeduplicateCapAndMerge() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lgerkino-bili-hist-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = LocalStore(storageDirectory: tempDir)
+        for idx in 1...24 {
+            store.addBilibiliSearchHistory("关键词\(idx)")
+        }
+        XCTAssertEqual(store.bilibiliSearchHistory.count, 20)
+        XCTAssertEqual(store.bilibiliSearchHistory.first, "关键词24")
+
+        // Re-searching an older term promotes it to the top without duplicating.
+        store.addBilibiliSearchHistory("关键词10")
+        XCTAssertEqual(store.bilibiliSearchHistory.first, "关键词10")
+        XCTAssertEqual(store.bilibiliSearchHistory.count, 20)
+
+        store.removeBilibiliSearchHistory("关键词10")
+        XCTAssertNotEqual(store.bilibiliSearchHistory.first, "关键词10")
+
+        let incoming = CinemaStoreDocument(bilibiliSearchHistory: ["鬼灭之刃", "关键词24"])
+        let merged = CinemaBackupCodec.merge(local: store.document, incoming: incoming)
+        XCTAssertTrue(merged.bilibiliSearchHistory?.contains("鬼灭之刃") ?? false)
+        XCTAssertLessThanOrEqual(merged.bilibiliSearchHistory?.count ?? 0, 20)
     }
 
-    func testParseCollectionNamesFromMultistatus() {
-        let xml = """
-        <?xml version="1.0" encoding="utf-8"?>
-        <D:multistatus xmlns:D="DAV:">
-          <D:response><D:href>/dav/</D:href></D:response>
-          <D:response><D:href>/dav/%E6%88%91%E7%9A%84%E5%9D%9A%E6%9E%9C%E4%BA%91/</D:href></D:response>
-          <D:response><D:href>/dav/Other/</D:href></D:response>
-          <D:response><D:href>/dav/readme.txt</D:href></D:response>
-        </D:multistatus>
-        """
-        let names = WebDAVSyncService.parseCollectionNames(from: Data(xml.utf8), basePath: "/dav/")
-        XCTAssertEqual(names, ["我的坚果云", "Other"])
-    }
+    @MainActor
+    func testHeroScrollModelAnchorStaysStableWithoutFeedback() {
+        let box = KinoHeroScrollBox()
+        box.model.updateFromScroll(rawOffset: 54, stageHeight: 540)
+        XCTAssertEqual(box.model.delta, 0, accuracy: 0.01)
 
-    func testChooseRootFolderPrefersMyNutstore() {
-        XCTAssertEqual(
-            WebDAVSyncService.chooseRootFolder(remotePath: "/Lgerkino/cinema-store.json", collections: ["Other", "我的坚果云"]),
-            "我的坚果云"
-        )
-        XCTAssertNil(
-            WebDAVSyncService.chooseRootFolder(remotePath: "/我的坚果云/Lgerkino/cinema-store.json", collections: ["我的坚果云"])
-        )
-        XCTAssertEqual(
-            WebDAVSyncService.chooseRootFolder(remotePath: "/Lgerkino/cinema-store.json", collections: ["Docs"]),
-            "Docs"
-        )
-        XCTAssertNil(WebDAVSyncService.chooseRootFolder(remotePath: "/Lgerkino/cinema-store.json", collections: []))
+        box.model.updateFromScroll(rawOffset: -146, stageHeight: 540)
+        XCTAssertEqual(box.model.delta, -200, accuracy: 0.01)
+
+        // Extreme scroll far below hero clamps cleanly so updates cease.
+        box.model.updateFromScroll(rawOffset: -2000, stageHeight: 540)
+        let clamped = box.model.delta
+        box.model.updateFromScroll(rawOffset: -3000, stageHeight: 540)
+        XCTAssertEqual(box.model.delta, clamped, accuracy: 0.01)
     }
 
     // MARK: - Danmu scheduler overtaking

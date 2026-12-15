@@ -12,11 +12,17 @@ struct BilibiliView: View {
     var popToRootTrigger: Int = 0
     var isEmbedded: Bool = false
     var onOpenDetail: ((BiliDetailTarget) -> Void)? = nil
+    var onOpenSearch: (() -> Void)? = nil
 
-    @State private var navPath: [BiliDetailTarget] = []
+    private enum BiliRoute: Hashable {
+        case search
+        case detail(BiliDetailTarget)
+    }
+
+    @State private var navPath: [BiliRoute] = []
+    @StateObject private var searchSession = BilibiliSearchSession()
     @State private var activeFeed: BiliFeedTab = .recommend
     @State private var showingAuthSheet = false
-    @State private var showingSearchSheet = false
     @Namespace private var feedNamespace
 
     // Feed State
@@ -69,8 +75,15 @@ struct BilibiliView: View {
             } else {
                 NavigationStack(path: $navPath) {
                     bilibiliScrollBody
-                        .navigationDestination(for: BiliDetailTarget.self) { target in
-                            BilibiliDetailView(target: target)
+                        .navigationDestination(for: BiliRoute.self) { route in
+                            switch route {
+                            case .search:
+                                BilibiliSearchView(session: searchSession) { target in
+                                    navPath.append(.detail(target))
+                                }
+                            case .detail(let target):
+                                BilibiliDetailView(target: target)
+                            }
                         }
                 }
             }
@@ -89,14 +102,6 @@ struct BilibiliView: View {
                 .environmentObject(container)
                 .environmentObject(bili)
                 .environment(\.kinoGlassTheme, container.glassTheme)
-        }
-        .sheet(isPresented: $showingSearchSheet) {
-            BilibiliSearchSheet { target in
-                pushBiliDetail(target)
-            }
-            .environmentObject(container)
-            .environmentObject(bili)
-            .environment(\.kinoGlassTheme, container.glassTheme)
         }
         .task {
             guard !didInitialBootstrap else { return }
@@ -120,8 +125,9 @@ struct BilibiliView: View {
             }
             .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
             .padding(.top, 10)
-            .kinoDockClearance(sidebar: 36, extra: 0)
+            .kinoDockClearance(sidebar: 52, extra: 26)
         }
+        .kinoPageEntrance(offsetY: 8)
         .readViewportWidth($viewportWidth)
         .refreshable {
             // Run in an unstructured Task: SwiftUI cancels the refresh gesture's own task as soon as a state change
@@ -138,7 +144,15 @@ struct BilibiliView: View {
         if let onOpenDetail {
             onOpenDetail(target)
         } else {
-            navPath.append(target)
+            navPath.append(.detail(target))
+        }
+    }
+
+    private func pushBiliSearch() {
+        if let onOpenSearch {
+            onOpenSearch()
+        } else {
+            navPath.append(.search)
         }
     }
 
@@ -169,7 +183,7 @@ struct BilibiliView: View {
             // Dedicated Bilibili Search Button
             Button {
                 KinoHaptics.shared.tap()
-                showingSearchSheet = true
+                pushBiliSearch()
             } label: {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 14, weight: .semibold))

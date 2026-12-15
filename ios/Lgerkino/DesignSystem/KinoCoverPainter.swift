@@ -66,7 +66,8 @@ public enum KinoPaintStyle {
 
     public static func canvas(_ paint: KinoCoverPaint?, _ theme: KinoGlassTheme) -> Color {
         if theme == .daylight {
-            return paint?.mistColor ?? KinoTheme.Palette.canvas
+            // Keep the minimalist polar-white page canvas pure and consistent beneath full-bleed heroes.
+            return Color(hex: 0xF9FAFB)
         }
         return paint?.color ?? KinoTheme.Palette.canvas
     }
@@ -111,7 +112,7 @@ public actor KinoCoverPainter {
             return nil
         }
 
-        let painted = await Task.detached(priority: .userInitiated) {
+        let painted = await Task.detached(priority: .utility) {
             Self.renderBlurredMelt(cgImage: cgImage)
         }.value
 
@@ -502,6 +503,7 @@ public struct KinoFullBleedBackdrop: View {
 
 /// Soft breathing dot matrix displayed when hero cover artwork takes longer than 0.3s to decode.
 public struct KinoBreathingDotsView: View {
+    @Environment(\.kinoIsTabActive) private var isTabActive
     public var color: Color = .white
     @State private var phase: Bool = false
 
@@ -517,15 +519,17 @@ public struct KinoBreathingDotsView: View {
                     .frame(width: 7, height: 7)
                     .scaleEffect(phase ? 1.15 : 0.78)
                     .animation(
-                        .easeInOut(duration: 0.75)
-                            .repeatForever(autoreverses: true)
-                            .delay(Double(index) * 0.14),
+                        phase
+                            ? .easeInOut(duration: 0.75)
+                                .repeatForever(autoreverses: true)
+                                .delay(Double(index) * 0.14)
+                            : .linear(duration: 0.01),
                         value: phase
                     )
             }
         }
-        .onAppear {
-            phase = true
-        }
+        .onAppear { phase = isTabActive }
+        .onChange(of: isTabActive) { active in phase = active }
+        .onDisappear { phase = false }
     }
 }

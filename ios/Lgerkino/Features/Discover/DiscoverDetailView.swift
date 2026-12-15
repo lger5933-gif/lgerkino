@@ -24,7 +24,7 @@ struct DiscoverDetailView: View {
     @State private var showsEpisodeStills: Bool = true
 
     @State private var heroPaint: KinoCoverPaint?
-    @StateObject private var heroScroll = KinoHeroScrollModel()
+    @State private var heroScrollBox = KinoHeroScrollBox()
     @State private var viewportWidth: CGFloat = 393
     @State private var isSynopsisExpanded: Bool = false
     @State private var didTrackDetailPush: Bool = false
@@ -146,7 +146,7 @@ struct DiscoverDetailView: View {
             }
             .coordinateSpace(name: "discoverDetailScroll")
             .onPreferenceChange(DiscoverDetailScrollKey.self) { val in
-                heroScroll.updateDetailOffset(val, heroHeight: heroHeight)
+                heroScrollBox.model.updateDetailOffset(val, heroHeight: heroHeight)
             }
             .ignoresSafeArea(edges: .top)
         }
@@ -226,7 +226,7 @@ struct DiscoverDetailView: View {
         let hPad = KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular)
         return ZStack(alignment: .bottomLeading) {
             DiscoverDetailBackdropWrapper(
-                scrollModel: heroScroll,
+                scrollModel: heroScrollBox.model,
                 urlString: effectiveArtworkURL,
                 height: heroHeight,
                 onPaintResolved: { paint in

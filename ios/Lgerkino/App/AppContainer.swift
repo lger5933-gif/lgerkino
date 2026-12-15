@@ -212,8 +212,7 @@ public final class AppContainer: ObservableObject {
     public let store: LocalStore
     public let tvboxClient: TVBoxClient
     public var cloudDriveService: CloudDriveService { tvboxClient.cloudDriveService }
-    public let webdavService: WebDAVSyncService
-    public let gistSyncService: GitHubGistSyncService
+    public let iCloudSyncService: ICloudSyncService
     public let iptvService: IPTVService
     public let angelLiveManager: AngelLiveManager
     public let liveDanmuService: LiveDanmuService
@@ -286,8 +285,7 @@ public final class AppContainer: ObservableObject {
             cloudDriveConfigProvider: { configBox.read() }
         )
         self.tvboxClient = resolvedTVBox
-        self.webdavService = WebDAVSyncService(keychain: keychain)
-        self.gistSyncService = GitHubGistSyncService(keychain: keychain)
+        self.iCloudSyncService = ICloudSyncService(keychain: keychain)
         self.iptvService = IPTVService(store: resolvedStore)
         let angelMgr = AngelLiveManager(store: resolvedStore, keychain: keychain)
         self.angelLiveManager = angelMgr
@@ -315,7 +313,7 @@ public final class AppContainer: ObservableObject {
         let storedNativeQuality = userDefaults.object(forKey: DefaultsKey.nativeQualityEnhancement) as? Bool ?? false
         let storedSDRToHDR = userDefaults.object(forKey: DefaultsKey.sdrToHDR) as? Bool ?? false
         let storedHDRStrength = (userDefaults.string(forKey: DefaultsKey.hdrStrength)).flatMap(VideoHDRStrength.init(rawValue:)) ?? .medium
-        let storedGlassTheme = (userDefaults.string(forKey: DefaultsKey.glassTheme)).flatMap(KinoGlassTheme.init(rawValue:)) ?? .obsidian
+        let storedGlassTheme = (userDefaults.string(forKey: DefaultsKey.glassTheme)).flatMap(KinoGlassTheme.init(rawValue:)) ?? .daylight
         let storedAccentPalette = (userDefaults.string(forKey: DefaultsKey.accentPalette)).flatMap(KinoAccentPalette.init(rawValue:)) ?? .rosePink
         let storedDockRaw = userDefaults.stringArray(forKey: DefaultsKey.dockTabs) ?? []
         let parsedDock = storedDockRaw.compactMap(AppTab.init(rawValue:))
@@ -400,23 +398,21 @@ public final class AppContainer: ObservableObject {
             }
             .store(in: &cancellables)
 
-        // Optional background WebDAV sync on launch
-        if resolvedStore.webdavConfig.autoSyncOnLaunch && resolvedStore.webdavConfig.isConfigured {
-            Task { [weak self] in
-                guard let self else { return }
-                _ = try? await self.webdavService.syncBidirectional(store: self.store)
+        // Optional background iCloud sync on launch (deferred so first-frame scrolling stays 120Hz smooth).
+        if resolvedStore.iCloudSyncConfig.autoSyncOnLaunch {
+            let canAutoSync = self.iCloudSyncService.activeMode == .nativeCloudKit
+                || resolvedStore.iCloudSyncConfig.hasBoundDriveFile
+            if canAutoSync {
+                Task(priority: .utility) { [weak self] in
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    guard let self else { return }
+                    _ = try? await self.iCloudSyncService.sync(store: self.store, direction: .bidirectionalMerge)
+                }
             }
         }
 
-        // Optional background GitHub Private Gist sync on launch
-        if resolvedStore.gistSyncConfig.autoSyncOnLaunch && !self.gistSyncService.loadToken().isEmpty {
-            Task { [weak self] in
-                guard let self else { return }
-                _ = try? await self.gistSyncService.sync(store: self.store, mode: .bidirectionalMerge)
-            }
-        }
-
-        // Pre-warm ready CatPawOpen (.js.md5) bundles in background and auto-refresh any unmigrated ones
+        // Defer CatPawOpen NodeMobile pre-warm well past cold launch so V8 startup never spikes CPU/thermal
+        // state during initial scrolling (a major cause of intermittent cross-tab ProMotion drops).
         if EmbeddedCatPawRuntime.isFrameworkPresent {
             let enabledCatPawSubs = resolvedStore.subscriptions.filter {
                 $0.enabled && CatPawBundleHelper.isCatPawSubscriptionURL($0.url)
@@ -426,7 +422,8 @@ public final class AppContainer: ObservableObject {
                 return !cached.contains(where: { $0.apiType == 14 })
             }
             if !pendingCatPawSubs.isEmpty {
-                Task { [weak self] in
+                Task(priority: .background) { [weak self] in
+                    try? await Task.sleep(nanoseconds: 4_500_000_000)
                     guard let self else { return }
                     for sub in pendingCatPawSubs {
                         _ = try? await self.refreshSubscription(sub)
@@ -434,7 +431,8 @@ public final class AppContainer: ObservableObject {
                 }
             } else if let primaryReady = enabledCatPawSubs.first,
                       let bundleURL = URL(string: primaryReady.url.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                Task.detached(priority: .utility) {
+                Task.detached(priority: .background) {
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
                     await EmbeddedCatPawRuntime.shared.prewarm(bundleURL: bundleURL)
                 }
             }
@@ -485,7 +483,11 @@ public final class AppContainer: ObservableObject {
 
     public func toggleGlassTheme() {
         KinoHaptics.shared.selection()
-        glassTheme = (glassTheme == .obsidian) ? .translucent : .obsidian
+        switch glassTheme {
+        case .daylight: glassTheme = .obsidian
+        case .obsidian: glassTheme = .translucent
+        case .translucent: glassTheme = .daylight
+        }
     }
 
     public func replaceDockSlot(at index: Int, with tab: AppTab) {

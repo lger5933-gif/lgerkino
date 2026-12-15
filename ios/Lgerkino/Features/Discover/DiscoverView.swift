@@ -22,12 +22,10 @@ struct DiscoverView: View {
 
     @State private var navPath: [Route] = []
     @State private var viewportWidth: CGFloat = 393
-    @StateObject private var heroScroll = KinoHeroScrollModel()
+    /// Non-observed reference box: keeps `DiscoverView.body` completely isolated from scroll ticks.
+    @State private var heroScrollBox = KinoHeroScrollBox()
     @State private var selectedHeroIndex: Int = 0
     @State private var heroPaint: KinoCoverPaint?
-    /// Resting scroll offset (content inset differs per device); the hero stage is driven by the delta from it.
-    @State private var heroRestOffset: CGFloat?
-    @State private var heroRestDeadline = Date().addingTimeInterval(1.2)
 
     @State private var activeMediaFilter: DiscoverMediaType? = nil
     @State private var showingFilterSheet: Bool = false
@@ -98,11 +96,11 @@ struct DiscoverView: View {
 
                 if !heroCandidates.isEmpty {
                     KinoHeroBackdropStage(
-                        scrollModel: heroScroll,
+                        scrollModel: heroScrollBox.model,
                         urls: heroCandidates.map { heroArtwork(for: $0) },
                         index: safeHeroIndex,
                         height: heroStageHeight,
-                        mistStart: horizontalSizeClass == .regular ? 0.40 : 0.50,
+                        mistStart: horizontalSizeClass == .regular ? 0.36 : 0.42,
                         onPaintResolved: { paint in
                             heroPaint = paint
                             KinoAmbientLight.shared.update(from: paint)
@@ -138,20 +136,19 @@ struct DiscoverView: View {
 
                             footerControlsSection
                         }
-                        .padding(.top, 12)
-                        .kinoDockClearance(sidebar: 44, extra: 22)
+                        .padding(.top, 18)
+                        .background(
+                            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                .fill(canvasColor)
+                                .ignoresSafeArea(edges: .bottom)
+                        )
+                        .kinoDockClearance(sidebar: 52, extra: 36)
                     }
                 }
                 .coordinateSpace(name: "discoverScroll")
                 .onPreferenceChange(DiscoverScrollOffsetKey.self) { val in
-                    if heroRestOffset == nil || Date() < heroRestDeadline {
-                        if heroRestOffset == nil || abs(val - (heroRestOffset ?? 0)) > 0.5 {
-                            heroRestOffset = val
-                        }
-                    }
-                    heroScroll.update(
+                    heroScrollBox.model.updateFromScroll(
                         rawOffset: val,
-                        restOffset: heroRestOffset ?? val,
                         stageHeight: heroStageHeight
                     )
                 }
@@ -176,6 +173,7 @@ struct DiscoverView: View {
                     .padding(.top, horizontalSizeClass == .regular ? 14 : 6)
                     .padding(.trailing, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
             }
+            .kinoPageEntrance(offsetY: 8)
             .readViewportWidth($viewportWidth)
             .navigationDestination(for: Route.self) { route in
                 switch route {
@@ -279,7 +277,7 @@ struct DiscoverView: View {
                     } label: {
                         Image(systemName: activeMediaFilter == nil ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
                             .font(.system(size: 15.5, weight: .semibold))
-                            .foregroundStyle(accentPalette.primary)
+                            .foregroundStyle(glassTheme == .daylight ? Color(hex: 0x15181F) : Color.white)
                             .frame(width: 38, height: 34)
                             .contentShape(Rectangle())
                     }
@@ -287,7 +285,7 @@ struct DiscoverView: View {
                     .accessibilityLabel("筛选与发现设置")
 
                     Rectangle()
-                        .fill(primaryInk.opacity(0.18))
+                        .fill(glassTheme == .daylight ? Color.black.opacity(0.14) : Color.white.opacity(0.22))
                         .frame(width: 0.6, height: 18)
 
                     Button {
@@ -296,14 +294,26 @@ struct DiscoverView: View {
                     } label: {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 15.5, weight: .semibold))
-                            .foregroundStyle(accentPalette.primary)
+                            .foregroundStyle(glassTheme == .daylight ? Color(hex: 0x15181F) : Color.white)
                             .frame(width: 38, height: 34)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
                     .accessibilityLabel("搜索片库")
                 }
-                .kinoChromeCapsuleGroup(padding: 3)
+                .padding(3)
+                .background {
+                    Capsule(style: .continuous)
+                        .fill(glassTheme == .daylight ? Color.white.opacity(0.90) : Color(hex: 0x111520).opacity(0.72))
+                        .overlay {
+                            Capsule(style: .continuous)
+                                .strokeBorder(
+                                    glassTheme == .daylight ? Color.black.opacity(0.08) : Color.white.opacity(0.18),
+                                    lineWidth: 0.6
+                                )
+                        }
+                }
+                .shadow(color: Color.black.opacity(glassTheme == .daylight ? 0.16 : 0.34), radius: 10, x: 0, y: 4)
             }
         }
     }
@@ -333,7 +343,7 @@ struct DiscoverView: View {
             Color.clear
 
             if !heroCandidates.isEmpty {
-                VStack(spacing: 8) {
+                VStack(spacing: 10) {
                     TabView(selection: $selectedHeroIndex) {
                         ForEach(Array(heroCandidates.enumerated()), id: \.element.id) { index, item in
                             heroSlideContent(item)
@@ -341,16 +351,16 @@ struct DiscoverView: View {
                         }
                     }
                     .tabViewStyle(.page(indexDisplayMode: .never))
-                    .frame(height: 220)
+                    .frame(height: 244)
 
                     if heroCandidates.count > 1 {
                         heroPageDots
                     }
                 }
-                .padding(.bottom, 16)
+                .padding(.bottom, 22)
             } else {
                 VStack(spacing: 10) {
-                    KinoBreathingDotsView(color: .white)
+                    KinoBreathingDotsView(color: accentPalette.primary)
                     Text("正在汇聚高清影视榜单…")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(KinoTheme.Palette.textSecondary)
@@ -358,8 +368,8 @@ struct DiscoverView: View {
                 .padding(.bottom, 64)
             }
         }
-        // The artwork stage is pinned behind the ScrollView; this transparent block only reserves its space.
-        .frame(height: max(260, heroStageHeight - (heroRestOffset ?? 0)))
+        // Fixed stable stage height prevents PreferenceKey layout feedback loops on cold launch.
+        .frame(height: heroStageHeight)
     }
 
     private func heroSlideContent(_ item: DiscoverItem) -> some View {
@@ -373,28 +383,31 @@ struct DiscoverView: View {
                 KinoClearLogo(
                     urlString: item.logoURL,
                     fallbackTitle: item.title,
-                    maxWidth: horizontalSizeClass == .regular ? 300 : 250,
-                    maxHeight: horizontalSizeClass == .regular ? 96 : 88,
-                    fallbackSize: horizontalSizeClass == .regular ? 34 : 30,
-                    ink: primaryInk
+                    maxWidth: horizontalSizeClass == .regular ? 320 : 280,
+                    maxHeight: horizontalSizeClass == .regular ? 96 : 86,
+                    fallbackSize: horizontalSizeClass == .regular ? 34 : 29,
+                    ink: .white
                 )
+                .shadow(color: Color.black.opacity(0.45), radius: 8, x: 0, y: 2)
                 .padding(.horizontal, 20)
 
                 Text(heroMetaLine(for: item))
-                    .font(.system(size: 12.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(secondaryInk)
+                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Color.white.opacity(0.92))
+                    .shadow(color: Color.black.opacity(0.45), radius: 4, x: 0, y: 1)
                     .lineLimit(1)
                     .padding(.horizontal, 24)
 
                 let summary = item.overview.isEmpty ? item.subtitle : item.overview
                 if !summary.isEmpty {
                     Text(summary)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(secondaryInk)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.86))
+                        .shadow(color: Color.black.opacity(0.45), radius: 4, x: 0, y: 1)
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
                         .lineSpacing(2)
-                        .padding(.horizontal, 36)
+                        .padding(.horizontal, 30)
                 }
 
                 let badges = DiscoverRatingValue.all(from: item.ratings)
@@ -426,12 +439,12 @@ struct DiscoverView: View {
     }
 
     private var heroPageDots: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             ForEach(0..<heroCandidates.count, id: \.self) { idx in
-                Circle()
-                    .fill(idx == selectedHeroIndex ? primaryInk : primaryInk.opacity(0.30))
-                    .frame(width: 6.5, height: 6.5)
-                    .scaleEffect(idx == selectedHeroIndex ? 1.08 : 0.92)
+                Capsule(style: .continuous)
+                    .fill(idx == selectedHeroIndex ? Color.white : Color.white.opacity(0.42))
+                    .frame(width: idx == selectedHeroIndex ? 18 : 6, height: 6)
+                    .shadow(color: Color.black.opacity(0.32), radius: 3, x: 0, y: 1)
                     .animation(KinoTheme.Motion.snappy, value: selectedHeroIndex)
             }
         }

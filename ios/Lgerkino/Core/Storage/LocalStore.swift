@@ -6,18 +6,15 @@ import Foundation
 @MainActor
 public final class LocalStore: ObservableObject {
     @Published public private(set) var document: CinemaStoreDocument
-    @Published public var webdavConfig: WebDAVConfig {
-        didSet { persistWebDAVConfig() }
-    }
-    @Published public var gistSyncConfig: GitHubGistSyncConfig {
-        didSet { persistGistSyncConfig() }
+    @Published public var iCloudSyncConfig: ICloudSyncConfig {
+        didSet { persistICloudSyncConfig() }
     }
 
     public let storageDirectory: URL
     private let storeFileURL: URL
     private let backupFileURL: URL
-    private let webdavConfigURL: URL
-    private let gistSyncConfigURL: URL
+    private let iCloudSyncConfigURL: URL
+    private let ioQueue = DispatchQueue(label: "com.lgerkino.localstore.io", qos: .utility)
     private var flushWorkItem: DispatchWorkItem?
 
     public init(storageDirectory: URL? = nil) {
@@ -34,8 +31,7 @@ public final class LocalStore: ObservableObject {
         self.storageDirectory = baseDir
         self.storeFileURL = baseDir.appendingPathComponent("cinema-store.json")
         self.backupFileURL = baseDir.appendingPathComponent("cinema-store.json.bak")
-        self.webdavConfigURL = baseDir.appendingPathComponent("webdav-config.json")
-        self.gistSyncConfigURL = baseDir.appendingPathComponent("gist-sync-config.json")
+        self.iCloudSyncConfigURL = baseDir.appendingPathComponent("icloud-sync-config.json")
 
         var loadedDoc = Self.loadDocument(primary: storeFileURL, backup: backupFileURL)
         var scrubbedAny = false
@@ -80,8 +76,7 @@ public final class LocalStore: ObservableObject {
         }
 
         self.document = loadedDoc
-        self.webdavConfig = Self.loadWebDAVConfig(url: webdavConfigURL)
-        self.gistSyncConfig = Self.loadGistSyncConfig(url: gistSyncConfigURL)
+        self.iCloudSyncConfig = Self.loadICloudSyncConfig(url: iCloudSyncConfigURL)
         if scrubbedAny {
             persist(immediate: true)
         }
@@ -1068,31 +1063,75 @@ public final class LocalStore: ObservableObject {
         persist(immediate: true)
     }
 
+    // MARK: - Bilibili Search History (Synced via iCloud)
+
+    public var bilibiliSearchHistory: [String] {
+        document.bilibiliSearchHistory ?? []
+    }
+
+    public func addBilibiliSearchHistory(_ query: String, maxCount: Int = 20) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var list = document.bilibiliSearchHistory ?? []
+        list.removeAll { $0.caseInsensitiveCompare(trimmed) == .orderedSame }
+        list.insert(trimmed, at: 0)
+        if list.count > maxCount {
+            list = Array(list.prefix(maxCount))
+        }
+        document.bilibiliSearchHistory = list
+        persist(immediate: false)
+    }
+
+    public func removeBilibiliSearchHistory(_ query: String) {
+        guard var list = document.bilibiliSearchHistory else { return }
+        list.removeAll { $0 == query }
+        document.bilibiliSearchHistory = list.isEmpty ? nil : list
+        persist(immediate: false)
+    }
+
+    public func clearBilibiliSearchHistory() {
+        guard !(document.bilibiliSearchHistory?.isEmpty ?? true) else { return }
+        document.bilibiliSearchHistory = nil
+        persist(immediate: false)
+    }
+
     // MARK: - Atomic Disk Persistence
 
     public func persist(immediate: Bool) {
         flushWorkItem?.cancel()
+        let snapshot = document
+        let primaryURL = storeFileURL
+        let backupURL = backupFileURL
+
         if immediate {
-            writeSnapshotToDisk(document)
+            ioQueue.sync {
+                Self.writeSnapshotToDisk(snapshot, primaryURL: primaryURL, backupURL: backupURL)
+            }
             return
         }
-        let snapshot = document
-        let work = DispatchWorkItem { [weak self] in
-            self?.writeSnapshotToDisk(snapshot)
+
+        let work = DispatchWorkItem { [ioQueue] in
+            ioQueue.async {
+                Self.writeSnapshotToDisk(snapshot, primaryURL: primaryURL, backupURL: backupURL)
+            }
         }
         flushWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
 
-    private func writeSnapshotToDisk(_ snapshot: CinemaStoreDocument) {
+    private nonisolated static func writeSnapshotToDisk(
+        _ snapshot: CinemaStoreDocument,
+        primaryURL: URL,
+        backupURL: URL
+    ) {
         do {
             let data = try CinemaBackupCodec.encode(snapshot)
             let fm = FileManager.default
-            if fm.fileExists(atPath: storeFileURL.path) {
-                try? fm.removeItem(at: backupFileURL)
-                try? fm.copyItem(at: storeFileURL, to: backupFileURL)
+            if fm.fileExists(atPath: primaryURL.path) {
+                try? fm.removeItem(at: backupURL)
+                try? fm.copyItem(at: primaryURL, to: backupURL)
             }
-            try data.write(to: storeFileURL, options: .atomic)
+            try data.write(to: primaryURL, options: .atomic)
         } catch {
             // Non-fatal persistence error; keep in-memory state intact
         }
@@ -1112,30 +1151,20 @@ public final class LocalStore: ObservableObject {
         )
     }
 
-    private func persistWebDAVConfig() {
-        if let data = try? JSONEncoder().encode(webdavConfig) {
-            try? data.write(to: webdavConfigURL, options: .atomic)
+    private func persistICloudSyncConfig() {
+        let cfg = iCloudSyncConfig
+        let url = iCloudSyncConfigURL
+        ioQueue.async {
+            if let data = try? JSONEncoder().encode(cfg) {
+                try? data.write(to: url, options: .atomic)
+            }
         }
     }
 
-    private static func loadWebDAVConfig(url: URL) -> WebDAVConfig {
+    private static func loadICloudSyncConfig(url: URL) -> ICloudSyncConfig {
         guard let data = try? Data(contentsOf: url),
-              let cfg = try? JSONDecoder().decode(WebDAVConfig.self, from: data) else {
-            return WebDAVConfig()
-        }
-        return cfg
-    }
-
-    private func persistGistSyncConfig() {
-        if let data = try? JSONEncoder().encode(gistSyncConfig) {
-            try? data.write(to: gistSyncConfigURL, options: .atomic)
-        }
-    }
-
-    private static func loadGistSyncConfig(url: URL) -> GitHubGistSyncConfig {
-        guard let data = try? Data(contentsOf: url),
-              let cfg = try? JSONDecoder().decode(GitHubGistSyncConfig.self, from: data) else {
-            return GitHubGistSyncConfig()
+              let cfg = try? JSONDecoder().decode(ICloudSyncConfig.self, from: data) else {
+            return ICloudSyncConfig()
         }
         return cfg
     }

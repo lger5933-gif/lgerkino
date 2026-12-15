@@ -863,11 +863,13 @@ public final class DiscoverCatalogService: ObservableObject {
         let payload: T
     }
 
-    private nonisolated func saveDiskCache<T: Codable>(_ payload: T, key: String) {
+    private nonisolated func saveDiskCache<T: Codable & Sendable>(_ payload: T, key: String) {
         let url = cacheFileURL(for: key)
-        let envelope = DiskCacheEnvelope(savedAt: Date(), payload: payload)
-        if let data = try? JSONEncoder().encode(envelope) {
-            try? data.write(to: url, options: .atomic)
+        Task.detached(priority: .utility) {
+            let envelope = DiskCacheEnvelope(savedAt: Date(), payload: payload)
+            if let data = try? JSONEncoder().encode(envelope) {
+                try? data.write(to: url, options: .atomic)
+            }
         }
     }
 
@@ -884,14 +886,12 @@ public final class DiscoverCatalogService: ObservableObject {
     }
 
     private func hydrateFromDiskCacheIfEmpty(tmdbToken: String) async {
-        if bangumiWeek == nil, let week: BangumiCalendarWeek = loadDiskCache(key: "bgm_calendar", maxAge: cacheTTL * 4) {
-            bangumiWeek = week
-            if let today = week.today() {
-                shelfItems[.todayAnime] = today.items
-            }
-        }
+        let needsWeek = (bangumiWeek == nil)
+        let missingShelves = Set(DiscoverShelfKind.allCases).subtracting(shelfItems.keys)
+        guard needsWeek || !missingShelves.isEmpty else { return }
 
         let tokenFingerprint = Self.shortHash(TMDBMetadataClient.sanitizeToken(tmdbToken))
+        let maxAge = cacheTTL * 4
         var mappings: [(String, DiscoverShelfKind)] = [
             ("douban_\(DoubanFeed.movies.rawValue)", .doubanHotMovies),
             ("douban_\(DoubanFeed.television.rawValue)", .doubanHotSeries),
@@ -907,15 +907,39 @@ public final class DiscoverCatalogService: ObservableObject {
                 ("tmdb_airing_today", .todaySeries)
             ])
         }
+        let filteredMappings = mappings.filter { missingShelves.contains($0.1) }
 
-        for (key, shelf) in mappings where shelfItems[shelf] == nil {
-            if let cached: [DiscoverItem] = loadDiskCache(key: key, maxAge: cacheTTL * 4), !cached.isEmpty {
-                shelfItems[shelf] = cached
+        // Batch all synchronous disk reads + JSON decoding off @MainActor in one shot.
+        let hydrated: (week: BangumiCalendarWeek?, shelves: [DiscoverShelfKind: [DiscoverItem]]) = await Task.detached(priority: .utility) { [self] in
+            var loadedWeek: BangumiCalendarWeek? = nil
+            if needsWeek {
+                loadedWeek = self.loadDiskCache(key: "bgm_calendar", maxAge: maxAge)
             }
+            var loadedShelves: [DiscoverShelfKind: [DiscoverItem]] = [:]
+            if let today = loadedWeek?.today() {
+                loadedShelves[.todayAnime] = today.items
+            }
+            for (key, shelf) in filteredMappings where loadedShelves[shelf] == nil {
+                if let cached: [DiscoverItem] = self.loadDiskCache(key: key, maxAge: maxAge), !cached.isEmpty {
+                    loadedShelves[shelf] = cached
+                }
+            }
+            return (loadedWeek, loadedShelves)
+        }.value
+
+        if let week = hydrated.week, bangumiWeek == nil {
+            bangumiWeek = week
         }
-        if (shelfItems[.todaySeries] ?? []).isEmpty, let hotSeries = shelfItems[.doubanHotSeries] {
-            shelfItems[.todaySeries] = hotSeries
+        if !hydrated.shelves.isEmpty {
+            var nextShelves = shelfItems
+            for (shelf, items) in hydrated.shelves where nextShelves[shelf] == nil {
+                nextShelves[shelf] = items
+            }
+            if (nextShelves[.todaySeries] ?? []).isEmpty, let hotSeries = nextShelves[.doubanHotSeries] {
+                nextShelves[.todaySeries] = hotSeries
+            }
+            shelfItems = nextShelves
+            rebuildHeroItems()
         }
-        rebuildHeroItems()
     }
 }

@@ -6,8 +6,7 @@ import Security
 public enum KeychainKey: String, Sendable {
     case bilibiliCookies = "lgerkino.auth.bilibili.cookies"
     case bilibiliBuvid3 = "lgerkino.auth.bilibili.buvid3"
-    case webdavPassword = "lgerkino.sync.webdav.password"
-    case githubGistToken = "lgerkino.sync.github.gist.token"
+    case appleAccountProfile = "lgerkino.auth.apple.profile"
     case angelLiveCookiesPrefix = "lgerkino.auth.angellive."
     case tmdbReadToken = "lgerkino.discover.tmdb.token"
     case omdbApiKey = "lgerkino.discover.omdb.key"

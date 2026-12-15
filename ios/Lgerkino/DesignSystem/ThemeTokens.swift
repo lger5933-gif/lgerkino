@@ -264,16 +264,16 @@ public extension View {
 public enum KinoTheme {
     // MARK: Palette
     public enum Palette {
-        /// Primary OLED-friendly obsidian backdrop (`#06070A`)
-        public static let canvas = KinoDynamicColor.make(dark: 0x06070A, light: 0xF4F2EF)
-        /// Secondary recessed canvas layer (`#0C0E14`)
-        public static let canvasRecessed = KinoDynamicColor.make(dark: 0x0C0E14, light: 0xECEAE6)
-        /// Primary elevated surface (`#12151D`)
-        public static let surface = KinoDynamicColor.make(dark: 0x12151D, light: 0xFFFFFF, lightOpacity: 0.72)
-        /// Higher elevation card/popover surface (`#1A1E29`)
-        public static let surfaceElevated = KinoDynamicColor.make(dark: 0x1A1E29, light: 0xFFFFFF, lightOpacity: 0.82)
+        /// Primary OLED-friendly obsidian backdrop (`#06070A`) / Polar minimalist white (`#F9FAFB`)
+        public static let canvas = KinoDynamicColor.make(dark: 0x06070A, light: 0xF9FAFB)
+        /// Secondary recessed canvas layer (`#0C0E14`) / Soft mist grey (`#F1F3F6`)
+        public static let canvasRecessed = KinoDynamicColor.make(dark: 0x0C0E14, light: 0xF1F3F6)
+        /// Primary elevated surface (`#12151D`) / Crisp pure white card (`#FFFFFF`)
+        public static let surface = KinoDynamicColor.make(dark: 0x12151D, light: 0xFFFFFF, lightOpacity: 0.94)
+        /// Higher elevation card/popover surface (`#1A1E29`) / Pure white elevated (`#FFFFFF`)
+        public static let surfaceElevated = KinoDynamicColor.make(dark: 0x1A1E29, light: 0xFFFFFF, lightOpacity: 0.98)
         /// Interactive hover/pressed fill (`#222736`)
-        public static let surfaceInteractive = KinoDynamicColor.make(dark: 0x222736, light: 0xE6E8EE)
+        public static let surfaceInteractive = KinoDynamicColor.make(dark: 0x222736, light: 0xEBEFF5)
 
         /// Primary Warm Amber accent (`#E5A95C`) — focus, progress, ember focal glow
         public static let amber = KinoDynamicColor.make(dark: 0xE5A95C, light: 0xD4943F)
@@ -428,8 +428,8 @@ public enum KinoTheme {
         public static let md: CGFloat = 16
         public static let lg: CGFloat = 22
         public static let xl: CGFloat = 32
-        /// Bottom clearance for the slim floating Obsidian Glass TabBar on iPhone / iPad compact
-        public static let floatingDockClearance: CGFloat = 82
+        /// Bottom clearance for the slim floating Glass TabBar on iPhone / iPad compact
+        public static let floatingDockClearance: CGFloat = 112
     }
 
     // MARK: Motion Physics
@@ -444,8 +444,47 @@ public enum KinoTheme {
         public static let pillGlide = Animation.spring(response: 0.28, dampingFraction: 0.82)
         /// Crisp instant tactile micro-press rebound
         public static let press = Animation.spring(response: 0.14, dampingFraction: 0.78)
+        /// Short minimalist page & tab entrance transition (~0.25s, never sluggish)
+        public static let pageTransition = Animation.spring(response: 0.26, dampingFraction: 0.88)
+        /// Gentle section & hero reveal
+        public static let sectionReveal = Animation.easeOut(duration: 0.24)
         /// Slow cinematic ambient reveal
-        public static let cinemaFade = Animation.easeOut(duration: 0.32)
+        public static let cinemaFade = Animation.easeOut(duration: 0.30)
+    }
+}
+
+/// Lightweight GPU-only page entrance transition (opacity + subtle 8pt glide) tied to tab activation.
+/// Keeps every page feeling cohesive and fluid without triggering layout thrash or long delays.
+public struct KinoPageEntranceModifier: ViewModifier {
+    @Environment(\.kinoIsTabActive) private var isTabActive
+    @State private var revealed: Bool = false
+    let offsetY: CGFloat
+
+    public init(offsetY: CGFloat = 8) {
+        self.offsetY = offsetY
+    }
+
+    public func body(content: Content) -> some View {
+        content
+            .opacity(revealed ? 1 : 0)
+            .offset(y: revealed ? 0 : offsetY)
+            .animation(KinoTheme.Motion.pageTransition, value: revealed)
+            .onAppear {
+                if isTabActive {
+                    revealed = true
+                }
+            }
+            .onChange(of: isTabActive) { active in
+                if active {
+                    revealed = true
+                }
+            }
+    }
+}
+
+public extension View {
+    func kinoPageEntrance(offsetY: CGFloat = 8) -> some View {
+        modifier(KinoPageEntranceModifier(offsetY: offsetY))
     }
 }
 

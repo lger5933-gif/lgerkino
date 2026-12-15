@@ -840,7 +840,7 @@ struct ConfigCenterSheet: View {
                         Text("双端同步包含网盘凭证与挂载片库")
                             .font(KinoTheme.Typography.cardTitle)
                             .foregroundStyle(KinoTheme.Palette.textPrimary)
-                        Text("在手机配置好后，通过局域网直连、GitHub 私有云或 WebDAV 一键同步到平板，平板免重复配置。")
+                        Text("在手机配置好后，通过 iCloud 一键同步到平板，平板免重复配置。")
                             .font(KinoTheme.Typography.meta)
                             .foregroundStyle(KinoTheme.Palette.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1162,7 +1162,7 @@ struct ConfigCenterSheet: View {
         copy.enabled = !copy.cookieOrToken.isEmpty || (!copy.account.isEmpty && !copy.password.isEmpty)
         container.store.updateCloudDriveCredential(copy)
         KinoHaptics.shared.success()
-        showBanner("已保存「\(selectedProvider.displayName)」本地配置，可在同 Wi-Fi 或云端一键同步到平板", isError: false)
+        showBanner("已保存「\(selectedProvider.displayName)」本地配置，可通过 iCloud 一键同步到平板", isError: false)
     }
 
     private func verifyCurrentProvider() async {

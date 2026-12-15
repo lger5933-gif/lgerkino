@@ -244,8 +244,9 @@ struct CinemaView: View {
             }
             .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
             .padding(.top, 10)
-            .kinoDockClearance(sidebar: 36, extra: 0)
+            .kinoDockClearance(sidebar: 52, extra: 26)
         }
+        .kinoPageEntrance(offsetY: 8)
         .readViewportWidth($viewportWidth)
         .refreshable {
             // Run in an unstructured Task: SwiftUI cancels the refresh gesture's own task as soon as a state change
@@ -462,11 +463,11 @@ struct CinemaView: View {
                     if let remarks = item.vodRemarks, !remarks.isEmpty {
                         Text(remarks)
                             .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                            .foregroundStyle(Color.white)
                             .lineLimit(1)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 4)
-                            .background(Color.black.opacity(0.54), in: Capsule(style: .continuous))
+                            .background(Color.black.opacity(0.68), in: Capsule(style: .continuous))
                             .overlay {
                                 Capsule(style: .continuous)
                                     .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
@@ -475,10 +476,10 @@ struct CinemaView: View {
                     if let year = item.vodYear, !year.isEmpty {
                         Text(year)
                             .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                            .foregroundStyle(Color.white.opacity(0.90))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
-                            .background(Color.black.opacity(0.46), in: Capsule(style: .continuous))
+                            .background(Color.black.opacity(0.64), in: Capsule(style: .continuous))
                     }
                     Spacer()
                 }
@@ -1019,11 +1020,11 @@ struct CinemaView: View {
                             if let remarks = vod.vodRemarks, !remarks.isEmpty {
                                 Text(remarks)
                                     .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                                    .foregroundStyle(Color.white)
                                     .lineLimit(1)
                                     .padding(.horizontal, 6.5)
                                     .padding(.vertical, 2.5)
-                                    .background(Color.black.opacity(0.64), in: Capsule(style: .continuous))
+                                    .background(Color.black.opacity(0.72), in: Capsule(style: .continuous))
                             }
                         }
                         .padding(6)

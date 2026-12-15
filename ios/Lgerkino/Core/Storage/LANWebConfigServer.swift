@@ -2,6 +2,9 @@ import Foundation
 #if canImport(Network)
 import Network
 #endif
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // MARK: - Local Web Config Push Protocol (局域网网页配置页面)
 
@@ -414,7 +417,7 @@ public final class LANWebConfigServer: ObservableObject {
         let hostIP = CatVodLANScanner.localWiFiIPv4() ?? "127.0.0.1"
         let code = LANWebConfigProtocol.generateAccessCode()
         accessCode = code
-        let deviceName = LANPeerSyncHost.currentDeviceName()
+        let deviceName = Self.currentDeviceName()
 
         #if canImport(Network)
         let params = NWParameters.tcp
@@ -649,4 +652,13 @@ public final class LANWebConfigServer: ObservableObject {
         })
     }
     #endif
+
+    private static func currentDeviceName() -> String {
+        #if canImport(UIKit)
+        let name = UIDevice.current.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "Lgerkino" : name
+        #else
+        return Host.current().localizedName ?? "Lgerkino"
+        #endif
+    }
 }

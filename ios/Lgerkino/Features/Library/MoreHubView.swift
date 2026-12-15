@@ -12,6 +12,7 @@ struct MoreHubView: View {
     private enum Route: Hashable {
         case cinema
         case bilibili
+        case biliSearch
         case vodDetail(VodDetailRoute)
         case biliDetail(BiliDetailTarget)
         case offlineDownloads
@@ -19,6 +20,7 @@ struct MoreHubView: View {
     }
 
     @State private var navPath: [Route] = []
+    @StateObject private var embeddedBiliSearchSession = BilibiliSearchSession()
     @State private var viewportWidth: CGFloat = 393
     @State private var cacheSizeLabel: String = KinoImageCache.shared.formattedDiskCacheSize()
     @State private var cacheCleaned: Bool = false
@@ -51,9 +53,10 @@ struct MoreHubView: View {
                 .frame(maxWidth: 1080, alignment: .leading)
                 .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
                 .padding(.top, 10)
-                .kinoDockClearance(sidebar: 36, extra: 14)
+                .kinoDockClearance(sidebar: 52, extra: 34)
                 .frame(maxWidth: .infinity)
             }
+            .kinoPageEntrance(offsetY: 8)
             .readViewportWidth($viewportWidth)
             .background(ObsidianBackdrop(accentIntensity: 0.85))
             .navigationDestination(for: Route.self) { route in
@@ -63,7 +66,17 @@ struct MoreHubView: View {
                         navPath.append(.vodDetail(payload))
                     }
                 case .bilibili:
-                    BilibiliView(isEmbedded: true) { target in
+                    BilibiliView(
+                        isEmbedded: true,
+                        onOpenDetail: { target in
+                            navPath.append(.biliDetail(target))
+                        },
+                        onOpenSearch: {
+                            navPath.append(.biliSearch)
+                        }
+                    )
+                case .biliSearch:
+                    BilibiliSearchView(session: embeddedBiliSearchSession) { target in
                         navPath.append(.biliDetail(target))
                     }
                 case .vodDetail(let payload):
@@ -452,7 +465,7 @@ struct MoreHubView: View {
                     showingIPTVManager = true
                 }
                 rowDivider
-                settingsButtonRow(icon: "arrow.triangle.2.circlepath", title: "双端同步与备份", value: nil) {
+                settingsButtonRow(icon: "icloud.fill", title: "iCloud 同步与账号", value: container.iCloudSyncService.accountProfile?.displayName ?? container.iCloudSyncService.activeMode.shortBadge) {
                     showingSyncCenter = true
                 }
             }

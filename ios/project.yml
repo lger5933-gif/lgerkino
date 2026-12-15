@@ -35,6 +35,7 @@ targets:
       - path: Lgerkino
         excludes:
           - "**/*.md"
+          - "**/*.entitlements"
           - "Resources/Info.plist"
           - "Resources/NodeHost/**"
     dependencies:

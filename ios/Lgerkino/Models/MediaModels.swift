@@ -1354,35 +1354,50 @@ public struct DanmuSettings: Codable, Hashable, Sendable {
     )
 }
 
-// MARK: - WebDAV Sync Configuration (Password stored exclusively in Keychain)
+// MARK: - iCloud Sync & Apple Account Configuration
 
-public struct WebDAVConfig: Codable, Hashable, Sendable {
-    public var serverURL: String
-    public var username: String
-    public var remotePath: String
+public struct ICloudSyncConfig: Codable, Hashable, Sendable {
     public var autoSyncOnLaunch: Bool
     public var lastSyncAt: Double?
     public var lastSyncSummary: String?
+    public var driveBookmarkBase64: String?
+    public var driveFileName: String?
 
     public init(
-        serverURL: String = "",
-        username: String = "",
-        remotePath: String = "/Lgerkino/cinema-store.json",
         autoSyncOnLaunch: Bool = false,
         lastSyncAt: Double? = nil,
-        lastSyncSummary: String? = nil
+        lastSyncSummary: String? = nil,
+        driveBookmarkBase64: String? = nil,
+        driveFileName: String? = nil
     ) {
-        self.serverURL = serverURL
-        self.username = username
-        self.remotePath = remotePath
         self.autoSyncOnLaunch = autoSyncOnLaunch
         self.lastSyncAt = lastSyncAt
         self.lastSyncSummary = lastSyncSummary
+        self.driveBookmarkBase64 = driveBookmarkBase64
+        self.driveFileName = driveFileName
     }
 
-    public var isConfigured: Bool {
-        !serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    public var hasBoundDriveFile: Bool {
+        !(driveBookmarkBase64?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+}
+
+public struct ICloudAccountProfile: Codable, Hashable, Sendable {
+    public var appleUserId: String
+    public var displayName: String
+    public var email: String?
+    public var signedInAt: Double
+
+    public init(
+        appleUserId: String,
+        displayName: String,
+        email: String? = nil,
+        signedInAt: Double = Date().timeIntervalSince1970 * 1000
+    ) {
+        self.appleUserId = appleUserId
+        self.displayName = displayName
+        self.email = email
+        self.signedInAt = signedInAt
     }
 }
 
@@ -1413,38 +1428,6 @@ public struct SiteHealthCheckResult: Identifiable, Hashable, Sendable {
         self.latencyMs = latencyMs
         self.itemCount = itemCount
         self.detail = detail
-    }
-}
-
-// MARK: - GitHub Private Gist Sync Configuration (PAT stored exclusively in Keychain)
-
-public struct GitHubGistSyncConfig: Codable, Hashable, Sendable {
-    public var gistId: String
-    public var filename: String
-    public var autoSyncOnLaunch: Bool
-    public var lastSyncAt: Double?
-    public var lastSyncSummary: String?
-    public var accountLogin: String?
-
-    public init(
-        gistId: String = "",
-        filename: String = "lgerkino-sync.json",
-        autoSyncOnLaunch: Bool = false,
-        lastSyncAt: Double? = nil,
-        lastSyncSummary: String? = nil,
-        accountLogin: String? = nil
-    ) {
-        self.gistId = gistId
-        self.filename = filename
-        self.autoSyncOnLaunch = autoSyncOnLaunch
-        self.lastSyncAt = lastSyncAt
-        self.lastSyncSummary = lastSyncSummary
-        self.accountLogin = accountLogin
-    }
-
-    public var isConfigured: Bool {
-        !gistId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || !(accountLogin?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
     }
 }
 
@@ -1503,8 +1486,8 @@ public struct MilestoneStatus: Identifiable, Hashable, Sendable {
         MilestoneStatus(
             id: "phase6",
             phase: "PHASE 6",
-            title: "脱离电脑 · 手机/平板无缝同步",
-            detail: "iPhone ↔ iPad 局域网直连配对同步、WebDAV / GitHub 私有 Gist 云同步与站点一键测活",
+            title: "脱离电脑 · iCloud 无缝同步",
+            detail: "原生 iCloud CloudKit & Apple 登录、侧载兼容 iCloud 云盘同步与站点一键测活",
             isReady: true
         )
     ]

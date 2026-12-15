@@ -2,23 +2,44 @@ import SwiftUI
 
 // MARK: - Pinned, Prefetched Full-Bleed Hero Stage (Discover / Watch Now)
 //
-// Why this exists:
-// 1. The old hero painted ONE backdrop inside the ScrollView and only started downloading + colour-analysing
-//    the next artwork after the page index changed, so the title flipped instantly while the picture lagged
-//    "two beats" behind. Here every slide in a ±2 window is resolved ahead of time and swapped in the same
-//    frame as the title with a short cross-fade.
-// 2. Inside a ScrollView, content still respects the top safe area, which left a blank band above the artwork.
-//    The stage is mounted OUTSIDE the ScrollView, pinned to the screen top, and driven by the scroll delta
-//    (parallax up, elastic stretch on pull-down), so the artwork always reaches the very top edge.
+// Architecture note:
+// Parent ScrollView pages MUST hold `KinoHeroScrollBox` inside `@State` (NOT `@StateObject`).
+// Holding `@StateObject` on the parent view subscribes the parent's `body` to every scroll tick,
+// re-diffing the entire LazyVStack at 120Hz. `KinoHeroScrollBox` keeps the `KinoHeroScrollModel`
+// reference stable across view updates while ONLY `KinoHeroBackdropStage` observes it via `@ObservedObject`.
+
+@MainActor
+public final class KinoHeroScrollBox {
+    public let model: KinoHeroScrollModel
+
+    public init() {
+        self.model = KinoHeroScrollModel()
+    }
+}
 
 /// Isolated scroll offset model observed ONLY by hero backdrop views so fast scrolling never
 /// invalidates or re-evaluates the parent page's LazyVStack, shelves, or sorted data properties.
 @MainActor
-final class KinoHeroScrollModel: ObservableObject {
-    @Published private(set) var delta: CGFloat = 0
-    @Published private(set) var clampedOffset: CGFloat = 0
+public final class KinoHeroScrollModel: ObservableObject {
+    @Published public private(set) var delta: CGFloat = 0
+    @Published public private(set) var clampedOffset: CGFloat = 0
 
-    func update(rawOffset: CGFloat, restOffset: CGFloat, stageHeight: CGFloat) {
+    /// Captured once on initial rest layout (non-@Published so it NEVER triggers parent relayout).
+    private var capturedRestOffset: CGFloat?
+
+    public init() {}
+
+    /// Updates scroll delta without touching parent `@State` or feeding back into hero frame height.
+    public func updateFromScroll(rawOffset: CGFloat, stageHeight: CGFloat) {
+        if capturedRestOffset == nil {
+            // Only lock a plausible top resting offset (between 0 and 140pt for safe-area/nav inset).
+            capturedRestOffset = min(max(rawOffset, 0), 140)
+        }
+        let restOffset = capturedRestOffset ?? 0
+        update(rawOffset: rawOffset, restOffset: restOffset, stageHeight: stageHeight)
+    }
+
+    public func update(rawOffset: CGFloat, restOffset: CGFloat, stageHeight: CGFloat) {
         let floor = restOffset - stageHeight - 120
         let clamped = max(rawOffset, floor)
         let nextDelta = clamped - restOffset
@@ -27,28 +48,34 @@ final class KinoHeroScrollModel: ObservableObject {
         }
     }
 
-    func updateDetailOffset(_ rawOffset: CGFloat, heroHeight: CGFloat) {
+    public func updateDetailOffset(_ rawOffset: CGFloat, heroHeight: CGFloat) {
         // Clamp both top stretch and bottom off-screen floor so scrolling below the hero produces zero updates.
         let clamped = min(max(rawOffset, -(heroHeight + 120)), heroHeight)
         if abs(clamped - clampedOffset) > 0.75 {
             clampedOffset = clamped
         }
     }
+
+    public func resetAnchor() {
+        capturedRestOffset = nil
+    }
 }
 
 struct KinoHeroBackdropStage: View {
     @Environment(\.kinoGlassTheme) private var rawTheme
     @Environment(\.colorScheme) private var stageScheme
+    @Environment(\.kinoIsTabActive) private var isTabActive
     @ObservedObject var scrollModel: KinoHeroScrollModel
 
     let urls: [String]
     let index: Int
     let height: CGFloat
-    /// Fraction of the height where the artwork starts dissolving into the page colour.
-    var mistStart: Double = 0.5
+    /// Fraction of the height where the cinematic bottom scrim starts deepening behind typography.
+    var mistStart: Double = 0.42
     var onPaintResolved: ((KinoCoverPaint?) -> Void)?
 
     @State private var paints: [String: KinoCoverPaint] = [:]
+    @State private var didRevealFirstArtwork: Bool = false
 
     private var theme: KinoGlassTheme { rawTheme.resolved(for: stageScheme) }
 
@@ -73,7 +100,7 @@ struct KinoHeroBackdropStage: View {
     var body: some View {
         let scrollDelta = scrollModel.delta
         let stretch = max(0, scrollDelta)
-        let lift = min(0, scrollDelta) * 0.6
+        let lift = min(0, scrollDelta) * 0.52
         let hidden = scrollDelta < -(height + 80)
 
         ZStack(alignment: .top) {
@@ -81,13 +108,21 @@ struct KinoHeroBackdropStage: View {
                 if let paint = paints[currentURL] {
                     artwork(paint, stretch: stretch)
                         .id(currentURL)
+                        .scaleEffect(didRevealFirstArtwork ? 1.0 : 1.03)
                         .transition(.opacity)
+                        .onAppear {
+                            if !didRevealFirstArtwork {
+                                withAnimation(.easeOut(duration: 0.28)) {
+                                    didRevealFirstArtwork = true
+                                }
+                            }
+                        }
                 } else {
                     placeholder(stretch: stretch)
                 }
             }
         }
-        .animation(.easeInOut(duration: 0.30), value: currentURL)
+        .animation(.easeInOut(duration: 0.26), value: currentURL)
         .animation(.easeOut(duration: 0.24), value: paints[currentURL] != nil)
         .frame(maxWidth: .infinity, alignment: .top)
         .frame(height: height + stretch, alignment: .top)
@@ -119,17 +154,24 @@ struct KinoHeroBackdropStage: View {
             .clipped()
     }
 
+    /// High-contrast cinematic gradient scrim:
+    /// - Top dark vignette ensures status bar & floating filter/search controls remain crisp on any bright poster.
+    /// - Lower dark veil guarantees pure white hero titles, subtitles & synopses stay effortlessly legible.
+    /// - Bottom hairline edge blends cleanly into the minimalist white (or dark) canvas below.
     @ViewBuilder
     private func scrim(_ paint: KinoCoverPaint) -> some View {
-        let start = max(0.2, min(0.8, mistStart))
+        let start = max(0.32, min(0.68, mistStart))
         if theme == .daylight {
             LinearGradient(
                 stops: [
-                    .init(color: Color.white.opacity(0.26), location: 0),
-                    .init(color: Color.clear, location: 0.12),
+                    .init(color: Color.black.opacity(0.38), location: 0.0),
+                    .init(color: Color.black.opacity(0.10), location: 0.16),
+                    .init(color: Color.clear, location: 0.28),
                     .init(color: Color.clear, location: start),
-                    .init(color: paint.mistColor.opacity(0.82), location: min(0.97, start + 0.22)),
-                    .init(color: paint.mistColor, location: 0.97)
+                    .init(color: Color.black.opacity(0.50), location: min(0.84, start + 0.24)),
+                    .init(color: Color.black.opacity(0.76), location: 0.945),
+                    .init(color: Color(hex: 0xF9FAFB).opacity(0.96), location: 0.992),
+                    .init(color: Color(hex: 0xF9FAFB), location: 1.0)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -137,10 +179,10 @@ struct KinoHeroBackdropStage: View {
         } else {
             LinearGradient(
                 stops: [
-                    .init(color: Color.black.opacity(0.30), location: 0),
-                    .init(color: Color.clear, location: 0.14),
+                    .init(color: Color.black.opacity(0.42), location: 0.0),
+                    .init(color: Color.black.opacity(0.10), location: 0.16),
                     .init(color: Color.clear, location: start),
-                    .init(color: paint.color.opacity(0.80), location: min(0.97, start + 0.24)),
+                    .init(color: paint.color.opacity(0.72), location: min(0.86, start + 0.26)),
                     .init(color: paint.color, location: 0.97)
                 ],
                 startPoint: .top,
@@ -152,7 +194,7 @@ struct KinoHeroBackdropStage: View {
     private func placeholder(stretch: CGFloat) -> some View {
         LinearGradient(
             colors: theme == .daylight
-                ? [Color(hex: 0xEDEBE7), Color(hex: 0xF4F2EF)]
+                ? [Color(hex: 0xE6E9EF), Color(hex: 0xF2F4F8), Color(hex: 0xF9FAFB)]
                 : [Color(hex: 0x161D2E), Color(hex: 0x090C14)],
             startPoint: .top,
             endPoint: .bottom
@@ -160,7 +202,7 @@ struct KinoHeroBackdropStage: View {
         .frame(maxWidth: .infinity)
         .frame(height: height + stretch)
         .overlay {
-            if !currentURL.isEmpty {
+            if !currentURL.isEmpty && isTabActive {
                 KinoIrisLoader(size: 28)
             }
         }
@@ -181,17 +223,17 @@ struct KinoHeroBackdropStage: View {
             onPaintResolved?(paints[first])
         }
 
+        // Stagger neighbor prefetches gently so cold launch never saturates CPU with 5 concurrent blur jobs.
         let rest = window.dropFirst().filter { paints[$0] == nil }
         guard !rest.isEmpty else { return }
-        await withTaskGroup(of: (String, KinoCoverPaint?).self) { group in
-            for url in rest {
-                group.addTask { (url, await KinoCoverPainter.shared.paint(for: url)) }
-            }
-            for await (url, paint) in group {
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        for url in rest {
+            guard !Task.isCancelled else { return }
+            if let paint = await KinoCoverPainter.shared.paint(for: url) {
                 guard !Task.isCancelled else { return }
-                if let paint {
-                    paints[url] = paint
-                    if url == currentURL { onPaintResolved?(paint) }
+                paints[url] = paint
+                if url == currentURL {
+                    onPaintResolved?(paint)
                 }
             }
         }

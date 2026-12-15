@@ -200,24 +200,28 @@ final class Phase7StandaloneSyncTests: XCTestCase {
         XCTAssertNil(merged.cachedSites["sub-desktop-catvod"])
     }
 
-    // MARK: - 5. LAN Peer QR Payload & GitHub Gist Request Helpers
+    // MARK: - 5. iCloud Sync Config & Account Profile Round-Trip
 
-    func testLANPeerQRPayloadRoundTrip() throws {
-        let payload = LANPeerQRPayload(baseURL: "http://192.168.1.25:19898", pin: "482910")
-        let encoded = payload.encodedString
-        XCTAssertEqual(encoded, "lgerkino-sync://192.168.1.25:19898?pin=482910")
+    func testICloudSyncConfigAndAccountProfileRoundTrip() throws {
+        let cfg = ICloudSyncConfig(
+            autoSyncOnLaunch: true,
+            lastSyncAt: 1_760_000_000_000,
+            lastSyncSummary: "iCloud 云盘 · 2 订阅 · 10 站点",
+            driveBookmarkBase64: Data("bookmark".utf8).base64EncodedString(),
+            driveFileName: "lgerkino-icloud-sync.json"
+        )
+        XCTAssertTrue(cfg.hasBoundDriveFile)
+        let encodedCfg = try JSONEncoder().encode(cfg)
+        let decodedCfg = try JSONDecoder().decode(ICloudSyncConfig.self, from: encodedCfg)
+        XCTAssertEqual(decodedCfg, cfg)
 
-        let parsed = try XCTUnwrap(LANPeerQRPayload.parse(encoded))
-        XCTAssertEqual(parsed, payload)
-        XCTAssertNil(LANPeerQRPayload.parse("https://example.com"))
-    }
-
-    func testGitHubGistRequestSetsRequiredHeaders() throws {
-        let url = try XCTUnwrap(URL(string: "https://api.github.com/gists"))
-        let req = GitHubGistSyncService.makeGitHubRequest(url: url, method: "POST", token: "ghp_test123", body: Data("{}".utf8))
-        XCTAssertEqual(req.httpMethod, "POST")
-        XCTAssertEqual(req.value(forHTTPHeaderField: "Authorization"), "Bearer ghp_test123")
-        XCTAssertEqual(req.value(forHTTPHeaderField: "Accept"), "application/vnd.github+json")
-        XCTAssertEqual(req.value(forHTTPHeaderField: "Content-Type"), "application/json; charset=utf-8")
+        let profile = ICloudAccountProfile(
+            appleUserId: "001234.abcdef",
+            displayName: "张影迷",
+            email: "kino@icloud.com"
+        )
+        let encodedProfile = try JSONEncoder().encode(profile)
+        let decodedProfile = try JSONDecoder().decode(ICloudAccountProfile.self, from: encodedProfile)
+        XCTAssertEqual(decodedProfile, profile)
     }
 }

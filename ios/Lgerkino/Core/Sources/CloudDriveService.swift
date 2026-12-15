@@ -1498,11 +1498,16 @@ public actor CloudDriveService {
         return VodDetail(base: base, routes: routes)
     }
 
+    private static func makeBasicAuthHeader(username: String, password: String) -> String {
+        let token = Data("\(username):\(password)".utf8).base64EncodedString()
+        return "Basic \(token)"
+    }
+
     public func webdavResolvePlayURL(site: SiteConfig, rawEpisodeURL: String) -> PlayUrlResult {
         let cfg = Self.extractMountParams(from: site)
         var headers: [String: String] = ["User-Agent": Self.webUA]
         if !cfg.username.isEmpty || !cfg.password.isEmpty {
-            headers["Authorization"] = WebDAVSyncService.makeBasicAuthHeader(username: cfg.username, password: cfg.password)
+            headers["Authorization"] = Self.makeBasicAuthHeader(username: cfg.username, password: cfg.password)
         }
         return PlayUrlResult(url: rawEpisodeURL, headers: headers)
     }
@@ -1537,7 +1542,7 @@ public actor CloudDriveService {
         req.setValue("1", forHTTPHeaderField: "Depth")
         req.setValue("Lgerkino/1.3", forHTTPHeaderField: "User-Agent")
         if !cfg.username.isEmpty || !cfg.password.isEmpty {
-            req.setValue(WebDAVSyncService.makeBasicAuthHeader(username: cfg.username, password: cfg.password), forHTTPHeaderField: "Authorization")
+            req.setValue(Self.makeBasicAuthHeader(username: cfg.username, password: cfg.password), forHTTPHeaderField: "Authorization")
         }
 
         let (data, resp) = try await session.data(for: req)

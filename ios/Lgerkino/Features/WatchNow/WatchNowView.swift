@@ -119,6 +119,7 @@ struct WatchNowView: View {
     private enum Route: Hashable {
         case vodDetail(VodDetailRoute)
         case biliDetail(BiliDetailTarget)
+        case biliSearch
         case cinema
         case bilibili
         case offlineDownloads
@@ -127,13 +128,13 @@ struct WatchNowView: View {
 
     @State private var navPath: [Route] = []
     @State private var viewportWidth: CGFloat = 393
-    @StateObject private var heroScroll = KinoHeroScrollModel()
+    /// Non-observed reference box: keeps `WatchNowView.body` completely isolated from scroll ticks.
+    @State private var heroScrollBox = KinoHeroScrollBox()
     @State private var selectedHeroIndex: Int = 0
     @State private var heroPaint: KinoCoverPaint?
-    @State private var heroRestOffset: CGFloat?
-    @State private var heroRestDeadline = Date().addingTimeInterval(1.2)
     @State private var biliRecentHistory: [BiliVideoCard] = []
     @State private var showingConfigCenter: Bool = false
+    @StateObject private var embeddedBiliSearchSession = BilibiliSearchSession()
 
     private var upNextEntries: [WatchNowEntry] {
         WatchNowAggregator.mergeUpNext(
@@ -174,11 +175,11 @@ struct WatchNowView: View {
 
                 if !upNextEntries.isEmpty {
                     KinoHeroBackdropStage(
-                        scrollModel: heroScroll,
+                        scrollModel: heroScrollBox.model,
                         urls: upNextEntries.map { KinoHeroArtwork.highResPoster($0.posterURL) },
                         index: safeHeroIndex,
                         height: heroStageHeight,
-                        mistStart: 0.46,
+                        mistStart: 0.38,
                         onPaintResolved: { paint in
                             heroPaint = paint
                             KinoAmbientLight.shared.update(from: paint)
@@ -209,20 +210,19 @@ struct WatchNowView: View {
 
                             pinnedSourcesAndShortcutsShelf
                         }
-                        .padding(.top, 10)
-                        .kinoDockClearance(sidebar: 44, extra: 18)
+                        .padding(.top, 18)
+                        .background(
+                            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                .fill(canvasColor)
+                                .ignoresSafeArea(edges: .bottom)
+                        )
+                        .kinoDockClearance(sidebar: 52, extra: 34)
                     }
                 }
                 .coordinateSpace(name: "watchNowScroll")
                 .onPreferenceChange(WatchNowScrollOffsetKey.self) { value in
-                    if heroRestOffset == nil || Date() < heroRestDeadline {
-                        if heroRestOffset == nil || abs(value - (heroRestOffset ?? 0)) > 0.5 {
-                            heroRestOffset = value
-                        }
-                    }
-                    heroScroll.update(
+                    heroScrollBox.model.updateFromScroll(
                         rawOffset: value,
-                        restOffset: heroRestOffset ?? value,
                         stageHeight: heroStageHeight
                     )
                 }
@@ -234,6 +234,7 @@ struct WatchNowView: View {
                 .ignoresSafeArea(edges: .top)
                 .kinoSoftScrollEdge()
             }
+            .kinoPageEntrance(offsetY: 8)
             .readViewportWidth($viewportWidth)
             .navigationDestination(for: Route.self) { route in
                 switch route {
@@ -241,14 +242,24 @@ struct WatchNowView: View {
                     VodDetailView(item: payload.item, initialAlternatives: payload.initialAlternatives)
                 case .biliDetail(let target):
                     BilibiliDetailView(target: target)
+                case .biliSearch:
+                    BilibiliSearchView(session: embeddedBiliSearchSession) { target in
+                        navPath.append(.biliDetail(target))
+                    }
                 case .cinema:
                     CinemaView(isEmbedded: true) { payload in
                         navPath.append(.vodDetail(payload))
                     }
                 case .bilibili:
-                    BilibiliView(isEmbedded: true) { target in
-                        navPath.append(.biliDetail(target))
-                    }
+                    BilibiliView(
+                        isEmbedded: true,
+                        onOpenDetail: { target in
+                            navPath.append(.biliDetail(target))
+                        },
+                        onOpenSearch: {
+                            navPath.append(.biliSearch)
+                        }
+                    )
                 case .offlineDownloads:
                     OfflineDownloadsView()
                 case .cloudFiles:
@@ -303,13 +314,12 @@ struct WatchNowView: View {
 
     private var heroSection: some View {
         let hPad = KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular)
-        let contentStartsBelowSafeArea = (heroRestOffset ?? 0) > 1
         return VStack(spacing: 0) {
             topBarOverlay
-                .padding(.top, contentStartsBelowSafeArea ? 6 : (horizontalSizeClass == .regular ? 20 : 54))
+                .padding(.top, horizontalSizeClass == .regular ? 22 : 56)
                 .padding(.horizontal, hPad)
 
-            Spacer(minLength: 20)
+            Spacer(minLength: 16)
 
             if upNextEntries.isEmpty {
                 emptyHeroContent
@@ -321,26 +331,38 @@ struct WatchNowView: View {
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
-                .frame(height: 262)
+                .frame(height: 296)
 
                 if upNextEntries.count > 1 {
                     heroPageDots
-                        .padding(.top, 4)
+                        .padding(.top, 6)
                 }
             }
         }
-        .padding(.bottom, 20)
-        .frame(height: max(340, heroStageHeight - (heroRestOffset ?? 0)))
+        .padding(.bottom, 24)
+        .frame(height: heroStageHeight)
     }
 
     private var topBarOverlay: some View {
-        HStack {
+        let pillFill = glassTheme == .daylight ? Color.white.opacity(0.90) : Color(hex: 0x111520).opacity(0.72)
+        let pillInk = glassTheme == .daylight ? Color(hex: 0x15181F) : Color.white
+        let pillBorder = glassTheme == .daylight ? Color.black.opacity(0.08) : Color.white.opacity(0.18)
+
+        return HStack {
             Text("现在观看")
-                .font(.system(size: 17, weight: .semibold, design: .rounded))
-                .foregroundStyle(KinoTheme.Palette.textPrimary)
+                .font(.system(size: 16.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(pillInk)
                 .padding(.horizontal, 16)
-                .padding(.vertical, 9)
-                .kinoLiquidGlass(interactive: false, in: Capsule(style: .continuous))
+                .padding(.vertical, 8.5)
+                .background {
+                    Capsule(style: .continuous)
+                        .fill(pillFill)
+                        .overlay {
+                            Capsule(style: .continuous)
+                                .strokeBorder(pillBorder, lineWidth: 0.6)
+                        }
+                }
+                .shadow(color: Color.black.opacity(glassTheme == .daylight ? 0.14 : 0.30), radius: 8, x: 0, y: 3)
 
             Spacer()
 
@@ -376,37 +398,50 @@ struct WatchNowView: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    .foregroundStyle(pillInk)
                     .frame(width: 40, height: 40)
-                    .kinoLiquidGlass(interactive: true, in: Circle())
+                    .background {
+                        Circle()
+                            .fill(pillFill)
+                            .overlay {
+                                Circle().strokeBorder(pillBorder, lineWidth: 0.6)
+                            }
+                    }
+                    .shadow(color: Color.black.opacity(glassTheme == .daylight ? 0.14 : 0.30), radius: 8, x: 0, y: 3)
             }
         }
     }
 
     private func heroEntryContent(_ entry: WatchNowEntry) -> some View {
-        VStack(spacing: 9) {
+        VStack(spacing: 10) {
+            Spacer(minLength: 0)
+
             Text(entry.kind == .bilibili ? "继续观看 · 哔哩哔哩" : "继续观看 · \(entry.sourceName)")
                 .font(.system(size: 12, weight: .semibold, design: .rounded))
                 .tracking(0.6)
-                .foregroundStyle(secondaryInk)
+                .foregroundStyle(Color.white.opacity(0.90))
+                .shadow(color: Color.black.opacity(0.45), radius: 4, x: 0, y: 1)
                 .lineLimit(1)
-                .padding(.horizontal, 32)
+                .padding(.horizontal, 24)
 
             Text(entry.title)
-                .font(KinoTheme.Typography.heroDisplay)
-                .foregroundStyle(primaryInk)
+                .font(.system(size: horizontalSizeClass == .regular ? 34 : 28, weight: .bold, design: .rounded))
+                .foregroundStyle(Color.white)
+                .shadow(color: Color.black.opacity(0.50), radius: 8, x: 0, y: 2)
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
-                .minimumScaleFactor(0.8)
-                .padding(.horizontal, 24)
+                .minimumScaleFactor(0.75)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 20)
 
             let episode = KinoEpisodeTitle.clean(entry.episodeLabel)
             if !episode.isEmpty {
                 Text(episode)
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(secondaryInk)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.90))
+                    .shadow(color: Color.black.opacity(0.45), radius: 4, x: 0, y: 1)
                     .lineLimit(1)
-                    .padding(.horizontal, 32)
+                    .padding(.horizontal, 24)
             }
 
             KinoCapsulePlayButton(
@@ -423,23 +458,24 @@ struct WatchNowView: View {
                     GeometryReader { barGeo in
                         ZStack(alignment: .leading) {
                             Capsule(style: .continuous)
-                                .fill(primaryInk.opacity(0.20))
+                                .fill(Color.white.opacity(0.28))
                             Capsule(style: .continuous)
-                                .fill(primaryInk.opacity(0.88))
+                                .fill(Color.white)
                                 .frame(width: max(4, barGeo.size.width * entry.progressFraction))
                         }
                     }
                     .frame(width: 120, height: 3.5)
 
                     Text(entry.resumeTimeText)
-                        .font(.system(size: 11.5, weight: .medium, design: .rounded).monospacedDigit())
-                        .foregroundStyle(secondaryInk)
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(Color.white.opacity(0.92))
+                        .shadow(color: Color.black.opacity(0.45), radius: 3, x: 0, y: 1)
                         .lineLimit(1)
                 }
                 .padding(.top, 2)
             }
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
 
     private var emptyHeroContent: some View {
@@ -492,8 +528,9 @@ struct WatchNowView: View {
         HStack(spacing: 6) {
             ForEach(0..<upNextEntries.count, id: \.self) { idx in
                 Capsule(style: .continuous)
-                    .fill(idx == safeHeroIndex ? primaryInk : primaryInk.opacity(0.30))
-                    .frame(width: idx == safeHeroIndex ? 16 : 6, height: 6)
+                    .fill(idx == safeHeroIndex ? Color.white : Color.white.opacity(0.42))
+                    .frame(width: idx == safeHeroIndex ? 18 : 6, height: 6)
+                    .shadow(color: Color.black.opacity(0.32), radius: 3, x: 0, y: 1)
                     .animation(KinoTheme.Motion.snappy, value: selectedHeroIndex)
             }
         }

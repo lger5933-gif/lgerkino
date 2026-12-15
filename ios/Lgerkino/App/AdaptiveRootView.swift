@@ -128,13 +128,14 @@ struct AdaptiveRootView: View {
                         .environment(\.kinoIsTabActive, isActive)
                         .environment(\.kinoOverrideViewportWidth, isActive ? contentWidth : nil)
                         .opacity(isActive ? 1 : 0)
+                        .offset(y: isActive ? 0 : 6)
                         .allowsHitTesting(isActive)
                         .accessibilityHidden(!isActive)
                         .zIndex(isActive ? 1 : 0)
+                        .animation(KinoTheme.Motion.pageTransition, value: isActive)
                 }
             }
         }
-        .animation(.easeOut(duration: 0.12), value: container.selectedTab)
     }
 
     @ViewBuilder
@@ -166,13 +167,29 @@ struct AdaptiveRootView: View {
         let hasHomeIndicator = bottomSafeArea > 0
         let dockBottomPadding: CGFloat = hasHomeIndicator ? (isCenteredIsland ? 10 : 4) : 12
         let showDock = container.isRootTabBarVisible && !isKeyboardVisible
-        // dock (56) + its bottom padding + breathing room, measured from the safe area
-        let chromeInset: CGFloat = container.isRootTabBarVisible ? 56 + dockBottomPadding + 22 : 0
+        // Generous clearance: dock (56) + bottom padding + 46pt safe breathing room so bottom rows never sit under the bar.
+        let chromeInset: CGFloat = container.isRootTabBarVisible ? 56 + dockBottomPadding + 46 : 0
         return ZStack(alignment: .bottom) {
             persistentTabStage()
                 .environment(\.kinoBottomChromeInset, chromeInset)
 
             if showDock {
+                // Soft bottom canvas fade veil so scrolling text/posters dissolve cleanly behind the floating bar.
+                LinearGradient(
+                    stops: [
+                        .init(color: KinoTheme.Palette.canvas.opacity(0.0), location: 0.0),
+                        .init(color: KinoTheme.Palette.canvas.opacity(0.76), location: 0.50),
+                        .init(color: KinoTheme.Palette.canvas.opacity(0.96), location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 68 + dockBottomPadding + max(bottomSafeArea, 18))
+                .frame(maxWidth: .infinity)
+                .ignoresSafeArea(edges: .bottom)
+                .allowsHitTesting(false)
+                .transition(.opacity)
+
                 FloatingGlassDock(
                     tabs: container.dockTabs,
                     selectedTab: container.selectedTab,
@@ -531,12 +548,36 @@ private struct FloatingGlassDock: View {
                 }
             }
             .simultaneousGesture(scrubGesture)
-            .kinoLiquidGlass(
-                tint: isTranslucent ? Color?.none : Color(hex: 0x0B101C).opacity(0.36),
-                interactive: true,
-                in: Capsule(style: .continuous)
+            .background {
+                if glassTheme == .daylight {
+                    Capsule(style: .continuous)
+                        .fill(.thickMaterial)
+                        .overlay {
+                            Capsule(style: .continuous)
+                                .fill(Color.white.opacity(0.84))
+                        }
+                        .overlay {
+                            Capsule(style: .continuous)
+                                .strokeBorder(Color.black.opacity(0.08), lineWidth: 0.7)
+                        }
+                } else {
+                    Capsule(style: .continuous)
+                        .fill(.regularMaterial)
+                        .overlay {
+                            Capsule(style: .continuous)
+                                .fill(Color(hex: 0x0B101C).opacity(glassTheme == .translucent ? 0.56 : 0.78))
+                        }
+                        .overlay {
+                            Capsule(style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.65)
+                        }
+                }
+            }
+            .clipShape(Capsule(style: .continuous))
+            .shadow(
+                color: Color.black.opacity(glassTheme == .daylight ? 0.10 : 0.36),
+                radius: 16, x: 0, y: 6
             )
-            .modifier(DockDepthModifier(theme: glassTheme))
         }
     }
 

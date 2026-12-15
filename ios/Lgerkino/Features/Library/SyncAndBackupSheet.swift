@@ -1,12 +1,11 @@
-import CoreImage
-import CoreImage.CIFilterBuiltins
+import AuthenticationServices
 import SwiftUI
 import UniformTypeIdentifiers
 #if canImport(UIKit)
 import UIKit
 #endif
 
-/// SwiftUI `FileDocument` wrapper for exporting portable `lgerkino-backup.json` (compatible with AirDrop / Files).
+/// SwiftUI `FileDocument` wrapper for exporting portable `lgerkino-backup.json` (compatible with AirDrop / Files / iCloud Drive).
 struct CinemaBackupFileDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.json] }
     var data: Data
@@ -24,817 +23,466 @@ struct CinemaBackupFileDocument: FileDocument {
     }
 }
 
-/// Dedicated iPhone ↔ iPad Sync Center (zero PC dependency, zero paid Apple entitlements):
-/// 1. Same-Wi-Fi LAN Peer Direct Sync (Bonjour auto-discovery + 6-digit PIN + QR code)
-/// 2. Cross-network Cloud Sync (GitHub Private Gist & WebDAV Nutstore/Alist/NAS with tombstone-aware merge & overwrite)
-/// 3. AirDrop / Files JSON Import & Export + Clipboard Paste
+/// Minimalist iCloud Sync & Local Backup Center:
+/// 1. iCloud / Sign in with Apple Account & Status Card
+/// 2. Dual-mode iCloud Sync (Native CloudKit Private DB primary, zero-crash iCloud Drive Document fallback for sideloaded builds)
+/// 3. Portable Local JSON Backup Import / Export
 struct SyncAndBackupSheet: View {
     @EnvironmentObject private var container: AppContainer
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.kinoGlassTheme) private var rawTheme
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.kinoAccentPalette) private var accentPalette
 
-    enum SyncTab: String, CaseIterable, Identifiable {
-        case lanPeer = "局域网直连"
-        case cloud = "云端同步"
-        case files = "文件/隔空投送"
-        var id: String { rawValue }
-    }
-
-    enum CloudProvider: String, CaseIterable, Identifiable {
-        case githubGist = "GitHub 私有云"
-        case webdav = "WebDAV 网盘"
-        var id: String { rawValue }
-    }
-
-    @State private var selectedTab: SyncTab = .lanPeer
-    @State private var cloudProvider: CloudProvider = .githubGist
-
-    // LAN Peer Sync state
-    @StateObject private var lanHost = LANPeerSyncHost()
-    @StateObject private var lanClient = LANPeerSyncClient()
-    @State private var peerAddressInput: String = ""
-    @State private var peerPinInput: String = ""
-    @State private var isSyncingLAN: Bool = false
-
-    // GitHub Private Gist state
-    @State private var githubToken: String = ""
-    @State private var gistId: String = ""
-    @State private var gistAutoSyncOnLaunch: Bool = false
-    @State private var isTestingGist: Bool = false
-    @State private var isSyncingGist: Bool = false
-
-    // WebDAV form state
-    @State private var serverURL: String = ""
-    @State private var username: String = ""
-    @State private var password: String = ""
-    @State private var remotePath: String = "/Lgerkino/cinema-store.json"
     @State private var autoSyncOnLaunch: Bool = false
-    @State private var isTestingWebDAV: Bool = false
-    @State private var isSyncingWebDAV: Bool = false
-
-    // File import/export state
-    @State private var showingFileImporter: Bool = false
-    @State private var showingFileExporter: Bool = false
-    @State private var showingPasteSheet: Bool = false
-    @State private var exportDocument: CinemaBackupFileDocument = CinemaBackupFileDocument()
-    @State private var mergeOnImport: Bool = true
-
+    @State private var isSyncing: Bool = false
+    @State private var isSigningIn: Bool = false
+    @State private var isRefreshingAccount: Bool = false
     @State private var statusBanner: String?
-    @State private var statusIsError: Bool = false
+    @State private var isErrorBanner: Bool = false
+    @State private var didAppear: Bool = false
+
+    // iCloud Drive file binding (fallback mode)
+    @State private var showingDriveBinder: Bool = false
+    @State private var showingDriveCreator: Bool = false
+    @State private var driveExportDoc = CinemaBackupFileDocument()
+
+    // Local JSON Backup
+    @State private var showingJSONExporter: Bool = false
+    @State private var showingJSONImporter: Bool = false
+    @State private var exportDoc = CinemaBackupFileDocument()
+
+    private var theme: KinoGlassTheme { rawTheme.resolved(for: colorScheme) }
+    private var iCloud: ICloudSyncService { container.iCloudSyncService }
 
     var body: some View {
         NavigationStack {
             ZStack {
-                ObsidianBackdrop(accentIntensity: 0.74)
+                ObsidianBackdrop(accentIntensity: 0.45)
 
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 18) {
+                        iCloudAccountCard
+                        iCloudSyncCard
+                        localJSONBackupCard
+
                         if let statusBanner {
-                            bannerCard(text: statusBanner, isError: statusIsError)
-                        }
-
-                        if !container.store.localLoopbackCatVodSubscriptions.isEmpty {
-                            legacyDesktopCleanupCard
-                        }
-
-                        Picker("同步方式", selection: $selectedTab) {
-                            ForEach(SyncTab.allCases) { tab in
-                                Text(tab.rawValue).tag(tab)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-
-                        switch selectedTab {
-                        case .lanPeer:
-                            lanPeerSection
-                        case .cloud:
-                            cloudSyncSection
-                        case .files:
-                            fileTransferSection
+                            statusBannerView(statusBanner, isError: isErrorBanner)
+                                .transition(.opacity.combined(with: .move(edge: .bottom)))
                         }
                     }
-                    .padding(18)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 14)
+                    .padding(.bottom, 36)
+                    .opacity(didAppear ? 1 : 0)
+                    .offset(y: didAppear ? 0 : 10)
+                    .animation(KinoTheme.Motion.pageTransition, value: didAppear)
                 }
             }
-            .navigationTitle("手机 ↔ 平板同步")
+            .navigationTitle("iCloud 同步与备份")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("完成") {
-                        lanHost.stop()
-                        lanClient.stopBrowsing()
-                        dismiss()
-                    }
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                        .fontWeight(.semibold)
+                        .foregroundStyle(accentPalette.primary)
                 }
             }
+            .onAppear {
+                autoSyncOnLaunch = container.store.iCloudSyncConfig.autoSyncOnLaunch
+                didAppear = true
+                Task {
+                    isRefreshingAccount = true
+                    _ = await iCloud.refreshAccountStatus()
+                    isRefreshingAccount = false
+                }
+            }
+            .onChange(of: autoSyncOnLaunch) { enabled in
+                var cfg = container.store.iCloudSyncConfig
+                cfg.autoSyncOnLaunch = enabled
+                container.store.iCloudSyncConfig = cfg
+            }
+            // Bind existing iCloud Drive JSON file (sideload fallback)
             .fileImporter(
-                isPresented: $showingFileImporter,
-                allowedContentTypes: [.json, .plainText],
+                isPresented: $showingDriveBinder,
+                allowedContentTypes: [.json],
                 allowsMultipleSelection: false
             ) { result in
-                handleImportedFile(result)
+                handleDriveFileSelection(result)
             }
+            // Create a fresh sync JSON inside iCloud Drive first
             .fileExporter(
-                isPresented: $showingFileExporter,
-                document: exportDocument,
+                isPresented: $showingDriveCreator,
+                document: driveExportDoc,
                 contentType: .json,
-                defaultFilename: "lgerkino-backup"
+                defaultFilename: ICloudSyncService.defaultSyncFileName
             ) { result in
                 switch result {
-                case .success:
-                    KinoHaptics.shared.success()
-                    showStatus("已导出备份文件（lgerkino-backup.json），可通过隔空投送传给另一台设备", isError: false)
+                case .success(let url):
+                    do {
+                        try iCloud.bindDriveSyncFile(url: url, store: container.store)
+                        showStatus("已在 iCloud 云盘创建并绑定同步文件：\(url.lastPathComponent)", isError: false)
+                    } catch {
+                        showStatus("文件已导出，但自动绑定失败，请再点一次「绑定已有文件」：\(error.localizedDescription)", isError: true)
+                    }
                 case .failure(let error):
-                    KinoHaptics.shared.error()
+                    showStatus("创建同步文件取消或失败：\(error.localizedDescription)", isError: true)
+                }
+            }
+            // Local JSON backup exporter
+            .fileExporter(
+                isPresented: $showingJSONExporter,
+                document: exportDoc,
+                contentType: .json,
+                defaultFilename: "lgerkino-backup-\(formattedDateStamp()).json"
+            ) { result in
+                switch result {
+                case .success(let url):
+                    showStatus("本地备份已导出：\(url.lastPathComponent)", isError: false)
+                case .failure(let error):
                     showStatus("导出失败：\(error.localizedDescription)", isError: true)
                 }
             }
-            .sheet(isPresented: $showingPasteSheet) {
-                PasteJSONImportSheet(mergeWithExisting: mergeOnImport) { summary in
-                    showStatus(formatImportSummary(summary), isError: false)
-                }
-                .environmentObject(container)
+            // Local JSON backup importer
+            .fileImporter(
+                isPresented: $showingJSONImporter,
+                allowedContentTypes: [.json],
+                allowsMultipleSelection: false
+            ) { result in
+                handleLocalBackupImport(result)
             }
-        }
-        .kinoThemedColorScheme()
-        .onAppear {
-            loadPersistedSyncConfigs()
-            lanClient.startBrowsing()
-        }
-        .onDisappear {
-            lanHost.stop()
-            lanClient.stopBrowsing()
         }
     }
 
-    // MARK: - Top Alerts
+    // MARK: - 1. iCloud / Apple Account Card
 
-    private func bannerCard(text: String, isError: Bool) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .foregroundStyle(isError ? KinoTheme.Palette.amber : KinoTheme.Palette.onlineGreen)
-            Text(text)
-                .font(KinoTheme.Typography.meta)
-                .foregroundStyle(KinoTheme.Palette.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-        }
-        .padding(13)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.86, highlighted: isError)
-    }
-
-    private var legacyDesktopCleanupCard: some View {
-        let count = container.store.localLoopbackCatVodSubscriptions.count
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "trash.slash.circle.fill")
-                    .foregroundStyle(KinoTheme.Palette.amberBright)
-                Text("发现 \(count) 个旧版电脑端 127.0.0.1 订阅")
-                    .font(KinoTheme.Typography.cardTitle)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
-            }
-            Text("清理后可同步给另一台设备，手机与平板均无需再依赖电脑端服务。")
-                .font(KinoTheme.Typography.meta)
-                .foregroundStyle(KinoTheme.Palette.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            KinoAmberButton("一键清理旧版电脑 127.0.0.1 源", icon: "trash") {
-                let removed = container.store.removeAllLoopbackCatVodSubscriptions()
-                KinoHaptics.shared.success()
-                showStatus("已清理 \(removed) 个旧版 127.0.0.1 订阅，建议随后执行一次同步以同步清理另一台设备", isError: false)
-            }
-        }
-        .padding(15)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.84, highlighted: true)
-    }
-
-    // MARK: - Tab 1: Same-Wi-Fi iPhone <-> iPad Direct Sync
-
-    private var lanPeerSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            // Card A: Host (This device shares)
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    KinoSectionHeader("第一步：在其中一台设备开启共享", badge: lanHost.isHosting ? "共享中" : "免账号")
+    private var iCloudAccountCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(accentPalette.primary.opacity(0.12))
+                        .frame(width: 46, height: 46)
+                    Image(systemName: iCloud.activeMode == .nativeCloudKit ? "icloud.fill" : "icloud.and.arrow.up.fill")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(accentPalette.primary)
                 }
 
-                Text("iPhone 与 iPad 连在同一 Wi-Fi 时，在一台设备开启共享，另一台设备会自动发现并一键同步全部订阅源、配置中心网盘挂载、观看历史、收藏与直播源。")
-                    .font(KinoTheme.Typography.meta)
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(iCloud.accountProfile?.displayName ?? iCloud.accountState.title)
+                            .font(.system(size: 16, weight: .semibold, design: .rounded))
+                            .foregroundStyle(KinoTheme.Palette.textPrimary)
 
-                if lanHost.isHosting, let hostURL = lanHost.hostURL {
-                    HStack(alignment: .center, spacing: 14) {
-                        if let qrPayload = lanHost.qrPayload,
-                           let qrImage = generateQRImage(from: qrPayload.encodedString) {
-                            Image(uiImage: qrImage)
-                                .interpolation(.none)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(width: 108, height: 108)
-                                .padding(6)
-                                .background(Color.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }
-
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("6 位数字配对码")
-                                .font(KinoTheme.Typography.micro)
-                                .foregroundStyle(KinoTheme.Palette.textTertiary)
-                            Text(lanHost.pin)
-                                .font(.system(size: 28, weight: .bold, design: .monospaced))
-                                .foregroundStyle(KinoTheme.Palette.amberBright)
-                                .tracking(3)
-
-                            Text(hostURL)
-                                .font(KinoTheme.Typography.telemetry)
-                                .foregroundStyle(KinoTheme.Palette.textSecondary)
-                                .lineLimit(1)
-
-                            #if canImport(UIKit)
-                            Button {
-                                if let code = lanHost.qrPayload?.encodedString {
-                                    UIPasteboard.general.string = code
-                                    KinoHaptics.shared.success()
-                                    showStatus("已复制配对链接，可直接粘贴到另一台设备的「快速配对」框中", isError: false)
-                                }
-                            } label: {
-                                Label("复制配对码链接", systemImage: "doc.on.doc")
-                                    .font(KinoTheme.Typography.micro)
-                                    .foregroundStyle(KinoTheme.Palette.amberBright)
-                            }
-                            #endif
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(12)
-                    .background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-                    if let msg = lanHost.lastActivityMessage {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(KinoTheme.Palette.onlineGreen)
-                                .frame(width: 6, height: 6)
-                            Text(msg)
-                                .font(KinoTheme.Typography.meta)
-                                .foregroundStyle(KinoTheme.Palette.textSecondary)
-                        }
+                        Text(iCloud.activeMode.shortBadge)
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(accentPalette.primary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(accentPalette.primary.opacity(0.11), in: Capsule())
                     }
 
-                    KinoGlassButton("停止共享", icon: "stop.circle") {
-                        lanHost.stop()
-                    }
-                } else {
-                    KinoAmberButton("开启本机局域网同步共享", icon: "iphone.and.arrow.forward") {
-                        do {
-                            try lanHost.start(store: container.store)
-                            KinoHaptics.shared.success()
-                        } catch {
-                            KinoHaptics.shared.error()
-                            showStatus(error.localizedDescription, isError: true)
-                        }
+                    if let email = iCloud.accountProfile?.email, !email.isEmpty {
+                        Text(email)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                    } else {
+                        Text(iCloud.accountState.detail)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-            }
-            .padding(16)
-            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.78)
 
-            // Card B: Client (Connect to peer)
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    KinoSectionHeader("第二步：在另一台设备连接并同步", badge: lanClient.isBrowsing ? "自动发现中" : "Wi-Fi")
-                    Spacer()
-                    Button {
-                        lanClient.startBrowsing()
+                Spacer(minLength: 0)
+            }
+
+            Divider().opacity(0.45)
+
+            HStack(spacing: 10) {
+                if iCloud.accountProfile != nil {
+                    KinoGlassButton("退出 Apple 登录", icon: "rectangle.portrait.and.arrow.right") {
                         KinoHaptics.shared.tap()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(KinoTheme.Palette.amberBright)
-                    }
-                }
-
-                if !lanClient.discoveredPeers.isEmpty {
-                    VStack(spacing: 8) {
-                        ForEach(lanClient.discoveredPeers) { peer in
-                            Button {
-                                KinoHaptics.shared.selection()
-                                peerAddressInput = peer.baseURL
-                                showStatus("已选中「\(peer.name)」，请输入对方屏幕上的 6 位配对码后点击同步", isError: false)
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: peer.deviceCategory == "iPad" ? "ipad" : "iphone")
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(KinoTheme.Palette.onlineGreen)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(peer.name)
-                                            .font(KinoTheme.Typography.cardTitle)
-                                            .foregroundStyle(KinoTheme.Palette.textPrimary)
-                                        Text(peer.baseURL)
-                                            .font(KinoTheme.Typography.micro)
-                                            .foregroundStyle(KinoTheme.Palette.textTertiary)
-                                    }
-                                    Spacer()
-                                    Text(peerAddressInput == peer.baseURL ? "已选中" : "点击选择")
-                                        .font(KinoTheme.Typography.metaMedium)
-                                        .foregroundStyle(KinoTheme.Palette.amberBright)
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 10)
-                                .kinoGlassCard(
-                                    cornerRadius: KinoTheme.Radius.small,
-                                    tintOpacity: 0.82,
-                                    highlighted: peerAddressInput == peer.baseURL
-                                )
-                            }
-                            .buttonStyle(KinoPressButtonStyle(scale: 0.98, triggerHaptic: false))
-                        }
+                        iCloud.signOutAppleAccount()
+                        showStatus("已退出 Apple 账户登录状态", isError: false)
                     }
                 } else {
-                    Text("正在自动搜索同 Wi-Fi 下开启共享的 iPhone / iPad，也可以在下方手动填写对方地址与 6 位配对码。")
-                        .font(KinoTheme.Typography.meta)
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-                }
-
-                HStack(spacing: 8) {
-                    inputRow(title: "对方地址或配对链接", placeholder: "192.168.1.x:端口 或 lgerkino-sync://...", text: $peerAddressInput)
-                        .onChange(of: peerAddressInput) { newVal in
-                            if let parsed = LANPeerQRPayload.parse(newVal) {
-                                peerAddressInput = parsed.baseURL
-                                peerPinInput = parsed.pin
-                            }
-                        }
-                }
-
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("6 位配对码")
-                        .font(KinoTheme.Typography.metaMedium)
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-                    TextField("输入另一台设备显示的 6 位数字", text: $peerPinInput)
-                        .font(.system(size: 16, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
-                        .keyboardType(.numberPad)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .kinoGlassCard(cornerRadius: KinoTheme.Radius.small, tintOpacity: 0.78)
-                }
-
-                KinoAmberButton(isSyncingLAN ? "正在直连同步..." : "双向智能合并（推荐）", icon: "arrow.triangle.2.circlepath") {
-                    Task { await runLANPeerSync(mode: .bidirectionalMerge) }
-                }
-                .frame(maxWidth: .infinity)
-                .disabled(isSyncingLAN || peerAddressInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || peerPinInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                HStack(spacing: 10) {
-                    KinoGlassButton("拉取覆盖本机", icon: "arrow.down.circle") {
-                        Task { await runLANPeerSync(mode: .pullOverwriteLocal) }
-                    }
-                    .disabled(isSyncingLAN || peerAddressInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || peerPinInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                    KinoGlassButton("推送覆盖对方", icon: "arrow.up.circle") {
-                        Task { await runLANPeerSync(mode: .pushOverwriteRemote) }
-                    }
-                    .disabled(isSyncingLAN || peerAddressInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || peerPinInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            .padding(16)
-            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.76)
-        }
-    }
-
-    // MARK: - Tab 2: Cross-Network Cloud Sync (GitHub Private Gist + WebDAV)
-
-    private var cloudSyncSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                ForEach(CloudProvider.allCases) { provider in
-                    let isSelected = cloudProvider == provider
                     Button {
-                        KinoHaptics.shared.selection()
-                        withAnimation(KinoTheme.Motion.standard) {
-                            cloudProvider = provider
+                        KinoHaptics.shared.tap()
+                        Task { await performAppleSignIn() }
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: "apple.logo")
+                                .font(.system(size: 14, weight: .semibold))
+                            Text(isSigningIn ? "正在验证 Apple ID…" : "通过 Apple / iCloud 登录")
+                                .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                        }
+                        .foregroundStyle(theme == .daylight ? .white : .black)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(theme == .daylight ? Color(hex: 0x111318) : Color.white)
+                        )
+                    }
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.98, triggerHaptic: false))
+                    .disabled(isSigningIn)
+                }
+
+                if iCloud.activeMode == .nativeCloudKit && iCloud.accountState == .noAccount {
+                    KinoGlassButton("去系统设置", icon: "gear") {
+                        openSystemSettings()
+                    }
+                } else {
+                    Button {
+                        KinoHaptics.shared.tap()
+                        Task {
+                            isRefreshingAccount = true
+                            let state = await iCloud.refreshAccountStatus()
+                            isRefreshingAccount = false
+                            showStatus("iCloud 状态：\(state.title)", isError: state == .noAccount || state == .restricted)
                         }
                     } label: {
-                        Text(provider.rawValue)
-                            .font(KinoTheme.Typography.metaMedium)
-                            .foregroundStyle(isSelected ? Color(hex: 0x0B0C10) : KinoTheme.Palette.textSecondary)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .background {
-                                Capsule(style: .continuous)
-                                    .fill(
-                                        isSelected
-                                            ? AnyShapeStyle(KinoTheme.Palette.amberButtonGradient)
-                                            : AnyShapeStyle(KinoTheme.Palette.surfaceElevated)
-                                    )
-                            }
+                        Image(systemName: isRefreshingAccount ? "arrow.triangle.2.circlepath.circle.fill" : "arrow.clockwise")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                            .frame(width: 42, height: 42)
+                            .kinoGlassCard(cornerRadius: 12, tintOpacity: 0.72)
                     }
-                    .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
+                    .accessibilityLabel("刷新 iCloud 状态")
                 }
-                Spacer()
-            }
-
-            if cloudProvider == .githubGist {
-                githubGistCard
-            } else {
-                webdavSyncCard
-            }
-        }
-    }
-
-    private var githubGistCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                KinoSectionHeader("GitHub 私有 Gist 云同步", badge: "KEYCHAIN 加密")
-            }
-
-            Text("无需第三方网盘：在 GitHub 创建一个勾选「gist」权限的 Personal Access Token 填入 iPhone 和 iPad，数据自动存入你的私有 Gist（仅自己可见），出门在外 5G 也能双端无缝同步。")
-                .font(KinoTheme.Typography.meta)
-                .foregroundStyle(KinoTheme.Palette.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            VStack(alignment: .leading, spacing: 5) {
-                Text("GitHub Token（仅存于本机 Keychain）")
-                    .font(KinoTheme.Typography.metaMedium)
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
-                SecureField("ghp_... 或 github_pat_...", text: $githubToken)
-                    .font(KinoTheme.Typography.body)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.small, tintOpacity: 0.78)
-            }
-
-            inputRow(title: "私有 Gist ID（留空则自动发现或新建）", placeholder: "首次同步后自动填充", text: $gistId)
-
-            Toggle(isOn: $gistAutoSyncOnLaunch) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("启动时自动同步 iPhone / iPad")
-                        .font(KinoTheme.Typography.cardTitle)
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    Text("打开 App 时静默合并订阅、观看进度与收藏")
-                        .font(KinoTheme.Typography.meta)
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-                }
-            }
-            .tint(KinoTheme.Palette.amber)
-
-            if let summary = container.store.gistSyncConfig.lastSyncSummary {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(KinoTheme.Palette.onlineGreen)
-                        .frame(width: 6, height: 6)
-                    Text(summary)
-                        .font(KinoTheme.Typography.meta)
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-                }
-            }
-
-            HStack(spacing: 10) {
-                KinoGlassButton(isTestingGist ? "验证中..." : "验证 Token", icon: "checkmark.shield") {
-                    Task { await runGistTest() }
-                }
-                .disabled(isTestingGist || isSyncingGist)
-
-                KinoAmberButton(isSyncingGist ? "同步中..." : "双向智能合并", icon: "arrow.triangle.2.circlepath") {
-                    Task { await runGistSync(mode: .bidirectionalMerge) }
-                }
-                .disabled(isTestingGist || isSyncingGist)
-            }
-
-            HStack(spacing: 10) {
-                KinoGlassButton("以本机覆盖云端", icon: "icloud.and.arrow.up") {
-                    Task { await runGistSync(mode: .pushOverwriteRemote) }
-                }
-                .disabled(isTestingGist || isSyncingGist)
-
-                KinoGlassButton("从云端拉取覆盖", icon: "icloud.and.arrow.down") {
-                    Task { await runGistSync(mode: .pullOverwriteLocal) }
-                }
-                .disabled(isTestingGist || isSyncingGist)
             }
         }
         .padding(16)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.76)
+        .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.85)
     }
 
-    private var webdavSyncCard: some View {
+    // MARK: - 2. iCloud Sync Actions Card
+
+    private var iCloudSyncCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            KinoSectionHeader("WebDAV 云端双向同步", badge: "KEYCHAIN 加密")
-
-            HStack(spacing: 8) {
-                presetPill("坚果云") {
-                    serverURL = "https://dav.jianguoyun.com/dav/"
-                    remotePath = "/Lgerkino/cinema-store.json"
-                }
-                presetPill("Alist") {
-                    serverURL = "https://your-alist.com/dav/"
-                    remotePath = "/Lgerkino/cinema-store.json"
-                }
-                presetPill("局域网 NAS") {
-                    serverURL = "http://192.168.1.10:5005/"
-                    remotePath = "/Lgerkino/cinema-store.json"
-                }
-            }
-
-            inputRow(title: "服务器地址", placeholder: "https://dav.jianguoyun.com/dav/", text: $serverURL)
-            inputRow(title: "账号", placeholder: "邮箱或用户名", text: $username)
-
-            VStack(alignment: .leading, spacing: 5) {
-                Text("密码 / 应用专用密码（加密存入 Keychain）")
-                    .font(KinoTheme.Typography.metaMedium)
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
-                SecureField("仅存于本机 Keychain，不写入任何 JSON", text: $password)
-                    .font(KinoTheme.Typography.body)
+            HStack {
+                Label("iCloud 数据同步", systemImage: "arrow.triangle.2.circlepath.icloud")
+                    .font(.system(size: 15.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.small, tintOpacity: 0.78)
+                Spacer()
+                Text(iCloud.activeMode.displayTitle)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(KinoTheme.Palette.textTertiary)
             }
 
-            inputRow(title: "远端文件路径", placeholder: "/Lgerkino/cinema-store.json", text: $remotePath)
+            Text("同步片源订阅、观看历史、收藏夹、追剧记忆、已关注主播与 Bilibili 搜索历史（含墓碑删除合并）。")
+                .font(.system(size: 12.5))
+                .foregroundStyle(KinoTheme.Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if iCloud.activeMode == .iCloudDriveDocument {
+                driveBindingPanel
+            }
 
             Toggle(isOn: $autoSyncOnLaunch) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("启动时自动双向合并同步")
-                        .font(KinoTheme.Typography.cardTitle)
+                    Text("启动时静默同步")
+                        .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    Text("iPhone / iPad 打开时静默合并最新观看进度与订阅")
-                        .font(KinoTheme.Typography.meta)
+                    Text("冷启动完成后在后台与 iCloud 自动智能合并，不影响首屏滑动")
+                        .font(.system(size: 11.5))
                         .foregroundStyle(KinoTheme.Palette.textSecondary)
                 }
             }
-            .tint(KinoTheme.Palette.amber)
+            .tint(accentPalette.primary)
 
-            if let summary = container.store.webdavConfig.lastSyncSummary {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(KinoTheme.Palette.onlineGreen)
-                        .frame(width: 6, height: 6)
-                    Text(summary)
-                        .font(KinoTheme.Typography.meta)
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+            if let summary = container.store.iCloudSyncConfig.lastSyncSummary {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.icloud.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(KinoTheme.Palette.onlineGreen)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(summary)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        if let ts = container.store.iCloudSyncConfig.lastSyncAt {
+                            Text("上次同步：\(formatTimestamp(ts))")
+                                .font(.system(size: 11))
+                                .foregroundStyle(KinoTheme.Palette.textTertiary)
+                        }
+                    }
+                    Spacer()
                 }
+                .padding(10)
+                .background(KinoTheme.Palette.surfaceElevated.opacity(0.85), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
 
-            HStack(spacing: 10) {
-                KinoGlassButton(isTestingWebDAV ? "测试中..." : "测试连接", icon: "antenna.radiowaves.left.and.right") {
-                    Task { await runWebDAVTest() }
-                }
-                .disabled(isTestingWebDAV || isSyncingWebDAV)
+            let syncDisabled = isSyncing || (iCloud.activeMode == .iCloudDriveDocument && !container.store.iCloudSyncConfig.hasBoundDriveFile)
 
-                KinoAmberButton(isSyncingWebDAV ? "同步中..." : "双向智能合并", icon: "arrow.triangle.2.circlepath") {
-                    Task { await runWebDAVSync(mode: .bidirectionalMerge) }
-                }
-                .disabled(isTestingWebDAV || isSyncingWebDAV)
+            KinoAmberButton(
+                isSyncing ? "正在与 iCloud 同步…" : "立即双向智能合并（推荐）",
+                icon: "arrow.triangle.2.circlepath"
+            ) {
+                Task { await runICloudSync(direction: .bidirectionalMerge) }
             }
+            .disabled(syncDisabled)
 
             HStack(spacing: 10) {
                 KinoGlassButton("以本机覆盖云端", icon: "icloud.and.arrow.up") {
-                    Task { await runWebDAVSync(mode: .pushOverwriteRemote) }
+                    Task { await runICloudSync(direction: .pushOverwriteRemote) }
                 }
-                .disabled(isTestingWebDAV || isSyncingWebDAV)
+                .disabled(syncDisabled)
 
                 KinoGlassButton("从云端拉取覆盖", icon: "icloud.and.arrow.down") {
-                    Task { await runWebDAVSync(mode: .pullOverwriteLocal) }
+                    Task { await runICloudSync(direction: .pullOverwriteLocal) }
                 }
-                .disabled(isTestingWebDAV || isSyncingWebDAV)
+                .disabled(syncDisabled)
             }
         }
         .padding(16)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.76)
+        .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.85)
     }
 
-    // MARK: - Tab 3: AirDrop / File Import & Export
-
-    private var fileTransferSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            KinoSectionHeader("隔空投送 / 文件备份迁移", badge: "JSON & TXT")
-
-            Text("导出完整配置后可通过隔空投送（AirDrop）直接传给 iPad / iPhone；导入时自动识别 Lgerkino 备份、TVBox / MoonTV JSON 以及批量文本片源。")
-                .font(KinoTheme.Typography.meta)
-                .foregroundStyle(KinoTheme.Palette.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Toggle(isOn: $mergeOnImport) {
+    private var driveBindingPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: container.store.iCloudSyncConfig.hasBoundDriveFile ? "doc.badge.checkmark.fill" : "folder.badge.plus")
+                    .foregroundStyle(container.store.iCloudSyncConfig.hasBoundDriveFile ? KinoTheme.Palette.onlineGreen : accentPalette.primary)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("智能合并导入（推荐）")
-                        .font(KinoTheme.Typography.cardTitle)
+                    Text(container.store.iCloudSyncConfig.hasBoundDriveFile
+                         ? "已绑定 iCloud 云盘文件：\(container.store.iCloudSyncConfig.driveFileName ?? ICloudSyncService.defaultSyncFileName)"
+                         : "未绑定 iCloud 云盘同步文件")
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    Text("按最新时间戳合并历史与收藏，不覆盖本机已有记录")
-                        .font(KinoTheme.Typography.meta)
+                    Text("在系统「文件 → iCloud 云盘」中创建或选择同一个 JSON 文件，多台设备即可免付费证书自动互传同步。")
+                        .font(.system(size: 11.5))
                         .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .tint(KinoTheme.Palette.amber)
 
             HStack(spacing: 10) {
-                KinoAmberButton("导入文件", icon: "square.and.arrow.down") {
-                    showingFileImporter = true
+                KinoGlassButton("新建并绑定云盘文件", icon: "doc.badge.plus") {
+                    KinoHaptics.shared.tap()
+                    if let data = try? CinemaBackupCodec.encode(container.store.document) {
+                        driveExportDoc = CinemaBackupFileDocument(data: data)
+                        showingDriveCreator = true
+                    }
                 }
-                KinoGlassButton("导出 / 隔空投送", icon: "square.and.arrow.up") {
-                    prepareExport()
+
+                KinoGlassButton("绑定已有文件", icon: "folder") {
+                    KinoHaptics.shared.tap()
+                    showingDriveBinder = true
                 }
             }
-
-            Button {
-                KinoHaptics.shared.tap()
-                showingPasteSheet = true
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "doc.on.clipboard")
-                        .font(.system(size: 12.5))
-                    Text("从剪贴板粘贴 JSON 或片源文本导入")
-                        .font(KinoTheme.Typography.metaMedium)
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(accentPalette.primary.opacity(0.06))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(accentPalette.primary.opacity(0.18), lineWidth: 0.7)
                 }
-                .foregroundStyle(KinoTheme.Palette.amberBright)
+        )
+    }
+
+    // MARK: - 3. Local JSON Backup Card
+
+    private var localJSONBackupCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("本地 JSON 备份", systemImage: "doc.text.fill")
+                .font(.system(size: 15.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(KinoTheme.Palette.textPrimary)
+
+            Text("导出完整配置与观影数据 JSON 文件，随时通过隔空投送（AirDrop）或「文件」手动备份恢复。")
+                .font(.system(size: 12.5))
+                .foregroundStyle(KinoTheme.Palette.textSecondary)
+
+            HStack(spacing: 10) {
+                KinoGlassButton("导出本地备份", icon: "square.and.arrow.up") {
+                    KinoHaptics.shared.tap()
+                    if let data = try? CinemaBackupCodec.encode(container.store.document) {
+                        exportDoc = CinemaBackupFileDocument(data: data)
+                        showingJSONExporter = true
+                    } else {
+                        showStatus("备份序列化失败", isError: true)
+                    }
+                }
+
+                KinoGlassButton("导入并合并备份", icon: "square.and.arrow.down") {
+                    KinoHaptics.shared.tap()
+                    showingJSONImporter = true
+                }
             }
         }
         .padding(16)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.76)
+        .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.85)
     }
 
-    // MARK: - Helpers
+    // MARK: - Status Banner
 
-    private func presetPill(_ title: String, action: @escaping () -> Void) -> some View {
-        Button {
-            KinoHaptics.shared.selection()
-            action()
-        } label: {
-            Text(title)
-                .font(KinoTheme.Typography.metaMedium)
-                .foregroundStyle(KinoTheme.Palette.amberBright)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(KinoTheme.Palette.amberGlow, in: Capsule(style: .continuous))
-                .overlay {
-                    Capsule(style: .continuous)
-                        .strokeBorder(KinoTheme.Palette.amberStroke, lineWidth: 0.5)
-                }
-        }
-        .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
-    }
-
-    private func inputRow(title: String, placeholder: String, text: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title)
-                .font(KinoTheme.Typography.metaMedium)
-                .foregroundStyle(KinoTheme.Palette.textSecondary)
-            TextField(placeholder, text: text)
-                .font(KinoTheme.Typography.body)
+    private func statusBannerView(_ text: String, isError: Bool) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                .foregroundStyle(isError ? KinoTheme.Palette.liveRed : KinoTheme.Palette.onlineGreen)
+            Text(text)
+                .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(KinoTheme.Palette.textPrimary)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .kinoGlassCard(cornerRadius: KinoTheme.Radius.small, tintOpacity: 0.78)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
         }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill((isError ? KinoTheme.Palette.liveRed : KinoTheme.Palette.onlineGreen).opacity(0.10))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder((isError ? KinoTheme.Palette.liveRed : KinoTheme.Palette.onlineGreen).opacity(0.28), lineWidth: 0.6)
+                }
+        )
     }
-
-    #if canImport(UIKit)
-    private func generateQRImage(from text: String) -> UIImage? {
-        let context = CIContext()
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(text.utf8)
-        filter.correctionLevel = "M"
-        guard let outputImage = filter.outputImage else { return nil }
-        let scaled = outputImage.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
-        guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else { return nil }
-        return UIImage(cgImage: cgImage)
-    }
-    #endif
 
     // MARK: - Actions
 
-    private func loadPersistedSyncConfigs() {
-        let wd = container.store.webdavConfig
-        serverURL = wd.serverURL
-        username = wd.username
-        remotePath = wd.remotePath.isEmpty ? "/Lgerkino/cinema-store.json" : wd.remotePath
-        autoSyncOnLaunch = wd.autoSyncOnLaunch
-        password = container.webdavService.loadPassword()
-
-        let gc = container.store.gistSyncConfig
-        gistId = gc.gistId
-        gistAutoSyncOnLaunch = gc.autoSyncOnLaunch
-        githubToken = container.gistSyncService.loadToken()
-
-        if wd.isConfigured && !gc.isConfigured {
-            cloudProvider = .webdav
-        }
-    }
-
-    private func runLANPeerSync(mode: SyncDirectionMode) async {
-        isSyncingLAN = true
-        defer { isSyncingLAN = false }
+    private func performAppleSignIn() async {
+        isSigningIn = true
+        defer { isSigningIn = false }
         do {
-            let report = try await lanClient.syncWithPeer(
-                rawAddress: peerAddressInput,
-                pin: peerPinInput,
-                mode: mode,
-                store: container.store
-            )
+            let profile = try await iCloud.signInWithApple()
             KinoHaptics.shared.success()
-            showStatus(report.summaryText, isError: false)
+            showStatus("已登录 Apple 账户：\(profile.displayName)", isError: false)
         } catch {
-            KinoHaptics.shared.error()
             showStatus(error.localizedDescription, isError: true)
         }
     }
 
-    private func saveGistForm() throws {
-        var cfg = container.store.gistSyncConfig
-        cfg.gistId = gistId.trimmingCharacters(in: .whitespacesAndNewlines)
-        cfg.autoSyncOnLaunch = gistAutoSyncOnLaunch
-        container.store.gistSyncConfig = cfg
-        try container.gistSyncService.saveToken(githubToken)
-    }
-
-    private func runGistTest() async {
-        isTestingGist = true
-        defer { isTestingGist = false }
+    private func runICloudSync(direction: ICloudSyncDirection) async {
+        isSyncing = true
+        defer { isSyncing = false }
         do {
-            try saveGistForm()
-            let login = try await container.gistSyncService.testConnection(tokenOverride: githubToken)
-            var cfg = container.store.gistSyncConfig
-            cfg.accountLogin = login
-            container.store.gistSyncConfig = cfg
+            let res = try await iCloud.sync(store: container.store, direction: direction)
             KinoHaptics.shared.success()
-            showStatus("GitHub 账号「\(login)」校验通过，Token 已安全写入本机 Keychain", isError: false)
+            showStatus("同步成功：\(res.summaryText)", isError: false)
         } catch {
-            KinoHaptics.shared.error()
             showStatus(error.localizedDescription, isError: true)
         }
     }
 
-    private func runGistSync(mode: SyncDirectionMode) async {
-        isSyncingGist = true
-        defer { isSyncingGist = false }
-        do {
-            try saveGistForm()
-            let report = try await container.gistSyncService.sync(
-                store: container.store,
-                mode: mode,
-                tokenOverride: githubToken
-            )
-            gistId = report.gistId
-            KinoHaptics.shared.success()
-            showStatus(report.summaryText, isError: false)
-        } catch {
-            KinoHaptics.shared.error()
-            showStatus(error.localizedDescription, isError: true)
+    private func handleDriveFileSelection(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            do {
+                try iCloud.bindDriveSyncFile(url: url, store: container.store)
+                KinoHaptics.shared.success()
+                showStatus("已绑定 iCloud 云盘同步文件：\(url.lastPathComponent)", isError: false)
+            } catch {
+                showStatus("绑定文件失败：\(error.localizedDescription)", isError: true)
+            }
+        case .failure(let error):
+            showStatus("选择文件失败：\(error.localizedDescription)", isError: true)
         }
     }
 
-    private func saveWebDAVForm() throws -> WebDAVConfig {
-        let cfg = WebDAVConfig(
-            serverURL: serverURL.trimmingCharacters(in: .whitespacesAndNewlines),
-            username: username.trimmingCharacters(in: .whitespacesAndNewlines),
-            remotePath: remotePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? "/Lgerkino/cinema-store.json"
-                : remotePath.trimmingCharacters(in: .whitespacesAndNewlines),
-            autoSyncOnLaunch: autoSyncOnLaunch,
-            lastSyncAt: container.store.webdavConfig.lastSyncAt,
-            lastSyncSummary: container.store.webdavConfig.lastSyncSummary
-        )
-        container.store.webdavConfig = cfg
-        try container.webdavService.savePassword(password)
-        return cfg
-    }
-
-    private func runWebDAVTest() async {
-        isTestingWebDAV = true
-        defer { isTestingWebDAV = false }
-        do {
-            let cfg = try saveWebDAVForm()
-            try await container.webdavService.testConnection(config: cfg, passwordOverride: password)
-            KinoHaptics.shared.success()
-            showStatus("WebDAV 连接校验通过，凭证已安全写入 Keychain", isError: false)
-        } catch {
-            KinoHaptics.shared.error()
-            showStatus(error.localizedDescription, isError: true)
-        }
-    }
-
-    private func runWebDAVSync(mode: SyncDirectionMode) async {
-        isSyncingWebDAV = true
-        defer { isSyncingWebDAV = false }
-        do {
-            _ = try saveWebDAVForm()
-            let report = try await container.webdavService.sync(
-                store: container.store,
-                mode: mode,
-                passwordOverride: password
-            )
-            remotePath = container.store.webdavConfig.remotePath
-            KinoHaptics.shared.success()
-            showStatus(report.summaryText, isError: false)
-        } catch {
-            KinoHaptics.shared.error()
-            showStatus(error.localizedDescription, isError: true)
-        }
-    }
-
-    private func handleImportedFile(_ result: Result<[URL], Error>) {
+    private func handleLocalBackupImport(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
             guard let url = urls.first else { return }
@@ -842,105 +490,44 @@ struct SyncAndBackupSheet: View {
             defer { if accessed { url.stopAccessingSecurityScopedResource() } }
             do {
                 let data = try Data(contentsOf: url)
-                let summary = try container.store.importBackupData(data, mergeWithExisting: mergeOnImport)
+                let incoming = try CinemaBackupCodec.decode(data: data)
+                let merged = CinemaBackupCodec.merge(local: container.store.document, incoming: incoming)
+                container.store.replaceDocumentAfterSync(merged)
                 KinoHaptics.shared.success()
-                showStatus(formatImportSummary(summary), isError: false)
+                showStatus("本地备份导入并合并完成（\(merged.subscriptions.count) 订阅 · \(merged.history.count) 历史）", isError: false)
             } catch {
-                KinoHaptics.shared.error()
-                showStatus(error.localizedDescription, isError: true)
+                showStatus("导入备份失败：\(error.localizedDescription)", isError: true)
             }
         case .failure(let error):
-            KinoHaptics.shared.error()
-            showStatus("读取文件失败：\(error.localizedDescription)", isError: true)
+            showStatus("选择备份文件失败：\(error.localizedDescription)", isError: true)
         }
     }
 
-    private func prepareExport() {
-        do {
-            let data = try container.store.exportBackupData()
-            exportDocument = CinemaBackupFileDocument(data: data)
-            showingFileExporter = true
-        } catch {
-            KinoHaptics.shared.error()
-            showStatus("生成备份失败：\(error.localizedDescription)", isError: true)
+    private func openSystemSettings() {
+        #if canImport(UIKit)
+        if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
         }
-    }
-
-    private func formatImportSummary(_ s: BackupImportSummary) -> String {
-        "导入完成：\(s.subscriptionsCount) 订阅 · \(s.cachedSitesCount) 站点 · \(s.historyCount) 历史 · \(s.favoritesCount) 收藏 · \(s.liveSourcesCount) 直播源"
+        #endif
     }
 
     private func showStatus(_ message: String, isError: Bool) {
-        withAnimation(KinoTheme.Motion.standard) {
-            statusIsError = isError
+        withAnimation(KinoTheme.Motion.snappy) {
             statusBanner = message
+            isErrorBanner = isError
         }
     }
-}
 
-// MARK: - Paste JSON / Batch Source Fallback Import Sheet
+    private func formatTimestamp(_ ms: Double) -> String {
+        let date = Date(timeIntervalSince1970: ms / 1000)
+        let f = DateFormatter()
+        f.dateFormat = "MM-dd HH:mm"
+        return f.string(from: date)
+    }
 
-private struct PasteJSONImportSheet: View {
-    @EnvironmentObject private var container: AppContainer
-    @Environment(\.dismiss) private var dismiss
-
-    let mergeWithExisting: Bool
-    let onImported: (BackupImportSummary) -> Void
-
-    @State private var rawJSON: String = ""
-    @State private var errorMsg: String?
-
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                ObsidianBackdrop(accentIntensity: 0.7)
-
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("粘贴 Lgerkino 备份 JSON、TVBox / MoonTV 配置 JSON 或每行「名称,URL」文本，点击即可导入。")
-                        .font(KinoTheme.Typography.meta)
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-
-                    TextEditor(text: $rawJSON)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
-                        .scrollContentBackground(.hidden)
-                        .padding(10)
-                        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.8)
-
-                    if let errorMsg {
-                        Text(errorMsg)
-                            .font(KinoTheme.Typography.meta)
-                            .foregroundStyle(KinoTheme.Palette.liveRed)
-                    }
-
-                    KinoAmberButton("立即解析并导入", icon: "square.and.arrow.down") {
-                        do {
-                            guard let data = rawJSON.data(using: .utf8) else {
-                                throw CinemaBackupError.emptyPayload
-                            }
-                            let summary = try container.store.importBackupData(data, mergeWithExisting: mergeWithExisting)
-                            KinoHaptics.shared.success()
-                            onImported(summary)
-                            dismiss()
-                        } catch {
-                            KinoHaptics.shared.error()
-                            errorMsg = error.localizedDescription
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .disabled(rawJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                .padding(18)
-            }
-            .navigationTitle("粘贴内容导入")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-                }
-            }
-        }
-        .kinoThemedColorScheme()
+    private func formattedDateStamp() -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd-HHmm"
+        return f.string(from: Date())
     }
 }
