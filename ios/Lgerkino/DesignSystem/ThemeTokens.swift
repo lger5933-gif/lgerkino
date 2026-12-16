@@ -55,7 +55,7 @@ public enum KinoGlassTheme: String, CaseIterable, Identifiable, Codable, Sendabl
         switch self {
         case .obsidian: return "暗黑"
         case .translucent: return "通透"
-        case .daylight: return "晨光"
+        case .daylight: return "暖纸"
         }
     }
 
@@ -102,7 +102,7 @@ public enum KinoAccentPalette: String, CaseIterable, Identifiable, Codable, Send
         case .ocean: return "深海蓝"
         case .violet: return "紫罗兰"
         case .mint: return "薄荷青"
-        case .amber: return "琥珀金"
+        case .amber: return "陶土琥珀"
         }
     }
 
@@ -113,7 +113,7 @@ public enum KinoAccentPalette: String, CaseIterable, Identifiable, Codable, Send
         case .ocean: return 0x3B82F6
         case .violet: return 0x8B5CF6
         case .mint: return 0x10B981
-        case .amber: return 0xE5A95C
+        case .amber: return 0xC96442
         }
     }
 
@@ -124,7 +124,7 @@ public enum KinoAccentPalette: String, CaseIterable, Identifiable, Codable, Send
         case .ocean: return 0x60A5FA
         case .violet: return 0xA78BFA
         case .mint: return 0x34D399
-        case .amber: return 0xF4C482
+        case .amber: return 0xDF8563
         }
     }
 
@@ -135,7 +135,7 @@ public enum KinoAccentPalette: String, CaseIterable, Identifiable, Codable, Send
         case .ocean: return 0x2563EB
         case .violet: return 0x6D28D9
         case .mint: return 0x059669
-        case .amber: return 0xB87D38
+        case .amber: return 0xA64B2C
         }
     }
 
@@ -264,45 +264,45 @@ public extension View {
 public enum KinoTheme {
     // MARK: Palette
     public enum Palette {
-        /// Primary OLED-friendly obsidian backdrop (`#06070A`) / Polar minimalist white (`#F9FAFB`)
-        public static let canvas = KinoDynamicColor.make(dark: 0x06070A, light: 0xF9FAFB)
-        /// Secondary recessed canvas layer (`#0C0E14`) / Soft mist grey (`#F1F3F6`)
-        public static let canvasRecessed = KinoDynamicColor.make(dark: 0x0C0E14, light: 0xF1F3F6)
-        /// Primary elevated surface (`#12151D`) / Crisp pure white card (`#FFFFFF`)
-        public static let surface = KinoDynamicColor.make(dark: 0x12151D, light: 0xFFFFFF, lightOpacity: 0.94)
-        /// Higher elevation card/popover surface (`#1A1E29`) / Pure white elevated (`#FFFFFF`)
-        public static let surfaceElevated = KinoDynamicColor.make(dark: 0x1A1E29, light: 0xFFFFFF, lightOpacity: 0.98)
-        /// Interactive hover/pressed fill (`#222736`)
-        public static let surfaceInteractive = KinoDynamicColor.make(dark: 0x222736, light: 0xEBEFF5)
+        /// Primary canvas: Warm Cinema Charcoal (`#131210`) / Claude-inspired Warm Alabaster Paper (`#F5F1E8`)
+        public static let canvas = KinoDynamicColor.make(dark: 0x131210, light: 0xF5F1E8)
+        /// Secondary recessed tray (`#1B1916`) / Warm Linen Sand (`#EBE5D9`)
+        public static let canvasRecessed = KinoDynamicColor.make(dark: 0x1B1916, light: 0xEBE5D9)
+        /// Primary elevated surface (`#201E1A`) / Archival Ivory Card (`#FBF9F4`)
+        public static let surface = KinoDynamicColor.make(dark: 0x201E1A, light: 0xFBF9F4, lightOpacity: 0.96)
+        /// Higher elevation card/popover surface (`#282520`) / Crisp Warm Cream (`#FFFDF8`)
+        public static let surfaceElevated = KinoDynamicColor.make(dark: 0x282520, light: 0xFFFDF8, lightOpacity: 0.99)
+        /// Interactive hover/pressed fill (`#312D27`) / Soft Sandstone (`#E6DFD2`)
+        public static let surfaceInteractive = KinoDynamicColor.make(dark: 0x312D27, light: 0xE6DFD2)
 
-        /// Primary Warm Amber accent (`#E5A95C`) — focus, progress, ember focal glow
-        public static let amber = KinoDynamicColor.make(dark: 0xE5A95C, light: 0xD4943F)
-        /// Luminous ember core highlight (`#F4C482`)
-        public static let amberBright = KinoDynamicColor.make(dark: 0xF4C482, light: 0xA8691F)
-        /// Deep burnished amber for gradients (`#B87D38`)
-        public static let amberDeep = Color(hex: 0xB87D38)
-        /// Subtle warm amber ambient glow (`rgba(229, 169, 92, 0.16)`)
-        public static let amberGlow = Color(hex: 0xE5A95C, opacity: 0.16)
-        /// Restrained amber stroke for active pills (`rgba(229, 169, 92, 0.38)`)
-        public static let amberStroke = Color(hex: 0xE5A95C, opacity: 0.38)
+        /// Primary Warm Terracotta Amber accent (`#C96442` light / `#DF8C5E` dark)
+        public static let amber = KinoDynamicColor.make(dark: 0xDF8C5E, light: 0xC96442)
+        /// Luminous ember core highlight (`#F0AC80` dark / `#A64B2C` light)
+        public static let amberBright = KinoDynamicColor.make(dark: 0xF0AC80, light: 0xA64B2C)
+        /// Deep burnished terracotta for gradients (`#A64B2C`)
+        public static let amberDeep = Color(hex: 0xA64B2C)
+        /// Subtle warm terracotta ambient glow
+        public static let amberGlow = Color(hex: 0xC96442, opacity: 0.14)
+        /// Restrained warm terracotta stroke for active pills
+        public static let amberStroke = Color(hex: 0xC96442, opacity: 0.36)
 
-        /// Primary high-contrast ink (`#F5F6F8`)
-        public static let textPrimary = KinoDynamicColor.make(dark: 0xF5F6F8, light: 0x15181F)
-        /// Secondary metadata ink (`#969EAD`)
-        public static let textSecondary = KinoDynamicColor.make(dark: 0xAAB2C0, light: 0x5A6170)
-        /// Tertiary subtle caption ink (`#61697A`)
-        public static let textTertiary = KinoDynamicColor.make(dark: 0x80899A, light: 0x8A90A0)
+        /// Primary high-contrast ink: Warm Ivory (`#F4F0E8`) / Deep Warm Espresso (`#1E1A16`)
+        public static let textPrimary = KinoDynamicColor.make(dark: 0xF4F0E8, light: 0x1E1A16)
+        /// Secondary metadata ink: Warm Stone (`#A8A095`) / Muted Umber (`#675E54`)
+        public static let textSecondary = KinoDynamicColor.make(dark: 0xA8A095, light: 0x675E54)
+        /// Tertiary subtle caption ink: Driftwood (`#7A7268` / `#948A7E`)
+        public static let textTertiary = KinoDynamicColor.make(dark: 0x7A7268, light: 0x948A7E)
 
         /// Semantic status hues
-        public static let liveRed = Color(hex: 0xE05252)
-        public static let onlineGreen = Color(hex: 0x4EBA87)
-        public static let bilibiliPink = Color(hex: 0xFB7299)
-        public static let warningAmber = Color(hex: 0xE89B4C)
+        public static let liveRed = Color(hex: 0xD64F49)
+        public static let onlineGreen = Color(hex: 0x459F74)
+        public static let bilibiliPink = Color(hex: 0xE86A8E)
+        public static let warningAmber = Color(hex: 0xD4883E)
 
-        /// Precision hairlines (0.5pt)
-        public static let hairline = KinoDynamicColor.make(dark: 0xFFFFFF, darkOpacity: 0.09, light: 0x000000, lightOpacity: 0.07)
-        public static let hairlineStrong = KinoDynamicColor.make(dark: 0xFFFFFF, darkOpacity: 0.18, light: 0x000000, lightOpacity: 0.13)
-        public static let hairlineSubtle = KinoDynamicColor.make(dark: 0xFFFFFF, darkOpacity: 0.06, light: 0x000000, lightOpacity: 0.05)
+        /// Precision hairlines (0.5pt warm taupe)
+        public static let hairline = KinoDynamicColor.make(dark: 0xF5EFE6, darkOpacity: 0.10, light: 0x3A2E22, lightOpacity: 0.09)
+        public static let hairlineStrong = KinoDynamicColor.make(dark: 0xF5EFE6, darkOpacity: 0.18, light: 0x3A2E22, lightOpacity: 0.15)
+        public static let hairlineSubtle = KinoDynamicColor.make(dark: 0xF5EFE6, darkOpacity: 0.06, light: 0x3A2E22, lightOpacity: 0.055)
 
         /// Top-lit specular glass rim gradient (directional light reflection)
         public static let glassRimGradient = LinearGradient(
@@ -328,13 +328,13 @@ public enum KinoTheme {
             endPoint: .bottomTrailing
         )
 
-        /// Daylight pearl glass rim: bright top-left edge, faint dark base for definition on light canvases.
+        /// Warm paper card rim: delicate ivory top-left edge, soft warm-taupe base for editorial definition.
         public static let pearlRimGradient = LinearGradient(
             colors: [
-                Color.white.opacity(0.95),
-                Color.white.opacity(0.45),
-                Color.black.opacity(0.04),
-                Color.black.opacity(0.08)
+                Color(hex: 0xFFFDF8, opacity: 0.92),
+                Color(hex: 0xFFFDF8, opacity: 0.42),
+                Color(hex: 0x3A2E22, opacity: 0.05),
+                Color(hex: 0x3A2E22, opacity: 0.10)
             ],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
@@ -349,17 +349,17 @@ public enum KinoTheme {
             }
         }
 
-        /// Ink drawn directly on glass: white on the dark schemes, near-black on daylight.
-        public static let ink = KinoDynamicColor.make(dark: 0xFFFFFF, light: 0x15181F)
+        /// Ink drawn directly on glass: warm ivory on dark schemes, warm espresso on warm paper.
+        public static let ink = KinoDynamicColor.make(dark: 0xF4F0E8, light: 0x1E1A16)
 
-        /// White frost fill; the daylight scheme needs a denser white to read as glass on a light canvas.
+        /// Warm frost fill; on warm paper it resolves to soft ivory linen instead of stark hospital white.
         public static func frost(_ opacity: Double) -> Color {
-            KinoDynamicColor.make(dark: 0xFFFFFF, darkOpacity: opacity, light: 0xFFFFFF, lightOpacity: min(0.9, 0.46 + opacity * 1.6))
+            KinoDynamicColor.make(dark: 0xFAF6EE, darkOpacity: opacity, light: 0xFCFBF7, lightOpacity: min(0.92, 0.56 + opacity * 1.4))
         }
 
-        /// Hairline rim for frosted chips (white on dark schemes, faint dark on daylight).
+        /// Hairline rim for frosted chips (warm ivory on dark schemes, faint warm umber on warm paper).
         public static func frostRim(_ opacity: Double) -> Color {
-            KinoDynamicColor.make(dark: 0xFFFFFF, darkOpacity: opacity, light: 0x000000, lightOpacity: min(0.10, 0.03 + opacity * 0.3))
+            KinoDynamicColor.make(dark: 0xFAF6EE, darkOpacity: opacity, light: 0x3A2E22, lightOpacity: min(0.12, 0.04 + opacity * 0.32))
         }
 
         /// Warm amber metallic button fill

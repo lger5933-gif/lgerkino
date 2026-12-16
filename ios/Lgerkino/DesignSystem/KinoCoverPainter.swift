@@ -48,26 +48,27 @@ public struct KinoCoverPaint: @unchecked Sendable {
 // MARK: - Theme-aware canvas & ink for poster-lit pages
 
 public extension KinoCoverPaint {
-    /// The poster's dominant color dissolved into pearl: the daylight page canvas under a hero.
+    /// The poster's dominant color softly washed into warm alabaster paper (`#F5F1E8`).
     var mistColor: Color {
-        let t = 0.78
+        let t = 0.84
         return Color(
             .sRGB,
-            red: red * (1 - t) + 0.972 * t,
-            green: green * (1 - t) + 0.965 * t,
-            blue: blue * (1 - t) + 0.955 * t,
+            red: red * (1 - t) + 0.961 * t,
+            green: green * (1 - t) + 0.945 * t,
+            blue: blue * (1 - t) + 0.910 * t,
             opacity: 1
         )
     }
 }
 
 public enum KinoPaintStyle {
-    public static let daylightInk = Color(hex: 0x15181F)
+    public static let daylightInk = Color(hex: 0x1E1A16)
+    public static let warmPaperCanvas = Color(hex: 0xF5F1E8)
 
     public static func canvas(_ paint: KinoCoverPaint?, _ theme: KinoGlassTheme) -> Color {
         if theme == .daylight {
-            // Keep the minimalist polar-white page canvas pure and consistent beneath full-bleed heroes.
-            return Color(hex: 0xF9FAFB)
+            // Unified warm alabaster paper canvas across Discover, Watch Now, and Detail views.
+            return warmPaperCanvas
         }
         return paint?.color ?? KinoTheme.Palette.canvas
     }
@@ -77,7 +78,7 @@ public enum KinoPaintStyle {
     }
 
     public static func secondaryInk(_ paint: KinoCoverPaint?, _ theme: KinoGlassTheme) -> Color {
-        theme == .daylight ? daylightInk.opacity(0.62) : (paint?.secondaryInk ?? KinoTheme.Palette.textSecondary)
+        theme == .daylight ? Color(hex: 0x675E54) : (paint?.secondaryInk ?? KinoTheme.Palette.textSecondary)
     }
 
     public static func isDarkCanvas(_ paint: KinoCoverPaint?, _ theme: KinoGlassTheme) -> Bool {
@@ -443,15 +444,15 @@ public struct KinoFullBleedBackdrop: View {
                         }
                         .overlay {
                             if glassTheme == .daylight {
-                                // Daylight: the poster dissolves into pearl mist; a soft top veil keeps the
-                                // dark status bar text readable over dark artwork.
+                                // Warm paper dissolve: poster melts organically into warm parchment (`#F5F1E8`) with zero harsh cliff.
                                 LinearGradient(
                                     stops: [
-                                        .init(color: Color.white.opacity(0.30), location: 0),
-                                        .init(color: Color.clear, location: 0.14),
-                                        .init(color: Color.clear, location: 0.30),
-                                        .init(color: paint.mistColor.opacity(0.84), location: 0.56),
-                                        .init(color: paint.mistColor, location: 0.80)
+                                        .init(color: Color(hex: 0xF5F1E8).opacity(0.32), location: 0.0),
+                                        .init(color: Color.clear, location: 0.16),
+                                        .init(color: Color.clear, location: 0.34),
+                                        .init(color: paint.mistColor.opacity(0.68), location: 0.62),
+                                        .init(color: Color(hex: 0xF5F1E8).opacity(0.95), location: 0.86),
+                                        .init(color: Color(hex: 0xF5F1E8), location: 1.0)
                                     ],
                                     startPoint: .top,
                                     endPoint: .bottom
@@ -464,8 +465,8 @@ public struct KinoFullBleedBackdrop: View {
                 } else {
                     LinearGradient(
                         colors: glassTheme == .daylight
-                            ? [Color(hex: 0xEDEBE7), Color(hex: 0xF4F2EF)]
-                            : [Color(hex: 0x161D2E), Color(hex: 0x090C14)],
+                            ? [Color(hex: 0xEAE3D5), Color(hex: 0xF5F1E8)]
+                            : [Color(hex: 0x1E1B18), Color(hex: 0x131210)],
                         startPoint: .top,
                         endPoint: .bottom
                     )

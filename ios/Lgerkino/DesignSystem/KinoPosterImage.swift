@@ -428,14 +428,7 @@ public struct KinoPosterImage: View {
         .overlay {
             if showBorder {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.14), Color.white.opacity(0.04)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.5
-                    )
+                    .strokeBorder(KinoTheme.Palette.hairline, lineWidth: 0.6)
             }
         }
         .task(id: "\(maxPixelSize)::\(urlString)") {

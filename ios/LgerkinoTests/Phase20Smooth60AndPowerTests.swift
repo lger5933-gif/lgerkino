@@ -206,4 +206,64 @@ final class Phase20Smooth60AndPowerTests: XCTestCase {
         XCTAssertFalse(coordinator.isHoldSpeedActive)
         XCTAssertEqual(coordinator.playbackRate, 1.5, accuracy: 0.001)
     }
+
+    // MARK: - High-Speed 2x Playback & SDR-to-HDR 60Hz Wall-Clock Pacing
+
+    func testHighSpeedLookaheadAndLeadStayBoundedInsideDecoderWindow() {
+        // 1x interpolating: keeps full 0.45s lookahead for VT ML interpolation
+        XCTAssertEqual(
+            VideoHighSpeedPacing.pullLookaheadHostSeconds(baseLookahead: 0.45, playbackRate: 1.0, isInterpolating: true),
+            0.45,
+            accuracy: 0.0001
+        )
+        // 2x non-interpolating (hold-2x or 60fps @ 2x): media lookahead capped to 0.16s -> 0.08s host time
+        XCTAssertEqual(
+            VideoHighSpeedPacing.pullLookaheadHostSeconds(baseLookahead: 0.45, playbackRate: 2.0, isInterpolating: false),
+            0.08,
+            accuracy: 0.0001
+        )
+        // Presentation lead scales with playback rate to preserve 55ms wall-clock scheduling headroom at 2x
+        XCTAssertEqual(
+            VideoHighSpeedPacing.presentLeadItemSeconds(baseLead: 0.055, playbackRate: 2.0),
+            0.110,
+            accuracy: 0.0001
+        )
+    }
+
+    func testHighSpeedPacingCaps1080p60At2xToSmooth60HzWallClock() {
+        let interval60 = 1.0 / 60.0
+        // 1x 60fps -> no frame skipping
+        XCTAssertEqual(
+            VideoHighSpeedPacing.minimumMediaStep(sourceInterval: interval60, playbackRate: 1.0),
+            0,
+            accuracy: 0.0001
+        )
+        // 2x 30fps (= 60fps wall-clock) -> already 60fps, no frame skipping
+        XCTAssertEqual(
+            VideoHighSpeedPacing.minimumMediaStep(sourceInterval: 1.0 / 30.0, playbackRate: 2.0),
+            0,
+            accuracy: 0.0001
+        )
+        // 2x 60fps (= 120fps wall-clock) -> paces to 1/30s media step (= exact 60Hz wall-clock!)
+        let step = VideoHighSpeedPacing.minimumMediaStep(sourceInterval: interval60, playbackRate: 2.0)
+        XCTAssertEqual(step, 2.0 / 60.0, accuracy: 0.0001)
+
+        // Frame 1 at +16.67ms is skipped; Frame 2 at +33.33ms is kept
+        XCTAssertTrue(
+            VideoHighSpeedPacing.shouldSkipFrameForHighSpeedCap(
+                frameTime: 1.0 + interval60,
+                lastKeptTime: 1.0,
+                sourceInterval: interval60,
+                playbackRate: 2.0
+            )
+        )
+        XCTAssertFalse(
+            VideoHighSpeedPacing.shouldSkipFrameForHighSpeedCap(
+                frameTime: 1.0 + 2 * interval60,
+                lastKeptTime: 1.0,
+                sourceInterval: interval60,
+                playbackRate: 2.0
+            )
+        )
+    }
 }

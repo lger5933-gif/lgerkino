@@ -390,6 +390,62 @@ public enum VideoFrameRateGrid {
     }
 }
 
+// MARK: - High-Speed Playback Pacing Policy (Pure, Unit-Testable)
+
+/// Prevents 2x/3x playback (including transient hold-2x and 60fps @ 2x = 120fps native streams) from:
+/// 1. Overshooting `AVPlayerItemVideoOutput`'s decoded buffer (`0.45s * 2x = 0.90s`), which starved the overlay
+///    and hid the 10-bit HLG HDR layer (causing an instant brightness drop + stutter).
+/// 2. Running synchronous Metal SDR->HDR / CAS at 120fps on 1080p60 @ 2x streams instead of a clean 60Hz wall-clock cadence.
+public enum VideoHighSpeedPacing {
+    /// Host-time lookahead for `AVPlayerItemVideoOutput.itemTime(forHostTime:)`, kept inside the decoder's
+    /// ready window at any playback rate.
+    public static func pullLookaheadHostSeconds(
+        baseLookahead: Double,
+        playbackRate: Double,
+        isInterpolating: Bool
+    ) -> Double {
+        let safeRate = max(playbackRate, 1.0)
+        let mediaLookahead = isInterpolating ? baseLookahead : min(baseLookahead, 0.16)
+        return mediaLookahead / safeRate
+    }
+
+    /// Item-time scheduling horizon for `presentDueFrames()`, scaled by playback rate so wall-clock lead stays constant.
+    public static func presentLeadItemSeconds(baseLead: Double, playbackRate: Double) -> Double {
+        baseLead * max(playbackRate, 1.0)
+    }
+
+    /// Minimum item-time spacing between processed frames during high-speed (>1.35x) playback so high-FPS sources
+    /// (e.g. 60fps @ 2x = 120fps) render smoothly at 60Hz wall-clock instead of saturating the GPU SDR->HDR pass.
+    public static func minimumMediaStep(
+        sourceInterval: Double,
+        playbackRate: Double,
+        maxWallClockFPS: Double = 60.0
+    ) -> Double {
+        guard playbackRate > 1.35, sourceInterval > 0, maxWallClockFPS > 1 else { return 0 }
+        let wallClockInputFPS = playbackRate / sourceInterval
+        guard wallClockInputFPS > maxWallClockFPS + 6.0 else { return 0 }
+        return playbackRate / maxWallClockFPS
+    }
+
+    /// Returns `true` when an intermediate frame should be skipped before Metal enhancement to preserve rock-solid
+    /// 60Hz wall-clock pacing at high playback speeds.
+    public static func shouldSkipFrameForHighSpeedCap(
+        frameTime: Double,
+        lastKeptTime: Double,
+        sourceInterval: Double,
+        playbackRate: Double,
+        maxWallClockFPS: Double = 60.0
+    ) -> Bool {
+        let step = minimumMediaStep(
+            sourceInterval: sourceInterval,
+            playbackRate: playbackRate,
+            maxWallClockFPS: maxWallClockFPS
+        )
+        guard step > 0, lastKeptTime.isFinite, frameTime > lastKeptTime else { return false }
+        return (frameTime - lastKeptTime) < step * 0.88
+    }
+}
+
 // MARK: - Device Hardware Capabilities
 
 public enum VideoEnhancementCapabilities {
@@ -1094,6 +1150,8 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     /// so the grid is divided by the playback speed to stay at 60Hz wall-clock.
     private var itemGridRate: Double = 60.0
     private var gridPlaybackSpeed: Double = 1.0
+    /// Last item-time kept for enhancement during high-speed (>1.35x) 60Hz wall-clock pacing.
+    private var lastKeptMediaTime: Double = -.infinity
 
     // Per-feature live hysteresis (see `liveHoldFrames`)
     private var smoothHold: Int = 0
@@ -1231,13 +1289,26 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         processQueue.async { [self] in
             guard transientBypass != active else { return }
             transientBypass = active
+            lastKeptMediaTime = -.infinity
             if active {
-                // Stop accepting in-flight results from 1x cadence without flushing the displayed frame
+                // Stop accepting in-flight 1x interpolation results and drop queued synthesized frames
+                // without flushing the display layer (preserves continuous HLG HDR luminance with zero hitch).
                 mlGeneration &+= 1
                 mlJobInFlight = false
                 previous = nil
+                pendingLock.lock()
+                pending.removeAll { !$0.isReal }
+                pendingLock.unlock()
+                // Reset transient slow-frame streaks so entering 2x hold never sheds HDR.
+                slowFrameCount = 0
+                lowOutputStrikes = 0
+                if options.sdrToHDR && !hdrRuledOut && hdrHold > 0 {
+                    hdrHold = Self.liveHoldFrames
+                }
             } else {
                 previous = nil
+                slowFrameCount = 0
+                lowOutputStrikes = 0
             }
         }
     }
@@ -1305,6 +1376,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         metalSlowStrikes = 0
         gridPlaybackSpeed = 1.0
         itemGridRate = 60.0
+        lastKeptMediaTime = -.infinity
         mlInterpolatorBox = nil
         mlScalerBox = nil
         wantedMLScaleKey = nil
@@ -1349,7 +1421,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         presentTimerLock.unlock()
         if needsPresentTimer {
             let timer = DispatchSource.makeTimerSource(queue: presentQueue)
-            timer.schedule(deadline: .now(), repeating: .milliseconds(8), leeway: .milliseconds(2))
+            timer.schedule(deadline: .now(), repeating: .milliseconds(6), leeway: .milliseconds(1))
             timer.setEventHandler { [weak self] in self?.presentDueFrames() }
             presentTimerLock.lock()
             presentTimer = timer
@@ -1359,7 +1431,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         if newOutput != nil {
             if pullTimer == nil {
                 let timer = DispatchSource.makeTimerSource(queue: processQueue)
-                timer.schedule(deadline: .now(), repeating: .milliseconds(8), leeway: .milliseconds(2))
+                timer.schedule(deadline: .now(), repeating: .milliseconds(6), leeway: .milliseconds(1))
                 timer.setEventHandler { [weak self] in self?.pullNextFrame() }
                 timer.resume()
                 pullTimer = timer
@@ -1443,6 +1515,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     func discontinuity() {
         processQueue.async { [self] in
             previous = nil
+            lastKeptMediaTime = -.infinity
             #if canImport(Metal)
             metalInterpolator?.invalidateHistory()
             #endif
@@ -1488,8 +1561,9 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         let timebase = sink.timebase
         let now = CMTimebaseGetTime(timebase).seconds
         guard now.isFinite else { return }
-        let isPaused = CMTimebaseGetRate(timebase) == 0
-        let horizon = now + Self.presentLeadSeconds
+        let rate = Double(CMTimebaseGetRate(timebase))
+        let isPaused = rate == 0
+        let horizon = now + VideoHighSpeedPacing.presentLeadItemSeconds(baseLead: Self.presentLeadSeconds, playbackRate: rate)
 
         pendingLock.lock()
         var ready: [(sample: CMSampleBuffer, isReal: Bool)] = []
@@ -1565,7 +1639,21 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         if sink.needsFlush {
             flush(removingImage: false)
         }
-        let hostAhead = CACurrentMediaTime() + Self.lookaheadSeconds
+        let rate = max(1.0, Double(CMTimebaseGetRate(sink.timebase)))
+        let isInterpolating = options.smoothMotion60FPS
+            && !transientBypass
+            && !smoothingRuledOut
+            && sourceInterval.map {
+                options.outputRate > 45
+                    ? VideoFrameRateGrid.isSmoothable(sourceInterval: $0, playbackRate: rate)
+                    : VideoFrameRateGrid.needsLightSmoothing(sourceInterval: $0, playbackRate: rate)
+            } == true
+        let hostLookahead = VideoHighSpeedPacing.pullLookaheadHostSeconds(
+            baseLookahead: Self.lookaheadSeconds,
+            playbackRate: rate,
+            isInterpolating: isInterpolating
+        )
+        let hostAhead = CACurrentMediaTime() + hostLookahead
         let ahead = output.itemTime(forHostTime: hostAhead)
         guard ahead.isValid, output.hasNewPixelBuffer(forItemTime: ahead) else { return }
 
@@ -1690,6 +1778,26 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
                     ? VideoFrameRateGrid.isSmoothable(sourceInterval: $0, playbackRate: playbackRate)
                     : VideoFrameRateGrid.needsLightSmoothing(sourceInterval: $0, playbackRate: playbackRate)
             } == true
+        var pacedFrameDuration: Double? = nil
+        if !canSmoothNow {
+            if VideoHighSpeedPacing.shouldSkipFrameForHighSpeedCap(
+                frameTime: frame.time.seconds,
+                lastKeptTime: lastKeptMediaTime,
+                sourceInterval: sourceInterval ?? 0,
+                playbackRate: playbackRate
+            ) {
+                return
+            }
+            if lastKeptMediaTime.isFinite {
+                let delta = frame.time.seconds - lastKeptMediaTime
+                if delta > 0.001 && delta < 0.25 {
+                    pacedFrameDuration = max(sourceInterval ?? delta, delta)
+                }
+            }
+            lastKeptMediaTime = frame.time.seconds
+        } else {
+            lastKeptMediaTime = frame.time.seconds
+        }
         var asyncSmoothPending = false
 
         // 1. Smart 60fps Frame Interpolation (engine locked per stream: Apple iOS 26 VT ML, else Metal GPU MEMC)
@@ -1845,7 +1953,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         let formatConsistent = !(showHDR && !didHDR)
         if surfaceLive && formatConsistent && timebaseReady {
             let nowItemSec = CMTimebaseGetTime(sink.timebase).seconds
-            enqueueProcessedFrames(frames, nowItemSeconds: nowItemSec)
+            enqueueProcessedFrames(frames, nowItemSeconds: nowItemSec, singleFrameDuration: pacedFrameDuration)
         }
 
         let nowWall = CACurrentMediaTime()
@@ -1930,9 +2038,9 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         }
     }
 
-    private func enqueueProcessedFrames(_ frames: [QueuedFrame], nowItemSeconds: Double) {
+    private func enqueueProcessedFrames(_ frames: [QueuedFrame], nowItemSeconds: Double, singleFrameDuration: Double? = nil) {
         let rate = max(20.0, itemGridRate)
-        let frameSeconds = frames.count > 1 ? (1.0 / rate) : (sourceInterval ?? (1.0 / rate))
+        let frameSeconds = frames.count > 1 ? (1.0 / rate) : (singleFrameDuration ?? sourceInterval ?? (1.0 / rate))
         let duration = CMTime(seconds: frameSeconds, preferredTimescale: 90_000)
         for (idx, item) in frames.enumerated() {
             if item.time.seconds < nowItemSeconds - (1.0 / rate), idx < frames.count - 1 {
@@ -2000,6 +2108,11 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     }
 
     private func evaluateFrameBudget(totalSpent: Double, smoothSpent: Double, pixels: Int) {
+        // Never permanently shed HDR/sharpening/smoothing due to transient hold-2x or high-speed playback bursts.
+        guard !transientBypass, gridPlaybackSpeed < 1.35 else {
+            slowFrameCount = 0
+            return
+        }
         let allowance = (sourceInterval ?? (1.0 / 30.0)) * 0.92 / gridPlaybackSpeed
         spentEMA = spentEMA == 0 ? totalSpent : spentEMA * 0.85 + totalSpent * 0.15
         smoothSpentEMA = smoothSpentEMA == 0 ? smoothSpent : smoothSpentEMA * 0.85 + smoothSpent * 0.15
@@ -2049,7 +2162,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         let now = CACurrentMediaTime()
         guard now - lastCadenceCheckAt >= 0.6 else { return }
         lastCadenceCheckAt = now
-        guard surfaceLive, sourceFPS > 1, measuredOutputFPS > 1, smoothing || upscaling else {
+        guard !transientBypass, gridPlaybackSpeed < 1.35, surfaceLive, sourceFPS > 1, measuredOutputFPS > 1, smoothing || upscaling else {
             lowOutputStrikes = 0
             return
         }

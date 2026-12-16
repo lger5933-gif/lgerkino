@@ -554,28 +554,28 @@ private struct FloatingGlassDock: View {
                         .fill(.thickMaterial)
                         .overlay {
                             Capsule(style: .continuous)
-                                .fill(Color.white.opacity(0.84))
+                                .fill(Color(hex: 0xFAF7F0).opacity(0.88))
                         }
                         .overlay {
                             Capsule(style: .continuous)
-                                .strokeBorder(Color.black.opacity(0.08), lineWidth: 0.7)
+                                .strokeBorder(Color(hex: 0x3A2E22).opacity(0.11), lineWidth: 0.7)
                         }
                 } else {
                     Capsule(style: .continuous)
                         .fill(.regularMaterial)
                         .overlay {
                             Capsule(style: .continuous)
-                                .fill(Color(hex: 0x0B101C).opacity(glassTheme == .translucent ? 0.56 : 0.78))
+                                .fill(Color(hex: 0x1B1916).opacity(glassTheme == .translucent ? 0.58 : 0.84))
                         }
                         .overlay {
                             Capsule(style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.65)
+                                .strokeBorder(Color(hex: 0xF5EFE6).opacity(0.16), lineWidth: 0.65)
                         }
                 }
             }
             .clipShape(Capsule(style: .continuous))
             .shadow(
-                color: Color.black.opacity(glassTheme == .daylight ? 0.10 : 0.36),
+                color: Color(hex: 0x2B2118).opacity(glassTheme == .daylight ? 0.11 : 0.36),
                 radius: 16, x: 0, y: 6
             )
         }
@@ -611,13 +611,13 @@ private struct FloatingGlassDock: View {
 
     private func pillFill(isTranslucent: Bool, scrubbing: Bool) -> Color {
         if glassTheme == .daylight {
-            return Color.black.opacity(scrubbing ? 0.09 : 0.06)
+            return Color(hex: 0x3A2E22).opacity(scrubbing ? 0.11 : 0.075)
         }
-        return Color.white.opacity(scrubbing ? 0.24 : (isTranslucent ? 0.20 : 0.13))
+        return Color(hex: 0xF5EFE6).opacity(scrubbing ? 0.22 : (isTranslucent ? 0.18 : 0.12))
     }
 
     private func pillRim(isTranslucent: Bool) -> Color {
-        glassTheme == .daylight ? Color.white.opacity(0.85) : Color.white.opacity(isTranslucent ? 0.28 : 0.14)
+        glassTheme == .daylight ? Color(hex: 0xFFFDF8).opacity(0.82) : Color(hex: 0xF5EFE6).opacity(isTranslucent ? 0.24 : 0.14)
     }
 }
 

@@ -378,8 +378,9 @@ private struct UIKitPlayerGestureSurface: UIViewRepresentable {
         tap.cancelsTouchesInView = false
 
         let longPress = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
-        longPress.minimumPressDuration = 0.34
+        longPress.minimumPressDuration = 0.30
         longPress.allowableMovement = 24
+        longPress.delegate = context.coordinator
 
         let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
         pan.maximumNumberOfTouches = 1
@@ -549,7 +550,7 @@ private struct UIKitPlayerGestureSurface: UIViewRepresentable {
                 if activeAxis == .undecided {
                     let absX = abs(translation.x)
                     let absY = abs(translation.y)
-                    guard max(absX, absY) >= 10 else { return }
+                    guard max(absX, absY) >= 14 else { return }
                     if absX > absY * 1.15 {
                         activeAxis = parent.isLive ? .undecided : .seek
                     } else {
@@ -617,6 +618,13 @@ private struct UIKitPlayerGestureSurface: UIViewRepresentable {
             let loc = gestureRecognizer.location(in: view)
             let edgeMargin: CGFloat = 24
             return loc.y > edgeMargin && loc.y < (view.bounds.height - edgeMargin)
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            false
         }
     }
 }

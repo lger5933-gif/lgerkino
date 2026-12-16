@@ -26,6 +26,7 @@ struct DiscoverDetailView: View {
     @State private var heroPaint: KinoCoverPaint?
     @State private var heroScrollBox = KinoHeroScrollBox()
     @State private var viewportWidth: CGFloat = 393
+    @State private var showCompactNavTitle: Bool = false
     @State private var isSynopsisExpanded: Bool = false
     @State private var didTrackDetailPush: Bool = false
 
@@ -147,11 +148,15 @@ struct DiscoverDetailView: View {
             .coordinateSpace(name: "discoverDetailScroll")
             .onPreferenceChange(DiscoverDetailScrollKey.self) { val in
                 heroScrollBox.model.updateDetailOffset(val, heroHeight: heroHeight)
+                let shouldShow = val < -(heroHeight * 0.50)
+                if showCompactNavTitle != shouldShow {
+                    showCompactNavTitle = shouldShow
+                }
             }
             .ignoresSafeArea(edges: .top)
         }
         .readViewportWidth($viewportWidth)
-        .navigationTitle(effectiveTitle)
+        .navigationTitle(showCompactNavTitle ? effectiveTitle : "")
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(isPresented: Binding(
             get: { selectedVodRoute != nil },
@@ -396,7 +401,7 @@ struct DiscoverDetailView: View {
                                     .padding(.vertical, 10)
                                     .background(
                                         RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                            .fill(isDarkCanvas ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
+                                            .fill(isDarkCanvas ? Color(hex: 0xF5EFE6).opacity(0.08) : Color(hex: 0xFCFBF7))
                                     )
                                     .overlay {
                                         RoundedRectangle(cornerRadius: 13, style: .continuous)
@@ -429,7 +434,7 @@ struct DiscoverDetailView: View {
                                     .padding(.vertical, 10)
                                     .background(
                                         RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                            .fill(isDarkCanvas ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
+                                            .fill(isDarkCanvas ? Color(hex: 0xF5EFE6).opacity(0.08) : Color(hex: 0xFCFBF7))
                                     )
                                     .overlay {
                                         RoundedRectangle(cornerRadius: 13, style: .continuous)
@@ -480,7 +485,7 @@ struct DiscoverDetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(isDarkCanvas ? Color.white.opacity(0.07) : Color.black.opacity(0.05))
+                .fill(isDarkCanvas ? Color(hex: 0xF5EFE6).opacity(0.07) : Color(hex: 0xFCFBF7))
         )
     }
 

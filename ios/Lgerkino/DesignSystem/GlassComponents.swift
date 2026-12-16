@@ -35,54 +35,54 @@ public struct ObsidianBackdrop: View {
         .animation(.easeInOut(duration: 0.6), value: ambient.revision)
     }
 
-    /// Pearl daylight canvas lit by the poster you watched last (poster light), plus the accent.
+    /// Claude-inspired warm alabaster paper canvas with a delicate warm-sand & terracotta editorial wash.
     private var daylightBackdrop: some View {
         let tone = ambient.tone
         return ZStack {
             LinearGradient(
-                colors: [Color(hex: 0xF8F6F3), Color(hex: 0xF2F2F5), Color(hex: 0xECEEF3)],
+                colors: [Color(hex: 0xF7F4EC), Color(hex: 0xF4F0E6), Color(hex: 0xEFEAE0)],
                 startPoint: .top,
                 endPoint: .bottom
             )
             RadialGradient(
-                colors: [(tone ?? accentPalette.primary).opacity(0.30 * accentIntensity), Color.clear],
-                center: UnitPoint(x: 0.10, y: 0.0),
-                startRadius: 10,
-                endRadius: 540
+                colors: [(tone ?? Color(hex: 0xD9B99B)).opacity(0.11 * accentIntensity), Color.clear],
+                center: UnitPoint(x: 0.12, y: 0.0),
+                startRadius: 16,
+                endRadius: 520
             )
             RadialGradient(
-                colors: [accentPalette.primary.opacity(0.12 * accentIntensity), Color.clear],
-                center: UnitPoint(x: 0.94, y: 0.20),
-                startRadius: 10,
+                colors: [Color(hex: 0xD4A882).opacity(0.08 * accentIntensity), Color.clear],
+                center: UnitPoint(x: 0.92, y: 0.18),
+                startRadius: 12,
                 endRadius: 420
             )
             RadialGradient(
-                colors: [(tone ?? Color(hex: 0xF2C9A8)).opacity(0.18 * accentIntensity), Color.clear],
-                center: UnitPoint(x: 0.5, y: 1.04),
+                colors: [Color(hex: 0xE2D3BC).opacity(0.14 * accentIntensity), Color.clear],
+                center: UnitPoint(x: 0.5, y: 1.02),
                 startRadius: 20,
-                endRadius: 560
+                endRadius: 520
             )
         }
     }
 
     private var obsidianBackdrop: some View {
         ZStack {
-            // Deep true-OLED noir cinema canvas
+            // Warm cinema charcoal canvas (rich, literary dark mode)
             LinearGradient(
                 colors: [
-                    Color(hex: 0x050608),
-                    Color(hex: 0x080A0F),
-                    Color(hex: 0x040507)
+                    Color(hex: 0x131210),
+                    Color(hex: 0x171512),
+                    Color(hex: 0x100F0D)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
             )
 
-            // Subtle top-left twilight slate refraction field
+            // Restrained warm taupe top-left depth
             RadialGradient(
                 colors: [
-                    Color(hex: 0x1E2D4C, opacity: 0.28 * accentIntensity),
-                    Color(hex: 0x0F1728, opacity: 0.10 * accentIntensity),
+                    Color(hex: 0x3A3026, opacity: 0.22 * accentIntensity),
+                    Color(hex: 0x241E18, opacity: 0.08 * accentIntensity),
                     Color.clear
                 ],
                 center: UnitPoint(x: 0.14, y: 0.04),
@@ -90,11 +90,11 @@ public struct ObsidianBackdrop: View {
                 endRadius: 460
             )
 
-            // Restrained warm cinema projector amber bloom (top-right)
+            // Restrained warm cinema projector terracotta bloom (top-right)
             RadialGradient(
                 colors: [
-                    Color(hex: 0xDDA054, opacity: 0.13 * accentIntensity),
-                    Color(hex: 0x7A4B1E, opacity: 0.04 * accentIntensity),
+                    Color(hex: 0xC96442, opacity: 0.12 * accentIntensity),
+                    Color(hex: 0x7A4224, opacity: 0.04 * accentIntensity),
                     Color.clear
                 ],
                 center: UnitPoint(x: 0.88, y: 0.03),
@@ -102,10 +102,10 @@ public struct ObsidianBackdrop: View {
                 endRadius: 380
             )
 
-            // Soft deep-indigo floor glow so floating dock subtly refracts depth
+            // Soft warm-umbra floor glow so floating dock subtly refracts depth
             RadialGradient(
                 colors: [
-                    Color(hex: 0x19243D, opacity: 0.22 * accentIntensity),
+                    Color(hex: 0x2D261F, opacity: 0.24 * accentIntensity),
                     Color.clear
                 ],
                 center: UnitPoint(x: 0.5, y: 0.98),
@@ -214,24 +214,24 @@ public struct KinoGlassModifier: ViewModifier {
                     }
 
                     if glassTheme == .daylight {
-                        // Pearl frosted glass: dense white body, top sheen, faint warm base shade.
-                        shape.fill(Color.white.opacity(highlighted ? 0.80 : (liveBlur ? 0.56 : 0.66)))
+                        // Tactile archival ivory paper card resting gently on warm alabaster canvas.
+                        shape.fill(Color(hex: 0xFCFBF7).opacity(highlighted ? 0.96 : (liveBlur ? 0.72 : 0.88)))
                         shape.fill(
                             LinearGradient(
-                                colors: [Color.white.opacity(0.55), Color.white.opacity(0)],
+                                colors: [Color(hex: 0xFFFDF9).opacity(0.65), Color.clear],
                                 startPoint: .top,
                                 endPoint: UnitPoint(x: 0.5, y: 0.45)
                             )
                         )
                         shape.fill(
                             LinearGradient(
-                                colors: [Color.clear, Color(hex: 0x6B5E52).opacity(0.05)],
+                                colors: [Color.clear, Color(hex: 0x6E5D4B).opacity(0.045)],
                                 startPoint: UnitPoint(x: 0.5, y: 0.6),
                                 endPoint: .bottom
                             )
                         )
                         if highlighted {
-                            shape.fill(KinoTheme.Palette.amber.opacity(0.12))
+                            shape.fill(KinoTheme.Palette.amber.opacity(0.10))
                         }
                     } else if isTranslucent {
                         shape.fill(
@@ -257,12 +257,12 @@ public struct KinoGlassModifier: ViewModifier {
                         shape.fill(
                             LinearGradient(
                                 colors: highlighted
-                                    ? [Color(hex: 0x1B2030), Color(hex: 0x131722)]
-                                    : [Color(hex: 0x141824), Color(hex: 0x0B0D14)],
+                                    ? [Color(hex: 0x2B2722), Color(hex: 0x211E1A)]
+                                    : [Color(hex: 0x211F1B), Color(hex: 0x181613)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
-                            .opacity(liveBlur ? min(0.56, max(0.26, tintOpacity * 0.56)) : smokedOpacity)
+                            .opacity(liveBlur ? min(0.60, max(0.30, tintOpacity * 0.60)) : smokedOpacity)
                         )
                         shape.fill(
                             LinearGradient(

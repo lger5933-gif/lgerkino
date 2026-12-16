@@ -164,14 +164,12 @@ struct KinoHeroBackdropStage: View {
         if theme == .daylight {
             LinearGradient(
                 stops: [
-                    .init(color: Color.black.opacity(0.38), location: 0.0),
-                    .init(color: Color.black.opacity(0.10), location: 0.16),
-                    .init(color: Color.clear, location: 0.28),
+                    .init(color: Color(hex: 0xF5F1E8).opacity(0.25), location: 0.0),
+                    .init(color: Color.clear, location: 0.18),
                     .init(color: Color.clear, location: start),
-                    .init(color: Color.black.opacity(0.50), location: min(0.84, start + 0.24)),
-                    .init(color: Color.black.opacity(0.76), location: 0.945),
-                    .init(color: Color(hex: 0xF9FAFB).opacity(0.96), location: 0.992),
-                    .init(color: Color(hex: 0xF9FAFB), location: 1.0)
+                    .init(color: paint.mistColor.opacity(0.72), location: min(0.84, start + 0.24)),
+                    .init(color: Color(hex: 0xF5F1E8).opacity(0.95), location: 0.94),
+                    .init(color: Color(hex: 0xF5F1E8), location: 1.0)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -194,8 +192,8 @@ struct KinoHeroBackdropStage: View {
     private func placeholder(stretch: CGFloat) -> some View {
         LinearGradient(
             colors: theme == .daylight
-                ? [Color(hex: 0xE6E9EF), Color(hex: 0xF2F4F8), Color(hex: 0xF9FAFB)]
-                : [Color(hex: 0x161D2E), Color(hex: 0x090C14)],
+                ? [Color(hex: 0xEAE4D7), Color(hex: 0xF1ECE1), Color(hex: 0xF5F1E8)]
+                : [Color(hex: 0x201D19), Color(hex: 0x131210)],
             startPoint: .top,
             endPoint: .bottom
         )
