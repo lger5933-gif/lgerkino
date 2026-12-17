@@ -50,6 +50,7 @@ public final class MusicStore: ObservableObject {
     private let localImportsDirectory: URL
     private let autoCacheDirectory: URL
     private let fm = FileManager.default
+    private let persistQueue = DispatchQueue(label: "com.lgerkino.music.store.io", qos: .utility)
 
     public static let supportedAudioExtensions: Set<String> = [
         "mp3", "flac", "m4a", "aac", "wav", "alac", "aiff", "ogg", "opus", "ape", "wv", "dsf", "dff"
@@ -82,8 +83,12 @@ public final class MusicStore: ObservableObject {
     }
 
     private func persist() {
-        guard let data = try? JSONEncoder().encode(document) else { return }
-        try? data.write(to: documentURL, options: .atomic)
+        let snapshot = document
+        let targetURL = documentURL
+        persistQueue.async {
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            try? data.write(to: targetURL, options: .atomic)
+        }
     }
 
     // MARK: - Config

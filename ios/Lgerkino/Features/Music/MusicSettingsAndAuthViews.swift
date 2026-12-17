@@ -27,8 +27,8 @@ struct MusicSettingsSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                // Appearance (Pure Black / Soft White / System)
-                Section("纯色外观") {
+                // Appearance (Follow Lgerkino Warm Paper / Warm Paper / Warm Charcoal)
+                Section("纸面外观") {
                     Picker("主题模式", selection: Binding(
                         get: { coordinator.store.config.appearanceMode },
                         set: { mode in coordinator.store.updateConfig { $0.appearanceMode = mode } }
@@ -512,23 +512,23 @@ struct MusicLyricShareSheet: View {
                         .padding(.horizontal, 24)
                         .padding(.top, 12)
 
-                    // Black / White theme dots
+                    // Warm Paper / Warm Charcoal theme dots
                     HStack(spacing: 16) {
-                        Button {
-                            cardDarkMode = true
-                        } label: {
-                            Circle()
-                                .fill(Color.black)
-                                .frame(width: 24, height: 24)
-                                .overlay(Circle().stroke(cardDarkMode ? Color.red : Color.gray.opacity(0.4), lineWidth: 2))
-                        }
                         Button {
                             cardDarkMode = false
                         } label: {
                             Circle()
-                                .fill(Color(red: 0.97, green: 0.97, blue: 0.96))
+                                .fill(Color(hex: 0xF5F1E8))
                                 .frame(width: 24, height: 24)
-                                .overlay(Circle().stroke(!cardDarkMode ? Color.red : Color.gray.opacity(0.4), lineWidth: 2))
+                                .overlay(Circle().stroke(!cardDarkMode ? Color(hex: 0xC96442) : Color.gray.opacity(0.4), lineWidth: 2))
+                        }
+                        Button {
+                            cardDarkMode = true
+                        } label: {
+                            Circle()
+                                .fill(Color(hex: 0x131210))
+                                .frame(width: 24, height: 24)
+                                .overlay(Circle().stroke(cardDarkMode ? Color(hex: 0xDF8C5E) : Color.gray.opacity(0.4), lineWidth: 2))
                         }
                     }
 
@@ -602,7 +602,7 @@ struct MusicLyricShareSheet: View {
     private func shareCardPoster(palette: MusicCanvasPalette) -> some View {
         VStack(alignment: .leading, spacing: 26) {
             HStack(spacing: 14) {
-                MusicArtworkImage(urlString: coordinator.currentTrack?.artworkURL, maxPixelSize: 240)
+                MusicArtworkImage(urlString: coordinator.currentTrack?.artworkURL, maxPixelSize: 240, isDarkCanvas: palette.isDark)
                     .frame(width: 52, height: 52)
                     .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                 VStack(alignment: .leading, spacing: 3) {

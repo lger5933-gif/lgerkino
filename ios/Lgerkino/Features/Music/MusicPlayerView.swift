@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - V2 Unified Full-Screen Player (Standard & Private FM Share One Canvas)
+// MARK: - Paper Listening Room Full-Screen Player (Warm Paper Unified + 120Hz Silky Vinyl Carousel)
 
 struct MusicPlayerView: View {
     @ObservedObject var coordinator: MusicPlayerCoordinator
@@ -10,260 +10,356 @@ struct MusicPlayerView: View {
     let onOpenDiscover: () -> Void
 
     @State private var showingLyrics: Bool = false
-    @State private var albumDragOffset: CGFloat = 0
-    @State private var isAlbumSwiping: Bool = false
 
     var body: some View {
         GeometryReader { geo in
             let isWideLandscape = geo.size.width > geo.size.height && geo.size.width >= 680
 
             ZStack {
-                palette.canvas.ignoresSafeArea()
+                PaperListeningCanvasBackground(palette: palette)
 
                 if showingLyrics {
                     MusicLyricView(
                         coordinator: coordinator,
+                        clock: coordinator.clock,
                         palette: palette,
                         onDismiss: {
-                            withAnimation(.easeInOut(duration: 0.28)) {
+                            withAnimation(.easeInOut(duration: 0.26)) {
                                 showingLyrics = false
                             }
                         }
                     )
                     .transition(.opacity)
                 } else if isWideLandscape {
-                    iPadFluidVinylStage(size: geo.size)
+                    iPadGalleryStage(size: geo.size)
                         .transition(.opacity)
                 } else {
-                    iPhoneUnifiedStage(size: geo.size)
+                    iPhoneGalleryStage(size: geo.size)
                         .transition(.opacity)
                 }
 
-                // Subtle transient status pill (only when an action feedback occurs)
+                // Restrained transient status pill (only appears briefly on user actions)
                 if let banner = coordinator.statusBanner {
                     VStack {
                         Text(banner)
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(palette.textPrimary)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 7)
                             .background(palette.surface, in: Capsule())
                             .overlay(Capsule().stroke(palette.hairline, lineWidth: 0.6))
-                            .padding(.top, 56)
+                            .shadow(color: palette.warmShadow.opacity(0.6), radius: 8, x: 0, y: 4)
+                            .padding(.top, 54)
                         Spacer()
                     }
                     .transition(.opacity.combined(with: .move(edge: .top)))
                     .allowsHitTesting(false)
                 }
             }
-            .animation(.easeInOut(duration: 0.22), value: coordinator.statusBanner)
+            .animation(.easeInOut(duration: 0.20), value: coordinator.statusBanner)
         }
     }
 
-    // MARK: - iPhone Unified Full-Screen Layout (Zero Boxes, Single Pause Button, Physical Swipe)
+    // MARK: - Top Swiss Folio Bar (ECM Stillness + Josef Müller-Brockmann Grid Balance)
 
-    private func iPhoneUnifiedStage(size: CGSize) -> some View {
-        let sleeveSide = min(size.width * 0.64, size.height * 0.34, 276)
-        let horizontalPad: CGFloat = 30
-
-        return VStack(spacing: 0) {
-            // Top bar: centered hand-drawn FM radio icon (pull down for tool drawer)
-            HStack {
-                Spacer()
-                HandDrawnRadioButton(
-                    isActiveFM: coordinator.isPrivateFM,
-                    palette: palette
-                ) {
-                    coordinator.togglePrivateFM()
-                }
-                Spacer()
-            }
-            .padding(.top, 12)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 24)
-                    .onEnded { val in
-                        if val.translation.height > 40 {
-                            onOpenDrawer()
-                        }
-                    }
-            )
-
-            Spacer(minLength: 18)
-
-            // Fluid horizontal physical vinyl sleeve stage (swipe directly to switch albums)
-            physicalSwipeAlbumStage(sleeveSide: sleeveSide, containerWidth: size.width)
-                .frame(height: sleeveSide + 28)
-
-            Spacer(minLength: 26)
-
-            // Unboxed editorial title / artist + hand-drawn red heart
-            HStack(alignment: .center, spacing: 14) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(coordinator.currentTrack?.title ?? "轻点播放开始听歌")
-                        .font(.system(size: 21, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
-                    Text(coordinator.currentTrack?.artistDisplay ?? "左右滑动切换实体唱片")
-                        .font(.system(size: 14, weight: .regular))
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                HandDrawnHeartButton(
-                    isLiked: coordinator.isCurrentTrackLiked,
-                    palette: palette
-                ) {
-                    coordinator.toggleLikeCurrentTrack()
-                }
-            }
-            .padding(.horizontal, horizontalPad)
-
-            Spacer(minLength: 16)
-
-            // Delicate hand-drawn ink progress stroke (zero numbers at rest)
-            HandDrawnInkProgressBar(
-                progress: coordinator.progress,
-                currentTime: coordinator.currentTime,
-                duration: coordinator.duration,
-                palette: palette,
-                onSeek: { coordinator.seek(to: $0) }
-            )
-            .padding(.horizontal, horizontalPad)
-
-            Spacer(minLength: 20)
-
-            // ONLY ONE SINGLE hand-drawn Pause/Play button (NO next / previous buttons!)
-            HandDrawnSinglePauseButton(
-                isPlaying: coordinator.isPlaying,
-                isBuffering: coordinator.isBuffering,
-                palette: palette,
-                size: 62
-            ) {
-                coordinator.togglePlayPause()
-            }
-
-            Spacer(minLength: 22)
-
-            // Subtle bottom hand-drawn upward arc (tap or swipe up -> V2 Playlist space)
+    private var topFolioBar: some View {
+        HStack(alignment: .center) {
+            // Left: quiet monospaced catalog index (tap or pull down for Tool Drawer)
             Button {
                 KinoHaptics.shared.selection()
-                onOpenPlaylist()
+                onOpenDrawer()
             } label: {
-                VStack(spacing: 4) {
-                    HandDrawnUpwardArc(palette: palette)
+                HStack(spacing: 5) {
+                    if coordinator.isPrivateFM {
+                        Circle()
+                            .fill(palette.vermilion)
+                            .frame(width: 5, height: 5)
+                        Text("FM")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .kerning(1.2)
+                            .foregroundStyle(palette.vermilion)
+                    } else if !coordinator.queue.isEmpty {
+                        Text(String(format: "%02d / %02d", coordinator.currentIndex + 1, coordinator.queue.count))
+                            .font(.system(size: 10.5, weight: .regular, design: .monospaced))
+                            .kerning(0.8)
+                            .foregroundStyle(palette.textTertiary)
+                    } else {
+                        Text("00 / 00")
+                            .font(.system(size: 10.5, weight: .regular, design: .monospaced))
+                            .foregroundStyle(palette.textTertiary)
+                    }
                 }
-                .padding(.vertical, 10)
-                .padding(.horizontal, 44)
+                .frame(minWidth: 64, alignment: .leading)
+                .padding(.vertical, 8)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.bottom, 6)
+            .accessibilityLabel("打开工具抽屉")
+
+            Spacer()
+
+            // Center: hand-drawn radio tuner (Standard <-> Private FM)
+            HandDrawnRadioButton(
+                isActiveFM: coordinator.isPrivateFM,
+                palette: palette
+            ) {
+                coordinator.togglePrivateFM()
+            }
+
+            Spacer()
+
+            // Right: quiet architectural 4-dot grid icon (tap to open Discover space)
+            Button {
+                KinoHaptics.shared.selection()
+                onOpenDiscover()
+            } label: {
+                HStack {
+                    Spacer()
+                    DiscoverGridDotMark(palette: palette)
+                }
+                .frame(minWidth: 64, alignment: .trailing)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("打开音乐发现页")
         }
+        .padding(.horizontal, 26)
+        .padding(.top, 8)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 22)
+                .onEnded { val in
+                    if val.translation.height > 36 && abs(val.translation.height) > abs(val.translation.width) {
+                        KinoHaptics.shared.selection()
+                        onOpenDrawer()
+                    }
+                }
+        )
     }
 
-    // MARK: - iPad Landscape Fluid 3D Physical Album Stage (NO Left/Right Split!)
+    // MARK: - iPhone Portrait Gallery Stage (Grounded Lower Console + Elevated Centerpiece)
 
-    private func iPadFluidVinylStage(size: CGSize) -> some View {
-        let sleeveSide = min(size.height * 0.44, size.width * 0.28, 300)
-        let activeLyricText = currentFloatingLyricText
+    private func iPhoneGalleryStage(size: CGSize) -> some View {
+        let sleeveSide = min(size.width * 0.65, size.height * 0.37, 286)
+        let horizontalPad: CGFloat = 28
 
         return VStack(spacing: 0) {
-            // Top subtle hand-drawn radio icon
-            HStack {
-                Spacer()
-                HandDrawnRadioButton(
-                    isActiveFM: coordinator.isPrivateFM,
+            topFolioBar
+
+            // Upper breathing gallery space (flexes gently on tall phones so artwork commands the upper-center)
+            Spacer(minLength: 10)
+
+            // Isolated 120Hz silky physical vinyl carousel (never re-rendered on 4Hz playback ticks)
+            VinylAlbumCarousel(
+                prevTrack: coordinator.previousPreviewTrack,
+                currentTrack: coordinator.currentTrack,
+                nextTrack: coordinator.nextPreviewTrack,
+                isPlaying: coordinator.isPlaying,
+                sleeveSide: sleeveSide,
+                containerWidth: size.width,
+                palette: palette,
+                isWideLandscape: false,
+                onTapCover: {
+                    KinoHaptics.shared.selection()
+                    withAnimation(.easeInOut(duration: 0.26)) {
+                        showingLyrics = true
+                    }
+                },
+                onLongPressCover: {
+                    KinoHaptics.shared.tap()
+                    onOpenDrawer()
+                },
+                onNext: {
+                    coordinator.nextTrack(userInitiated: true)
+                },
+                onPrevious: {
+                    coordinator.previousTrack()
+                },
+                onSwipeUp: {
+                    KinoHaptics.shared.selection()
+                    onOpenPlaylist()
+                },
+                onSwipeDown: {
+                    KinoHaptics.shared.selection()
+                    onOpenDrawer()
+                }
+            )
+            .frame(height: sleeveSide + 34)
+
+            // Flexible gallery whitespace between the exhibition object and the grounded bottom console
+            Spacer(minLength: 18)
+
+            // Grounded Lower Control Console (tight, ergonomic thumb-zone anchor — never floats into middle)
+            VStack(spacing: 0) {
+                // Editorial colophon: left-aligned title + artist, right-aligned Hanko vermilion heart
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(coordinator.currentTrack?.title ?? "轻点播放开始听歌")
+                            .font(.system(size: 22, weight: .semibold))
+                            .tracking(-0.3)
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
+                        Text(artistSubtitle)
+                            .font(.system(size: 13.5, weight: .regular))
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    HandDrawnHeartButton(
+                        isLiked: coordinator.isCurrentTrackLiked,
+                        palette: palette
+                    ) {
+                        coordinator.toggleLikeCurrentTrack()
+                    }
+                }
+                .padding(.horizontal, horizontalPad)
+
+                // Whispered single-line active lyric (isolated 4Hz clock observer; quiet breathing room when empty)
+                FloatingLyricWhisperView(
+                    lyrics: coordinator.lyrics,
+                    clock: coordinator.clock,
                     palette: palette
                 ) {
-                    coordinator.togglePrivateFM()
-                }
-                Spacer()
-            }
-            .padding(.top, 18)
-
-            Spacer(minLength: 16)
-
-            // Full-width 3D perspective physical vinyl album carousel (swipe smoothly across wide stage)
-            ZStack {
-                // Previous physical sleeve receding cleanly on left
-                if let prev = coordinator.previousPreviewTrack {
-                    PhysicalVinylSleeveView(
-                        artworkURL: prev.artworkURL,
-                        sleeveSize: sleeveSide * 0.82,
-                        isPlaying: false,
-                        palette: palette,
-                        discPeekingRatio: 0.14
-                    )
-                    .opacity(0.46)
-                    .rotation3DEffect(.degrees(22), axis: (x: 0, y: 1, z: 0))
-                    .offset(x: -sleeveSide * 1.18 + albumDragOffset * 0.65)
-                    .onTapGesture { coordinator.previousTrack() }
-                }
-
-                // Next physical sleeve receding cleanly on right
-                if let next = coordinator.nextPreviewTrack {
-                    PhysicalVinylSleeveView(
-                        artworkURL: next.artworkURL,
-                        sleeveSize: sleeveSide * 0.82,
-                        isPlaying: false,
-                        palette: palette,
-                        discPeekingRatio: 0.14
-                    )
-                    .opacity(0.46)
-                    .rotation3DEffect(.degrees(-22), axis: (x: 0, y: 1, z: 0))
-                    .offset(x: sleeveSide * 1.24 + albumDragOffset * 0.65)
-                    .onTapGesture { coordinator.nextTrack(userInitiated: true) }
-                }
-
-                // Hero physical vinyl sleeve + grooved LP disc in crisp foreground
-                PhysicalVinylSleeveView(
-                    artworkURL: coordinator.currentTrack?.artworkURL,
-                    sleeveSize: sleeveSide,
-                    isPlaying: coordinator.isPlaying,
-                    palette: palette,
-                    discPeekingRatio: 0.34
-                )
-                .offset(x: albumDragOffset)
-                .rotationEffect(.degrees(Double(albumDragOffset) * 0.015))
-                .onTapGesture {
                     KinoHaptics.shared.selection()
-                    withAnimation(.easeInOut(duration: 0.28)) {
+                    withAnimation(.easeInOut(duration: 0.26)) {
                         showingLyrics = true
                     }
                 }
-                .onLongPressGesture(minimumDuration: 0.35) {
+                .padding(.horizontal, horizontalPad)
+                .padding(.top, 10)
+
+                // Braun Vernier precision scrubber (isolated 4Hz clock observer)
+                VernierProgressBarView(
+                    clock: coordinator.clock,
+                    palette: palette,
+                    onSeek: { coordinator.seek(to: $0) }
+                )
+                .padding(.horizontal, horizontalPad)
+                .padding(.top, 12)
+
+                // Primary Mechanical Play/Pause Anchor — grounded comfortably in the lower thumb zone
+                ZStack {
+                    if coordinator.isPrivateFM {
+                        HStack {
+                            Button {
+                                coordinator.dislikeCurrentFMTrack()
+                            } label: {
+                                Image(systemName: "hand.thumbsdown")
+                                    .font(.system(size: 16, weight: .light))
+                                    .foregroundStyle(palette.textSecondary)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .offset(x: -76)
+                        }
+                    }
+
+                    BraunTactilePlayButton(
+                        isPlaying: coordinator.isPlaying,
+                        isBuffering: coordinator.isBuffering,
+                        palette: palette,
+                        size: 64
+                    ) {
+                        coordinator.togglePlayPause()
+                    }
+                }
+                .padding(.top, 14)
+
+                // Subtle bottom hand-drawn upward arc (tap or swipe up -> Vinyl Crate Playlist Space)
+                Button {
+                    KinoHaptics.shared.selection()
+                    onOpenPlaylist()
+                } label: {
+                    HandDrawnUpwardArc(palette: palette)
+                        .padding(.vertical, 10)
+                        .padding(.horizontal, 48)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 10)
+                .padding(.bottom, 4)
+            }
+        }
+    }
+
+    // MARK: - iPad Landscape Fluid 3D Gallery Stage
+
+    private func iPadGalleryStage(size: CGSize) -> some View {
+        let sleeveSide = min(size.height * 0.44, size.width * 0.28, 300)
+
+        return VStack(spacing: 0) {
+            topFolioBar
+
+            Spacer(minLength: 14)
+
+            VinylAlbumCarousel(
+                prevTrack: coordinator.previousPreviewTrack,
+                currentTrack: coordinator.currentTrack,
+                nextTrack: coordinator.nextPreviewTrack,
+                isPlaying: coordinator.isPlaying,
+                sleeveSide: sleeveSide,
+                containerWidth: size.width,
+                palette: palette,
+                isWideLandscape: true,
+                onTapCover: {
+                    KinoHaptics.shared.selection()
+                    withAnimation(.easeInOut(duration: 0.26)) {
+                        showingLyrics = true
+                    }
+                },
+                onLongPressCover: {
                     KinoHaptics.shared.tap()
                     onOpenDrawer()
+                },
+                onNext: {
+                    coordinator.nextTrack(userInitiated: true)
+                },
+                onPrevious: {
+                    coordinator.previousTrack()
+                },
+                onSwipeUp: {
+                    KinoHaptics.shared.selection()
+                    onOpenPlaylist()
+                },
+                onSwipeDown: {
+                    KinoHaptics.shared.selection()
+                    onOpenDrawer()
                 }
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: sleeveSide + 28)
-            .contentShape(Rectangle())
-            .gesture(albumSwipeGesture)
+            )
+            .frame(height: sleeveSide + 34)
 
-            Spacer(minLength: 20)
+            Spacer(minLength: 16)
 
-            // Open breathing editorial lower stage (NO boxes, NO vertical divider)
-            VStack(spacing: 14) {
-                if let lyric = activeLyricText {
-                    Text(lyric)
-                        .font(.system(size: 16, weight: .regular))
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(1)
-                        .transition(.opacity)
+            // Grounded editorial console on wide canvas
+            VStack(spacing: 0) {
+                FloatingLyricWhisperView(
+                    lyrics: coordinator.lyrics,
+                    clock: coordinator.clock,
+                    palette: palette,
+                    alignment: .center
+                ) {
+                    KinoHaptics.shared.selection()
+                    withAnimation(.easeInOut(duration: 0.26)) {
+                        showingLyrics = true
+                    }
                 }
+                .padding(.bottom, 10)
 
-                HStack(alignment: .center, spacing: 16) {
+                HStack(alignment: .center, spacing: 14) {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Text(coordinator.currentTrack?.title ?? "轻点播放开始听歌")
                             .font(.system(size: 22, weight: .semibold))
+                            .tracking(-0.3)
                             .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
                         Text(coordinator.currentTrack?.artistDisplay ?? "")
-                            .font(.system(size: 15, weight: .regular))
+                            .font(.system(size: 14.5, weight: .regular))
                             .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
                     }
-                    Spacer(minLength: 16)
+                    Spacer(minLength: 14)
                     HandDrawnHeartButton(
                         isLiked: coordinator.isCurrentTrackLiked,
                         palette: palette
@@ -272,195 +368,355 @@ struct MusicPlayerView: View {
                     }
                 }
 
-                HandDrawnInkProgressBar(
-                    progress: coordinator.progress,
-                    currentTime: coordinator.currentTime,
-                    duration: coordinator.duration,
+                VernierProgressBarView(
+                    clock: coordinator.clock,
                     palette: palette,
                     onSeek: { coordinator.seek(to: $0) }
                 )
+                .padding(.top, 10)
 
-                HandDrawnSinglePauseButton(
+                BraunTactilePlayButton(
                     isPlaying: coordinator.isPlaying,
                     isBuffering: coordinator.isBuffering,
                     palette: palette,
-                    size: 58
+                    size: 60
                 ) {
                     coordinator.togglePlayPause()
                 }
-                .padding(.top, 4)
-            }
-            .frame(maxWidth: min(size.width * 0.48, 460))
+                .padding(.top, 12)
 
-            Spacer(minLength: 12)
-
-            HStack(spacing: 36) {
                 Button {
                     KinoHaptics.shared.selection()
                     onOpenPlaylist()
                 } label: {
                     HandDrawnUpwardArc(palette: palette)
                         .padding(.vertical, 8)
-                        .padding(.horizontal, 20)
+                        .padding(.horizontal, 28)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .padding(.top, 8)
+                .padding(.bottom, 6)
             }
-            .padding(.bottom, 8)
+            .frame(maxWidth: min(size.width * 0.48, 460))
         }
     }
 
-    // MARK: - Silky-Smooth Physical Album Swipe Stage (iPhone)
+    private var artistSubtitle: String {
+        guard let track = coordinator.currentTrack else {
+            return "左右轻滑唱片切歌"
+        }
+        if !track.album.isEmpty && track.album != track.title {
+            return "\(track.artistDisplay) · \(track.album)"
+        }
+        return track.artistDisplay
+    }
+}
 
-    private func physicalSwipeAlbumStage(sleeveSide: CGFloat, containerWidth: CGFloat) -> some View {
-        let peekDistance = containerWidth * 0.78
+// MARK: - Quiet Architectural 4-Dot Discover Glyph (Swiss Grid Symmetry)
 
-        return ZStack {
-            if let prev = coordinator.previousPreviewTrack {
+private struct DiscoverGridDotMark: View {
+    let palette: MusicCanvasPalette
+
+    var body: some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 4) {
+                Circle().fill(palette.textSecondary).frame(width: 3.2, height: 3.2)
+                Circle().fill(palette.textTertiary).frame(width: 3.2, height: 3.2)
+            }
+            HStack(spacing: 4) {
+                Circle().fill(palette.textTertiary).frame(width: 3.2, height: 3.2)
+                Circle().fill(palette.textSecondary).frame(width: 3.2, height: 3.2)
+            }
+        }
+        .padding(4)
+    }
+}
+
+// MARK: - Isolated 4Hz Whispered Active Lyric Row
+
+private struct FloatingLyricWhisperView: View {
+    let lyrics: MusicLyricDocument
+    @ObservedObject var clock: MusicPlaybackClock
+    let palette: MusicCanvasPalette
+    var alignment: HorizontalAlignment = .leading
+    let onTap: () -> Void
+
+    private var activeLineText: String? {
+        guard let idx = lyrics.activeLineIndex(at: clock.currentTime),
+              lyrics.lines.indices.contains(idx) else {
+            return nil
+        }
+        return lyrics.lines[idx].text
+    }
+
+    var body: some View {
+        HStack {
+            if alignment == .center { Spacer(minLength: 0) }
+            if let text = activeLineText, !text.isEmpty {
+                Text(text)
+                    .font(.system(size: 12.5, weight: .regular))
+                    .foregroundStyle(palette.textTertiary)
+                    .lineLimit(1)
+                    .id(text)
+                    .transition(.opacity)
+            } else {
+                Text(" ")
+                    .font(.system(size: 12.5))
+                    .opacity(0)
+            }
+            if alignment == .leading || alignment == .center { Spacer(minLength: 0) }
+        }
+        .frame(height: 18)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onTap)
+        .animation(.easeInOut(duration: 0.25), value: activeLineText)
+    }
+}
+
+// MARK: - Locked 120Hz Continuous Interactive Vinyl Carousel (Zero Clock Re-renders, Zero Snap Flash)
+
+private struct VinylAlbumCarousel: View {
+    let prevTrack: MusicTrack?
+    let currentTrack: MusicTrack?
+    let nextTrack: MusicTrack?
+    let isPlaying: Bool
+    let sleeveSide: CGFloat
+    let containerWidth: CGFloat
+    let palette: MusicCanvasPalette
+    let isWideLandscape: Bool
+    let onTapCover: () -> Void
+    let onLongPressCover: () -> Void
+    let onNext: () -> Void
+    let onPrevious: () -> Void
+    let onSwipeUp: () -> Void
+    let onSwipeDown: () -> Void
+
+    private enum DragAxis {
+        case none, horizontal, vertical
+    }
+
+    @State private var dragOffset: CGFloat = 0
+    @State private var axisLock: DragAxis = .none
+    @State private var isCommitting: Bool = false
+
+    private var pageSpan: CGFloat {
+        isWideLandscape ? (sleeveSide * 1.42) : (containerWidth * 0.86)
+    }
+
+    var body: some View {
+        let span = max(1, pageSpan)
+        let progress = max(-1.15, min(1.15, dragOffset / span))
+        let absP = abs(progress)
+
+        // Smooth continuous interpolation for Prev / Center / Next sleeves
+        let centerScale = 1.0 - absP * 0.12
+        let centerOpacity = 1.0 - absP * 0.42
+        let centerTilt = Double(progress) * (isWideLandscape ? 3.0 : 4.2)
+
+        let nextFocus = max(0, -progress) // 0 at rest -> 1 when swiped fully left
+        let nextScale = 0.88 + nextFocus * 0.12
+        let nextOpacity = (isWideLandscape ? 0.48 : 0.56) + nextFocus * (isWideLandscape ? 0.52 : 0.44)
+        let nextTilt = (1.0 - nextFocus) * (isWideLandscape ? 0.0 : 3.2)
+
+        let prevFocus = max(0, progress) // 0 at rest -> 1 when swiped fully right
+        let prevScale = 0.88 + prevFocus * 0.12
+        let prevOpacity = (isWideLandscape ? 0.48 : 0.56) + prevFocus * (isWideLandscape ? 0.52 : 0.44)
+        let prevTilt = -(1.0 - prevFocus) * (isWideLandscape ? 0.0 : 3.2)
+
+        ZStack {
+            // Previous physical sleeve
+            if let prev = prevTrack {
                 PhysicalVinylSleeveView(
                     artworkURL: prev.artworkURL,
-                    sleeveSize: sleeveSide * 0.90,
+                    sleeveSize: sleeveSide,
                     isPlaying: false,
                     palette: palette,
-                    discPeekingRatio: 0.14
+                    discPeekingRatio: 0.16,
+                    showTangentialStylus: false,
+                    allowDiscSpin: false
                 )
-                .opacity(0.62)
-                .offset(x: -peekDistance + albumDragOffset * 0.85)
-                .rotationEffect(.degrees(-2.5 + Double(albumDragOffset) * 0.015))
-            }
-
-            if let next = coordinator.nextPreviewTrack {
-                PhysicalVinylSleeveView(
-                    artworkURL: next.artworkURL,
-                    sleeveSize: sleeveSide * 0.90,
-                    isPlaying: false,
-                    palette: palette,
-                    discPeekingRatio: 0.14
+                .scaleEffect(prevScale)
+                .opacity(prevOpacity)
+                .rotationEffect(.degrees(prevTilt))
+                .rotation3DEffect(
+                    .degrees(isWideLandscape ? Double(1.0 - prevFocus) * 18.0 : 0),
+                    axis: (x: 0, y: 1, z: 0)
                 )
-                .opacity(0.62)
-                .offset(x: peekDistance + albumDragOffset * 0.85)
-                .rotationEffect(.degrees(2.5 + Double(albumDragOffset) * 0.015))
-            }
-
-            PhysicalVinylSleeveView(
-                artworkURL: coordinator.currentTrack?.artworkURL,
-                sleeveSize: sleeveSide,
-                isPlaying: coordinator.isPlaying,
-                palette: palette,
-                discPeekingRatio: 0.30
-            )
-            .offset(x: albumDragOffset)
-            .rotationEffect(.degrees(Double(albumDragOffset) * 0.024))
-            .scaleEffect(isAlbumSwiping ? 0.97 : 1.0)
-            .onTapGesture {
-                KinoHaptics.shared.selection()
-                withAnimation(.easeInOut(duration: 0.28)) {
-                    showingLyrics = true
+                .offset(x: -span + dragOffset)
+                .zIndex(prevFocus > 0.5 ? 2 : 1)
+                .onTapGesture {
+                    if isWideLandscape { commitSwitch(direction: 1) }
                 }
             }
+
+            // Next physical sleeve
+            if let next = nextTrack {
+                PhysicalVinylSleeveView(
+                    artworkURL: next.artworkURL,
+                    sleeveSize: sleeveSide,
+                    isPlaying: false,
+                    palette: palette,
+                    discPeekingRatio: 0.16,
+                    showTangentialStylus: false,
+                    allowDiscSpin: false
+                )
+                .scaleEffect(nextScale)
+                .opacity(nextOpacity)
+                .rotationEffect(.degrees(nextTilt))
+                .rotation3DEffect(
+                    .degrees(isWideLandscape ? -Double(1.0 - nextFocus) * 18.0 : 0),
+                    axis: (x: 0, y: 1, z: 0)
+                )
+                .offset(x: span + dragOffset)
+                .zIndex(nextFocus > 0.5 ? 2 : 1)
+                .onTapGesture {
+                    if isWideLandscape { commitSwitch(direction: -1) }
+                }
+            }
+
+            // Center hero physical vinyl sleeve + GPU-rotated LP platter + Beogram tangential cue
+            PhysicalVinylSleeveView(
+                artworkURL: currentTrack?.artworkURL,
+                sleeveSize: sleeveSide,
+                isPlaying: isPlaying && !isCommitting,
+                palette: palette,
+                discPeekingRatio: 0.30,
+                showTangentialStylus: true,
+                allowDiscSpin: true
+            )
+            .scaleEffect(centerScale)
+            .opacity(centerOpacity)
+            .rotationEffect(.degrees(centerTilt))
+            .offset(x: dragOffset)
+            .zIndex(absP > 0.5 ? 1 : 2)
+            .onTapGesture {
+                guard !isCommitting && abs(dragOffset) < 4 else { return }
+                onTapCover()
+            }
             .onLongPressGesture(minimumDuration: 0.35) {
-                KinoHaptics.shared.tap()
-                onOpenDrawer()
+                guard !isCommitting && abs(dragOffset) < 4 else { return }
+                onLongPressCover()
             }
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
-        .gesture(albumSwipeGesture)
+        .gesture(carouselGesture)
     }
 
-    private var albumSwipeGesture: some Gesture {
-        DragGesture(minimumDistance: 16)
+    private var carouselGesture: some Gesture {
+        DragGesture(minimumDistance: 8)
             .onChanged { value in
+                guard !isCommitting else { return }
                 let dx = value.translation.width
                 let dy = value.translation.height
-                guard abs(dx) > abs(dy) * 1.1 else { return }
-                isAlbumSwiping = true
-                albumDragOffset = dx
+
+                if axisLock == .none {
+                    if abs(dx) >= abs(dy) * 1.15 && abs(dx) > 8 {
+                        axisLock = .horizontal
+                    } else if abs(dy) > abs(dx) * 1.15 && abs(dy) > 10 {
+                        axisLock = .vertical
+                    }
+                }
+
+                guard axisLock == .horizontal else { return }
+
+                // Gentle rubber-band resistance if there is no neighbor in that direction
+                let hasTarget = (dx < 0 && nextTrack != nil) || (dx > 0 && prevTrack != nil)
+                dragOffset = hasTarget ? dx : dx * 0.26
             }
             .onEnded { value in
+                defer { axisLock = .none }
+                guard !isCommitting else { return }
+
                 let dx = value.translation.width
                 let dy = value.translation.height
-                isAlbumSwiping = false
+                let predictedX = value.predictedEndTranslation.width
 
-                // Vertical swipe up -> Playlist; down -> Tool Drawer
-                if abs(dy) > abs(dx) * 1.3 {
-                    withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
-                        albumDragOffset = 0
-                    }
-                    if dy < -56 {
-                        KinoHaptics.shared.selection()
-                        onOpenPlaylist()
-                    } else if dy > 56 {
-                        KinoHaptics.shared.selection()
-                        onOpenDrawer()
+                if axisLock == .vertical {
+                    if dy < -52 {
+                        onSwipeUp()
+                    } else if dy > 52 {
+                        onSwipeDown()
                     }
                     return
                 }
 
-                // Horizontal swipe on physical album -> silky switch to next/previous track
-                let threshold: CGFloat = 68
-                if dx < -threshold {
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-                        albumDragOffset = -280
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                        coordinator.nextTrack(userInitiated: true)
-                        albumDragOffset = 180
-                        withAnimation(.spring(response: 0.44, dampingFraction: 0.82)) {
-                            albumDragOffset = 0
-                        }
-                    }
-                } else if dx > threshold {
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-                        albumDragOffset = 280
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                        coordinator.previousTrack()
-                        albumDragOffset = -180
-                        withAnimation(.spring(response: 0.44, dampingFraction: 0.82)) {
-                            albumDragOffset = 0
-                        }
-                    }
+                let distanceThreshold = pageSpan * 0.24
+                let velocityThreshold = pageSpan * 0.42
+
+                if (dx < -distanceThreshold || predictedX < -velocityThreshold) && nextTrack != nil {
+                    commitSwitch(direction: -1)
+                } else if (dx > distanceThreshold || predictedX > velocityThreshold) && prevTrack != nil {
+                    commitSwitch(direction: 1)
                 } else {
-                    withAnimation(.spring(response: 0.40, dampingFraction: 0.78)) {
-                        albumDragOffset = 0
+                    withAnimation(.interactiveSpring(response: 0.34, dampingFraction: 0.82)) {
+                        dragOffset = 0
                     }
                 }
             }
     }
 
-    private var currentFloatingLyricText: String? {
-        guard let idx = coordinator.lyrics.activeLineIndex(at: coordinator.currentTime),
-              coordinator.lyrics.lines.indices.contains(idx) else {
-            return nil
+    /// Slides incoming sleeve cleanly to exact center, then atomically swaps index & resets offset in a single animation-free frame.
+    private func commitSwitch(direction: CGFloat) {
+        guard !isCommitting else { return }
+        isCommitting = true
+        let target = direction * pageSpan
+
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+            dragOffset = target
         }
-        return coordinator.lyrics.lines[idx].text
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                dragOffset = 0
+                if direction < 0 {
+                    onNext()
+                } else {
+                    onPrevious()
+                }
+            }
+            isCommitting = false
+        }
     }
 }
 
-// MARK: - Pure Monochrome Full-Screen Word-by-Word Lyrics View (Tap Cover to Enter)
+// MARK: - Warm-Paper Full-Screen Word-by-Word Lyrics View (Tap Cover to Enter)
 
 struct MusicLyricView: View {
     @ObservedObject var coordinator: MusicPlayerCoordinator
+    @ObservedObject var clock: MusicPlaybackClock
     let palette: MusicCanvasPalette
     let onDismiss: () -> Void
 
     @State private var showTranslation: Bool = true
 
     var body: some View {
-        let activeIdx = coordinator.lyrics.activeLineIndex(at: coordinator.currentTime)
+        let activeIdx = coordinator.lyrics.activeLineIndex(at: clock.currentTime)
 
         ZStack(alignment: .bottomTrailing) {
-            palette.canvas.ignoresSafeArea()
+            PaperListeningCanvasBackground(palette: palette)
 
             VStack(alignment: .leading, spacing: 0) {
-                // Minimal compact header
+                // Editorial compact album colophon header
                 HStack(spacing: 12) {
-                    MusicArtworkImage(urlString: coordinator.currentTrack?.artworkURL, maxPixelSize: 160)
-                        .frame(width: 40, height: 40)
-                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    MusicArtworkImage(
+                        urlString: coordinator.currentTrack?.artworkURL,
+                        maxPixelSize: 160,
+                        isDarkCanvas: palette.isDark
+                    )
+                    .frame(width: 42, height: 42)
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .stroke(palette.hairline, lineWidth: 0.6)
+                    )
+
                     VStack(alignment: .leading, spacing: 2) {
                         Text(coordinator.currentTrack?.title ?? "")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 15.5, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
                             .lineLimit(1)
                         Text(coordinator.currentTrack?.artistDisplay ?? "")
@@ -470,11 +726,14 @@ struct MusicLyricView: View {
                     }
                     Spacer()
                 }
-                .padding(.horizontal, 24)
+                .padding(.horizontal, 26)
                 .padding(.top, 14)
                 .padding(.bottom, 12)
                 .contentShape(Rectangle())
                 .onTapGesture { onDismiss() }
+
+                HandDrawnInkDivider(palette: palette)
+                    .padding(.horizontal, 26)
 
                 if coordinator.lyrics.lines.isEmpty {
                     Spacer()
@@ -484,7 +743,7 @@ struct MusicLyricView: View {
                             Text("纯音乐或暂无歌词")
                                 .font(.system(size: 17, weight: .medium))
                                 .foregroundStyle(palette.textSecondary)
-                            Text("轻点屏幕返回实体唱片")
+                            Text("轻点纸面返回实体唱片")
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(palette.textTertiary)
                         }
@@ -494,8 +753,8 @@ struct MusicLyricView: View {
                 } else {
                     ScrollViewReader { proxy in
                         ScrollView(showsIndicators: false) {
-                            LazyVStack(alignment: .leading, spacing: 24) {
-                                Color.clear.frame(height: 60)
+                            LazyVStack(alignment: .leading, spacing: 26) {
+                                Color.clear.frame(height: 54)
 
                                 ForEach(Array(coordinator.lyrics.lines.enumerated()), id: \.element.id) { idx, line in
                                     let isActive = idx == activeIdx
@@ -503,7 +762,7 @@ struct MusicLyricView: View {
                                         lyricLineView(line: line, isActive: isActive)
                                         if showTranslation, let trans = line.translation, !trans.isEmpty {
                                             Text(trans)
-                                                .font(.system(size: isActive ? 16 : 14, weight: .regular))
+                                                .font(.system(size: isActive ? 15.5 : 13.5, weight: .regular))
                                                 .foregroundStyle(isActive ? palette.textSecondary : palette.textTertiary)
                                         }
                                     }
@@ -514,12 +773,12 @@ struct MusicLyricView: View {
                                         KinoHaptics.shared.selection()
                                         coordinator.seek(to: line.startTime)
                                     }
-                                    .animation(.easeOut(duration: 0.25), value: isActive)
+                                    .animation(.easeOut(duration: 0.24), value: isActive)
                                 }
 
                                 Color.clear.frame(height: 160)
                             }
-                            .padding(.horizontal, 26)
+                            .padding(.horizontal, 28)
                         }
                         .onChange(of: activeIdx) { newIdx in
                             guard let newIdx, coordinator.lyrics.lines.indices.contains(newIdx) else { return }
@@ -533,7 +792,6 @@ struct MusicLyricView: View {
             .contentShape(Rectangle())
             .onTapGesture { onDismiss() }
 
-            // Minimal floating translation toggle ("译")
             if coordinator.lyrics.hasTranslation {
                 Button {
                     KinoHaptics.shared.selection()
@@ -541,11 +799,12 @@ struct MusicLyricView: View {
                 } label: {
                     Text("译")
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(showTranslation ? palette.textPrimary : palette.textTertiary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
+                        .foregroundStyle(showTranslation ? palette.vermilion : palette.textTertiary)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 7)
                         .background(palette.surface, in: Capsule())
-                        .overlay(Capsule().stroke(palette.hairline, lineWidth: 0.6))
+                        .overlay(Capsule().stroke(showTranslation ? palette.vermilion.opacity(0.42) : palette.hairline, lineWidth: 0.8))
+                        .shadow(color: palette.warmShadow.opacity(0.5), radius: 6, x: 0, y: 3)
                 }
                 .buttonStyle(.plain)
                 .padding(.trailing, 24)
@@ -557,19 +816,17 @@ struct MusicLyricView: View {
     @ViewBuilder
     private func lyricLineView(line: MusicLyricLine, isActive: Bool) -> some View {
         if isActive && !line.words.isEmpty {
-            // Word-by-word progressive YRC highlight
             let composed = line.words.reduce(Text("")) { acc, word in
-                let prog = word.progress(at: coordinator.currentTime)
-                let opacity = prog >= 0.45 ? 0.98 : 0.42
-                return acc + Text(word.text)
-                    .foregroundColor(palette.isDark ? Color.white.opacity(opacity) : Color.black.opacity(opacity))
+                let prog = word.progress(at: clock.currentTime)
+                let color: Color = prog >= 0.45 ? palette.textPrimary : palette.textTertiary
+                return acc + Text(word.text).foregroundColor(color)
             }
             composed
-                .font(.system(size: 26, weight: .bold))
+                .font(.system(size: 25, weight: .bold))
                 .lineSpacing(6)
         } else {
             Text(line.text)
-                .font(.system(size: isActive ? 26 : 21, weight: isActive ? .bold : .semibold))
+                .font(.system(size: isActive ? 25 : 20, weight: isActive ? .bold : .medium))
                 .foregroundStyle(isActive ? palette.textPrimary : palette.textTertiary)
                 .lineSpacing(6)
         }

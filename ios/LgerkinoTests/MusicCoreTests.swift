@@ -62,4 +62,11 @@ final class MusicCoreTests: XCTestCase {
         let best = MusicSourceRouter.pickBestMatch(for: target, in: candidates)
         XCTAssertEqual(best?.sourceID, "20")
     }
+
+    func testLegacyPureBlackAppearanceMigratesToFollowApp() throws {
+        let legacyJSON = "\"pureBlack\"".data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(MusicAppearanceMode.self, from: legacyJSON)
+        XCTAssertEqual(decoded, .followApp)
+        XCTAssertEqual(MusicCustomizationConfig.default.appearanceMode, .followApp)
+    }
 }

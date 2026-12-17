@@ -156,7 +156,7 @@ struct MusicDiscoverView: View {
                                 onDismissToPlayer()
                             } label: {
                                 HStack(spacing: 12) {
-                                    MusicArtworkImage(urlString: track.artworkURL, maxPixelSize: 160)
+                                    MusicArtworkImage(urlString: track.artworkURL, maxPixelSize: 160, isDarkCanvas: palette.isDark)
                                         .frame(width: 44, height: 44)
                                         .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
                                     VStack(alignment: .leading, spacing: 3) {
@@ -258,7 +258,8 @@ struct MusicDiscoverView: View {
                                         sleeveSize: cardSize,
                                         isPlaying: false,
                                         palette: palette,
-                                        discPeekingRatio: 0.20
+                                        discPeekingRatio: 0.20,
+                                        allowDiscSpin: false
                                     )
                                     Text(track.title)
                                         .font(.system(size: 13.5, weight: .medium))
@@ -289,7 +290,7 @@ struct MusicDiscoverView: View {
                                     .font(.system(size: 12, design: .monospaced))
                                     .foregroundStyle(idx < 3 ? palette.textPrimary : palette.textTertiary)
                                     .frame(width: 22, alignment: .leading)
-                                MusicArtworkImage(urlString: track.artworkURL, maxPixelSize: 160)
+                                MusicArtworkImage(urlString: track.artworkURL, maxPixelSize: 160, isDarkCanvas: palette.isDark)
                                     .frame(width: 40, height: 40)
                                     .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
                                 VStack(alignment: .leading, spacing: 2) {
@@ -337,7 +338,8 @@ struct MusicDiscoverView: View {
                                     sleeveSize: 118,
                                     isPlaying: false,
                                     palette: palette,
-                                    discPeekingRatio: 0.22
+                                    discPeekingRatio: 0.22,
+                                    allowDiscSpin: false
                                 )
                                 Text(album.title)
                                     .font(.system(size: 13.5, weight: .medium))

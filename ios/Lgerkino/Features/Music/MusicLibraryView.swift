@@ -183,7 +183,8 @@ struct MusicLibraryView: View {
                         isPlaying: false,
                         palette: palette,
                         discPeekingRatio: 0.34,
-                        showHandDrawnHeartOverlay: true
+                        showHandDrawnHeartOverlay: true,
+                        allowDiscSpin: false
                     )
                     .rotationEffect(.degrees(-2.2))
 
@@ -242,7 +243,8 @@ struct MusicLibraryView: View {
                                             sleeveSize: 108,
                                             isPlaying: false,
                                             palette: palette,
-                                            discPeekingRatio: 0.26
+                                            discPeekingRatio: 0.26,
+                                            allowDiscSpin: false
                                         )
                                         .rotationEffect(.degrees(idx.isMultiple(of: 2) ? -2.0 : 1.6))
 
@@ -284,7 +286,7 @@ struct MusicLibraryView: View {
                                     .foregroundStyle(palette.textTertiary)
                                     .frame(width: 24, alignment: .leading)
 
-                                MusicArtworkImage(urlString: pl.coverURL, maxPixelSize: 160)
+                                MusicArtworkImage(urlString: pl.coverURL, maxPixelSize: 160, isDarkCanvas: palette.isDark)
                                     .frame(width: 40, height: 40)
                                     .padding(3)
                                     .background(palette.paperSleeve, in: RoundedRectangle(cornerRadius: 2))
@@ -359,7 +361,7 @@ struct MusicLibraryView: View {
                                     .foregroundStyle(palette.textTertiary)
                                     .frame(width: 24, alignment: .leading)
 
-                                MusicArtworkImage(urlString: track.artworkURL, maxPixelSize: 160)
+                                MusicArtworkImage(urlString: track.artworkURL, maxPixelSize: 160, isDarkCanvas: palette.isDark)
                                     .frame(width: 42, height: 42)
                                     .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
 
@@ -515,7 +517,8 @@ struct MusicPlaylistDetailView: View {
                             isPlaying: false,
                             palette: palette,
                             discPeekingRatio: 0.30,
-                            showHandDrawnHeartOverlay: playlist.isLikedCollection
+                            showHandDrawnHeartOverlay: playlist.isLikedCollection,
+                            allowDiscSpin: false
                         )
                         VStack(alignment: .leading, spacing: 8) {
                             Text(playlist.title)

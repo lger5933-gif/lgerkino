@@ -6,6 +6,19 @@ import MediaPlayer
 import UIKit
 #endif
 
+// MARK: - High-Frequency Playback Clock (Isolated from Main Player View Tree for Locked 120Hz UI)
+
+@MainActor
+public final class MusicPlaybackClock: ObservableObject {
+    @Published public var currentTime: TimeInterval = 0
+    @Published public var duration: TimeInterval = 0
+
+    public var progress: Double {
+        guard duration > 0 else { return 0 }
+        return min(max(currentTime / duration, 0), 1)
+    }
+}
+
 // MARK: - Unified Music Player Coordinator (Single Source of Truth)
 
 @MainActor
@@ -14,8 +27,6 @@ public final class MusicPlayerCoordinator: ObservableObject {
     @Published public private(set) var currentIndex: Int = 0
     @Published public private(set) var isPlaying: Bool = false
     @Published public private(set) var isBuffering: Bool = false
-    @Published public private(set) var currentTime: TimeInterval = 0
-    @Published public private(set) var duration: TimeInterval = 0
     @Published public private(set) var playbackMode: MusicPlaybackMode = .listLoop
     @Published public private(set) var playbackRate: Float = 1.0
     @Published public private(set) var isPrivateFM: Bool = false
@@ -25,6 +36,19 @@ public final class MusicPlayerCoordinator: ObservableObject {
     @Published public private(set) var lyrics: MusicLyricDocument = .empty
     @Published public private(set) var sleepTimerRemainingMinutes: Int?
     @Published public private(set) var isDownloadingCurrent: Bool = false
+
+    /// Isolated 4Hz time publisher so playback ticks only redraw progress bar & lyrics — never the vinyl carousel.
+    public let clock = MusicPlaybackClock()
+
+    public var currentTime: TimeInterval {
+        get { clock.currentTime }
+        set { clock.currentTime = newValue }
+    }
+
+    public var duration: TimeInterval {
+        get { clock.duration }
+        set { clock.duration = newValue }
+    }
 
     public let store: MusicStore
     public let netease: NeteaseMusicClient
@@ -37,8 +61,17 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private var endObserver: NSObjectProtocol?
     private var resolveTask: Task<Void, Never>?
     private var lyricTask: Task<Void, Never>?
+    private var artworkTask: Task<Void, Never>?
+    private var prewarmTask: Task<Void, Never>?
     private var sleepTimerTask: Task<Void, Never>?
     private var bannerTask: Task<Void, Never>?
+
+    private var cachedArtworkTrackID: String?
+    private var cachedArtworkURL: String?
+    #if canImport(UIKit)
+    private var cachedNowPlayingArtwork: MPMediaItemArtwork?
+    #endif
+    private var lastReportedNowPlayingDuration: TimeInterval = 0
 
     // Preserve standard queue while user toggles into Private FM and back
     private var savedStandardQueue: [MusicTrack] = []
@@ -104,25 +137,38 @@ public final class MusicPlayerCoordinator: ObservableObject {
             self.currentTime = doc.lastPlaybackPosition
             self.duration = currentTrack?.duration ?? 0
             self.isPrivateFM = doc.lastWasPrivateFM
+            if let track = currentTrack {
+                refreshNowPlayingArtwork(for: track)
+                prewarmAdjacentArtwork()
+            }
         }
     }
 
     /// Loads initial Apple Music / NetEase starter queue on first entry if queue is empty so the player is immediately alive.
     public func ensureStarterQueueIfEmpty() async {
-        guard queue.isEmpty else { return }
+        guard queue.isEmpty else {
+            prewarmAdjacentArtwork()
+            return
+        }
         if let top = try? await appleCatalog.fetchTopSongs(storefront: store.config.appleStorefront, limit: 20), !top.isEmpty {
             self.queue = top
             self.currentIndex = 0
             self.duration = top.first?.duration ?? 0
             if let first = top.first {
                 loadLyrics(for: first, matchedNeteaseID: nil)
+                refreshNowPlayingArtwork(for: first)
             }
+            prewarmAdjacentArtwork()
             return
         }
         if let ncm = try? await netease.fetchOfficialChartTracks(limit: 20), !ncm.isEmpty {
             self.queue = ncm
             self.currentIndex = 0
             self.duration = ncm.first?.duration ?? 0
+            if let first = ncm.first {
+                refreshNowPlayingArtwork(for: first)
+            }
+            prewarmAdjacentArtwork()
         }
     }
 
@@ -473,9 +519,15 @@ public final class MusicPlayerCoordinator: ObservableObject {
         isBuffering = true
         currentTime = resumeAt
         duration = track.duration
+        lastReportedNowPlayingDuration = track.duration
         lyrics = .empty
         activeSourceLabel = track.sourceLabel
         activeQualityLabel = track.qualityTag ?? store.config.preferredQuality.shortBadge
+
+        // Immediately publish metadata + kick off Lock Screen / Dynamic Island cover fetch & neighbor prewarm.
+        refreshNowPlayingArtwork(for: track)
+        updateNowPlayingInfo()
+        prewarmAdjacentArtwork()
 
         store.recordHistory(track)
         persistSnapshot()
@@ -498,6 +550,16 @@ public final class MusicPlayerCoordinator: ObservableObject {
             self.currentResolution = resolved
             self.activeQualityLabel = resolved.qualityLabel
             self.activeSourceLabel = resolved.sourceLabel
+
+            // Backfill missing artwork from matched source so both UI sleeve and Lock Screen always have art.
+            if (track.artworkURL ?? "").isEmpty,
+               let matchedArt = resolved.matchedTrack?.artworkURL,
+               !matchedArt.isEmpty,
+               self.queue.indices.contains(self.currentIndex),
+               self.queue[self.currentIndex].id == track.id {
+                self.queue[self.currentIndex].artworkURL = matchedArt
+                self.refreshNowPlayingArtwork(for: self.queue[self.currentIndex])
+            }
 
             // Load YRC/LRC lyrics in parallel
             let matchedNcmID = resolved.matchedTrack?.sourceKind == .netease ? resolved.matchedTrack?.sourceID : nil
@@ -562,9 +624,17 @@ public final class MusicPlayerCoordinator: ObservableObject {
                     let d = CMTimeGetSeconds(dur)
                     if d.isFinite && d > 0 {
                         self.duration = d
+                        if abs(d - self.lastReportedNowPlayingDuration) > 1.0 {
+                            self.lastReportedNowPlayingDuration = d
+                            self.updateNowPlayingInfo()
+                        }
                     }
                 }
-                self.isPlaying = (self.player?.timeControlStatus == .playing)
+                let nowPlaying = (self.player?.timeControlStatus == .playing)
+                if self.isPlaying != nowPlaying {
+                    self.isPlaying = nowPlaying
+                    self.updateNowPlayingInfo()
+                }
             }
         }
 
@@ -675,22 +745,166 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
     private func updateNowPlayingInfo() {
         guard let track = currentTrack else { return }
+        let resolvedDuration = max(duration, track.duration)
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.artistDisplay,
-            MPMediaItemPropertyAlbumTitle: track.album,
-            MPMediaItemPropertyPlaybackDuration: max(duration, track.duration),
+            MPMediaItemPropertyAlbumTitle: track.album.isEmpty ? track.artistDisplay : track.album,
+            MPMediaItemPropertyPlaybackDuration: resolvedDuration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(playbackRate) : 0.0
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(playbackRate) : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(playbackRate),
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue
         ]
 
         #if canImport(UIKit)
-        if let artStr = track.artworkURL, let cached = KinoImageCache.shared.cachedImage(for: artStr) {
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: cached.size) { _ in cached }
+        if cachedArtworkTrackID == track.id, let artwork = cachedNowPlayingArtwork {
+            info[MPMediaItemPropertyArtwork] = artwork
+        } else if let artStr = track.artworkURL, !artStr.isEmpty {
+            let normalized = Self.normalizedHTTPSURLString(artStr)
+            if let mem = KinoImageCache.shared.memoryCachedImage(for: normalized, maxPixelSize: 640)
+                ?? KinoImageCache.shared.memoryCachedImage(for: artStr, maxPixelSize: 640)
+                ?? KinoImageCache.shared.memoryCachedImage(for: normalized, maxPixelSize: 480) {
+                let artwork = Self.makeNowPlayingArtwork(from: mem)
+                cachedArtworkTrackID = track.id
+                cachedArtworkURL = track.artworkURL
+                cachedNowPlayingArtwork = artwork
+                info[MPMediaItemPropertyArtwork] = artwork
+            }
         }
         #endif
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+
+        let center = MPNowPlayingInfoCenter.default()
+        center.nowPlayingInfo = info
     }
+
+    private func refreshNowPlayingArtwork(for track: MusicTrack) {
+        #if canImport(UIKit)
+        if cachedArtworkTrackID == track.id,
+           cachedArtworkURL == track.artworkURL,
+           cachedNowPlayingArtwork != nil {
+            return
+        }
+
+        artworkTask?.cancel()
+        cachedArtworkTrackID = track.id
+        cachedArtworkURL = track.artworkURL
+        cachedNowPlayingArtwork = nil
+
+        let rawURL = track.artworkURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let normalizedURL = Self.normalizedHTTPSURLString(rawURL)
+
+        // Fast-path: synchronous memory hit using the exact same 640px (960 bucket) cache as the vinyl sleeve UI.
+        if !normalizedURL.isEmpty,
+           let mem = KinoImageCache.shared.memoryCachedImage(for: normalizedURL, maxPixelSize: 640)
+            ?? KinoImageCache.shared.memoryCachedImage(for: rawURL, maxPixelSize: 640)
+            ?? KinoImageCache.shared.memoryCachedImage(for: normalizedURL, maxPixelSize: 480) {
+            cachedNowPlayingArtwork = Self.makeNowPlayingArtwork(from: mem)
+            updateNowPlayingInfo()
+            return
+        }
+
+        let localURL = store.localPlayableURL(for: track)
+        let targetTrackID = track.id
+
+        artworkTask = Task { [weak self] in
+            guard let self else { return }
+            let loaded = await Self.fetchArtworkImage(urlString: normalizedURL, fallbackRawURL: rawURL, localFileURL: localURL)
+            if Task.isCancelled { return }
+            guard let loaded else { return }
+            let artwork = Self.makeNowPlayingArtwork(from: loaded)
+            guard self.currentTrack?.id == targetTrackID else { return }
+            self.cachedArtworkTrackID = targetTrackID
+            self.cachedArtworkURL = self.currentTrack?.artworkURL
+            self.cachedNowPlayingArtwork = artwork
+            self.updateNowPlayingInfo()
+        }
+        #endif
+    }
+
+    private func prewarmAdjacentArtwork() {
+        #if canImport(UIKit)
+        prewarmTask?.cancel()
+        let urls: [String] = [previousPreviewTrack?.artworkURL, nextPreviewTrack?.artworkURL]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !urls.isEmpty else { return }
+        prewarmTask = Task.detached(priority: .utility) {
+            for urlStr in urls {
+                if Task.isCancelled { return }
+                let normalized = Self.normalizedHTTPSURLString(urlStr)
+                _ = await KinoImageCache.shared.loadImage(from: normalized, maxPixelSize: 640)
+            }
+        }
+        #endif
+    }
+
+    nonisolated private static func normalizedHTTPSURLString(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.lowercased().hasPrefix("http://") else { return trimmed }
+        return "https://" + trimmed.dropFirst("http://".count)
+    }
+
+    #if canImport(UIKit)
+    nonisolated private static func fetchArtworkImage(
+        urlString: String,
+        fallbackRawURL: String,
+        localFileURL: URL?
+    ) async -> UIImage? {
+        if !urlString.isEmpty {
+            if let img = await KinoImageCache.shared.loadImage(from: urlString, maxPixelSize: 640) {
+                return img
+            }
+            // Direct clean URLSession fallback (no custom Referer that certain music CDNs reject)
+            for candidateStr in [urlString, fallbackRawURL] where !candidateStr.isEmpty {
+                guard let url = URL(string: candidateStr) else { continue }
+                var req = URLRequest(url: url, timeoutInterval: 12)
+                req.setValue("image/*", forHTTPHeaderField: "Accept")
+                if let (data, resp) = try? await URLSession.shared.data(for: req),
+                   let http = resp as? HTTPURLResponse,
+                   (200..<300).contains(http.statusCode),
+                   let img = UIImage(data: data) {
+                    return img
+                }
+            }
+        }
+
+        // Local audio file embedded ID3 / MP4 artwork fallback
+        if let localFileURL {
+            let asset = AVURLAsset(url: localFileURL)
+            if let metadata = try? await asset.load(.commonMetadata) {
+                for item in metadata where item.commonKey == .commonKeyArtwork {
+                    if let data = try? await item.load(.dataValue),
+                       let img = UIImage(data: data) {
+                        return img
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Renders a clean, opaque square sRGB UIImage (max 600×600 @1x) so iOS Lock Screen & Dynamic Island
+    /// reliably accept and display the artwork without EXIF/alpha/memory rejection.
+    nonisolated private static func makeNowPlayingArtwork(from image: UIImage) -> MPMediaItemArtwork {
+        let side: CGFloat = min(600, max(300, min(image.size.width * image.scale, image.size.height * image.scale)))
+        let targetSize = CGSize(width: side, height: side)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        let rendered = renderer.image { _ in
+            let srcW = max(1, image.size.width)
+            let srcH = max(1, image.size.height)
+            let scale = max(targetSize.width / srcW, targetSize.height / srcH)
+            let drawW = srcW * scale
+            let drawH = srcH * scale
+            let origin = CGPoint(x: (targetSize.width - drawW) * 0.5, y: (targetSize.height - drawH) * 0.5)
+            image.draw(in: CGRect(origin: origin, size: CGSize(width: drawW, height: drawH)))
+        }
+        return MPMediaItemArtwork(boundsSize: targetSize) { _ in rendered }
+    }
+    #endif
 
     private func persistSnapshot() {
         store.savePlaybackSnapshot(

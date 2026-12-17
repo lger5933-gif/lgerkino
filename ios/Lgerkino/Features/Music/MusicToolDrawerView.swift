@@ -165,7 +165,11 @@ struct MusicToolDrawerView: View {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(palette.tile)
                         .frame(height: 52)
-                    MusicAirPlayRoutePicker(tint: palette.isDark ? .white : .black)
+                    MusicAirPlayRoutePicker(
+                        tint: palette.isDark
+                            ? UIColor(red: 0.957, green: 0.941, blue: 0.910, alpha: 0.92)
+                            : UIColor(red: 0.118, green: 0.102, blue: 0.086, alpha: 0.90)
+                    )
                         .frame(width: 28, height: 28)
                 }
                 Text(kind.title)
@@ -532,7 +536,7 @@ struct MusicAirPlayRoutePicker: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
         picker.tintColor = tint
-        picker.activeTintColor = UIColor(red: 0.98, green: 0.18, blue: 0.28, alpha: 1)
+        picker.activeTintColor = UIColor(red: 0.788, green: 0.392, blue: 0.259, alpha: 1)
         picker.prioritizesVideoDevices = false
         return picker
     }

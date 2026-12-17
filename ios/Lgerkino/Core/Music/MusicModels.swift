@@ -14,20 +14,36 @@ public enum AppMode: String, Codable, CaseIterable, Sendable {
     }
 }
 
-// MARK: - Pure Monochrome Appearance Mode
+// MARK: - Unified Lgerkino Appearance Mode (Warm Paper Default)
 
 public enum MusicAppearanceMode: String, Codable, CaseIterable, Identifiable, Sendable {
-    case pureBlack
-    case softWhite
-    case system
+    case followApp
+    case warmPaper
+    case warmCharcoal
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
-        case .pureBlack: return "深黑纯色"
-        case .softWhite: return "柔白纸感"
-        case .system: return "跟随系统"
+        case .followApp: return "跟随 Lgerkino"
+        case .warmPaper: return "暖纸宣白"
+        case .warmCharcoal: return "暖影炭黑"
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self)) ?? "followApp"
+        switch raw {
+        case "followApp", "system", "pureBlack":
+            // Automatically migrate legacy forced-black installs to follow Lgerkino's unified Warm Paper aesthetic.
+            self = .followApp
+        case "warmPaper", "softWhite":
+            self = .warmPaper
+        case "warmCharcoal":
+            self = .warmCharcoal
+        default:
+            self = .followApp
         }
     }
 }
@@ -637,7 +653,7 @@ public struct MusicCustomizationConfig: Codable, Equatable, Sendable {
     public var appleStorefront: String
 
     public static let `default` = MusicCustomizationConfig(
-        appearanceMode: .pureBlack,
+        appearanceMode: .followApp,
         preferredQuality: .lossless,
         autoCacheLimitMB: 2048,
         discoverSections: [

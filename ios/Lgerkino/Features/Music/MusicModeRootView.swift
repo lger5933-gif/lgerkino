@@ -5,7 +5,13 @@ import SwiftUI
 struct MusicModeRootView: View {
     @EnvironmentObject private var container: AppContainer
     @ObservedObject var coordinator: MusicPlayerCoordinator
-    @Environment(\.colorScheme) private var systemColorScheme
+    @ObservedObject var store: MusicStore
+    @Environment(\.kinoGlassTheme) private var appGlassTheme
+
+    init(coordinator: MusicPlayerCoordinator) {
+        self.coordinator = coordinator
+        self.store = coordinator.store
+    }
 
     private enum ActiveSpace: Equatable {
         case player
@@ -19,7 +25,7 @@ struct MusicModeRootView: View {
     @State private var showingShareCard: Bool = false
 
     private var palette: MusicCanvasPalette {
-        MusicCanvasPalette.resolve(coordinator.store.config.appearanceMode, systemScheme: systemColorScheme)
+        MusicCanvasPalette.resolve(store.config.appearanceMode, appGlassTheme: appGlassTheme)
     }
 
     var body: some View {
