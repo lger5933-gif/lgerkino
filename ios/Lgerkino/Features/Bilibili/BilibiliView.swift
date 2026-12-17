@@ -412,7 +412,7 @@ struct BilibiliView: View {
             if !followedBangumi.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
                     KinoSectionHeader("我的追番", badge: "\(followedBangumi.count) 部")
-                    LazyVGrid(columns: bangumiGridColumns, spacing: 12) {
+                    LazyVGrid(columns: bangumiGridColumns, spacing: 16) {
                         ForEach(followedBangumi) { item in
                             Button {
                                 KinoHaptics.shared.tap()
@@ -428,7 +428,7 @@ struct BilibiliView: View {
 
             VStack(alignment: .leading, spacing: 12) {
                 KinoSectionHeader("热门番剧", badge: "\(popularBangumi.count) 部")
-                LazyVGrid(columns: bangumiGridColumns, spacing: 12) {
+                LazyVGrid(columns: bangumiGridColumns, spacing: 16) {
                     ForEach(popularBangumi) { item in
                         Button {
                             KinoHaptics.shared.tap()

@@ -485,63 +485,82 @@ struct BilibiliBangumiGridCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            ZStack(alignment: .bottomLeading) {
-                KinoPosterImage(urlString: card.cover, cornerRadius: KinoTheme.Radius.small, placeholderIcon: "sparkles.tv")
-                    .aspectRatio(3 / 4, contentMode: .fill)
-                    .clipped()
-                    .clipShape(RoundedRectangle(cornerRadius: KinoTheme.Radius.small, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: KinoTheme.Radius.small, style: .continuous)
-                            .strokeBorder(KinoTheme.Palette.hairline, lineWidth: 0.5)
+            // Strict 3:4 aspect container so covers of any natural ratio align cleanly in grids
+            Color.clear
+                .aspectRatio(3 / 4, contentMode: .fit)
+                .overlay {
+                    KinoPosterImage(
+                        urlString: card.cover,
+                        cornerRadius: 0,
+                        placeholderIcon: "sparkles.tv",
+                        maxPixelSize: 420,
+                        showBorder: false
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .overlay(alignment: .bottom) {
+                    LinearGradient(
+                        colors: [Color.clear, Color.black.opacity(0.76)],
+                        startPoint: UnitPoint(x: 0.5, y: 0.48),
+                        endPoint: .bottom
+                    )
+                    .allowsHitTesting(false)
+                }
+                .overlay(alignment: .bottomLeading) {
+                    HStack(spacing: 4) {
+                        if !card.indexShow.isEmpty {
+                            Text(card.indexShow)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Color.white.opacity(0.95))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        Spacer(minLength: 4)
+                        if let score = card.score, !score.isEmpty {
+                            Text("\(score)分")
+                                .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                                .foregroundStyle(KinoTheme.Palette.amberBright)
+                                .fixedSize()
+                        }
                     }
-
-                LinearGradient(
-                    colors: [Color.clear, Color.black.opacity(0.78)],
-                    startPoint: .center,
-                    endPoint: .bottom
-                )
-                .clipShape(RoundedRectangle(cornerRadius: KinoTheme.Radius.small, style: .continuous))
-
-                HStack {
-                    if !card.indexShow.isEmpty {
-                        Text(card.indexShow)
-                            .font(.system(size: 10, weight: .semibold))
+                    .padding(.horizontal, 7)
+                    .padding(.bottom, 6)
+                }
+                .overlay(alignment: .topTrailing) {
+                    if let badge = card.badge, !badge.isEmpty {
+                        Text(badge)
+                            .font(.system(size: 9.5, weight: .bold))
                             .foregroundStyle(Color.white)
-                            .lineLimit(1)
-                    }
-                    Spacer()
-                    if let score = card.score, !score.isEmpty {
-                        Text("\(score)分")
-                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(KinoTheme.Palette.amberBright)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2.5)
+                            .background(KinoTheme.Palette.amber, in: Capsule(style: .continuous))
+                            .padding(6)
                     }
                 }
-                .padding(7)
-            }
-            .overlay(alignment: .topTrailing) {
-                if let badge = card.badge, !badge.isEmpty {
-                    Text(badge)
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(Color.black)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2.5)
-                        .background(KinoTheme.Palette.amber, in: Capsule())
-                        .padding(6)
+                .clipped()
+                .clipShape(RoundedRectangle(cornerRadius: KinoTheme.Radius.small, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: KinoTheme.Radius.small, style: .continuous)
+                        .strokeBorder(KinoTheme.Palette.hairline, lineWidth: 0.5)
+                }
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(card.title)
+                    .font(KinoTheme.Typography.cardTitle)
+                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, minHeight: 34, alignment: .topLeading)
+
+                if let prog = card.progressText, !prog.isEmpty {
+                    Text(prog)
+                        .font(KinoTheme.Typography.meta)
+                        .foregroundStyle(KinoTheme.Palette.amber)
+                        .lineLimit(1)
                 }
             }
-
-            Text(card.title)
-                .font(KinoTheme.Typography.cardTitle)
-                .foregroundStyle(KinoTheme.Palette.textPrimary)
-                .lineLimit(2)
-                .multilineTextAlignment(.leading)
-
-            if let prog = card.progressText, !prog.isEmpty {
-                Text(prog)
-                    .font(KinoTheme.Typography.meta)
-                    .foregroundStyle(KinoTheme.Palette.amber)
-                    .lineLimit(1)
-            }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 }

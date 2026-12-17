@@ -21,6 +21,8 @@ struct SearchView: View {
     @State private var query: String = ""
     @State private var scope: GlobalSearchScope = .all
     @State private var showingExclusionSheet: Bool = false
+    @State private var exclusionSnapshotBeforeSheet: Set<String> = []
+    @State private var customModeSnapshotBeforeSheet: Bool = false
     @State private var resolvingLiveTitle: String?
     @State private var liveLaunchError: String?
 
@@ -88,7 +90,13 @@ struct SearchView: View {
                 navPath.removeAll()
             }
         }
-        .sheet(isPresented: $showingExclusionSheet) {
+        .sheet(isPresented: $showingExclusionSheet, onDismiss: {
+            let changed = aggregator.excludedSourceIds != exclusionSnapshotBeforeSheet
+                || aggregator.hasCustomSourceSelection != customModeSnapshotBeforeSheet
+            if changed && !aggregator.activeQuery.isEmpty {
+                aggregator.search(keyword: aggregator.activeQuery, scope: scope)
+            }
+        }) {
             SearchSourceExclusionSheet()
                 .environmentObject(container)
                 .environmentObject(aggregator)
@@ -121,25 +129,29 @@ struct SearchView: View {
 
             Button {
                 KinoHaptics.shared.tap()
+                exclusionSnapshotBeforeSheet = aggregator.excludedSourceIds
+                customModeSnapshotBeforeSheet = aggregator.hasCustomSourceSelection
                 showingExclusionSheet = true
             } label: {
+                let activeCount = aggregator.activeSourceCount(for: scope)
+                let isCustom = aggregator.isUsingCustomSourceSelection
                 HStack(spacing: 5) {
-                    Image(systemName: "line.3.horizontal.decrease.circle")
+                    Image(systemName: isCustom ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                         .font(.system(size: 13.5, weight: .semibold))
-                    Text(aggregator.excludedSourceIds.isEmpty ? "搜索源" : "已排除 \(aggregator.excludedSourceIds.count)")
+                    Text(isCustom ? "已选 \(activeCount) 源" : "搜索源")
                         .font(KinoTheme.Typography.metaMedium)
                 }
                 .foregroundStyle(
-                    aggregator.excludedSourceIds.isEmpty
-                        ? KinoTheme.Palette.textSecondary
-                        : KinoTheme.Palette.amberBright
+                    isCustom
+                        ? KinoTheme.Palette.amberBright
+                        : KinoTheme.Palette.textSecondary
                 )
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7.5)
                 .kinoGlassCard(
                     cornerRadius: KinoTheme.Radius.pill,
                     tintOpacity: 0.65,
-                    highlighted: !aggregator.excludedSourceIds.isEmpty
+                    highlighted: isCustom
                 )
             }
             .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
@@ -718,6 +730,27 @@ struct SearchView: View {
                 Text("正在搜索「\(aggregator.activeQuery)」…")
                     .font(KinoTheme.Typography.cardTitle)
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
+            } else if aggregator.activeSourceCount(for: scope) == 0 {
+                Image(systemName: "line.3.horizontal.decrease.circle")
+                    .font(.system(size: 26, weight: .light))
+                    .foregroundStyle(KinoTheme.Palette.amber)
+                Text("当前未勾选任何搜索源")
+                    .font(KinoTheme.Typography.cardTitle)
+                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                Button {
+                    KinoHaptics.shared.tap()
+                    exclusionSnapshotBeforeSheet = aggregator.excludedSourceIds
+                    customModeSnapshotBeforeSheet = aggregator.hasCustomSourceSelection
+                    showingExclusionSheet = true
+                } label: {
+                    Text("去选择搜索源")
+                        .font(KinoTheme.Typography.metaMedium)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .background(KinoTheme.Palette.amber, in: Capsule(style: .continuous))
+                }
+                .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
             } else {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 26, weight: .light))
@@ -817,43 +850,147 @@ private struct SearchSourceExclusionSheet: View {
     @EnvironmentObject private var aggregator: SearchAggregator
     @Environment(\.dismiss) private var dismiss
 
+    @State private var filterText: String = ""
+
     var body: some View {
         let descriptors = aggregator.allConfigurableSources()
-        let grouped = Dictionary(grouping: descriptors, by: { $0.kind.scope })
+        let trimmedFilter = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filteredDescriptors = trimmedFilter.isEmpty
+            ? descriptors
+            : descriptors.filter {
+                $0.name.localizedCaseInsensitiveContains(trimmedFilter)
+                    || $0.subtitle.localizedCaseInsensitiveContains(trimmedFilter)
+            }
+        let grouped = Dictionary(grouping: filteredDescriptors, by: { $0.kind.scope })
+        let activeTotal = aggregator.activeSourceCount(for: .all)
+        let enabledCount = descriptors.filter { !aggregator.isSourceExcluded($0.id) }.count
 
         NavigationStack {
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
+                VStack(alignment: .leading, spacing: KinoTheme.Spacing.md) {
+                    // Honest mode summary + 1-tap bulk controls
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            Image(systemName: aggregator.isUsingCustomSourceSelection ? "checkmark.seal.fill" : "sparkles")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(KinoTheme.Palette.amber)
+
+                            if aggregator.isUsingCustomSourceSelection {
+                                Text("自定义检索 · 将严格搜索已勾选的 \(activeTotal) 个源")
+                                    .font(KinoTheme.Typography.metaMedium)
+                                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                            } else {
+                                Text("默认检索 · B站/直播 + 前 \(aggregator.config.maxVodSitesPerSearch) 个影视源（共 \(activeTotal) 源）")
+                                    .font(KinoTheme.Typography.metaMedium)
+                                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            quickActionPill(title: "全不选", icon: "xmark.circle") {
+                                KinoHaptics.shared.selection()
+                                aggregator.excludeAllConfigurableSources()
+                            }
+
+                            quickActionPill(title: "全部开启 (\(descriptors.count))", icon: "checkmark.circle") {
+                                KinoHaptics.shared.selection()
+                                aggregator.enableAllConfigurableSources()
+                            }
+
+                            if aggregator.isUsingCustomSourceSelection {
+                                quickActionPill(title: "恢复默认", icon: "arrow.counterclockwise") {
+                                    KinoHaptics.shared.selection()
+                                    aggregator.restoreAllExcludedSources()
+                                }
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.72)
+
+                    if descriptors.count > 8 {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundStyle(KinoTheme.Palette.textTertiary)
+                            TextField(
+                                "",
+                                text: $filterText,
+                                prompt: Text("筛选搜索源名称…").foregroundColor(KinoTheme.Palette.textTertiary)
+                            )
+                            .font(.system(size: 14))
+                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            if !filterText.isEmpty {
+                                Button {
+                                    filterText = ""
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(KinoTheme.Palette.textTertiary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.65)
+                    }
+
                     ForEach([GlobalSearchScope.bilibili, .live, .vod], id: \.self) { groupScope in
                         if let items = grouped[groupScope], !items.isEmpty {
+                            let groupEnabledCount = items.filter { !aggregator.isSourceExcluded($0.id) }.count
+                            let allGroupEnabled = groupEnabledCount == items.count
+
                             VStack(alignment: .leading, spacing: 8) {
-                                KinoSectionHeader(groupScope.rawValue, badge: "\(items.count) 源")
+                                HStack(alignment: .center) {
+                                    KinoSectionHeader(groupScope.rawValue, badge: "\(groupEnabledCount)/\(items.count)")
+                                    Spacer()
+                                    Button {
+                                        KinoHaptics.shared.selection()
+                                        aggregator.setSourcesEnabled(items.map(\.id), enabled: !allGroupEnabled)
+                                    } label: {
+                                        Text(allGroupEnabled ? "清空本类" : "全选本类")
+                                            .font(KinoTheme.Typography.micro)
+                                            .foregroundStyle(KinoTheme.Palette.amberBright)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 4.5)
+                                            .background(KinoTheme.Palette.amberGlow, in: Capsule(style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
 
                                 VStack(spacing: 0) {
                                     ForEach(Array(items.enumerated()), id: \.element.id) { idx, src in
                                         let isEnabled = !aggregator.isSourceExcluded(src.id)
-                                        HStack(spacing: 12) {
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(src.name)
-                                                    .font(KinoTheme.Typography.cardTitle)
-                                                    .foregroundStyle(isEnabled ? KinoTheme.Palette.textPrimary : KinoTheme.Palette.textTertiary)
-                                                Text(src.subtitle)
-                                                    .font(KinoTheme.Typography.micro)
-                                                    .foregroundStyle(KinoTheme.Palette.textTertiary)
-                                            }
-                                            Spacer()
-                                            Toggle("", isOn: Binding(
-                                                get: { !aggregator.isSourceExcluded(src.id) },
-                                                set: { enabled in
-                                                    KinoHaptics.shared.selection()
-                                                    aggregator.setSourceExcluded(src.id, excluded: !enabled)
+                                        Button {
+                                            KinoHaptics.shared.selection()
+                                            aggregator.setSourceExcluded(src.id, excluded: isEnabled)
+                                        } label: {
+                                            HStack(spacing: 12) {
+                                                Image(systemName: isEnabled ? "checkmark.circle.fill" : "circle")
+                                                    .font(.system(size: 19, weight: .semibold))
+                                                    .foregroundStyle(isEnabled ? KinoTheme.Palette.amber : KinoTheme.Palette.textTertiary)
+
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    Text(src.name)
+                                                        .font(KinoTheme.Typography.cardTitle)
+                                                        .foregroundStyle(isEnabled ? KinoTheme.Palette.textPrimary : KinoTheme.Palette.textTertiary)
+                                                        .lineLimit(1)
+                                                    Text(src.subtitle)
+                                                        .font(KinoTheme.Typography.micro)
+                                                        .foregroundStyle(KinoTheme.Palette.textTertiary)
+                                                        .lineLimit(1)
                                                 }
-                                            ))
-                                            .labelsHidden()
-                                            .tint(KinoTheme.Palette.amber)
+                                                Spacer()
+                                            }
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 11)
+                                            .contentShape(Rectangle())
                                         }
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 11)
+                                        .buttonStyle(.plain)
 
                                         if idx < items.count - 1 {
                                             Rectangle()
@@ -871,26 +1008,38 @@ private struct SearchSourceExclusionSheet: View {
                 .padding(16)
             }
             .background(ObsidianBackdrop(accentIntensity: 0.5))
-            .navigationTitle("聚合搜索源管理")
+            .navigationTitle("搜索源 (\(enabledCount)/\(descriptors.count))")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    if !aggregator.excludedSourceIds.isEmpty {
-                        Button("全部启用") {
-                            KinoHaptics.shared.confirm()
-                            aggregator.restoreAllExcludedSources()
-                        }
-                        .foregroundStyle(KinoTheme.Palette.amberBright)
-                    }
-                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") {
                         dismiss()
                     }
+                    .fontWeight(.semibold)
                     .foregroundStyle(KinoTheme.Palette.amber)
                 }
             }
         }
         .kinoThemedColorScheme()
+    }
+
+    private func quickActionPill(title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 11.5, weight: .semibold))
+                Text(title)
+                    .font(KinoTheme.Typography.micro)
+            }
+            .foregroundStyle(KinoTheme.Palette.textPrimary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(KinoTheme.Palette.surfaceElevated, in: Capsule(style: .continuous))
+            .overlay {
+                Capsule(style: .continuous)
+                    .strokeBorder(KinoTheme.Palette.hairline, lineWidth: 0.6)
+            }
+        }
+        .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
     }
 }

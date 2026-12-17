@@ -320,6 +320,7 @@ public final class SearchAggregator: ObservableObject {
     @Published public private(set) var directBvidMatch: String?
     @Published public private(set) var recentQueries: [String] = []
     @Published public private(set) var excludedSourceIds: Set<String> = []
+    @Published public private(set) var hasCustomSourceSelection: Bool = false
 
     public let config: SearchAggregatorConfig
     private let providers: SearchSourceProviders
@@ -331,6 +332,7 @@ public final class SearchAggregator: ObservableObject {
     private enum DefaultsKey {
         static let recentQueries = "lgerkino.search.recentQueries.v1"
         static let excludedSources = "lgerkino.search.excludedSources.v1"
+        static let hasCustomSourceSelection = "lgerkino.search.hasCustomSourceSelection.v1"
     }
 
     public init(
@@ -456,11 +458,17 @@ public final class SearchAggregator: ObservableObject {
 
     // MARK: - Exclusion & History Preferences
 
+    /// True whenever the user has explicitly customized search sources (bypassing the default 18-VOD cap).
+    public var isUsingCustomSourceSelection: Bool {
+        hasCustomSourceSelection || !excludedSourceIds.isEmpty
+    }
+
     public func isSourceExcluded(_ sourceId: String) -> Bool {
         excludedSourceIds.contains(sourceId)
     }
 
     public func setSourceExcluded(_ sourceId: String, excluded: Bool) {
+        hasCustomSourceSelection = true
         if excluded {
             excludedSourceIds.insert(sourceId)
             groups.removeAll { $0.sourceId == sourceId }
@@ -474,9 +482,65 @@ public final class SearchAggregator: ObservableObject {
         setSourceExcluded(sourceId, excluded: !excludedSourceIds.contains(sourceId))
     }
 
+    /// Bulk-enables or bulk-excludes a list of source IDs under custom selection mode.
+    public func setSourcesEnabled(_ sourceIds: [String], enabled: Bool) {
+        hasCustomSourceSelection = true
+        if enabled {
+            for id in sourceIds {
+                excludedSourceIds.remove(id)
+            }
+        } else {
+            for id in sourceIds {
+                excludedSourceIds.insert(id)
+            }
+            let excludedSet = Set(sourceIds)
+            groups.removeAll { excludedSet.contains($0.sourceId) }
+        }
+        persistExcludedSources()
+    }
+
+    /// Enables every configurable source without the default 18-VOD truncation cap.
+    public func enableAllConfigurableSources() {
+        excludedSourceIds.removeAll()
+        hasCustomSourceSelection = true
+        persistExcludedSources()
+    }
+
+    /// Excludes every configurable source so the user can pick just a few specific sites in 1 tap.
+    public func excludeAllConfigurableSources() {
+        let allIds = allConfigurableSources().map(\.id)
+        excludedSourceIds = Set(allIds)
+        hasCustomSourceSelection = true
+        groups.removeAll()
+        persistExcludedSources()
+    }
+
+    /// Resets back to default mode (no exclusions, default VOD cap of `config.maxVodSitesPerSearch`).
     public func restoreAllExcludedSources() {
         excludedSourceIds.removeAll()
+        hasCustomSourceSelection = false
         persistExcludedSources()
+    }
+
+    /// Returns the exact count of sources that will be queried for `scope` under current settings.
+    public func activeSourceCount(for scope: GlobalSearchScope = .all) -> Int {
+        var count = 0
+        if scope == .all || scope == .bilibili {
+            if !excludedSourceIds.contains(SearchQueryHelpers.bilibiliVideoSourceId) { count += 1 }
+            if !excludedSourceIds.contains(SearchQueryHelpers.bilibiliBangumiSourceId) { count += 1 }
+        }
+        if scope == .all || scope == .live {
+            count += providers.listLivePlugins().filter {
+                $0.installed == true && $0.supportsSearch != false && !excludedSourceIds.contains("live::\($0.key)")
+            }.count
+        }
+        if scope == .all || scope == .vod {
+            let eligibleVod = providers.listVodSites()
+                .filter { !$0.isUtilityStub && $0.searchable }
+                .filter { !excludedSourceIds.contains("vod::\($0.id)") }
+            count += isUsingCustomSourceSelection ? eligibleVod.count : min(eligibleVod.count, config.maxVodSitesPerSearch)
+        }
+        return count
     }
 
     public func removeRecentQuery(_ term: String) {
@@ -633,10 +697,15 @@ public final class SearchAggregator: ObservableObject {
 
         // 3. VOD Sites (TVBox / MacCMS / T4 / Remote CatVod)
         if scope == .all || scope == .vod {
-            let vodSites = providers.listVodSites()
+            let eligibleVodSites = providers.listVodSites()
                 .filter { !$0.isUtilityStub && $0.searchable }
                 .filter { !excludedSourceIds.contains("vod::\($0.id)") }
-                .prefix(config.maxVodSitesPerSearch)
+
+            // Once the user has customized search sources, honor EVERY enabled VOD site
+            // instead of silently truncating to the default 18-site cap.
+            let vodSites: [SiteConfig] = isUsingCustomSourceSelection
+                ? eligibleVodSites
+                : Array(eligibleVodSites.prefix(config.maxVodSitesPerSearch))
 
             for site in vodSites {
                 let sid = "vod::\(site.id)"
@@ -806,6 +875,7 @@ public final class SearchAggregator: ObservableObject {
         if let savedExcluded = userDefaults.stringArray(forKey: DefaultsKey.excludedSources) {
             excludedSourceIds = Set(savedExcluded)
         }
+        hasCustomSourceSelection = userDefaults.bool(forKey: DefaultsKey.hasCustomSourceSelection) || !excludedSourceIds.isEmpty
     }
 
     private func persistRecentQueries() {
@@ -814,5 +884,6 @@ public final class SearchAggregator: ObservableObject {
 
     private func persistExcludedSources() {
         userDefaults.set(Array(excludedSourceIds).sorted(), forKey: DefaultsKey.excludedSources)
+        userDefaults.set(hasCustomSourceSelection, forKey: DefaultsKey.hasCustomSourceSelection)
     }
 }

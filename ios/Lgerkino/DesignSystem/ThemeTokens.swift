@@ -528,8 +528,8 @@ public enum KinoLayoutMetrics {
         }
     }
 
-    public static func gridColumns(count: Int, spacing: CGFloat = 12) -> [GridItem] {
-        Array(repeating: GridItem(.flexible(minimum: 0), spacing: spacing), count: max(1, count))
+    public static func gridColumns(count: Int, spacing: CGFloat = 12, alignment: Alignment = .top) -> [GridItem] {
+        Array(repeating: GridItem(.flexible(minimum: 0), spacing: spacing, alignment: alignment), count: max(1, count))
     }
 
     /// True when the available window width is wide enough for an expanded iPad sidebar + detail split view.

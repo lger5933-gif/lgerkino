@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // MARK: - Pinned, Prefetched Full-Bleed Hero Stage (Discover / Watch Now)
 //
@@ -61,6 +64,14 @@ public final class KinoHeroScrollModel: ObservableObject {
     }
 }
 
+public enum KinoHeroScrimStyle: Sendable {
+    /// Rich theatrical dark lower vignette so white editorial display typography pops over
+    /// full-bleed posters in every theme (Obsidian, Translucent, and Daylight).
+    case cinematicPoster
+    /// Legacy theme-adaptive mist scrim.
+    case adaptive
+}
+
 struct KinoHeroBackdropStage: View {
     @Environment(\.kinoGlassTheme) private var rawTheme
     @Environment(\.colorScheme) private var stageScheme
@@ -71,7 +82,8 @@ struct KinoHeroBackdropStage: View {
     let index: Int
     let height: CGFloat
     /// Fraction of the height where the cinematic bottom scrim starts deepening behind typography.
-    var mistStart: Double = 0.42
+    var mistStart: Double = 0.44
+    var scrimStyle: KinoHeroScrimStyle = .cinematicPoster
     var onPaintResolved: ((KinoCoverPaint?) -> Void)?
 
     @State private var paints: [String: KinoCoverPaint] = [:]
@@ -154,46 +166,83 @@ struct KinoHeroBackdropStage: View {
             .clipped()
     }
 
+    /// Blends the poster's dominant hue softly into deep cinema charcoal so bright posters
+    /// still yield rich, high-contrast legibility behind white editorial typography.
+    private func cinemaTint(_ paint: KinoCoverPaint) -> Color {
+        let baseR = 0.075 // ~#131210
+        let baseG = 0.071
+        let baseB = 0.063
+        let tintWeight = 0.24
+        return Color(
+            .sRGB,
+            red: min(0.24, baseR * (1 - tintWeight) + paint.red * tintWeight),
+            green: min(0.22, baseG * (1 - tintWeight) + paint.green * tintWeight),
+            blue: min(0.22, baseB * (1 - tintWeight) + paint.blue * tintWeight),
+            opacity: 1.0
+        )
+    }
+
     /// High-contrast cinematic gradient scrim:
-    /// - Top dark vignette ensures status bar & floating filter/search controls remain crisp on any bright poster.
-    /// - Lower dark veil guarantees pure white hero titles, subtitles & synopses stay effortlessly legible.
-    /// - Bottom hairline edge blends cleanly into the minimalist white (or dark) canvas below.
+    /// - Top dark vignette ensures status bar & floating glass controls remain crisp on any bright poster.
+    /// - Center band remains 100% untouched theatrical artwork.
+    /// - Lower cinema veil guarantees luminous white hero titles, ratings & actions stay effortlessly legible.
     @ViewBuilder
     private func scrim(_ paint: KinoCoverPaint) -> some View {
         let start = max(0.32, min(0.68, mistStart))
-        if theme == .daylight {
+        switch scrimStyle {
+        case .cinematicPoster:
+            let deepTint = cinemaTint(paint)
+            let bottomBase: Color = theme == .daylight ? Color(hex: 0x13110F) : Color(hex: 0x131210)
             LinearGradient(
                 stops: [
-                    .init(color: Color(hex: 0xF5F1E8).opacity(0.25), location: 0.0),
-                    .init(color: Color.clear, location: 0.18),
+                    .init(color: Color.black.opacity(0.46), location: 0.0),
+                    .init(color: Color.black.opacity(0.12), location: 0.16),
+                    .init(color: Color.clear, location: 0.24),
                     .init(color: Color.clear, location: start),
-                    .init(color: paint.mistColor.opacity(0.72), location: min(0.84, start + 0.24)),
-                    .init(color: Color(hex: 0xF5F1E8).opacity(0.95), location: 0.94),
-                    .init(color: Color(hex: 0xF5F1E8), location: 1.0)
+                    .init(color: deepTint.opacity(0.56), location: min(0.76, start + 0.22)),
+                    .init(color: deepTint.opacity(0.88), location: 0.90),
+                    .init(color: bottomBase.opacity(theme == .daylight ? 0.96 : 1.0), location: 1.0)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
             )
-        } else {
-            LinearGradient(
-                stops: [
-                    .init(color: Color.black.opacity(0.42), location: 0.0),
-                    .init(color: Color.black.opacity(0.10), location: 0.16),
-                    .init(color: Color.clear, location: start),
-                    .init(color: paint.color.opacity(0.72), location: min(0.86, start + 0.26)),
-                    .init(color: paint.color, location: 0.97)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+        case .adaptive:
+            if theme == .daylight {
+                LinearGradient(
+                    stops: [
+                        .init(color: Color(hex: 0xF5F1E8).opacity(0.25), location: 0.0),
+                        .init(color: Color.clear, location: 0.18),
+                        .init(color: Color.clear, location: start),
+                        .init(color: paint.mistColor.opacity(0.72), location: min(0.84, start + 0.24)),
+                        .init(color: Color(hex: 0xF5F1E8).opacity(0.95), location: 0.94),
+                        .init(color: Color(hex: 0xF5F1E8), location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            } else {
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.black.opacity(0.42), location: 0.0),
+                        .init(color: Color.black.opacity(0.10), location: 0.16),
+                        .init(color: Color.clear, location: start),
+                        .init(color: paint.color.opacity(0.72), location: min(0.86, start + 0.26)),
+                        .init(color: paint.color, location: 0.97)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
         }
     }
 
     private func placeholder(stretch: CGFloat) -> some View {
         LinearGradient(
-            colors: theme == .daylight
-                ? [Color(hex: 0xEAE4D7), Color(hex: 0xF1ECE1), Color(hex: 0xF5F1E8)]
-                : [Color(hex: 0x201D19), Color(hex: 0x131210)],
+            colors: scrimStyle == .cinematicPoster
+                ? [Color(hex: 0x221E1A), Color(hex: 0x171512), Color(hex: 0x131210)]
+                : (theme == .daylight
+                    ? [Color(hex: 0xEAE4D7), Color(hex: 0xF1ECE1), Color(hex: 0xF5F1E8)]
+                    : [Color(hex: 0x201D19), Color(hex: 0x131210)]),
             startPoint: .top,
             endPoint: .bottom
         )
@@ -255,5 +304,38 @@ enum KinoHeroArtwork {
             url = url.replacingOccurrences(of: small, with: "/pic/cover/l/")
         }
         return url
+    }
+}
+
+// MARK: - iOS 16+ Top-Rounded Architectural Sheet Shape
+
+/// Cleanly rounds only the top corners so the warm-paper shelf deck can rise cleanly
+/// out of a full-bleed dark theatrical poster stage without needing iOS 17+ UnevenRoundedRectangle.
+public struct KinoTopRoundedShape: Shape {
+    public var radius: CGFloat
+
+    public init(radius: CGFloat = 26) {
+        self.radius = radius
+    }
+
+    public func path(in rect: CGRect) -> Path {
+        #if canImport(UIKit)
+        let bezier = UIBezierPath(
+            roundedRect: rect,
+            byRoundingCorners: [.topLeft, .topRight],
+            cornerRadii: CGSize(width: radius, height: radius)
+        )
+        return Path(bezier.cgPath)
+        #else
+        return Path(roundedRect: rect, cornerRadius: radius)
+        #endif
+    }
+}
+
+/// Reusable preference key for zero-parent-rerender hero scroll tracking.
+struct KinoHeroScrollOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
     }
 }

@@ -222,6 +222,50 @@ final class Phase5SearchAndOptimizationTests: XCTestCase {
         XCTAssertFalse(reloaded.isSourceExcluded("vod::siteB"))
     }
 
+    @MainActor
+    func testCustomSourceSelectionHonorsExactChosenVodSitesBeyondDefaultCap() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let sites = (1...25).map { idx in
+            makeSite(id: "s\(idx)", name: "站点\(idx)")
+        }
+
+        let providers = SearchSourceProviders(
+            listVodSites: { sites },
+            listLivePlugins: { [] },
+            searchVodSite: { site, keyword in
+                [VodItem(siteId: site.id, siteName: site.name, vodId: "v1", vodName: keyword, vodPic: "")]
+            },
+            searchLivePlugin: { _, _ in [] },
+            searchBiliVideos: { _ in [] },
+            searchBiliBangumi: { _ in [] }
+        )
+
+        let aggregator = SearchAggregator(providers: providers, userDefaults: defaults)
+
+        // Default mode caps VOD sites at 18
+        aggregator.search(keyword: "测试", scope: .vod)
+        await aggregator.waitForCurrentSearch()
+        XCTAssertEqual(aggregator.totalSourceCount, 18)
+
+        // Exclude all, then explicitly enable only 2 sites beyond index 18 (#21 and #25)
+        aggregator.excludeAllConfigurableSources()
+        aggregator.setSourceExcluded("vod::s21", excluded: false)
+        aggregator.setSourceExcluded("vod::s25", excluded: false)
+
+        aggregator.search(keyword: "测试", scope: .vod)
+        await aggregator.waitForCurrentSearch()
+        XCTAssertEqual(aggregator.totalSourceCount, 2)
+        XCTAssertEqual(Set(aggregator.groups.map(\.sourceId)), ["vod::s21", "vod::s25"])
+
+        // Enable all 25 sites under custom mode -> must query all 25 without 18-cap truncation
+        aggregator.enableAllConfigurableSources()
+        aggregator.search(keyword: "测试", scope: .vod)
+        await aggregator.waitForCurrentSearch()
+        XCTAssertEqual(aggregator.totalSourceCount, 25)
+    }
+
     func testDirectBvidDetectionAndRelevanceScoring() {
         XCTAssertEqual(SearchQueryHelpers.extractBvid(from: "BV1xx411c7mD"), "BV1xx411c7mD")
         XCTAssertEqual(
