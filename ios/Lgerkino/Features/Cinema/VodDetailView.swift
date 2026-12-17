@@ -147,6 +147,7 @@ struct VodDetailView: View {
         }
         .navigationTitle(detail?.vodName ?? currentItem.vodName)
         .navigationBarTitleDisplayMode(.inline)
+        .kinoRestoreNavigationPop()
         .sheet(isPresented: $showingMemorySheet) {
             ShowMemoryEditorSheet(showId: showId, showTitle: detail?.vodName ?? currentItem.vodName)
                 .environmentObject(container)

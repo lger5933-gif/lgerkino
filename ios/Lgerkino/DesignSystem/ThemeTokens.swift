@@ -591,4 +591,79 @@ public extension View {
     func readViewportWidth(_ width: Binding<CGFloat>) -> some View {
         modifier(KinoViewportWidthReader(width: width))
     }
+
+    /// Ensures a pushed NavigationStack destination always restores a visible navigation bar
+    /// and a working UIKit interactive edge-swipe pop gesture (even when pushed from a root tab
+    /// that hides its navigation bar or after dismissing a landscape fullScreenCover player).
+    func kinoRestoreNavigationPop() -> some View {
+        self
+            .toolbar(.visible, for: .navigationBar)
+            #if canImport(UIKit)
+            .background(KinoInteractivePopRestorer())
+            #endif
+    }
 }
+
+#if canImport(UIKit)
+private struct KinoInteractivePopRestorer: UIViewControllerRepresentable {
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIViewController(context: Context) -> HostViewController {
+        let vc = HostViewController()
+        vc.coordinator = context.coordinator
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: HostViewController, context: Context) {
+        uiViewController.coordinator = context.coordinator
+        uiViewController.restoreInteractivePopIfNeeded()
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        weak var navigationController: UINavigationController?
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let nav = navigationController else { return false }
+            return nav.viewControllers.count > 1 && nav.transitionCoordinator == nil
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            false
+        }
+    }
+
+    final class HostViewController: UIViewController {
+        weak var coordinator: Coordinator?
+
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            restoreInteractivePopIfNeeded()
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            restoreInteractivePopIfNeeded()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            restoreInteractivePopIfNeeded()
+        }
+
+        func restoreInteractivePopIfNeeded() {
+            guard let nav = navigationController else { return }
+            if nav.isNavigationBarHidden {
+                nav.setNavigationBarHidden(false, animated: false)
+            }
+            if let pop = nav.interactivePopGestureRecognizer {
+                coordinator?.navigationController = nav
+                pop.delegate = coordinator
+                pop.isEnabled = nav.viewControllers.count > 1
+            }
+        }
+    }
+}
+#endif

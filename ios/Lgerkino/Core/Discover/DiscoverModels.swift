@@ -499,41 +499,134 @@ public struct BangumiCalendarWeek: Codable, Hashable, Sendable {
 
 // MARK: - Customizable Discover Shelves & Layout Config
 
+public enum DiscoverShelfCardStyle: String, Codable, Hashable, Sendable {
+    case poster
+    case rankedPoster
+    case wideBackdrop
+}
+
 public enum DiscoverShelfKind: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case todayAnime
+    case tmdbTrending
     case todaySeries
     case doubanHotMovies
+    case tmdbNowPlaying
     case doubanHotSeries
-    case doubanHotVariety
-    case doubanShowing
+    case doubanWeeklyMovies
     case doubanGlobalBest
-    case tmdbTrending
+    case doubanChineseBest
+    case tmdbNetflix
+    case tmdbHBO
+    case tmdbAppleTV
+    case doubanShowing
+    case tmdbUpcoming
+    case doubanAmericanTV
+    case doubanKoreanTV
+    case doubanJapaneseTV
+    case doubanHotVariety
+    case doubanDocumentary
+    case tmdbTopRatedMovies
+    case tmdbTopRatedTV
+    case doubanTop250
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
         case .todayAnime: return "今日番剧"
+        case .tmdbTrending: return "本周趋势"
         case .todaySeries: return "今日剧集"
         case .doubanHotMovies: return "豆瓣热门电影"
+        case .tmdbNowPlaying: return "TMDB 正在热映"
         case .doubanHotSeries: return "豆瓣热门剧集"
-        case .doubanHotVariety: return "热门综艺"
-        case .doubanShowing: return "院线热映"
+        case .doubanWeeklyMovies: return "一周口碑电影"
         case .doubanGlobalBest: return "全球口碑剧集"
-        case .tmdbTrending: return "本周趋势"
+        case .doubanChineseBest: return "华语口碑剧集"
+        case .tmdbNetflix: return "Netflix 精选"
+        case .tmdbHBO: return "HBO / Max 精选"
+        case .tmdbAppleTV: return "Apple TV+ 精选"
+        case .doubanShowing: return "院线热映"
+        case .tmdbUpcoming: return "即将上映"
+        case .doubanAmericanTV: return "热门美剧"
+        case .doubanKoreanTV: return "热门韩剧"
+        case .doubanJapaneseTV: return "热门日剧"
+        case .doubanHotVariety: return "热门综艺"
+        case .doubanDocumentary: return "高分纪录片"
+        case .tmdbTopRatedMovies: return "TMDB 高分电影"
+        case .tmdbTopRatedTV: return "TMDB 高分神剧"
+        case .doubanTop250: return "豆瓣电影 Top 250"
         }
     }
 
     public var subtitle: String {
         switch self {
         case .todayAnime: return "Bangumi 每日放送表"
+        case .tmdbTrending: return "TMDB 全球本周热榜"
         case .todaySeries: return "正在热播与当季新剧"
         case .doubanHotMovies: return "高分院线与口碑新片"
+        case .tmdbNowPlaying: return "TMDB 全球院线热映新片"
         case .doubanHotSeries: return "热议华语及海外剧集"
-        case .doubanHotVariety: return "豆瓣热门真人秀与晚会"
-        case .doubanShowing: return "近期公映热门影片"
+        case .doubanWeeklyMovies: return "豆瓣一周口碑电影榜"
         case .doubanGlobalBest: return "一周全球口碑剧集榜"
-        case .tmdbTrending: return "需配置 TMDB Token 解锁"
+        case .doubanChineseBest: return "一周华语口碑剧集榜"
+        case .tmdbNetflix: return "TMDB · Netflix 热门原创新剧"
+        case .tmdbHBO: return "TMDB · HBO 与 Max 精品剧集"
+        case .tmdbAppleTV: return "TMDB · Apple TV+ 高分原创"
+        case .doubanShowing: return "近期公映热门影片"
+        case .tmdbUpcoming: return "TMDB 近期定档院线新片"
+        case .doubanAmericanTV: return "豆瓣热门欧美剧集"
+        case .doubanKoreanTV: return "豆瓣热门韩国剧集"
+        case .doubanJapaneseTV: return "豆瓣热门日本剧集"
+        case .doubanHotVariety: return "豆瓣热门真人秀与晚会"
+        case .doubanDocumentary: return "豆瓣热门口碑纪录片"
+        case .tmdbTopRatedMovies: return "TMDB 全球影史高分电影"
+        case .tmdbTopRatedTV: return "TMDB 全球影史高分剧集"
+        case .doubanTop250: return "豆瓣经典影史 Top 250"
+        }
+    }
+
+    public var requiresTMDB: Bool {
+        switch self {
+        case .tmdbTrending, .tmdbNowPlaying, .tmdbUpcoming, .tmdbTopRatedMovies, .tmdbTopRatedTV,
+             .tmdbNetflix, .tmdbHBO, .tmdbAppleTV:
+            return true
+        default:
+            return false
+        }
+    }
+
+    public var cardStyle: DiscoverShelfCardStyle {
+        switch self {
+        case .tmdbNowPlaying, .tmdbNetflix, .tmdbHBO, .tmdbAppleTV, .tmdbUpcoming:
+            return .wideBackdrop
+        case .tmdbTrending, .doubanWeeklyMovies, .tmdbTopRatedMovies, .tmdbTopRatedTV, .doubanTop250:
+            return .rankedPoster
+        default:
+            return .poster
+        }
+    }
+
+    public func matches(filter: DiscoverMediaType) -> Bool {
+        switch filter {
+        case .anime:
+            return self == .todayAnime || self == .tmdbTrending
+        case .movie:
+            switch self {
+            case .doubanHotMovies, .doubanShowing, .doubanWeeklyMovies, .doubanTop250,
+                 .tmdbTrending, .tmdbNowPlaying, .tmdbUpcoming, .tmdbTopRatedMovies:
+                return true
+            default:
+                return false
+            }
+        case .tv:
+            switch self {
+            case .todaySeries, .doubanHotSeries, .doubanHotVariety, .doubanGlobalBest,
+                 .doubanChineseBest, .doubanAmericanTV, .doubanKoreanTV, .doubanJapaneseTV,
+                 .doubanDocumentary, .tmdbTrending, .tmdbTopRatedTV, .tmdbNetflix, .tmdbHBO, .tmdbAppleTV:
+                return true
+            default:
+                return false
+            }
         }
     }
 
@@ -561,6 +654,20 @@ public struct DiscoverLayoutConfig: Codable, Equatable, Sendable {
         }
         self.orderedShelves = deduped
         self.hiddenShelves = hiddenShelves
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case orderedShelves
+        case hiddenShelves
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let rawOrdered = (try? container.decode([String].self, forKey: .orderedShelves)) ?? []
+        let rawHidden = (try? container.decode([String].self, forKey: .hiddenShelves)) ?? []
+        let ordered = rawOrdered.compactMap(DiscoverShelfKind.init(rawValue:))
+        let hidden = Set(rawHidden.compactMap(DiscoverShelfKind.init(rawValue:)))
+        self.init(orderedShelves: ordered, hiddenShelves: hidden)
     }
 
     public var visibleShelves: [DiscoverShelfKind] {

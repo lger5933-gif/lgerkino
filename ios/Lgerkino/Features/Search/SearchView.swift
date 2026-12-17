@@ -18,6 +18,7 @@ struct SearchView: View {
     }
 
     @State private var navPath: [SearchRoute] = []
+    @State private var viewportWidth: CGFloat = 393
     @State private var query: String = ""
     @State private var scope: GlobalSearchScope = .all
     @State private var showingExclusionSheet: Bool = false
@@ -35,47 +36,45 @@ struct SearchView: View {
 
     var body: some View {
         NavigationStack(path: $navPath) {
-            GeometryReader { geo in
-                let containerWidth = geo.size.width
-                let hPad = KinoLayoutMetrics.horizontalPadding(forWidth: containerWidth, isRegular: horizontalSizeClass == .regular)
-                let contentWidth = max(280, containerWidth - hPad * 2)
+            let hPad = KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular)
+            let contentWidth = max(280, viewportWidth - hPad * 2)
 
-                ZStack {
-                    ScrollView(showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
-                            header
-                            frostedSearchField
-                            scopeBar
+            ZStack {
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
+                        header
+                        frostedSearchField
+                        scopeBar
 
-                            if !aggregator.activeQuery.isEmpty {
-                                streamingTelemetryStrip
-                            }
-
-                            if let bvid = aggregator.directBvidMatch, (scope == .all || scope == .bilibili) {
-                                directBvidBanner(bvid: bvid)
-                            }
-
-                            if aggregator.activeQuery.isEmpty {
-                                recentSearchesSection
-                            } else if visibleGroups.isEmpty {
-                                emptyOrLoadingResultsCard
-                            } else {
-                                streamingResultsList(contentWidth: contentWidth)
-                            }
+                        if !aggregator.activeQuery.isEmpty {
+                            streamingTelemetryStrip
                         }
-                        .padding(.horizontal, hPad)
-                        .padding(.top, 10)
-                        .kinoDockClearance(sidebar: 52, extra: 26)
-                    }
-                    .kinoPageEntrance(offsetY: 8)
 
-                    if let resolvingTitle = resolvingLiveTitle {
-                        liveResolvingOverlay(title: resolvingTitle)
+                        if let bvid = aggregator.directBvidMatch, (scope == .all || scope == .bilibili) {
+                            directBvidBanner(bvid: bvid)
+                        }
+
+                        if aggregator.activeQuery.isEmpty {
+                            recentSearchesSection
+                        } else if visibleGroups.isEmpty {
+                            emptyOrLoadingResultsCard
+                        } else {
+                            streamingResultsList(contentWidth: contentWidth)
+                        }
                     }
+                    .padding(.horizontal, hPad)
+                    .padding(.top, 10)
+                    .kinoDockClearance(sidebar: 52, extra: 26)
                 }
-                .background(ObsidianBackdrop(accentIntensity: 0.68))
-                .toolbar(.hidden, for: .navigationBar)
+                .kinoPageEntrance(offsetY: 8)
+
+                if let resolvingTitle = resolvingLiveTitle {
+                    liveResolvingOverlay(title: resolvingTitle)
+                }
             }
+            .readViewportWidth($viewportWidth)
+            .background(ObsidianBackdrop(accentIntensity: 0.68))
+            .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: SearchRoute.self) { route in
                 switch route {
                 case .vod(let vodRoute):

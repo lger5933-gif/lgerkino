@@ -96,12 +96,13 @@ struct KinoHeroBackdropStage: View {
         return urls[min(max(0, index), urls.count - 1)]
     }
 
-    /// Current slide first, then its neighbours (wrapping), at most 5 artworks kept in memory.
+    /// Current slide first, then immediate neighbours (wrapping), at most 3 artworks kept in memory
+    /// so cold launch never saturates CPU with 5 concurrent cover-paint jobs.
     private var windowURLs: [String] {
         guard !urls.isEmpty else { return [] }
         let i = min(max(0, index), urls.count - 1)
         var out: [String] = []
-        for step in [0, 1, -1, 2, -2] {
+        for step in [0, 1, -1] {
             let j = ((i + step) % urls.count + urls.count) % urls.count
             let u = urls[j]
             if !u.isEmpty && !out.contains(u) { out.append(u) }
@@ -270,10 +271,10 @@ struct KinoHeroBackdropStage: View {
             onPaintResolved?(paints[first])
         }
 
-        // Stagger neighbor prefetches gently so cold launch never saturates CPU with 5 concurrent blur jobs.
+        // Stagger neighbor prefetches gently so cold launch never saturates CPU with concurrent blur jobs.
         let rest = window.dropFirst().filter { paints[$0] == nil }
         guard !rest.isEmpty else { return }
-        try? await Task.sleep(nanoseconds: 350_000_000)
+        try? await Task.sleep(nanoseconds: 550_000_000)
         for url in rest {
             guard !Task.isCancelled else { return }
             if let paint = await KinoCoverPainter.shared.paint(for: url) {

@@ -303,10 +303,47 @@ struct PlayerHUDView: View {
                     }
                     .transition(.opacity)
                 }
+
+                // Native in-HUD floating speed selector (avoids iOS compact-landscape UIKit popover stretch/displacement)
+                if showSpeedPicker && isHUDVisible && !isScreenLocked {
+                    Color.black.opacity(0.001)
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            withAnimation(KinoTheme.Motion.snappy) {
+                                showSpeedPicker = false
+                            }
+                            onInteraction()
+                        }
+                        .zIndex(24)
+
+                    VStack {
+                        Spacer(minLength: 0)
+                        HStack {
+                            Spacer(minLength: 0)
+                            speedQuickPicker
+                                .frame(maxWidth: max(220, viewportWidth - (isLandscape ? 44 : 32)), alignment: .trailing)
+                        }
+                        .padding(.horizontal, isLandscape ? 22 : 16)
+                        .padding(.bottom, isLandscape ? 92 : 98)
+                    }
+                    .zIndex(25)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
             .frame(width: hudGeo.size.width, height: hudGeo.size.height)
             .animation(KinoTheme.Motion.snappy, value: coordinator.isBuffering)
             .animation(KinoTheme.Motion.snappy, value: coordinator.toastBanner)
+            .animation(KinoTheme.Motion.snappy, value: showSpeedPicker)
+        }
+        .onChange(of: isHUDVisible) { visible in
+            if !visible && showSpeedPicker {
+                showSpeedPicker = false
+            }
+        }
+        .onChange(of: isScreenLocked) { locked in
+            if locked && showSpeedPicker {
+                showSpeedPicker = false
+            }
         }
         .onChange(of: activeDrawer) { drawer in
             danmuEngine.shouldPublishRenderStats = (drawer == .danmu) || showTelemetryOverlay
@@ -624,11 +661,11 @@ struct PlayerHUDView: View {
                 } label: {
                     Text(abs(coordinator.playbackRate - 1.0) < 0.01
                          ? "倍速"
-                         : String(format: "%.2gx", coordinator.playbackRate))
+                         : Self.formattedSpeedLabel(coordinator.playbackRate))
                         .font(.system(size: 12.5, weight: .medium, design: .rounded).monospacedDigit())
-                        .foregroundStyle(abs(coordinator.playbackRate - 1.0) < 0.01
-                                         ? Color.white.opacity(0.95)
-                                         : KinoTheme.Palette.amberBright)
+                        .foregroundStyle((showSpeedPicker || abs(coordinator.playbackRate - 1.0) >= 0.01)
+                                         ? KinoTheme.Palette.amberBright
+                                         : Color.white.opacity(0.95))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, itemHPad)
@@ -636,11 +673,6 @@ struct PlayerHUDView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .popover(isPresented: $showSpeedPicker, arrowEdge: .bottom) {
-                    // On iPhone a plain popover becomes a full sheet over the video; keep it a small bubble.
-                    speedQuickPicker
-                        .modifier(PlayerCompactPopoverAdaptation())
-                }
             }
 
             if let liveLabel = coordinator.currentRequest?.liveContext?.currentQualityLabel {
@@ -730,33 +762,53 @@ struct PlayerHUDView: View {
     }
 
     private var speedQuickPicker: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("播放倍速")
-                .font(.system(size: 14, weight: .semibold))
-            HStack(spacing: 6) {
-                ForEach([0.75, 1.0, 1.25, 1.5, 2.0, 3.0], id: \.self) { rate in
-                    let selected = abs(coordinator.playbackRate - Float(rate)) < 0.01
-                    Button {
-                        coordinator.setPlaybackRate(Float(rate))
+        let pills = HStack(spacing: 6) {
+            ForEach(speedPresets, id: \.self) { rate in
+                let selected = abs(coordinator.playbackRate - rate) < 0.01
+                Button {
+                    KinoHaptics.shared.selection()
+                    coordinator.setPlaybackRate(rate)
+                    withAnimation(KinoTheme.Motion.snappy) {
                         showSpeedPicker = false
-                        onInteraction()
-                    } label: {
-                        Text(rate == 1.0 ? "1.0x" : String(format: "%.2gx", rate))
-                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(selected ? Color.black : Color.primary)
-                            .frame(minWidth: 42)
-                            .padding(.vertical, 8)
-                            .background(
-                                selected ? KinoTheme.Palette.amberBright : Color.primary.opacity(0.08),
-                                in: Capsule()
-                            )
                     }
-                    .buttonStyle(.plain)
+                    onInteraction()
+                } label: {
+                    Text(Self.formattedSpeedLabel(rate))
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(selected ? Color(hex: 0x101012) : Color.white.opacity(0.92))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 11)
+                        .frame(height: 34)
+                        .background(
+                            selected ? KinoTheme.Palette.amberBright : Color.white.opacity(0.10),
+                            in: Capsule(style: .continuous)
+                        )
                 }
+                .buttonStyle(.plain)
             }
         }
-        .padding(14)
-        .preferredColorScheme(.dark)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+
+        return ViewThatFits(in: .horizontal) {
+            pills
+            ScrollView(.horizontal, showsIndicators: false) {
+                pills
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .playerChromeGlass(in: Capsule(style: .continuous))
+        .shadow(color: Color.black.opacity(0.36), radius: 14, x: 0, y: 6)
+    }
+
+    private static func formattedSpeedLabel(_ rate: Float) -> String {
+        let roundedHundredths = (Double(rate) * 100).rounded() / 100
+        if abs(roundedHundredths.truncatingRemainder(dividingBy: 0.25)) < 0.001,
+           abs(roundedHundredths.truncatingRemainder(dividingBy: 0.5)) >= 0.001 {
+            return String(format: "%.2fx", roundedHundredths)
+        }
+        return String(format: "%.1fx", roundedHundredths)
     }
 
     private func compactQualityLabel(_ raw: String) -> String {
@@ -1915,16 +1967,6 @@ private struct PlayerSystemStatusCluster: View {
 }
 
 // MARK: - Isolated 5Hz Timeline Pills
-
-private struct PlayerCompactPopoverAdaptation: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 16.4, *) {
-            content.presentationCompactAdaptation(.popover)
-        } else {
-            content
-        }
-    }
-}
 
 private struct PlayerTimePillView: View {
     @ObservedObject var timeline: PlayerTimelineState

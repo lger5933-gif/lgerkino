@@ -22,7 +22,7 @@ struct MoreHubView: View {
     @State private var navPath: [Route] = []
     @StateObject private var embeddedBiliSearchSession = BilibiliSearchSession()
     @State private var viewportWidth: CGFloat = 393
-    @State private var cacheSizeLabel: String = KinoImageCache.shared.formattedDiskCacheSize()
+    @State private var cacheSizeLabel: String = "计算中…"
     @State private var cacheCleaned: Bool = false
 
     @State private var showingHistorySheet: Bool = false
@@ -94,9 +94,12 @@ struct MoreHubView: View {
                     navPath.removeAll()
                 }
             }
-            .onAppear {
-                cacheSizeLabel = KinoImageCache.shared.formattedDiskCacheSize()
+            .task {
                 cacheCleaned = false
+                let sizeText = await Task.detached(priority: .utility) {
+                    KinoImageCache.shared.formattedDiskCacheSize()
+                }.value
+                cacheSizeLabel = sizeText
             }
             .sheet(isPresented: $showingHistorySheet) {
                 WatchHistorySheet()
@@ -587,7 +590,7 @@ struct MoreHubView: View {
                 Button {
                     KinoHaptics.shared.tap()
                     container.performFullMemoryAndCacheCleanup()
-                    cacheSizeLabel = KinoImageCache.shared.formattedDiskCacheSize()
+                    cacheSizeLabel = "0 KB"
                     cacheCleaned = true
                 } label: {
                     Text("一键清理")

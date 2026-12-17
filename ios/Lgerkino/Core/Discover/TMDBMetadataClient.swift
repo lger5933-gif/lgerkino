@@ -138,6 +138,110 @@ public enum TMDBMetadataClient {
         return try decodeTMDBList(data: data, defaultMediaType: .tv, imageBaseURL: imageBaseURL)
     }
 
+    public static func fetchNowPlayingMovies(
+        token: String,
+        page: Int = 1,
+        baseURL: String? = nil,
+        imageBaseURL: String? = nil,
+        session: URLSession = .shared
+    ) async throws -> [DiscoverItem] {
+        let data = try await requestTMDB(
+            path: "/movie/now_playing",
+            query: [
+                URLQueryItem(name: "language", value: "zh-CN"),
+                URLQueryItem(name: "page", value: String(max(1, page)))
+            ],
+            token: token,
+            baseURL: baseURL,
+            session: session
+        )
+        return try decodeTMDBList(data: data, defaultMediaType: .movie, imageBaseURL: imageBaseURL)
+    }
+
+    public static func fetchUpcomingMovies(
+        token: String,
+        page: Int = 1,
+        baseURL: String? = nil,
+        imageBaseURL: String? = nil,
+        session: URLSession = .shared
+    ) async throws -> [DiscoverItem] {
+        let data = try await requestTMDB(
+            path: "/movie/upcoming",
+            query: [
+                URLQueryItem(name: "language", value: "zh-CN"),
+                URLQueryItem(name: "page", value: String(max(1, page)))
+            ],
+            token: token,
+            baseURL: baseURL,
+            session: session
+        )
+        return try decodeTMDBList(data: data, defaultMediaType: .movie, imageBaseURL: imageBaseURL)
+    }
+
+    public static func fetchTopRatedMovies(
+        token: String,
+        page: Int = 1,
+        baseURL: String? = nil,
+        imageBaseURL: String? = nil,
+        session: URLSession = .shared
+    ) async throws -> [DiscoverItem] {
+        let data = try await requestTMDB(
+            path: "/movie/top_rated",
+            query: [
+                URLQueryItem(name: "language", value: "zh-CN"),
+                URLQueryItem(name: "page", value: String(max(1, page)))
+            ],
+            token: token,
+            baseURL: baseURL,
+            session: session
+        )
+        return try decodeTMDBList(data: data, defaultMediaType: .movie, imageBaseURL: imageBaseURL)
+    }
+
+    public static func fetchTopRatedTV(
+        token: String,
+        page: Int = 1,
+        baseURL: String? = nil,
+        imageBaseURL: String? = nil,
+        session: URLSession = .shared
+    ) async throws -> [DiscoverItem] {
+        let data = try await requestTMDB(
+            path: "/tv/top_rated",
+            query: [
+                URLQueryItem(name: "language", value: "zh-CN"),
+                URLQueryItem(name: "page", value: String(max(1, page)))
+            ],
+            token: token,
+            baseURL: baseURL,
+            session: session
+        )
+        return try decodeTMDBList(data: data, defaultMediaType: .tv, imageBaseURL: imageBaseURL)
+    }
+
+    public static func fetchDiscoverTV(
+        networkIds: String,
+        token: String,
+        page: Int = 1,
+        baseURL: String? = nil,
+        imageBaseURL: String? = nil,
+        session: URLSession = .shared
+    ) async throws -> [DiscoverItem] {
+        let data = try await requestTMDB(
+            path: "/discover/tv",
+            query: [
+                URLQueryItem(name: "language", value: "zh-CN"),
+                URLQueryItem(name: "sort_by", value: "popularity.desc"),
+                URLQueryItem(name: "with_networks", value: networkIds),
+                URLQueryItem(name: "vote_count.gte", value: "30"),
+                URLQueryItem(name: "page", value: String(max(1, page)))
+            ],
+            token: token,
+            baseURL: baseURL,
+            session: session
+        )
+        return try decodeTMDBList(data: data, defaultMediaType: .tv, imageBaseURL: imageBaseURL)
+    }
+
     public static func searchMulti(
         query: String,
         token: String,

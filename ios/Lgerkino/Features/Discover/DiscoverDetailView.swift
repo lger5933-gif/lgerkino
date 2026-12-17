@@ -158,6 +158,7 @@ struct DiscoverDetailView: View {
         .readViewportWidth($viewportWidth)
         .navigationTitle(showCompactNavTitle ? effectiveTitle : "")
         .navigationBarTitleDisplayMode(.inline)
+        .kinoRestoreNavigationPop()
         .navigationDestination(isPresented: Binding(
             get: { selectedVodRoute != nil },
             set: { if !$0 { selectedVodRoute = nil } }

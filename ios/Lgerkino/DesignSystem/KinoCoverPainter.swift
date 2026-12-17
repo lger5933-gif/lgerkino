@@ -259,8 +259,26 @@ public actor KinoCoverPainter {
         baseCtx.interpolationQuality = .high
         baseCtx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
 
-        // Generate 4-pass vImageBoxConvolve blurred version of the image
-        let blurredCG = boxBlurCGImage(baseCtx: baseCtx, width: width, height: height, colorSpace: colorSpace, bitmapInfo: bitmapInfo)
+        // Generate 4-pass vImageBoxConvolve blurred version at <= 360px (4x faster, 1/4 RAM, smoother melt)
+        let blurScale = min(1.0, 360.0 / Double(max(width, height)))
+        let blurW = max(16, Int((Double(width) * blurScale).rounded()))
+        let blurH = max(16, Int((Double(height) * blurScale).rounded()))
+        let blurredCG: CGImage?
+        if let blurBaseCtx = CGContext(
+            data: nil,
+            width: blurW,
+            height: blurH,
+            bitsPerComponent: 8,
+            bytesPerRow: blurW * 4,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) {
+            blurBaseCtx.interpolationQuality = .medium
+            blurBaseCtx.draw(cgImage, in: CGRect(x: 0, y: 0, width: blurW, height: blurH))
+            blurredCG = boxBlurCGImage(baseCtx: blurBaseCtx, width: blurW, height: blurH, colorSpace: colorSpace, bitmapInfo: bitmapInfo)
+        } else {
+            blurredCG = nil
+        }
 
         // Composite original + progressively masked blur + color melt gradient
         guard let outCtx = CGContext(

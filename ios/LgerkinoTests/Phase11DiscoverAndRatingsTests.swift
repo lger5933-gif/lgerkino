@@ -254,6 +254,36 @@ final class Phase11DiscoverAndRatingsTests: XCTestCase {
         XCTAssertTrue(reloaded.discoverLayout.hiddenShelves.contains(.doubanHotVariety))
     }
 
+    func testDiscoverLayoutDecodingAppendsNewShelvesAndIgnoresUnknownKeys() throws {
+        let legacyJSON = """
+        {
+          "orderedShelves": ["todayAnime", "doubanHotMovies", "legacyRemovedShelf"],
+          "hiddenShelves": ["doubanHotVariety", "legacyRemovedShelf"]
+        }
+        """
+        let decoded = try JSONDecoder().decode(DiscoverLayoutConfig.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.orderedShelves.prefix(2), [.todayAnime, .doubanHotMovies])
+        XCTAssertEqual(decoded.orderedShelves.count, DiscoverShelfKind.allCases.count)
+        XCTAssertTrue(decoded.orderedShelves.contains(.tmdbNetflix))
+        XCTAssertTrue(decoded.orderedShelves.contains(.doubanTop250))
+        XCTAssertEqual(decoded.hiddenShelves, [.doubanHotVariety])
+    }
+
+    func testBangumiImageCandidateURLsPreferCompactThumbnailForShelves() {
+        let largeURL = "https://lain.bgm.tv/pic/cover/l/e4/41/665390_UCHPM.jpg"
+        let shelfCandidates = KinoImageCache.candidateURLs(for: largeURL, maxPixelSize: 380).map(\.absoluteString)
+        XCTAssertEqual(shelfCandidates, [
+            "https://lain.bgm.tv/pic/cover/c/e4/41/665390_UCHPM.jpg",
+            "https://lain.bgm.tv/pic/cover/l/e4/41/665390_UCHPM.jpg"
+        ])
+
+        let heroCandidates = KinoImageCache.candidateURLs(for: largeURL, maxPixelSize: 960).map(\.absoluteString)
+        XCTAssertEqual(heroCandidates, [
+            "https://lain.bgm.tv/pic/cover/l/e4/41/665390_UCHPM.jpg",
+            "https://lain.bgm.tv/pic/cover/c/e4/41/665390_UCHPM.jpg"
+        ])
+    }
+
     func testPrioritizedSearchableSitesFiltersBeforeApplyingLimit() {
         var sites: [SiteConfig] = []
         // 20 non-searchable 4K sites that would previously crowd out searchable sites when limit was applied first

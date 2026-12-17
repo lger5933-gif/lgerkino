@@ -176,6 +176,7 @@ struct BilibiliDetailView: View {
         }
         .navigationTitle(detail?.isBangumi == true ? "番剧详情" : "视频详情")
         .navigationBarTitleDisplayMode(.inline)
+        .kinoRestoreNavigationPop()
         .sheet(isPresented: $showingAuthSheet) {
             BilibiliAuthSheet()
                 .environmentObject(container)

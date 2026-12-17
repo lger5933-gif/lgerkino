@@ -77,7 +77,8 @@ public struct FullScreenPlayerView: View {
                         coordinator: coordinator,
                         isHUDVisible: $isHUDVisible,
                         isScreenLocked: $isScreenLocked,
-                        onUserInteraction: { scheduleAutoHide() }
+                        onUserInteraction: { scheduleAutoHide() },
+                        onEdgeSwipeBack: { closePlayer() }
                     )
                     .frame(width: screenGeo.size.width, height: screenGeo.size.height)
                     .simultaneousGesture(

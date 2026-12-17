@@ -253,17 +253,16 @@ struct WatchNowView: View {
                             pinnedSourcesShelf(hPad: hPad)
                         }
                         .padding(.top, glassTheme == .daylight ? 22 : 16)
+                        .kinoDockClearance(sidebar: 36, extra: 4)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background {
                             if glassTheme == .daylight {
                                 KinoTopRoundedShape(radius: 26)
                                     .fill(KinoTheme.Palette.canvas)
-                                    .shadow(color: Color.black.opacity(0.18), radius: 18, x: 0, y: -6)
                             }
                         }
-                        .offset(y: glassTheme == .daylight ? -20 : 0)
+                        .padding(.top, glassTheme == .daylight ? -20 : 0)
                     }
-                    .kinoDockClearance(sidebar: 52, extra: 34)
                 }
                 .coordinateSpace(name: "watchNowScroll")
                 .onPreferenceChange(KinoHeroScrollOffsetKey.self) { minY in

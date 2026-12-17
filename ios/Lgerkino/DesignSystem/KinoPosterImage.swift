@@ -48,7 +48,8 @@ public final class KinoImageCache: @unchecked Sendable {
     private let memoryCache = NSCache<NSString, UIImage>()
     private let inflightLock = NSLock()
     private var inflightTasks: [String: Task<UIImage?, Never>] = [:]
-    private let decodeGate = KinoImageDecodeGate(maxConcurrent: 4)
+    private let networkGate = KinoImageDecodeGate(maxConcurrent: 6)
+    private let decodeGate = KinoImageDecodeGate(maxConcurrent: 3)
     #endif
     private let diskDirectory: URL
     private let session: URLSession
@@ -159,49 +160,62 @@ public final class KinoImageCache: @unchecked Sendable {
                     }
                 }
 
-                // 2. Network fetch with anti-hotlink Referer/UA
-                guard let url = Self.sanitizedURL(from: trimmed) else { return nil }
-                var request = URLRequest(url: url, timeoutInterval: 12)
-                request.setValue(TVBoxClient.defaultUserAgent, forHTTPHeaderField: "User-Agent")
-                let isTMDBCDNHost = {
-                    guard let host = url.host?.lowercased() else { return false }
-                    return host.contains("tmdb.org") || host.contains("themoviedb.org")
-                }()
-                if let host = url.host?.lowercased() {
-                    if host.contains("doubanio.com") {
-                        request.setValue("https://m.douban.com/movie/", forHTTPHeaderField: "Referer")
-                    } else if host.contains("bgm.tv") {
-                        request.setValue("https://bgm.tv/", forHTTPHeaderField: "Referer")
-                    } else if host.contains("hdslb.com") || host.contains("bilibili.com") {
-                        request.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
-                    } else if host.contains("baidu.com") {
-                        request.setValue("https://www.baidu.com/", forHTTPHeaderField: "Referer")
-                    } else if !isTMDBCDNHost {
-                        request.setValue("\(url.scheme ?? "https")://\(host)/", forHTTPHeaderField: "Referer")
-                    }
-                }
+                // 2. Network fetch with bounded concurrency, anti-hotlink headers & CDN fallback
+                let candidates = Self.candidateURLs(for: trimmed, maxPixelSize: bucketSize)
+                guard !candidates.isEmpty else { return nil }
 
                 var downloaded: Data?
-                for attempt in 0..<(isTMDBCDNHost ? 2 : 1) {
-                    if let (candidate, resp) = try? await self.session.data(for: request),
-                       let http = resp as? HTTPURLResponse,
-                       (200..<300).contains(http.statusCode),
-                       !candidate.isEmpty {
-                        downloaded = candidate
-                        break
-                    }
-                    if attempt == 0, isTMDBCDNHost {
-                        try? await Task.sleep(nanoseconds: 180_000_000)
+                await self.networkGate.acquire()
+                outer: for (candidateIdx, url) in candidates.enumerated() {
+                    let host = url.host?.lowercased() ?? ""
+                    let isTMDB = host.contains("tmdb.org") || host.contains("themoviedb.org")
+                    let isBangumi = host.contains("bgm.tv")
+                    let isDouban = host.contains("doubanio.com")
+                    let maxAttempts = (isTMDB || isBangumi || isDouban) ? 2 : 1
+
+                    for attempt in 0..<maxAttempts {
+                        var request = URLRequest(url: url, timeoutInterval: isBangumi ? 10 : 12)
+                        request.setValue(TVBoxClient.defaultUserAgent, forHTTPHeaderField: "User-Agent")
+                        request.setValue("image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
+                        if isDouban {
+                            request.setValue("https://m.douban.com/movie/", forHTTPHeaderField: "Referer")
+                        } else if isBangumi {
+                            // First attempt sends clean request (lain.bgm.tv CDN doesn't require Referer and some proxies reject cross-site Referer); retry with bgm.tv Referer.
+                            if attempt == 1 {
+                                request.setValue("https://bgm.tv/", forHTTPHeaderField: "Referer")
+                            }
+                        } else if host.contains("hdslb.com") || host.contains("bilibili.com") {
+                            request.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+                        } else if host.contains("baidu.com") {
+                            request.setValue("https://www.baidu.com/", forHTTPHeaderField: "Referer")
+                        } else if !isTMDB, !host.isEmpty {
+                            request.setValue("\(url.scheme ?? "https")://\(host)/", forHTTPHeaderField: "Referer")
+                        }
+
+                        if let (candidate, resp) = try? await self.session.data(for: request),
+                           let http = resp as? HTTPURLResponse,
+                           (200..<300).contains(http.statusCode),
+                           !candidate.isEmpty {
+                            let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+                            if !contentType.contains("text/html") {
+                                downloaded = candidate
+                                break outer
+                            }
+                        }
+                        if attempt + 1 < maxAttempts || candidateIdx + 1 < candidates.count {
+                            try? await Task.sleep(nanoseconds: 160_000_000)
+                        }
                     }
                 }
+                await self.networkGate.release()
                 guard let data = downloaded else { return nil }
 
-                // Persist raw bytes asynchronously & decode downsampled thumbnail under bounded concurrency
-                try? data.write(to: fileURL, options: .atomic)
+                // Decode under bounded concurrency before persisting so corrupt/HTML responses never poison disk cache
                 await self.decodeGate.acquire()
                 let decoded = Self.downsampleImage(data: data, maxPixelSize: bucketSize) ?? UIImage(data: data)
                 await self.decodeGate.release()
                 guard let decoded else { return nil }
+                try? data.write(to: fileURL, options: .atomic)
                 self.storeInMemory(decoded, key: taskKey)
                 return decoded
             }
@@ -340,8 +354,46 @@ public final class KinoImageCache: @unchecked Sendable {
 
     public func clearCache() {
         purgeMemoryOnly()
-        try? FileManager.default.removeItem(at: diskDirectory)
-        try? FileManager.default.createDirectory(at: diskDirectory, withIntermediateDirectories: true)
+        let dir = diskDirectory
+        DispatchQueue.global(qos: .utility).async {
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+    }
+
+    /// Builds ordered candidate URLs with size-aware Bangumi CDN optimization and fallbacks.
+    /// For shelf thumbnails (`maxPixelSize <= 520`), Bangumi `/pic/cover/c/` (~9KB, 400px) is ~25x smaller
+    /// and far more reliable than `/pic/cover/l/` (~250KB-2MB), falling back to `/l/` if needed.
+    public static func candidateURLs(for raw: String, maxPixelSize: Int) -> [URL] {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let primary = sanitizedURL(from: trimmed) else { return [] }
+        var out: [URL] = []
+
+        let host = primary.host?.lowercased() ?? ""
+        if host.contains("bgm.tv") {
+            let abs = primary.absoluteString
+            if maxPixelSize <= 520, abs.contains("/pic/cover/l/") {
+                if let compact = sanitizedURL(from: abs.replacingOccurrences(of: "/pic/cover/l/", with: "/pic/cover/c/")) {
+                    out.append(compact)
+                }
+                out.append(primary)
+            } else if abs.contains("/pic/cover/l/") {
+                out.append(primary)
+                if let compact = sanitizedURL(from: abs.replacingOccurrences(of: "/pic/cover/l/", with: "/pic/cover/c/")) {
+                    out.append(compact)
+                }
+            } else if abs.contains("/pic/cover/c/") {
+                out.append(primary)
+                if let medium = sanitizedURL(from: abs.replacingOccurrences(of: "/pic/cover/c/", with: "/pic/cover/m/")) {
+                    out.append(medium)
+                }
+            } else {
+                out.append(primary)
+            }
+        } else {
+            out.append(primary)
+        }
+        return out
     }
 
     private static func sanitizedURL(from raw: String) -> URL? {
@@ -374,6 +426,7 @@ public struct KinoPosterImage: View {
     @State private var failed: Bool = false
     /// False while a freshly downloaded image develops from blurred to sharp.
     @State private var revealed: Bool = true
+    @State private var retryNonce: Int = 0
 
     public init(
         urlString: String,
@@ -431,7 +484,14 @@ public struct KinoPosterImage: View {
                     .strokeBorder(KinoTheme.Palette.hairline, lineWidth: 0.6)
             }
         }
-        .task(id: "\(maxPixelSize)::\(urlString)") {
+        .onAppear {
+            #if canImport(UIKit)
+            if failed && loadedImage == nil && retryNonce < 2 {
+                retryNonce &+= 1
+            }
+            #endif
+        }
+        .task(id: "\(maxPixelSize)::\(urlString)::\(retryNonce)") {
             #if canImport(UIKit)
             failed = false
             if let cached = KinoImageCache.shared.memoryCachedImage(for: urlString, maxPixelSize: maxPixelSize) {

@@ -12,6 +12,12 @@ public final class DiscoverCatalogService: ObservableObject {
         case showing = "movie_showing"
         case globalBest = "tv_global_best_weekly"
         case chineseBest = "tv_chinese_best_weekly"
+        case weeklyMovies = "movie_weekly_best"
+        case top250 = "movie_top250"
+        case americanTV = "tv_american"
+        case koreanTV = "tv_korean"
+        case japaneseTV = "tv_japanese"
+        case documentary = "tv_documentary"
     }
 
     @Published public private(set) var bangumiWeek: BangumiCalendarWeek?
@@ -23,8 +29,11 @@ public final class DiscoverCatalogService: ObservableObject {
     private let session: URLSession
     private let cacheDirectory: URL
     private let cacheTTL: TimeInterval = 7200 // 2 hours SWR
+    private let freshSkipWindow: TimeInterval = 1800 // 30 min: skip redundant network storm on reopen
     private var loadGeneration: Int = 0
     private var activeTokenFingerprint: String = ""
+    private var lastCompletedLoadAt: Date?
+    private var heroEnrichTask: Task<Void, Never>?
 
     public init(session: URLSession? = nil, cacheDirectory: URL? = nil) {
         if let session {
@@ -46,7 +55,7 @@ public final class DiscoverCatalogService: ObservableObject {
         try? FileManager.default.createDirectory(at: self.cacheDirectory, withIntermediateDirectories: true)
     }
 
-    // MARK: - Full Catalog Load (SWR Cache + Concurrent Fetch)
+    // MARK: - Full Catalog Load (SWR Cache + Two-Wave Batched Fetch)
 
     public func loadAll(
         tmdbToken: String = "",
@@ -57,140 +66,304 @@ public final class DiscoverCatalogService: ObservableObject {
         imageBaseURL: String = ""
     ) async {
         let cleanToken = TMDBMetadataClient.sanitizeToken(tmdbToken)
-        let tokenFingerprint = Self.shortHash(cleanToken)
-        let force = forceRefresh || activeTokenFingerprint != tokenFingerprint
+        let tokenFingerprint = Self.shortHash("\(cleanToken)|\(baseURL)|\(imageBaseURL)")
+        let tokenChanged = activeTokenFingerprint != tokenFingerprint
+        let force = forceRefresh || tokenChanged
         activeTokenFingerprint = tokenFingerprint
 
+        var hydratedFresh = false
         if !force {
-            await hydrateFromDiskCacheIfEmpty(tmdbToken: cleanToken)
+            hydratedFresh = await hydrateFromDiskCacheIfEmpty(tokenFingerprint: tokenFingerprint, hasTMDB: !cleanToken.isEmpty)
+            if let lastCompletedLoadAt,
+               Date().timeIntervalSince(lastCompletedLoadAt) < freshSkipWindow,
+               !shelfItems.isEmpty,
+               (!cleanToken.isEmpty ? shelfItems[.tmdbTrending] != nil : true) {
+                return
+            }
+            if hydratedFresh && !shelfItems.isEmpty {
+                lastCompletedLoadAt = Date()
+                return
+            }
         }
 
+        heroEnrichTask?.cancel()
         loadGeneration &+= 1
         let generation = loadGeneration
-        isLoading = true
+        isLoading = shelfItems.isEmpty
         lastError = nil
 
         let urlSession = self.session
+        let effectiveBase = baseURL.isEmpty ? nil : baseURL
+        let effectiveImageBase = imageBaseURL.isEmpty ? nil : imageBaseURL
 
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { [weak self] in
-                guard let self else { return }
-                if let week = try? await Self.fetchBangumiCalendar(session: urlSession) {
-                    await MainActor.run {
-                        guard self.loadGeneration == generation else { return }
-                        self.bangumiWeek = week
-                        if let today = week.today() {
-                            self.shelfItems[.todayAnime] = today.items
-                        }
-                        self.rebuildHeroItems()
-                    }
-                    if await MainActor.run(body: { self.loadGeneration == generation }) {
-                        self.saveDiskCache(week, key: "bgm_calendar")
-                    }
-                }
-            }
-
-            let doubanMappings: [(DoubanFeed, DiscoverShelfKind)] = [
-                (.movies, .doubanHotMovies),
-                (.television, .doubanHotSeries),
-                (.variety, .doubanHotVariety),
-                (.showing, .doubanShowing),
-                (.globalBest, .doubanGlobalBest)
-            ]
-
-            for (feed, shelf) in doubanMappings {
-                group.addTask { [weak self] in
-                    guard let self else { return }
-                    if let items = try? await Self.fetchDoubanCollection(feed: feed, start: 0, count: 24, session: urlSession), !items.isEmpty {
-                        await MainActor.run {
-                            guard self.loadGeneration == generation else { return }
-                            self.shelfItems[shelf] = items
-                            if shelf == .doubanHotSeries, (self.shelfItems[.todaySeries] ?? []).isEmpty {
-                                self.shelfItems[.todaySeries] = items
-                            }
-                            self.rebuildHeroItems()
-                        }
-                        if await MainActor.run(body: { self.loadGeneration == generation }) {
-                            self.saveDiskCache(items, key: "douban_\(feed.rawValue)")
-                        }
-                    }
-                }
-            }
-
-            if !cleanToken.isEmpty {
-                group.addTask { [weak self] in
-                    guard let self else { return }
-                    if let trending = try? await TMDBMetadataClient.fetchTrending(
-                        token: cleanToken,
-                        baseURL: baseURL.isEmpty ? nil : baseURL,
-                        imageBaseURL: imageBaseURL.isEmpty ? nil : imageBaseURL,
-                        session: urlSession
-                    ), !trending.isEmpty {
-                        await MainActor.run {
-                            guard self.loadGeneration == generation else { return }
-                            self.shelfItems[.tmdbTrending] = trending
-                            self.rebuildHeroItems()
-                        }
-                        if await MainActor.run(body: { self.loadGeneration == generation }) {
-                            self.saveDiskCache(trending, key: "tmdb_trending_\(tokenFingerprint)")
-                        }
-                    }
-                }
-                group.addTask { [weak self] in
-                    guard let self else { return }
-                    if let airing = try? await TMDBMetadataClient.fetchAiringToday(
-                        token: cleanToken,
-                        baseURL: baseURL.isEmpty ? nil : baseURL,
-                        imageBaseURL: imageBaseURL.isEmpty ? nil : imageBaseURL,
-                        session: urlSession
-                    ), !airing.isEmpty {
-                        await MainActor.run {
-                            guard self.loadGeneration == generation else { return }
-                            self.shelfItems[.todaySeries] = airing
-                            self.rebuildHeroItems()
-                        }
-                        if await MainActor.run(body: { self.loadGeneration == generation }) {
-                            self.saveDiskCache(airing, key: "tmdb_airing_today_\(tokenFingerprint)")
-                        }
-                    }
-                }
-            }
-        }
-
+        // Wave 1: Primary above-the-fold shelves (batched into a SINGLE MainActor commit to eliminate UI re-render storms)
+        let wave1 = await fetchWave1(
+            session: urlSession,
+            cleanToken: cleanToken,
+            tokenFingerprint: tokenFingerprint,
+            baseURL: effectiveBase,
+            imageBaseURL: effectiveImageBase
+        )
         guard loadGeneration == generation else { return }
+        applyBatch(week: wave1.week, shelves: wave1.shelves)
+        isLoading = false
 
-        if !heroItems.isEmpty {
-            let items = heroItems
-            let enriched = await withTaskGroup(of: (Int, DiscoverItem).self, returning: [DiscoverItem].self) { group in
-                for (index, item) in items.enumerated() {
-                    group.addTask {
-                        let value = await MultiPlatformRatingsAggregator.shared.enrich(
-                            item: item,
-                            tmdbToken: cleanToken,
-                            omdbKey: omdbApiKey,
-                            mdblistKey: mdblistApiKey,
-                            baseURL: baseURL,
-                            imageBaseURL: imageBaseURL
-                        )
-                        return (index, value)
-                    }
-                }
-                var result = items
-                for await (index, item) in group where result.indices.contains(index) {
-                    result[index] = item
-                }
-                return result
-            }
-            guard loadGeneration == generation else { return }
-            heroItems = enriched
-        }
+        // Wave 2: Extended Douban & TMDB streaming/chart shelves (bounded concurrency, batched commit)
+        let wave2Shelves = await fetchWave2(
+            session: urlSession,
+            cleanToken: cleanToken,
+            tokenFingerprint: tokenFingerprint,
+            baseURL: effectiveBase,
+            imageBaseURL: effectiveImageBase
+        )
+        guard loadGeneration == generation else { return }
+        applyBatch(week: nil, shelves: wave2Shelves)
+        lastCompletedLoadAt = Date()
 
         if shelfItems.isEmpty && bangumiWeek == nil {
             lastError = "元数据暂时不可达，请下拉重试或检查网络"
         }
-        if loadGeneration == generation {
-            isLoading = false
+
+        // Low-priority background hero rating enrichment (never blocks Discover first paint or scroll)
+        let needsEnrich = !omdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !mdblistApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !cleanToken.isEmpty
+        if needsEnrich, !heroItems.isEmpty {
+            let itemsSnapshot = heroItems
+            heroEnrichTask = Task.detached(priority: .utility) { [weak self] in
+                guard let self else { return }
+                var updated = itemsSnapshot
+                var changed = false
+                for index in itemsSnapshot.indices {
+                    guard !Task.isCancelled else { return }
+                    let current = itemsSnapshot[index]
+                    // Skip TMDB items that already have backdrop + rating when no OMDb/MDbList keys are set
+                    if current.tmdbId != nil,
+                       current.backdropURL != nil,
+                       current.ratings?.tmdb != nil,
+                       omdbApiKey.isEmpty,
+                       mdblistApiKey.isEmpty {
+                        continue
+                    }
+                    let value = await MultiPlatformRatingsAggregator.shared.enrich(
+                        item: current,
+                        tmdbToken: cleanToken,
+                        omdbKey: omdbApiKey,
+                        mdblistKey: mdblistApiKey,
+                        baseURL: baseURL,
+                        imageBaseURL: imageBaseURL
+                    )
+                    if value != current {
+                        updated[index] = value
+                        changed = true
+                    }
+                }
+                guard changed, !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard self.loadGeneration == generation else { return }
+                    self.heroItems = updated
+                }
+            }
         }
+    }
+
+    private func applyBatch(week: BangumiCalendarWeek?, shelves: [DiscoverShelfKind: [DiscoverItem]]) {
+        var didChange = false
+        if let week {
+            self.bangumiWeek = week
+            didChange = true
+        }
+        if !shelves.isEmpty {
+            var next = self.shelfItems
+            for (shelf, items) in shelves where !items.isEmpty {
+                next[shelf] = items
+                didChange = true
+            }
+            if (next[.todaySeries] ?? []).isEmpty, let hotSeries = next[.doubanHotSeries] {
+                next[.todaySeries] = hotSeries
+            }
+            self.shelfItems = next
+        }
+        if didChange {
+            self.rebuildHeroItems()
+        }
+    }
+
+    private nonisolated func fetchWave1(
+        session urlSession: URLSession,
+        cleanToken: String,
+        tokenFingerprint: String,
+        baseURL: String?,
+        imageBaseURL: String?
+    ) async -> (week: BangumiCalendarWeek?, shelves: [DiscoverShelfKind: [DiscoverItem]]) {
+        enum Wave1Outcome: Sendable {
+            case bangumi(BangumiCalendarWeek)
+            case shelf(DiscoverShelfKind, [DiscoverItem])
+        }
+
+        let coreDouban: [(DoubanFeed, DiscoverShelfKind)] = [
+            (.movies, .doubanHotMovies),
+            (.television, .doubanHotSeries),
+            (.showing, .doubanShowing),
+            (.globalBest, .doubanGlobalBest)
+        ]
+
+        return await withTaskGroup(of: Wave1Outcome?.self) { group in
+            group.addTask { [self] in
+                guard let week = try? await Self.fetchBangumiCalendar(session: urlSession) else { return nil }
+                self.saveDiskCache(week, key: "bgm_calendar")
+                return .bangumi(week)
+            }
+
+            for (feed, shelf) in coreDouban {
+                group.addTask { [self] in
+                    guard let items = try? await Self.fetchDoubanCollection(feed: feed, start: 0, count: 24, session: urlSession),
+                          !items.isEmpty else { return nil }
+                    self.saveDiskCache(items, key: "douban_\(feed.rawValue)")
+                    return .shelf(shelf, items)
+                }
+            }
+
+            if !cleanToken.isEmpty {
+                group.addTask { [self] in
+                    guard let trending = try? await TMDBMetadataClient.fetchTrending(
+                        token: cleanToken, baseURL: baseURL, imageBaseURL: imageBaseURL, session: urlSession
+                    ), !trending.isEmpty else { return nil }
+                    self.saveDiskCache(trending, key: "tmdb_trending_\(tokenFingerprint)")
+                    return .shelf(.tmdbTrending, trending)
+                }
+                group.addTask { [self] in
+                    guard let airing = try? await TMDBMetadataClient.fetchAiringToday(
+                        token: cleanToken, baseURL: baseURL, imageBaseURL: imageBaseURL, session: urlSession
+                    ), !airing.isEmpty else { return nil }
+                    self.saveDiskCache(airing, key: "tmdb_airing_today_\(tokenFingerprint)")
+                    return .shelf(.todaySeries, airing)
+                }
+                group.addTask { [self] in
+                    guard let nowPlaying = try? await TMDBMetadataClient.fetchNowPlayingMovies(
+                        token: cleanToken, baseURL: baseURL, imageBaseURL: imageBaseURL, session: urlSession
+                    ), !nowPlaying.isEmpty else { return nil }
+                    self.saveDiskCache(nowPlaying, key: "tmdb_now_playing_\(tokenFingerprint)")
+                    return .shelf(.tmdbNowPlaying, nowPlaying)
+                }
+            }
+
+            var loadedWeek: BangumiCalendarWeek?
+            var loadedShelves: [DiscoverShelfKind: [DiscoverItem]] = [:]
+            for await outcome in group {
+                switch outcome {
+                case .bangumi(let week):
+                    loadedWeek = week
+                    if let today = week.today() {
+                        loadedShelves[.todayAnime] = today.items
+                    }
+                case .shelf(let shelf, let items):
+                    loadedShelves[shelf] = items
+                case nil:
+                    break
+                }
+            }
+            return (loadedWeek, loadedShelves)
+        }
+    }
+
+    private nonisolated func fetchWave2(
+        session urlSession: URLSession,
+        cleanToken: String,
+        tokenFingerprint: String,
+        baseURL: String?,
+        imageBaseURL: String?
+    ) async -> [DiscoverShelfKind: [DiscoverItem]] {
+        typealias FetchJob = @Sendable () async -> (DiscoverShelfKind, [DiscoverItem])?
+        var jobs: [FetchJob] = []
+
+        let extendedDouban: [(DoubanFeed, DiscoverShelfKind)] = [
+            (.weeklyMovies, .doubanWeeklyMovies),
+            (.chineseBest, .doubanChineseBest),
+            (.americanTV, .doubanAmericanTV),
+            (.koreanTV, .doubanKoreanTV),
+            (.japaneseTV, .doubanJapaneseTV),
+            (.variety, .doubanHotVariety),
+            (.documentary, .doubanDocumentary),
+            (.top250, .doubanTop250)
+        ]
+
+        for (feed, shelf) in extendedDouban {
+            jobs.append { [self] in
+                guard let items = try? await Self.fetchDoubanCollection(feed: feed, start: 0, count: 20, session: urlSession),
+                      !items.isEmpty else { return nil }
+                self.saveDiskCache(items, key: "douban_\(feed.rawValue)")
+                return (shelf, items)
+            }
+        }
+
+        if !cleanToken.isEmpty {
+            jobs.append { [self] in
+                guard let items = try? await TMDBMetadataClient.fetchDiscoverTV(
+                    networkIds: "213", token: cleanToken, baseURL: baseURL, imageBaseURL: imageBaseURL, session: urlSession
+                ), !items.isEmpty else { return nil }
+                self.saveDiskCache(items, key: "tmdb_netflix_\(tokenFingerprint)")
+                return (.tmdbNetflix, items)
+            }
+            jobs.append { [self] in
+                guard let items = try? await TMDBMetadataClient.fetchDiscoverTV(
+                    networkIds: "49|3186", token: cleanToken, baseURL: baseURL, imageBaseURL: imageBaseURL, session: urlSession
+                ), !items.isEmpty else { return nil }
+                self.saveDiskCache(items, key: "tmdb_hbo_\(tokenFingerprint)")
+                return (.tmdbHBO, items)
+            }
+            jobs.append { [self] in
+                guard let items = try? await TMDBMetadataClient.fetchDiscoverTV(
+                    networkIds: "2552", token: cleanToken, baseURL: baseURL, imageBaseURL: imageBaseURL, session: urlSession
+                ), !items.isEmpty else { return nil }
+                self.saveDiskCache(items, key: "tmdb_appletv_\(tokenFingerprint)")
+                return (.tmdbAppleTV, items)
+            }
+            jobs.append { [self] in
+                guard let items = try? await TMDBMetadataClient.fetchUpcomingMovies(
+                    token: cleanToken, baseURL: baseURL, imageBaseURL: imageBaseURL, session: urlSession
+                ), !items.isEmpty else { return nil }
+                self.saveDiskCache(items, key: "tmdb_upcoming_\(tokenFingerprint)")
+                return (.tmdbUpcoming, items)
+            }
+            jobs.append { [self] in
+                guard let items = try? await TMDBMetadataClient.fetchTopRatedMovies(
+                    token: cleanToken, baseURL: baseURL, imageBaseURL: imageBaseURL, session: urlSession
+                ), !items.isEmpty else { return nil }
+                self.saveDiskCache(items, key: "tmdb_top_movies_\(tokenFingerprint)")
+                return (.tmdbTopRatedMovies, items)
+            }
+            jobs.append { [self] in
+                guard let items = try? await TMDBMetadataClient.fetchTopRatedTV(
+                    token: cleanToken, baseURL: baseURL, imageBaseURL: imageBaseURL, session: urlSession
+                ), !items.isEmpty else { return nil }
+                self.saveDiskCache(items, key: "tmdb_top_tv_\(tokenFingerprint)")
+                return (.tmdbTopRatedTV, items)
+            }
+        }
+
+        // Bounded concurrency (4 at a time) so extended feeds never starve image downloads or saturate CPU
+        let maxConcurrent = 4
+        var result: [DiscoverShelfKind: [DiscoverItem]] = [:]
+        await withTaskGroup(of: (DiscoverShelfKind, [DiscoverItem])?.self) { group in
+            var nextIndex = 0
+            while nextIndex < min(maxConcurrent, jobs.count) {
+                let job = jobs[nextIndex]
+                nextIndex += 1
+                group.addTask { await job() }
+            }
+            for await pair in group {
+                if let (shelf, items) = pair {
+                    result[shelf] = items
+                }
+                if nextIndex < jobs.count {
+                    let job = jobs[nextIndex]
+                    nextIndex += 1
+                    group.addTask { await job() }
+                }
+            }
+        }
+        return result
     }
 
     private func rebuildHeroItems() {
@@ -211,13 +384,17 @@ public final class DiscoverCatalogService: ObservableObject {
             }
         }
 
-        // Prioritize TMDB Trending (with backdrops) -> Douban Hot Movies -> Douban Hot Series -> Today's Top Anime
+        // Prioritize TMDB Trending & Now Playing (rich backdrops) -> Douban Hot Movies -> Douban Hot Series -> Today's Top Anime
         appendUnique(shelfItems[.tmdbTrending], limit: 3)
-        appendUnique(shelfItems[.doubanHotMovies], limit: 3)
+        appendUnique(shelfItems[.tmdbNowPlaying], limit: 2)
+        appendUnique(shelfItems[.doubanHotMovies], limit: 2)
         appendUnique(shelfItems[.doubanHotSeries], limit: 2)
-        appendUnique(shelfItems[.todayAnime], limit: 2)
+        appendUnique(shelfItems[.todayAnime], limit: 1)
 
-        heroItems = Array(candidates.prefix(8))
+        let nextHero = Array(candidates.prefix(8))
+        if nextHero.map(\.id) != heroItems.map(\.id) || heroItems.isEmpty {
+            heroItems = nextHero
+        }
     }
 
     // MARK: - Discover Search & Detail Fetching
@@ -462,7 +639,9 @@ public final class DiscoverCatalogService: ObservableObject {
                 guard !title.isEmpty else { return nil }
 
                 let images = row["images"] as? [String: Any]
-                let rawPoster = (images?["large"] as? String) ?? (images?["common"] as? String) ?? (images?["medium"] as? String) ?? ""
+                // Prefer `common` (~400px, ~9KB) over `large` (~250KB-2MB) for fast shelf loading;
+                // Hero stage automatically upgrades `/pic/cover/c/` -> `/pic/cover/l/` when needed.
+                let rawPoster = (images?["common"] as? String) ?? (images?["large"] as? String) ?? (images?["medium"] as? String) ?? ""
                 let poster = upgradeToHTTPS(rawPoster)
 
                 let ratingObj = row["rating"] as? [String: Any]
@@ -873,7 +1052,7 @@ public final class DiscoverCatalogService: ObservableObject {
         }
     }
 
-    private nonisolated func loadDiskCache<T: Codable>(key: String, maxAge: TimeInterval) -> T? {
+    private nonisolated func loadDiskCacheEnvelope<T: Codable>(key: String, maxAge: TimeInterval) -> DiskCacheEnvelope<T>? {
         let url = cacheFileURL(for: key)
         guard let data = try? Data(contentsOf: url),
               let envelope = try? JSONDecoder().decode(DiskCacheEnvelope<T>.self, from: data) else {
@@ -882,49 +1061,77 @@ public final class DiscoverCatalogService: ObservableObject {
         if Date().timeIntervalSince(envelope.savedAt) > maxAge {
             return nil
         }
-        return envelope.payload
+        return envelope
     }
 
-    private func hydrateFromDiskCacheIfEmpty(tmdbToken: String) async {
+    private nonisolated func loadDiskCache<T: Codable>(key: String, maxAge: TimeInterval) -> T? {
+        loadDiskCacheEnvelope(key: key, maxAge: maxAge)?.payload
+    }
+
+    /// Hydrates cached shelves off the main thread in one batch. Returns `true` when core shelves
+    /// are already fresh (< `freshSkipWindow`) so cold-open skips redundant network storms.
+    private func hydrateFromDiskCacheIfEmpty(tokenFingerprint: String, hasTMDB: Bool) async -> Bool {
         let needsWeek = (bangumiWeek == nil)
         let missingShelves = Set(DiscoverShelfKind.allCases).subtracting(shelfItems.keys)
-        guard needsWeek || !missingShelves.isEmpty else { return }
+        guard needsWeek || !missingShelves.isEmpty else { return false }
 
-        let tokenFingerprint = Self.shortHash(TMDBMetadataClient.sanitizeToken(tmdbToken))
         let maxAge = cacheTTL * 4
+        let freshWindow = freshSkipWindow
         var mappings: [(String, DiscoverShelfKind)] = [
             ("douban_\(DoubanFeed.movies.rawValue)", .doubanHotMovies),
             ("douban_\(DoubanFeed.television.rawValue)", .doubanHotSeries),
             ("douban_\(DoubanFeed.variety.rawValue)", .doubanHotVariety),
             ("douban_\(DoubanFeed.showing.rawValue)", .doubanShowing),
             ("douban_\(DoubanFeed.globalBest.rawValue)", .doubanGlobalBest),
-            ("tmdb_trending_\(tokenFingerprint)", .tmdbTrending),
-            ("tmdb_airing_today_\(tokenFingerprint)", .todaySeries)
+            ("douban_\(DoubanFeed.chineseBest.rawValue)", .doubanChineseBest),
+            ("douban_\(DoubanFeed.weeklyMovies.rawValue)", .doubanWeeklyMovies),
+            ("douban_\(DoubanFeed.top250.rawValue)", .doubanTop250),
+            ("douban_\(DoubanFeed.americanTV.rawValue)", .doubanAmericanTV),
+            ("douban_\(DoubanFeed.koreanTV.rawValue)", .doubanKoreanTV),
+            ("douban_\(DoubanFeed.japaneseTV.rawValue)", .doubanJapaneseTV),
+            ("douban_\(DoubanFeed.documentary.rawValue)", .doubanDocumentary)
         ]
-        if !tmdbToken.isEmpty {
+        if hasTMDB {
             mappings.append(contentsOf: [
-                ("tmdb_trending", .tmdbTrending),
-                ("tmdb_airing_today", .todaySeries)
+                ("tmdb_trending_\(tokenFingerprint)", .tmdbTrending),
+                ("tmdb_airing_today_\(tokenFingerprint)", .todaySeries),
+                ("tmdb_now_playing_\(tokenFingerprint)", .tmdbNowPlaying),
+                ("tmdb_upcoming_\(tokenFingerprint)", .tmdbUpcoming),
+                ("tmdb_top_movies_\(tokenFingerprint)", .tmdbTopRatedMovies),
+                ("tmdb_top_tv_\(tokenFingerprint)", .tmdbTopRatedTV),
+                ("tmdb_netflix_\(tokenFingerprint)", .tmdbNetflix),
+                ("tmdb_hbo_\(tokenFingerprint)", .tmdbHBO),
+                ("tmdb_appletv_\(tokenFingerprint)", .tmdbAppleTV)
             ])
         }
         let filteredMappings = mappings.filter { missingShelves.contains($0.1) }
 
         // Batch all synchronous disk reads + JSON decoding off @MainActor in one shot.
-        let hydrated: (week: BangumiCalendarWeek?, shelves: [DiscoverShelfKind: [DiscoverItem]]) = await Task.detached(priority: .utility) { [self] in
+        let hydrated: (week: BangumiCalendarWeek?, shelves: [DiscoverShelfKind: [DiscoverItem]], isFresh: Bool) = await Task.detached(priority: .utility) { [self] in
+            let now = Date()
             var loadedWeek: BangumiCalendarWeek? = nil
-            if needsWeek {
-                loadedWeek = self.loadDiskCache(key: "bgm_calendar", maxAge: maxAge)
+            var freshCount = 0
+            if needsWeek, let env: DiskCacheEnvelope<BangumiCalendarWeek> = self.loadDiskCacheEnvelope(key: "bgm_calendar", maxAge: maxAge) {
+                loadedWeek = env.payload
+                if now.timeIntervalSince(env.savedAt) < freshWindow {
+                    freshCount += 1
+                }
             }
             var loadedShelves: [DiscoverShelfKind: [DiscoverItem]] = [:]
             if let today = loadedWeek?.today() {
                 loadedShelves[.todayAnime] = today.items
             }
             for (key, shelf) in filteredMappings where loadedShelves[shelf] == nil {
-                if let cached: [DiscoverItem] = self.loadDiskCache(key: key, maxAge: maxAge), !cached.isEmpty {
-                    loadedShelves[shelf] = cached
+                if let env: DiskCacheEnvelope<[DiscoverItem]> = self.loadDiskCacheEnvelope(key: key, maxAge: maxAge), !env.payload.isEmpty {
+                    loadedShelves[shelf] = env.payload
+                    if now.timeIntervalSince(env.savedAt) < freshWindow {
+                        freshCount += 1
+                    }
                 }
             }
-            return (loadedWeek, loadedShelves)
+            let minExpectedFresh = hasTMDB ? 8 : 5
+            let hasRequiredTMDB = !hasTMDB || (loadedShelves[.tmdbTrending] != nil && loadedShelves[.tmdbNetflix] != nil)
+            return (loadedWeek, loadedShelves, freshCount >= minExpectedFresh && hasRequiredTMDB)
         }.value
 
         if let week = hydrated.week, bangumiWeek == nil {
@@ -941,5 +1148,6 @@ public final class DiscoverCatalogService: ObservableObject {
             shelfItems = nextShelves
             rebuildHeroItems()
         }
+        return hydrated.isFresh
     }
 }

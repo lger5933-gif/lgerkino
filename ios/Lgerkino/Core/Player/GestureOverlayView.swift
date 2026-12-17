@@ -16,6 +16,7 @@ public enum PlayerGestureFeedback: Equatable {
     case holdSpeed(rate: Float, lockProgress: CGFloat, isLockArmed: Bool)
     case playPausePulse(isPlaying: Bool)
     case quickSkip(delta: Int, burstId: Int)
+    case edgeBack(progress: CGFloat)
 }
 
 // MARK: - Full-Featured Infuse x Bilibili Gesture Overlay
@@ -25,6 +26,7 @@ public struct PlayerGestureOverlayView: View {
     @Binding var isHUDVisible: Bool
     @Binding var isScreenLocked: Bool
     let onUserInteraction: () -> Void
+    let onEdgeSwipeBack: (() -> Void)?
 
     @State private var feedback: PlayerGestureFeedback = .none
     @State private var pulseDismissTask: Task<Void, Never>?
@@ -34,12 +36,14 @@ public struct PlayerGestureOverlayView: View {
         coordinator: PlayerCoordinator,
         isHUDVisible: Binding<Bool>,
         isScreenLocked: Binding<Bool>,
-        onUserInteraction: @escaping () -> Void
+        onUserInteraction: @escaping () -> Void,
+        onEdgeSwipeBack: (() -> Void)? = nil
     ) {
         self.coordinator = coordinator
         self._isHUDVisible = isHUDVisible
         self._isScreenLocked = isScreenLocked
         self.onUserInteraction = onUserInteraction
+        self.onEdgeSwipeBack = onEdgeSwipeBack
     }
 
     public var body: some View {
@@ -113,6 +117,15 @@ public struct PlayerGestureOverlayView: View {
                         feedback = .none
                     }
                     onUserInteraction()
+                },
+                onEdgeSwipeProgress: { progress in
+                    feedback = .edgeBack(progress: progress)
+                },
+                onEdgeSwipeBack: onEdgeSwipeBack.map { closeAction in
+                    {
+                        feedback = .none
+                        closeAction()
+                    }
                 },
                 onGestureEnd: {
                     withAnimation(KinoTheme.Motion.snappy) {
@@ -241,6 +254,27 @@ public struct PlayerGestureOverlayView: View {
                 if delta < 0 { Spacer() }
             }
             .transition(.scale(scale: 0.76).combined(with: .opacity))
+
+        case .edgeBack(let progress):
+            HStack {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(progress >= 0.75 ? KinoTheme.Palette.amberBright : .white)
+                    if progress >= 0.6 {
+                        Text("松手返回")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .kinoLiquidGlass(tint: nil, interactive: false, clear: true, in: Capsule(style: .continuous))
+                .offset(x: 10 + progress * 20)
+                .opacity(Double(min(1, 0.35 + progress * 0.65)))
+                Spacer()
+            }
+            .transition(.opacity)
         }
     }
 
@@ -355,6 +389,8 @@ private struct UIKitPlayerGestureSurface: UIViewRepresentable {
     var onVolumeChange: (Float) -> Void
     var onSeekPreview: (TimeInterval, TimeInterval, TimeInterval) -> Void
     var onSeekCommit: (TimeInterval) -> Void
+    var onEdgeSwipeProgress: (CGFloat) -> Void
+    var onEdgeSwipeBack: (() -> Void)?
     var onGestureEnd: () -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -382,12 +418,18 @@ private struct UIKitPlayerGestureSurface: UIViewRepresentable {
         longPress.allowableMovement = 24
         longPress.delegate = context.coordinator
 
+        let edgePan = UIScreenEdgePanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleEdgePan(_:)))
+        edgePan.edges = .left
+        edgePan.delegate = context.coordinator
+
         let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
         pan.maximumNumberOfTouches = 1
         pan.delegate = context.coordinator
+        pan.require(toFail: edgePan)
 
         view.addGestureRecognizer(tap)
         view.addGestureRecognizer(longPress)
+        view.addGestureRecognizer(edgePan)
         view.addGestureRecognizer(pan)
 
         return view
@@ -612,11 +654,44 @@ private struct UIKitPlayerGestureSurface: UIViewRepresentable {
             }
         }
 
+        @objc func handleEdgePan(_ gesture: UIScreenEdgePanGestureRecognizer) {
+            guard !parent.isLocked, let onBack = parent.onEdgeSwipeBack, let view = gesture.view else { return }
+            pendingSingleTapWork?.cancel()
+            pendingSingleTapWork = nil
+            let translation = gesture.translation(in: view)
+            let velocity = gesture.velocity(in: view)
+
+            switch gesture.state {
+            case .began, .changed:
+                let progress = min(max(translation.x / 72.0, 0), 1)
+                parent.onEdgeSwipeProgress(progress)
+            case .ended:
+                if (translation.x >= 56 || velocity.x >= 420) && translation.x > abs(translation.y) * 0.8 {
+                    MainActor.assumeIsolated {
+                        KinoHaptics.shared.tap()
+                    }
+                    onBack()
+                } else {
+                    parent.onGestureEnd()
+                }
+            case .cancelled, .failed:
+                parent.onGestureEnd()
+            default:
+                break
+            }
+        }
+
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             // Avoid interfering with iOS top/bottom system edge swipes
             guard let view = gestureRecognizer.view else { return true }
+            if gestureRecognizer is UIScreenEdgePanGestureRecognizer {
+                return !parent.isLocked && parent.onEdgeSwipeBack != nil
+            }
             let loc = gestureRecognizer.location(in: view)
             let edgeMargin: CGFloat = 24
+            if gestureRecognizer is UIPanGestureRecognizer, parent.onEdgeSwipeBack != nil, loc.x < 26 {
+                return false
+            }
             return loc.y > edgeMargin && loc.y < (view.bounds.height - edgeMargin)
         }
 

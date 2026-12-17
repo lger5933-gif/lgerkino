@@ -133,6 +133,7 @@ struct BilibiliSearchView: View {
         }
         .navigationTitle("Bilibili 搜索")
         .navigationBarTitleDisplayMode(.inline)
+        .kinoRestoreNavigationPop()
         .onAppear {
             if !didTrackDetailPush {
                 didTrackDetailPush = true
