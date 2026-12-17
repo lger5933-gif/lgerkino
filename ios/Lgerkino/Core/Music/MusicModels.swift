@@ -379,6 +379,11 @@ public struct MusicLyricDocument: Equatable, Codable, Sendable {
 
     public static let empty = MusicLyricDocument(lines: [], hasWordTiming: false, hasTranslation: false)
 
+    /// True when the lyric document has enough real timed lines (not just a 2-3 line credit stub).
+    public var isSubstantial: Bool {
+        lines.count >= 5
+    }
+
     public init(lines: [MusicLyricLine], hasWordTiming: Bool, hasTranslation: Bool) {
         self.lines = lines
         self.hasWordTiming = hasWordTiming
@@ -475,21 +480,39 @@ public struct MusicLyricDocument: Equatable, Codable, Sendable {
 
     private static func parseLRCMap(_ raw: String) -> [(TimeInterval, String)] {
         guard !raw.isEmpty else { return [] }
-        let pattern = try? NSRegularExpression(pattern: "\\[(\\d{1,3}):(\\d{2})(?:\\.(\\d{1,3}))?\\]")
+        let normalizedRaw = raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let pattern = try? NSRegularExpression(pattern: "\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?\\]")
+        let offsetPattern = try? NSRegularExpression(pattern: "^\\[offset:([+-]?\\d+)\\]$", options: .caseInsensitive)
+        var offsetSeconds: TimeInterval = 0
         var pairs: [(TimeInterval, String)] = []
 
-        for rawLine in raw.components(separatedBy: .newlines) {
+        for rawLine in normalizedRaw.components(separatedBy: "\n") {
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty else { continue }
             let nsLine = trimmed as NSString
+
+            if let offMatch = offsetPattern?.firstMatch(in: trimmed, range: NSRange(location: 0, length: nsLine.length)),
+               offMatch.numberOfRanges >= 2,
+               let offMs = Double(nsLine.substring(with: offMatch.range(at: 1))) {
+                offsetSeconds = offMs / 1000.0
+                continue
+            }
+
             guard let matches = pattern?.matches(in: trimmed, range: NSRange(location: 0, length: nsLine.length)),
                   !matches.isEmpty else { continue }
             let lastEnd = matches.last.map { $0.range.location + $0.range.length } ?? 0
-            let lyricText = nsLine.substring(from: lastEnd).trimmingCharacters(in: .whitespaces)
+            let lyricText = decodeLyricEntities(nsLine.substring(from: lastEnd)).trimmingCharacters(in: .whitespaces)
             guard !lyricText.isEmpty else { continue }
+            if lyricText.contains("歌词来自第三方") || lyricText.contains("歌詞來自第三方") {
+                continue
+            }
 
             for match in matches where match.numberOfRanges >= 3 {
                 let mins = Double(nsLine.substring(with: match.range(at: 1))) ?? 0
+                // Skip bogus sentinel timestamps like [999:00.00]
+                if mins >= 99 { continue }
                 let secs = Double(nsLine.substring(with: match.range(at: 2))) ?? 0
                 var frac: Double = 0
                 if match.range(at: 3).location != NSNotFound {
@@ -502,10 +525,23 @@ public struct MusicLyricDocument: Equatable, Codable, Sendable {
                         frac = (Double(fracStr) ?? 0) / 10.0
                     }
                 }
-                pairs.append((mins * 60 + secs + frac, lyricText))
+                let t = max(0, mins * 60 + secs + frac - offsetSeconds)
+                pairs.append((t, lyricText))
             }
         }
         return pairs.sorted { $0.0 < $1.0 }
+    }
+
+    private static func decodeLyricEntities(_ raw: String) -> String {
+        guard raw.contains("&") else { return raw }
+        return raw
+            .replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&nbsp;", with: " ")
     }
 
     private static func nearestTranslation(for time: TimeInterval, in translations: [(TimeInterval, String)]) -> String? {

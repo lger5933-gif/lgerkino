@@ -5,8 +5,22 @@ import SwiftUI
 
 struct MusicLibraryView: View {
     @ObservedObject var coordinator: MusicPlayerCoordinator
+    @ObservedObject private var store: MusicStore
+    @ObservedObject private var netease: NeteaseMusicClient
     let palette: MusicCanvasPalette
     let onDismissToPlayer: () -> Void
+
+    init(
+        coordinator: MusicPlayerCoordinator,
+        palette: MusicCanvasPalette,
+        onDismissToPlayer: @escaping () -> Void
+    ) {
+        self.coordinator = coordinator
+        self._store = ObservedObject(wrappedValue: coordinator.store)
+        self._netease = ObservedObject(wrappedValue: coordinator.netease)
+        self.palette = palette
+        self.onDismissToPlayer = onDismissToPlayer
+    }
 
     private enum LibrarySegment: String, CaseIterable, Identifiable {
         case playlists = "歌单"
@@ -25,26 +39,33 @@ struct MusicLibraryView: View {
     @State private var isImporting: Bool = false
     @State private var navPath: [MusicPlaylist] = []
 
+    /// Keeps ALL NetEase playlists (including NetEase's own liked playlist, labeled clearly) intact on the shelf.
     private var allPlaylists: [MusicPlaylist] {
-        let neteaseNonLiked = coordinator.netease.userPlaylists.filter { !$0.isLikedCollection }
-        return coordinator.store.playlists + neteaseNonLiked
+        let neteaseLists = netease.userPlaylists.map { pl -> MusicPlaylist in
+            guard pl.isLikedCollection else { return pl }
+            var copy = pl
+            copy.title = "网易云 · 我喜欢的音乐"
+            return copy
+        }
+        return store.playlists + neteaseLists
     }
 
+    /// Unified local red-heart playlist across ALL sources (independent of NetEase cloud likes).
     private var likedPlaylist: MusicPlaylist {
-        if let ncmLiked = coordinator.netease.userPlaylists.first(where: { $0.isLikedCollection }) {
-            return ncmLiked
-        }
-        let localFavs = coordinator.store.favoriteTracks
+        let localFavs = store.favoriteTracks
         return MusicPlaylist(
-            id: "local_liked_collection",
+            id: Self.unifiedFavoritesPlaylistID,
             title: "我喜欢的音乐",
-            subtitle: "\(localFavs.count) 首 · 本地收藏",
+            subtitle: "\(localFavs.count) 首 · 统一红心歌单",
+            coverURL: localFavs.first?.artworkURL,
             sourceKind: .localFile,
             trackCount: localFavs.count,
             tracks: localFavs,
             isLikedCollection: true
         )
     }
+
+    static let unifiedFavoritesPlaylistID = "local_liked_collection"
 
     var body: some View {
         NavigationStack(path: $navPath) {
@@ -477,18 +498,10 @@ struct MusicLibraryView: View {
     }
 
     private func playLikedCollection() {
-        if !likedPlaylist.tracks.isEmpty {
-            coordinator.play(tracks: likedPlaylist.tracks, startingAt: 0)
+        let favs = store.favoriteTracks
+        if !favs.isEmpty {
+            coordinator.play(tracks: favs, startingAt: 0)
             onDismissToPlayer()
-            return
-        }
-        if let rid = likedPlaylist.remoteID {
-            Task {
-                if let loaded = try? await coordinator.netease.fetchPlaylistDetail(playlistID: rid), !loaded.tracks.isEmpty {
-                    coordinator.play(tracks: loaded.tracks, startingAt: 0)
-                    onDismissToPlayer()
-                }
-            }
         }
     }
 }
@@ -498,13 +511,39 @@ struct MusicLibraryView: View {
 struct MusicPlaylistDetailView: View {
     let playlist: MusicPlaylist
     @ObservedObject var coordinator: MusicPlayerCoordinator
+    @ObservedObject private var store: MusicStore
     let palette: MusicCanvasPalette
     let onPlayAndReturn: () -> Void
 
-    @State private var tracks: [MusicTrack] = []
+    @State private var remoteTracks: [MusicTrack] = []
     @State private var isLoading: Bool = false
 
+    init(
+        playlist: MusicPlaylist,
+        coordinator: MusicPlayerCoordinator,
+        palette: MusicCanvasPalette,
+        onPlayAndReturn: @escaping () -> Void
+    ) {
+        self.playlist = playlist
+        self.coordinator = coordinator
+        self._store = ObservedObject(wrappedValue: coordinator.store)
+        self.palette = palette
+        self.onPlayAndReturn = onPlayAndReturn
+    }
+
+    private var isUnifiedFavorites: Bool {
+        playlist.id == MusicLibraryView.unifiedFavoritesPlaylistID
+    }
+
+    private var displayedTracks: [MusicTrack] {
+        if isUnifiedFavorites {
+            return store.favoriteTracks
+        }
+        return remoteTracks
+    }
+
     var body: some View {
+        let tracks = displayedTracks
         ZStack {
             palette.canvas.ignoresSafeArea()
 
@@ -512,7 +551,7 @@ struct MusicPlaylistDetailView: View {
                 VStack(alignment: .leading, spacing: 22) {
                     HStack(alignment: .center, spacing: 20) {
                         PhysicalVinylSleeveView(
-                            artworkURL: playlist.coverURL ?? tracks.first?.artworkURL,
+                            artworkURL: isUnifiedFavorites ? tracks.first?.artworkURL : (playlist.coverURL ?? tracks.first?.artworkURL),
                             sleeveSize: 112,
                             isPlaying: false,
                             palette: palette,
@@ -525,7 +564,7 @@ struct MusicPlaylistDetailView: View {
                                 .font(.system(size: 20, weight: .semibold))
                                 .foregroundStyle(palette.textPrimary)
                                 .lineLimit(2)
-                            Text("\(max(playlist.displayCount, tracks.count)) 首")
+                            Text(isUnifiedFavorites ? "\(tracks.count) 首 · 统一红心歌单" : "\(max(playlist.displayCount, tracks.count)) 首")
                                 .font(.system(size: 13))
                                 .foregroundStyle(palette.textSecondary)
                             Button {
@@ -559,42 +598,63 @@ struct MusicPlaylistDetailView: View {
                         }
                         .padding(.top, 40)
                     } else if tracks.isEmpty {
-                        Text("歌单暂无曲目")
+                        Text(isUnifiedFavorites ? "点击播放页红心即可收藏任意音源曲目到这里，不影响网易云歌单" : "歌单暂无曲目")
                             .font(.system(size: 14))
                             .foregroundStyle(palette.textTertiary)
                             .padding(.horizontal, 24)
                     } else {
                         LazyVStack(spacing: 0) {
                             ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
-                                Button {
-                                    coordinator.play(tracks: tracks, startingAt: idx)
-                                    onPlayAndReturn()
-                                } label: {
-                                    HStack(spacing: 14) {
-                                        Text(String(format: "%02d", idx + 1))
-                                            .font(.system(size: 11.5, design: .monospaced))
-                                            .foregroundStyle(palette.textTertiary)
-                                            .frame(width: 24, alignment: .leading)
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(track.title)
-                                                .font(.system(size: 15, weight: .medium))
-                                                .foregroundStyle(palette.textPrimary)
-                                                .lineLimit(1)
-                                            Text(track.artistDisplay)
-                                                .font(.system(size: 12.5))
-                                                .foregroundStyle(palette.textSecondary)
-                                                .lineLimit(1)
+                                HStack(spacing: 12) {
+                                    Button {
+                                        coordinator.play(tracks: tracks, startingAt: idx)
+                                        onPlayAndReturn()
+                                    } label: {
+                                        HStack(spacing: 14) {
+                                            Text(String(format: "%02d", idx + 1))
+                                                .font(.system(size: 11.5, design: .monospaced))
+                                                .foregroundStyle(palette.textTertiary)
+                                                .frame(width: 24, alignment: .leading)
+                                            VStack(alignment: .leading, spacing: 3) {
+                                                Text(track.title)
+                                                    .font(.system(size: 15, weight: .medium))
+                                                    .foregroundStyle(palette.textPrimary)
+                                                    .lineLimit(1)
+                                                Text("\(track.artistDisplay) · \(track.sourceLabel)")
+                                                    .font(.system(size: 12.5))
+                                                    .foregroundStyle(palette.textSecondary)
+                                                    .lineLimit(1)
+                                            }
+                                            Spacer()
                                         }
-                                        Spacer()
+                                        .contentShape(Rectangle())
                                     }
-                                    .padding(.horizontal, 24)
-                                    .padding(.vertical, 11)
-                                    .contentShape(Rectangle())
+                                    .buttonStyle(.plain)
+
+                                    if isUnifiedFavorites {
+                                        Button {
+                                            KinoHaptics.shared.tap()
+                                            _ = store.toggleFavorite(track)
+                                            coordinator.objectWillChange.send()
+                                        } label: {
+                                            Image(systemName: "trash")
+                                                .font(.system(size: 13.5))
+                                                .foregroundStyle(palette.textTertiary)
+                                                .frame(width: 32, height: 32)
+                                                .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel("移出红心歌单")
+                                    }
                                 }
-                                .buttonStyle(.plain)
+                                .padding(.horizontal, 24)
+                                .padding(.vertical, 10)
                                 .contextMenu {
                                     Button("下一首播放") { coordinator.enqueueNext(track) }
-                                    Button("喜欢 / 取消喜欢") { _ = coordinator.store.toggleFavorite(track) }
+                                    Button(store.isFavorite(track) ? "从红心歌单移除" : "加入红心歌单") {
+                                        _ = store.toggleFavorite(track)
+                                        coordinator.objectWillChange.send()
+                                    }
                                 }
                             }
                         }
@@ -605,14 +665,15 @@ struct MusicPlaylistDetailView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .task {
+            guard !isUnifiedFavorites else { return }
             if !playlist.tracks.isEmpty {
-                tracks = playlist.tracks
+                remoteTracks = playlist.tracks
                 return
             }
             guard let rid = playlist.remoteID else { return }
             isLoading = true
             if let fetched = try? await coordinator.netease.fetchPlaylistDetail(playlistID: rid) {
-                tracks = fetched.tracks
+                remoteTracks = fetched.tracks
             }
             isLoading = false
         }

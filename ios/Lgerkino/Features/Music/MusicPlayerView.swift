@@ -4,12 +4,28 @@ import SwiftUI
 
 struct MusicPlayerView: View {
     @ObservedObject var coordinator: MusicPlayerCoordinator
+    @ObservedObject private var store: MusicStore
     let palette: MusicCanvasPalette
     let onOpenDrawer: () -> Void
     let onOpenPlaylist: () -> Void
     let onOpenDiscover: () -> Void
 
     @State private var showingLyrics: Bool = false
+
+    init(
+        coordinator: MusicPlayerCoordinator,
+        palette: MusicCanvasPalette,
+        onOpenDrawer: @escaping () -> Void,
+        onOpenPlaylist: @escaping () -> Void,
+        onOpenDiscover: @escaping () -> Void
+    ) {
+        self.coordinator = coordinator
+        self._store = ObservedObject(wrappedValue: coordinator.store)
+        self.palette = palette
+        self.onOpenDrawer = onOpenDrawer
+        self.onOpenPlaylist = onOpenPlaylist
+        self.onOpenDiscover = onOpenDiscover
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -207,7 +223,7 @@ struct MusicPlayerView: View {
                     }
                     Spacer(minLength: 8)
                     HandDrawnHeartButton(
-                        isLiked: coordinator.isCurrentTrackLiked,
+                        isLiked: coordinator.currentTrack.map { store.isFavorite($0) } ?? false,
                         palette: palette
                     ) {
                         coordinator.toggleLikeCurrentTrack()
@@ -361,7 +377,7 @@ struct MusicPlayerView: View {
                     }
                     Spacer(minLength: 14)
                     HandDrawnHeartButton(
-                        isLiked: coordinator.isCurrentTrackLiked,
+                        isLiked: coordinator.currentTrack.map { store.isFavorite($0) } ?? false,
                         palette: palette
                     ) {
                         coordinator.toggleLikeCurrentTrack()
@@ -692,6 +708,8 @@ struct MusicLyricView: View {
     let onDismiss: () -> Void
 
     @State private var showTranslation: Bool = true
+    @State private var isUserScrolling: Bool = false
+    @State private var resumeAutoScrollTask: Task<Void, Never>?
 
     var body: some View {
         let activeIdx = coordinator.lyrics.activeLineIndex(at: clock.currentTime)
@@ -700,7 +718,7 @@ struct MusicLyricView: View {
             PaperListeningCanvasBackground(palette: palette)
 
             VStack(alignment: .leading, spacing: 0) {
-                // Editorial compact album colophon header
+                // Editorial compact album colophon header (tap header or chevron to return to vinyl)
                 HStack(spacing: 12) {
                     MusicArtworkImage(
                         urlString: coordinator.currentTrack?.artworkURL,
@@ -725,6 +743,19 @@ struct MusicLyricView: View {
                             .lineLimit(1)
                     }
                     Spacer()
+
+                    Button {
+                        KinoHaptics.shared.selection()
+                        onDismiss()
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(palette.textSecondary)
+                            .frame(width: 34, height: 34)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("返回唱片封面")
                 }
                 .padding(.horizontal, 26)
                 .padding(.top, 14)
@@ -736,61 +767,105 @@ struct MusicLyricView: View {
                     .padding(.horizontal, 26)
 
                 if coordinator.lyrics.lines.isEmpty {
-                    Spacer()
-                    HStack {
+                    VStack(spacing: 10) {
                         Spacer()
-                        VStack(spacing: 10) {
-                            Text("纯音乐或暂无歌词")
-                                .font(.system(size: 17, weight: .medium))
-                                .foregroundStyle(palette.textSecondary)
-                            Text("轻点纸面返回实体唱片")
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(palette.textTertiary)
-                        }
+                        Text("纯音乐或暂无歌词")
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(palette.textSecondary)
+                        Text("轻点纸面返回实体唱片")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(palette.textTertiary)
                         Spacer()
                     }
-                    Spacer()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture { onDismiss() }
                 } else {
                     ScrollViewReader { proxy in
-                        ScrollView(showsIndicators: false) {
-                            LazyVStack(alignment: .leading, spacing: 26) {
+                        ScrollView(.vertical, showsIndicators: false) {
+                            VStack(alignment: .leading, spacing: 24) {
                                 Color.clear.frame(height: 54)
 
-                                ForEach(Array(coordinator.lyrics.lines.enumerated()), id: \.element.id) { idx, line in
+                                ForEach(Array(coordinator.lyrics.lines.enumerated()), id: \.offset) { idx, line in
                                     let isActive = idx == activeIdx
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        lyricLineView(line: line, isActive: isActive)
-                                        if showTranslation, let trans = line.translation, !trans.isEmpty {
-                                            Text(trans)
-                                                .font(.system(size: isActive ? 15.5 : 13.5, weight: .regular))
-                                                .foregroundStyle(isActive ? palette.textSecondary : palette.textTertiary)
-                                        }
-                                    }
-                                    .id(line.id)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(Rectangle())
-                                    .onTapGesture {
+                                    Button {
                                         KinoHaptics.shared.selection()
+                                        isUserScrolling = false
+                                        resumeAutoScrollTask?.cancel()
                                         coordinator.seek(to: line.startTime)
+                                        withAnimation(.easeInOut(duration: 0.35)) {
+                                            proxy.scrollTo(idx, anchor: .center)
+                                        }
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            lyricLineView(line: line, isActive: isActive)
+                                            if showTranslation, let trans = line.translation, !trans.isEmpty {
+                                                Text(trans)
+                                                    .font(.system(size: isActive ? 15.5 : 13.5, weight: .regular))
+                                                    .foregroundStyle(isActive ? palette.textSecondary : palette.textTertiary)
+                                            }
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
                                     }
-                                    .animation(.easeOut(duration: 0.24), value: isActive)
+                                    .buttonStyle(.plain)
+                                    .id(idx)
+                                    .animation(.easeOut(duration: 0.22), value: isActive)
                                 }
 
-                                Color.clear.frame(height: 160)
+                                Color.clear.frame(height: 180)
                             }
                             .padding(.horizontal, 28)
                         }
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 6)
+                                .onChanged { _ in
+                                    isUserScrolling = true
+                                    resumeAutoScrollTask?.cancel()
+                                }
+                                .onEnded { _ in
+                                    resumeAutoScrollTask?.cancel()
+                                    resumeAutoScrollTask = Task {
+                                        try? await Task.sleep(nanoseconds: 3_500_000_000)
+                                        if !Task.isCancelled {
+                                            await MainActor.run {
+                                                isUserScrolling = false
+                                            }
+                                        }
+                                    }
+                                }
+                        )
+                        .onAppear {
+                            if let idx = activeIdx, coordinator.lyrics.lines.indices.contains(idx) {
+                                DispatchQueue.main.async {
+                                    proxy.scrollTo(idx, anchor: .center)
+                                }
+                            }
+                        }
+                        .onChange(of: coordinator.lyrics) { _ in
+                            guard !isUserScrolling,
+                                  let idx = coordinator.lyrics.activeLineIndex(at: clock.currentTime),
+                                  coordinator.lyrics.lines.indices.contains(idx) else { return }
+                            DispatchQueue.main.async {
+                                withAnimation(.easeInOut(duration: 0.38)) {
+                                    proxy.scrollTo(idx, anchor: .center)
+                                }
+                            }
+                        }
                         .onChange(of: activeIdx) { newIdx in
-                            guard let newIdx, coordinator.lyrics.lines.indices.contains(newIdx) else { return }
+                            guard !isUserScrolling,
+                                  let newIdx,
+                                  coordinator.lyrics.lines.indices.contains(newIdx) else { return }
                             withAnimation(.easeInOut(duration: 0.42)) {
-                                proxy.scrollTo(coordinator.lyrics.lines[newIdx].id, anchor: .center)
+                                proxy.scrollTo(newIdx, anchor: .center)
                             }
                         }
                     }
                 }
             }
-            .contentShape(Rectangle())
-            .onTapGesture { onDismiss() }
+            .onDisappear {
+                resumeAutoScrollTask?.cancel()
+            }
 
             if coordinator.lyrics.hasTranslation {
                 Button {

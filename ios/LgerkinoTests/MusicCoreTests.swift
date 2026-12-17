@@ -162,4 +162,50 @@ final class MusicCoreTests: XCTestCase {
         XCTAssertNotNil(store.plugins.first(where: { $0.id == jooxID }))
         XCTAssertEqual(store.missingBuiltinPluginCount, 0)
     }
+
+    func testLRCParserStripsWatermarksHandlesEntitiesAndSubstantialCheck() {
+        let stubLRC = """
+        [00:00.00]晴天 - 周杰伦
+        [00:02.00]词：周杰伦
+        """
+        let stubDoc = MusicLyricDocument.parse(yrc: nil, lrc: stubLRC, tlyric: nil)
+        XCTAssertFalse(stubDoc.isSubstantial)
+
+        let fullLRC = """
+        [offset:500]
+        [00:01.00]It&apos;s sunny today
+        [00:05:50]故事的小黄花
+        [00:10.00]从出生那年就飘着
+        [00:15.00]童年的荡秋千
+        [00:20.00]随记忆一直晃到现在
+        [999:00.00]***歌詞來自第三方***
+        """
+        let fullDoc = MusicLyricDocument.parse(yrc: nil, lrc: fullLRC, tlyric: nil)
+        XCTAssertTrue(fullDoc.isSubstantial)
+        XCTAssertEqual(fullDoc.lines.count, 5)
+        XCTAssertEqual(fullDoc.lines[0].text, "It's sunny today")
+        XCTAssertEqual(fullDoc.lines[0].startTime, 0.5, accuracy: 0.01)
+        XCTAssertEqual(fullDoc.lines[1].startTime, 5.0, accuracy: 0.01)
+    }
+
+    @MainActor
+    func testUnifiedRedHeartAcceptsAndDeletesAllSources() {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("MusicFavTest_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = MusicStore(baseDirectory: tempDir)
+        let jooxTrack = MusicTrack(sourceKind: .plugin, sourceID: "j1", pluginID: BuiltinMusicSourceKind.gdJoox.pluginID, title: "晴天", artists: ["周杰伦"])
+        let appleTrack = MusicTrack(sourceKind: .appleMusic, sourceID: "a1", title: "七里香", artists: ["周杰伦"])
+        let neteaseTrack = MusicTrack(sourceKind: .netease, sourceID: "n1", title: "夜曲", artists: ["周杰伦"])
+
+        XCTAssertTrue(store.toggleFavorite(jooxTrack))
+        XCTAssertTrue(store.toggleFavorite(appleTrack))
+        XCTAssertTrue(store.toggleFavorite(neteaseTrack))
+        XCTAssertEqual(store.favoriteTracks.count, 3)
+
+        XCTAssertFalse(store.toggleFavorite(jooxTrack))
+        XCTAssertEqual(store.favoriteTracks.count, 2)
+        XCTAssertFalse(store.isFavorite(jooxTrack))
+        XCTAssertTrue(store.isFavorite(appleTrack))
+    }
 }

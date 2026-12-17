@@ -62,6 +62,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private var itemStatusObserver: NSKeyValueObservation?
     private var resolveTask: Task<Void, Never>?
     private var lyricTask: Task<Void, Never>?
+    private var cacheTask: Task<Void, Never>?
     private var artworkTask: Task<Void, Never>?
     private var prewarmTask: Task<Void, Never>?
     private var sleepTimerTask: Task<Void, Never>?
@@ -103,11 +104,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
     public var isCurrentTrackLiked: Bool {
         guard let track = currentTrack else { return false }
-        if store.isFavorite(track) { return true }
-        if track.sourceKind == .netease && netease.likedTrackIDs.contains(track.sourceID) {
-            return true
-        }
-        return false
+        return store.isFavorite(track)
     }
 
     public init(keychain: KeychainStore) {
@@ -419,9 +416,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
         guard let track = currentTrack else { return }
         KinoHaptics.shared.tap()
         let nowLiked = store.toggleFavorite(track)
-        if track.sourceKind == .netease && netease.isAuthenticated {
-            Task { try? await netease.setLike(trackSourceID: track.sourceID, like: nowLiked) }
-        }
+        objectWillChange.send()
+        showBanner(nowLiked ? "已加入红心歌单" : "已移出红心歌单")
     }
 
     public func removeFromQueue(at offsets: IndexSet) {
@@ -516,6 +512,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         guard let track = currentTrack else { return }
         resolveTask?.cancel()
         lyricTask?.cancel()
+        cacheTask?.cancel()
 
         isBuffering = true
         currentTime = resumeAt
@@ -525,10 +522,11 @@ public final class MusicPlayerCoordinator: ObservableObject {
         activeSourceLabel = track.sourceLabel
         activeQualityLabel = track.qualityTag ?? store.config.preferredQuality.shortBadge
 
-        // Immediately publish metadata + kick off Lock Screen / Dynamic Island cover fetch & neighbor prewarm.
+        // Immediately publish metadata + kick off Lock Screen / Dynamic Island cover fetch, lyrics & neighbor prewarm in parallel.
         refreshNowPlayingArtwork(for: track)
         updateNowPlayingInfo()
         prewarmAdjacentArtwork()
+        loadLyrics(for: track, matchedNeteaseID: nil, matchedTrack: nil)
 
         store.recordHistory(track)
         persistSnapshot()
@@ -562,16 +560,23 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 self.refreshNowPlayingArtwork(for: self.queue[self.currentIndex])
             }
 
-            // Load YRC/LRC lyrics in parallel (supports NetEase YRC + built-in JOOX synced LRC)
-            let matchedNcmID = resolved.matchedTrack?.sourceKind == .netease ? resolved.matchedTrack?.sourceID : nil
-            self.loadLyrics(for: track, matchedNeteaseID: matchedNcmID, matchedTrack: resolved.matchedTrack)
-
-            // Cache stream in background if remote & non-trial
-            if !resolved.isTrial && !resolved.url.isFileURL {
-                self.store.cacheStreamInBackground(track: track, url: resolved.url, headers: resolved.headers)
+            // Refine lyrics if initial parallel lookup hasn't yielded full lyrics yet
+            if !self.lyrics.isSubstantial, let matched = resolved.matchedTrack {
+                let matchedNcmID = matched.sourceKind == .netease ? matched.sourceID : nil
+                self.loadLyrics(for: track, matchedNeteaseID: matchedNcmID, matchedTrack: matched)
             }
 
             self.mountAVPlayer(url: resolved.url, headers: resolved.headers, autoplay: autoplay, resumeAt: resumeAt)
+
+            // Defer background auto-cache so it never competes with AVPlayer's initial playback buffering
+            if !resolved.isTrial && !resolved.url.isFileURL {
+                self.cacheTask?.cancel()
+                self.cacheTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: 8_000_000_000)
+                    guard !Task.isCancelled, let self else { return }
+                    self.store.cacheStreamInBackground(track: track, url: resolved.url, headers: resolved.headers)
+                }
+            }
         }
     }
 
@@ -586,6 +591,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
         } else {
             item = AVPlayerItem(url: url)
         }
+        // Keep startup buffer compact (2s) so high-bitrate / FLAC streams start producing sound immediately
+        item.preferredForwardBufferDuration = 2.0
 
         if let existing = player {
             existing.replaceCurrentItem(with: item)
@@ -678,30 +685,68 @@ public final class MusicPlayerCoordinator: ObservableObject {
         lyricTask?.cancel()
         lyricTask = Task { [weak self] in
             guard let self else { return }
-            var targetSongID: String? = matchedNeteaseID
-            if targetSongID == nil && track.sourceKind == .netease {
-                targetSongID = track.sourceID
-            }
-            if targetSongID == nil {
-                let query = "\(track.title) \(track.artists.first ?? "")"
-                if let matches = try? await self.netease.searchTracks(keyword: query, limit: 3),
-                   let best = MusicSourceRouter.pickBestMatch(for: track, in: matches) {
-                    targetSongID = best.sourceID
+            var fallbackPartial: MusicLyricDocument?
+
+            // 1. If track is NetEase (or matched a genuine NetEase song), try NetEase YRC/LRC first for word-by-word timing
+            let neteaseSongID = matchedNeteaseID ?? (track.sourceKind == .netease ? track.sourceID : nil)
+            if let songID = neteaseSongID, !Task.isCancelled,
+               let doc = try? await self.netease.fetchLyrics(songID: songID),
+               !Task.isCancelled {
+                if doc.isSubstantial {
+                    self.lyrics = doc
+                    return
+                }
+                if !doc.lines.isEmpty {
+                    fallbackPartial = doc
                 }
             }
-            if let songID = targetSongID, !Task.isCancelled,
-               let doc = try? await self.netease.fetchLyrics(songID: songID),
-               !doc.lines.isEmpty, !Task.isCancelled {
-                self.lyrics = doc
-                return
+
+            // 2. Fast zero-rate-limit QQ Music direct LRC (complete Simplified Chinese lyrics + translations for Jay Chou & all sources)
+            if !Task.isCancelled,
+               let qqDoc = await self.pluginRuntime.fetchQQDirectLyrics(for: track),
+               !Task.isCancelled {
+                if qqDoc.isSubstantial {
+                    self.lyrics = qqDoc
+                    return
+                }
+                if fallbackPartial == nil && !qqDoc.lines.isEmpty {
+                    fallbackPartial = qqDoc
+                }
             }
+
+            // 3. Fallback to NetEase cross-search (for songs only indexed on NetEase)
+            if neteaseSongID == nil && !Task.isCancelled {
+                let query = "\(track.title) \(track.artists.first ?? "")"
+                if let matches = try? await self.netease.searchTracks(keyword: query, limit: 4),
+                   let best = MusicSourceRouter.pickBestMatch(for: track, in: matches),
+                   !Task.isCancelled,
+                   let doc = try? await self.netease.fetchLyrics(songID: best.sourceID),
+                   !Task.isCancelled {
+                    if doc.isSubstantial {
+                        self.lyrics = doc
+                        return
+                    }
+                    if fallbackPartial == nil && !doc.lines.isEmpty {
+                        fallbackPartial = doc
+                    }
+                }
+            }
+
+            // 4. Fallback to built-in JOOX / GD Studio lyric endpoint
             guard !Task.isCancelled else { return }
             let builtinCandidate = (matchedTrack?.sourceKind == .plugin ? matchedTrack : nil)
                 ?? (track.sourceKind == .plugin ? track : nil)
             if let builtinCandidate,
                let doc = await self.pluginRuntime.fetchBuiltinLyrics(for: builtinCandidate),
                !Task.isCancelled {
-                self.lyrics = doc
+                if doc.isSubstantial || fallbackPartial == nil {
+                    self.lyrics = doc
+                    return
+                }
+            }
+
+            if let fallbackPartial, !Task.isCancelled {
+                self.lyrics = fallbackPartial
             }
         }
     }

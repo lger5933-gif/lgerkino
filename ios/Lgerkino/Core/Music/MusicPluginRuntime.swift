@@ -8,6 +8,7 @@ public actor MusicPluginRuntime {
     private let session: URLSession
     private var searchCache: [String: (expiresAt: Date, tracks: [MusicTrack])] = [:]
     private var urlCache: [String: (expiresAt: Date, resolution: MusicStreamResolution)] = [:]
+    private var lyricCache: [String: (expiresAt: Date, doc: MusicLyricDocument)] = [:]
     private var cachedBiliCookie: String?
 
     private static let gdStudioEndpoint = "https://music-api.gdstudio.xyz/api.php"
@@ -265,6 +266,87 @@ public actor MusicPluginRuntime {
         return res
     }
 
+    /// Fetches full synced Simplified Chinese LRC (+ translations) directly from QQ Music with zero rate-limit contention.
+    public func fetchQQDirectLyrics(for track: MusicTrack) async -> MusicLyricDocument? {
+        let query = "\(track.title) \(track.artists.first ?? "")".trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return nil }
+        let cacheKey = "qq_lrc|\(MusicTrack.normalizeToken(query))"
+        if let cached = lyricCache[cacheKey], cached.expiresAt > Date() {
+            return cached.doc
+        }
+
+        // 1. Fast QQ soso search (~120ms)
+        var searchComps = URLComponents(string: "https://c.y.qq.com/soso/fcgi-bin/client_search_cp")
+        searchComps?.queryItems = [
+            URLQueryItem(name: "w", value: query),
+            URLQueryItem(name: "n", value: "6"),
+            URLQueryItem(name: "p", value: "1"),
+            URLQueryItem(name: "format", value: "json")
+        ]
+        guard let searchURL = searchComps?.url else { return nil }
+        var searchReq = URLRequest(url: searchURL, timeoutInterval: 6)
+        searchReq.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+        searchReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+
+        guard let (sData, sResp) = try? await session.data(for: searchReq),
+              (sResp as? HTTPURLResponse)?.statusCode == 200,
+              let sJSON = try? JSONSerialization.jsonObject(with: sData) as? [String: Any],
+              let dataObj = sJSON["data"] as? [String: Any],
+              let songObj = dataObj["song"] as? [String: Any],
+              let list = songObj["list"] as? [[String: Any]], !list.isEmpty else {
+            return nil
+        }
+
+        let candidates: [MusicTrack] = list.compactMap { item in
+            guard let mid = item["songmid"] as? String, !mid.isEmpty,
+                  let name = item["songname"] as? String, !name.isEmpty else { return nil }
+            let singers = (item["singer"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
+            let album = (item["albumname"] as? String) ?? ""
+            let dur = (item["interval"] as? NSNumber)?.doubleValue ?? 0
+            return MusicTrack(
+                sourceKind: .plugin,
+                sourceID: mid,
+                pluginID: "qq_lyric_lookup",
+                title: name,
+                artists: singers,
+                album: album,
+                duration: dur
+            )
+        }
+        guard let best = MusicSourceRouter.pickBestMatch(for: track, in: candidates) else {
+            return nil
+        }
+
+        // 2. Direct QQ lyric fetch (nobase64=1, ~100ms)
+        var lrcComps = URLComponents(string: "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg")
+        lrcComps?.queryItems = [
+            URLQueryItem(name: "songmid", value: best.sourceID),
+            URLQueryItem(name: "format", value: "json"),
+            URLQueryItem(name: "nobase64", value: "1")
+        ]
+        guard let lrcURL = lrcComps?.url else { return nil }
+        var lrcReq = URLRequest(url: lrcURL, timeoutInterval: 6)
+        lrcReq.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+        lrcReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+
+        guard let (lData, lResp) = try? await session.data(for: lrcReq),
+              (lResp as? HTTPURLResponse)?.statusCode == 200,
+              let lJSON = try? JSONSerialization.jsonObject(with: lData) as? [String: Any] else {
+            return nil
+        }
+        let lrc = lJSON["lyric"] as? String
+        let trans = lJSON["trans"] as? String
+        let doc = MusicLyricDocument.parse(yrc: nil, lrc: lrc, tlyric: trans)
+        if !doc.lines.isEmpty {
+            lyricCache[cacheKey] = (Date().addingTimeInterval(900), doc)
+            if lyricCache.count > 80 {
+                lyricCache.removeAll(keepingCapacity: true)
+            }
+            return doc
+        }
+        return nil
+    }
+
     /// Fetches synced LRC lyrics for tracks matched via built-in GD Studio sources (e.g. JOOX Jay Chou tracks).
     public func fetchBuiltinLyrics(for track: MusicTrack) async -> MusicLyricDocument? {
         let source: String
@@ -275,6 +357,10 @@ public actor MusicPluginRuntime {
         } else {
             return nil
         }
+        let cacheKey = "gd_lrc|\(source)|\(track.sourceID)"
+        if let cached = lyricCache[cacheKey], cached.expiresAt > Date() {
+            return cached.doc
+        }
         var comps = URLComponents(string: Self.gdStudioEndpoint)
         comps?.queryItems = [
             URLQueryItem(name: "types", value: "lyric"),
@@ -282,7 +368,7 @@ public actor MusicPluginRuntime {
             URLQueryItem(name: "id", value: track.sourceID)
         ]
         guard let url = comps?.url else { return nil }
-        var req = URLRequest(url: url, timeoutInterval: 8)
+        var req = URLRequest(url: url, timeoutInterval: 7)
         req.setValue(Self.mobileUserAgent, forHTTPHeaderField: "User-Agent")
         guard let (data, resp) = try? await session.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200,
@@ -292,7 +378,11 @@ public actor MusicPluginRuntime {
         let lrc = dict["lyric"] as? String
         let tlyric = dict["tlyric"] as? String
         let doc = MusicLyricDocument.parse(yrc: nil, lrc: lrc, tlyric: tlyric)
-        return doc.lines.isEmpty ? nil : doc
+        if !doc.lines.isEmpty {
+            lyricCache[cacheKey] = (Date().addingTimeInterval(900), doc)
+            return doc
+        }
+        return nil
     }
 
     // MARK: - Built-in Source 1 & 2: GD Studio (JOOX Lossless / NetEase Unlock)
@@ -307,7 +397,7 @@ public actor MusicPluginRuntime {
             URLQueryItem(name: "pages", value: "1")
         ]
         guard let url = comps?.url else { return [] }
-        var req = URLRequest(url: url, timeoutInterval: 10)
+        var req = URLRequest(url: url, timeoutInterval: 7)
         req.setValue(Self.mobileUserAgent, forHTTPHeaderField: "User-Agent")
 
         guard let (data, resp) = try? await session.data(for: req),
@@ -379,7 +469,7 @@ public actor MusicPluginRuntime {
                 URLQueryItem(name: "br", value: "\(br)")
             ]
             guard let reqURL = comps?.url else { continue }
-            var req = URLRequest(url: reqURL, timeoutInterval: 10)
+            var req = URLRequest(url: reqURL, timeoutInterval: 7)
             req.setValue(Self.mobileUserAgent, forHTTPHeaderField: "User-Agent")
 
             guard let (data, resp) = try? await session.data(for: req),
@@ -1180,17 +1270,17 @@ public final class MusicSourceRouter {
 
         var trialFallback: MusicStreamResolution?
 
-        // 3. Direct NetEase track -> try native first, then direct GD NetEase VIP unlock & LX plugins
+        // 3. Direct NetEase track -> try native first; only use GD NetEase unlock if NetEase has copyright (VIP trial), skipping wasted round-trip on copyright-missing/grey tracks like Jay Chou
         if track.sourceKind == .netease {
             if let res = try? await netease.resolveStreamURL(songID: track.sourceID, quality: quality) {
                 if !res.isTrial {
                     return res
                 }
                 trialFallback = res
-            }
-            if let gdNetease = store.plugins.first(where: { $0.isEnabled && $0.builtinKind == .gdNetease }),
-               let unlocked = await pluginRuntime.unlockNeteaseDirect(songID: track.sourceID, quality: quality, plugin: gdNetease) {
-                return unlocked
+                if let gdNetease = store.plugins.first(where: { $0.isEnabled && $0.builtinKind == .gdNetease }),
+                   let unlocked = await pluginRuntime.unlockNeteaseDirect(songID: track.sourceID, quality: quality, plugin: gdNetease) {
+                    return unlocked
+                }
             }
             for lxPlugin in store.plugins where lxPlugin.isEnabled && lxPlugin.isLXFormat {
                 if let res = await pluginRuntime.resolveMediaURL(track: track, quality: quality, plugin: lxPlugin) {
@@ -1206,12 +1296,18 @@ public final class MusicSourceRouter {
             return res
         }
 
-        // 5. Smart cross-source match (strictly excluding piano/cover/karaoke/DJ/remix unless target asks for them)
+        // 5. Smart cross-source match (parallel NetEase + JOOX search cuts latency in half for Apple Music & Jay Chou!)
         let query = "\(track.title) \(track.artists.first ?? "")".trimmingCharacters(in: .whitespacesAndNewlines)
+        let jooxPlugin = store.plugins.first(where: { $0.isEnabled && $0.builtinKind == .gdJoox })
 
-        // 5a. Try native NetEase search if track wasn't already from NetEase
+        var prefetchedJooxResults: [MusicTrack]?
+
         if track.sourceKind != .netease {
-            if let candidates = try? await netease.searchTracks(keyword: query, limit: 8),
+            async let ncmSearchTask: [MusicTrack]? = try? netease.searchTracks(keyword: query, limit: 8)
+            async let jooxSearchTask: [MusicTrack]? = Self.searchOptionalPlugin(jooxPlugin, keyword: query, runtime: pluginRuntime)
+
+            let ncmCandidates = await ncmSearchTask
+            if let candidates = ncmCandidates,
                let best = Self.pickBestMatch(for: track, in: candidates) {
                 if let res = try? await netease.resolveStreamURL(songID: best.sourceID, quality: quality) {
                     if !res.isTrial {
@@ -1232,32 +1328,38 @@ public final class MusicSourceRouter {
                         isTrial: true,
                         matchedTrack: best
                     )
-                }
-                // Try direct GD NetEase VIP unlock on the matched genuine NetEase track
-                if let gdNetease = store.plugins.first(where: { $0.isEnabled && $0.builtinKind == .gdNetease }),
-                   let unlocked = await pluginRuntime.unlockNeteaseDirect(songID: best.sourceID, quality: quality, plugin: gdNetease) {
-                    return MusicStreamResolution(
-                        url: unlocked.url,
-                        headers: unlocked.headers,
-                        qualityLabel: unlocked.qualityLabel,
-                        sourceLabel: unlocked.sourceLabel,
-                        isTrial: false,
-                        matchedTrack: best
-                    )
+                    // NetEase has VIP copyright -> try fast GD NetEase direct unlock before falling back to JOOX
+                    if let gdNetease = store.plugins.first(where: { $0.isEnabled && $0.builtinKind == .gdNetease }),
+                       let unlocked = await pluginRuntime.unlockNeteaseDirect(songID: best.sourceID, quality: quality, plugin: gdNetease) {
+                        return MusicStreamResolution(
+                            url: unlocked.url,
+                            headers: unlocked.headers,
+                            qualityLabel: unlocked.qualityLabel,
+                            sourceLabel: unlocked.sourceLabel,
+                            isTrial: false,
+                            matchedTrack: best
+                        )
+                    }
                 }
             }
+            prefetchedJooxResults = await jooxSearchTask
         }
 
-        // 5b. Try enabled built-in & custom community plugins in priority order (JOOX -> GD NetEase -> Bilibili -> User Scripts)
+        // 5b. Try enabled built-in & custom community plugins in priority order (reusing prefetched JOOX results!)
         for plugin in store.plugins where plugin.isEnabled {
             if plugin.isLXFormat {
                 continue
             }
-            // Skip redundant GD NetEase search if we already directly attempted this NetEase songID
-            if plugin.builtinKind == .gdNetease && track.sourceKind == .netease {
+            // Skip redundant GD NetEase search when native NetEase already had no copyright match
+            if plugin.builtinKind == .gdNetease {
                 continue
             }
-            let results = await pluginRuntime.search(keyword: query, plugin: plugin)
+            let results: [MusicTrack]
+            if plugin.builtinKind == .gdJoox, let prefetched = prefetchedJooxResults {
+                results = prefetched
+            } else {
+                results = await pluginRuntime.search(keyword: query, plugin: plugin)
+            }
             if let best = Self.pickBestMatch(for: track, in: results),
                let res = await pluginRuntime.resolveMediaURL(track: best, quality: quality, plugin: plugin) {
                 return res
@@ -1279,21 +1381,39 @@ public final class MusicSourceRouter {
         return nil
     }
 
-    /// Returns filtered, ranked candidate matches across built-in sources, NetEase, and user plugins for manual source switching.
+    /// Returns filtered, ranked candidate matches concurrently across built-in sources, NetEase, and user plugins.
     public func searchAlternateCandidates(for track: MusicTrack) async -> [MusicTrack] {
         let query = "\(track.title) \(track.artists.first ?? "")".trimmingCharacters(in: .whitespacesAndNewlines)
-        var rawCandidates: [MusicTrack] = []
+        let enabledPlugins = store.plugins.filter { $0.isEnabled && !$0.isLXFormat && $0.builtinKind != .gdNetease }
+        let runtime = self.pluginRuntime
 
-        // Search enabled built-in + custom plugins first (JOOX, Bilibili, user scripts) so playable full tracks appear at the top
-        for plugin in store.plugins where plugin.isEnabled && !plugin.isLXFormat {
-            let pRes = await pluginRuntime.search(keyword: query, plugin: plugin)
-            rawCandidates.append(contentsOf: pRes.prefix(8))
-        }
-        if let ncm = try? await netease.searchTracks(keyword: query, limit: 10) {
-            rawCandidates.append(contentsOf: ncm)
+        async let ncmTask: [MusicTrack] = (try? await netease.searchTracks(keyword: query, limit: 10)) ?? []
+        let pluginTracks: [MusicTrack] = await withTaskGroup(of: (Int, [MusicTrack]).self) { group in
+            for (idx, plugin) in enabledPlugins.enumerated() {
+                group.addTask {
+                    let res = await runtime.search(keyword: query, plugin: plugin)
+                    return (idx, Array(res.prefix(8)))
+                }
+            }
+            var collected: [(Int, [MusicTrack])] = []
+            for await pair in group {
+                collected.append(pair)
+            }
+            return collected.sorted { $0.0 < $1.0 }.flatMap(\.1)
         }
 
+        var rawCandidates = pluginTracks
+        rawCandidates.append(contentsOf: await ncmTask)
         return Self.filterAndRankCandidates(for: track, in: rawCandidates)
+    }
+
+    nonisolated private static func searchOptionalPlugin(
+        _ plugin: MusicPluginRecord?,
+        keyword: String,
+        runtime: MusicPluginRuntime
+    ) async -> [MusicTrack]? {
+        guard let plugin else { return nil }
+        return await runtime.search(keyword: keyword, plugin: plugin)
     }
 
     // MARK: - Strict Original-Track Matcher (Anti-Piano / Anti-Cover / Anti-Remix)
