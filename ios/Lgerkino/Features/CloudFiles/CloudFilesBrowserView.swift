@@ -19,6 +19,11 @@ public enum CloudFileNaturalSorter {
         let ext = (name as NSString).pathExtension.lowercased()
         return ["srt", "ass", "ssa", "vtt"].contains(ext)
     }
+
+    public static func isAudioFileName(_ name: String) -> Bool {
+        let ext = (name as NSString).pathExtension.lowercased()
+        return MusicStore.supportedAudioExtensions.contains(ext)
+    }
 }
 
 // MARK: - Cloud Drive Direct File Entry
@@ -251,9 +256,9 @@ struct CloudFilesBrowserView: View {
             }
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: entry.isFolder ? "folder.fill" : (CloudFileNaturalSorter.isVideoFileName(entry.name) ? "play.rectangle.fill" : "doc.fill"))
+                Image(systemName: entry.isFolder ? "folder.fill" : (CloudFileNaturalSorter.isVideoFileName(entry.name) ? "play.rectangle.fill" : (CloudFileNaturalSorter.isAudioFileName(entry.name) ? "music.note" : "doc.fill")))
                     .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(entry.isFolder ? accentPalette.bright : (CloudFileNaturalSorter.isVideoFileName(entry.name) ? Color(hex: 0x38BDF8) : KinoTheme.Palette.textSecondary))
+                    .foregroundStyle(entry.isFolder ? accentPalette.bright : (CloudFileNaturalSorter.isVideoFileName(entry.name) ? Color(hex: 0x38BDF8) : (CloudFileNaturalSorter.isAudioFileName(entry.name) ? Color(red: 0.98, green: 0.18, blue: 0.28) : KinoTheme.Palette.textSecondary)))
                     .frame(width: 36, height: 36)
                     .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
@@ -396,6 +401,29 @@ struct CloudFilesBrowserView: View {
 
     private func playCloudEntry(_ entry: CloudBrowserEntry) {
         guard let url = entry.directURL else { return }
+        if CloudFileNaturalSorter.isAudioFileName(entry.name) {
+            let audioSiblings = entries.filter { !$0.isFolder && CloudFileNaturalSorter.isAudioFileName($0.name) }
+            let tracks: [MusicTrack] = audioSiblings.compactMap { item in
+                guard let itemURL = item.directURL else { return nil }
+                let cleanTitle = (item.name as NSString).deletingPathExtension
+                let ext = (item.name as NSString).pathExtension.uppercased()
+                return MusicTrack(
+                    sourceKind: .cloudDrive,
+                    sourceID: item.id,
+                    title: cleanTitle.isEmpty ? item.name : cleanTitle,
+                    artists: [activeMount?.title ?? "网盘音乐"],
+                    streamURL: itemURL.absoluteString,
+                    streamHeaders: item.headers,
+                    qualityTag: ext.isEmpty ? "直连" : ext
+                )
+            }
+            let startIdx = audioSiblings.firstIndex(where: { $0.id == entry.id }) ?? 0
+            if !tracks.isEmpty {
+                container.musicCoordinator.play(tracks: tracks, startingAt: startIdx)
+                container.enterMusicMode()
+            }
+            return
+        }
         let videoSiblings = entries.filter { !$0.isFolder && CloudFileNaturalSorter.isVideoFileName($0.name) }
         let episodes = videoSiblings.compactMap { item -> PlaybackEpisode? in
             guard let itemURL = item.directURL else { return nil }

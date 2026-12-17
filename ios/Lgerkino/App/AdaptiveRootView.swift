@@ -34,14 +34,20 @@ struct AdaptiveRootView: View {
             )
 
             ZStack {
-                KinoTheme.Palette.canvas.ignoresSafeArea()
-
-                if useSidebar {
-                    iPadGlassSplitShell(windowWidth: geo.size.width)
+                if container.appMode == .music {
+                    MusicModeRootView(coordinator: container.musicCoordinator)
+                        .transition(.opacity)
                 } else {
-                    compactFloatingDockShell(windowWidth: geo.size.width, bottomSafeArea: geo.safeAreaInsets.bottom)
+                    KinoTheme.Palette.canvas.ignoresSafeArea()
+
+                    if useSidebar {
+                        iPadGlassSplitShell(windowWidth: geo.size.width)
+                    } else {
+                        compactFloatingDockShell(windowWidth: geo.size.width, bottomSafeArea: geo.safeAreaInsets.bottom)
+                    }
                 }
             }
+            .animation(.easeInOut(duration: 0.28), value: container.appMode)
             .onAppear {
                 // Also evaluate on launch: previously the rail only updated on a later width change.
                 syncSidebarRail(width: geo.size.width, isPad: isPadIdiom, animated: false)

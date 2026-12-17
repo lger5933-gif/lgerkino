@@ -1,0 +1,714 @@
+import AVFoundation
+import Combine
+import Foundation
+import MediaPlayer
+#if canImport(UIKit)
+import UIKit
+#endif
+
+// MARK: - Unified Music Player Coordinator (Single Source of Truth)
+
+@MainActor
+public final class MusicPlayerCoordinator: ObservableObject {
+    @Published public private(set) var queue: [MusicTrack] = []
+    @Published public private(set) var currentIndex: Int = 0
+    @Published public private(set) var isPlaying: Bool = false
+    @Published public private(set) var isBuffering: Bool = false
+    @Published public private(set) var currentTime: TimeInterval = 0
+    @Published public private(set) var duration: TimeInterval = 0
+    @Published public private(set) var playbackMode: MusicPlaybackMode = .listLoop
+    @Published public private(set) var playbackRate: Float = 1.0
+    @Published public private(set) var isPrivateFM: Bool = false
+    @Published public private(set) var activeQualityLabel: String = ""
+    @Published public private(set) var activeSourceLabel: String = ""
+    @Published public private(set) var statusBanner: String?
+    @Published public private(set) var lyrics: MusicLyricDocument = .empty
+    @Published public private(set) var sleepTimerRemainingMinutes: Int?
+    @Published public private(set) var isDownloadingCurrent: Bool = false
+
+    public let store: MusicStore
+    public let netease: NeteaseMusicClient
+    public let appleCatalog: AppleMusicCatalogClient
+    public let pluginRuntime: MusicPluginRuntime
+    public let router: MusicSourceRouter
+
+    private var player: AVPlayer?
+    private var timeObserverToken: Any?
+    private var endObserver: NSObjectProtocol?
+    private var resolveTask: Task<Void, Never>?
+    private var lyricTask: Task<Void, Never>?
+    private var sleepTimerTask: Task<Void, Never>?
+    private var bannerTask: Task<Void, Never>?
+
+    // Preserve standard queue while user toggles into Private FM and back
+    private var savedStandardQueue: [MusicTrack] = []
+    private var savedStandardIndex: Int = 0
+    private var currentResolution: MusicStreamResolution?
+
+    public var currentTrack: MusicTrack? {
+        guard queue.indices.contains(currentIndex) else { return nil }
+        return queue[currentIndex]
+    }
+
+    public var previousPreviewTrack: MusicTrack? {
+        guard queue.count > 1 else { return nil }
+        let idx = (currentIndex - 1 + queue.count) % queue.count
+        return queue[idx]
+    }
+
+    public var nextPreviewTrack: MusicTrack? {
+        guard queue.count > 1 else { return nil }
+        let idx = (currentIndex + 1) % queue.count
+        return queue[idx]
+    }
+
+    public var progress: Double {
+        guard duration > 0 else { return 0 }
+        return min(max(currentTime / duration, 0), 1)
+    }
+
+    public var isCurrentTrackLiked: Bool {
+        guard let track = currentTrack else { return false }
+        if store.isFavorite(track) { return true }
+        if track.sourceKind == .netease && netease.likedTrackIDs.contains(track.sourceID) {
+            return true
+        }
+        return false
+    }
+
+    public init(keychain: KeychainStore) {
+        let store = MusicStore()
+        let netease = NeteaseMusicClient(keychain: keychain)
+        let apple = AppleMusicCatalogClient()
+        let runtime = MusicPluginRuntime()
+        self.store = store
+        self.netease = netease
+        self.appleCatalog = apple
+        self.pluginRuntime = runtime
+        self.router = MusicSourceRouter(
+            netease: netease,
+            appleCatalog: apple,
+            pluginRuntime: runtime,
+            store: store
+        )
+
+        restoreSavedSnapshot()
+        configureRemoteCommands()
+    }
+
+    private func restoreSavedSnapshot() {
+        let doc = store.document
+        if !doc.lastQueue.isEmpty {
+            self.queue = doc.lastQueue
+            self.currentIndex = max(0, min(doc.lastTrackIndex, doc.lastQueue.count - 1))
+            self.currentTime = doc.lastPlaybackPosition
+            self.duration = currentTrack?.duration ?? 0
+            self.isPrivateFM = doc.lastWasPrivateFM
+        }
+    }
+
+    /// Loads initial Apple Music / NetEase starter queue on first entry if queue is empty so the player is immediately alive.
+    public func ensureStarterQueueIfEmpty() async {
+        guard queue.isEmpty else { return }
+        if let top = try? await appleCatalog.fetchTopSongs(storefront: store.config.appleStorefront, limit: 20), !top.isEmpty {
+            self.queue = top
+            self.currentIndex = 0
+            self.duration = top.first?.duration ?? 0
+            if let first = top.first {
+                loadLyrics(for: first, matchedNeteaseID: nil)
+            }
+            return
+        }
+        if let ncm = try? await netease.fetchOfficialChartTracks(limit: 20), !ncm.isEmpty {
+            self.queue = ncm
+            self.currentIndex = 0
+            self.duration = ncm.first?.duration ?? 0
+        }
+    }
+
+    // MARK: - Playback Controls
+
+    public func play(tracks: [MusicTrack], startingAt index: Int = 0, exitFM: Bool = true) {
+        guard !tracks.isEmpty else { return }
+        if exitFM && isPrivateFM {
+            isPrivateFM = false
+        }
+        queue = tracks
+        currentIndex = max(0, min(index, tracks.count - 1))
+        startCurrentTrack(autoplay: true)
+    }
+
+    public func playSingle(_ track: MusicTrack) {
+        if let idx = queue.firstIndex(where: { $0.id == track.id }) {
+            currentIndex = idx
+            startCurrentTrack(autoplay: true)
+        } else {
+            if queue.isEmpty {
+                queue = [track]
+                currentIndex = 0
+            } else {
+                let insertIdx = min(currentIndex + 1, queue.count)
+                queue.insert(track, at: insertIdx)
+                currentIndex = insertIdx
+            }
+            startCurrentTrack(autoplay: true)
+        }
+    }
+
+    public func enqueueNext(_ track: MusicTrack) {
+        guard !queue.isEmpty else {
+            playSingle(track)
+            return
+        }
+        let insertIdx = min(currentIndex + 1, queue.count)
+        queue.insert(track, at: insertIdx)
+        showBanner("已添加到下一首播放")
+    }
+
+    public func togglePlayPause() {
+        KinoHaptics.shared.tap()
+        if player == nil {
+            if currentTrack != nil {
+                startCurrentTrack(autoplay: true)
+            } else {
+                Task {
+                    await ensureStarterQueueIfEmpty()
+                    if currentTrack != nil {
+                        startCurrentTrack(autoplay: true)
+                    }
+                }
+            }
+            return
+        }
+        if isPlaying {
+            pause()
+        } else {
+            activateAudioSession()
+            player?.playImmediately(atRate: playbackRate)
+            isPlaying = true
+            updateNowPlayingInfo()
+        }
+    }
+
+    public func pause() {
+        player?.pause()
+        isPlaying = false
+        persistSnapshot()
+        updateNowPlayingInfo()
+    }
+
+    /// Invoked when leaving Music Mode for Cinema or when a video begins playing.
+    public func pauseForCinemaMode() {
+        guard isPlaying || player != nil else { return }
+        pause()
+    }
+
+    public func nextTrack(userInitiated: Bool = true) {
+        guard !queue.isEmpty else { return }
+        if userInitiated { KinoHaptics.shared.selection() }
+
+        if isPrivateFM {
+            if currentIndex + 1 < queue.count {
+                currentIndex += 1
+                startCurrentTrack(autoplay: true)
+            } else {
+                Task { await fetchAndAdvanceFM() }
+            }
+            return
+        }
+
+        if !userInitiated && playbackMode == .singleLoop {
+            seek(to: 0)
+            player?.playImmediately(atRate: playbackRate)
+            isPlaying = true
+            return
+        }
+
+        if playbackMode == .shuffle && queue.count > 1 {
+            var randomIdx = currentIndex
+            while randomIdx == currentIndex {
+                randomIdx = Int.random(in: 0..<queue.count)
+            }
+            currentIndex = randomIdx
+            startCurrentTrack(autoplay: true)
+            return
+        }
+
+        if currentIndex + 1 < queue.count {
+            currentIndex += 1
+            startCurrentTrack(autoplay: true)
+        } else if playbackMode == .listLoop || userInitiated {
+            currentIndex = 0
+            startCurrentTrack(autoplay: true)
+        } else {
+            pause()
+        }
+    }
+
+    public func previousTrack() {
+        guard !queue.isEmpty else { return }
+        KinoHaptics.shared.selection()
+        if currentTime > 4.0 && queue.count == 1 {
+            seek(to: 0)
+            return
+        }
+        currentIndex = (currentIndex - 1 + queue.count) % queue.count
+        startCurrentTrack(autoplay: true)
+    }
+
+    public func seek(to seconds: TimeInterval) {
+        let clamped = max(0, min(seconds, max(duration, 0)))
+        currentTime = clamped
+        let cm = CMTime(seconds: clamped, preferredTimescale: 600)
+        player?.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+        updateNowPlayingInfo()
+    }
+
+    public func setPlaybackRate(_ rate: Float) {
+        playbackRate = rate
+        if isPlaying {
+            player?.rate = rate
+        }
+        updateNowPlayingInfo()
+        showBanner(String(format: "倍速 %.2gx", rate))
+    }
+
+    public func cyclePlaybackMode() {
+        playbackMode = playbackMode.next
+        KinoHaptics.shared.selection()
+        showBanner(playbackMode.displayName)
+    }
+
+    public func setQuality(_ quality: MusicAudioQuality) {
+        store.updateConfig { $0.preferredQuality = quality }
+        showBanner("音质已设为 \(quality.displayName)")
+        if currentTrack != nil && isPlaying {
+            let resumeAt = currentTime
+            startCurrentTrack(autoplay: true, resumeAt: resumeAt)
+        }
+    }
+
+    public func switchToAlternateTrack(_ alternate: MusicTrack) {
+        guard queue.indices.contains(currentIndex) else { return }
+        let resumeAt = currentTime
+        queue[currentIndex] = alternate
+        startCurrentTrack(autoplay: true, resumeAt: resumeAt)
+        showBanner("已切换音源：\(alternate.sourceLabel)")
+    }
+
+    // MARK: - Unified Private FM Mode (No Separate Screen)
+
+    public func togglePrivateFM() {
+        KinoHaptics.shared.selection()
+        if isPrivateFM {
+            isPrivateFM = false
+            if !savedStandardQueue.isEmpty {
+                queue = savedStandardQueue
+                currentIndex = max(0, min(savedStandardIndex, queue.count - 1))
+                startCurrentTrack(autoplay: true)
+            }
+            showBanner("已切回标准播放")
+        } else {
+            savedStandardQueue = queue
+            savedStandardIndex = currentIndex
+            isPrivateFM = true
+            showBanner("私人 FM")
+            Task { await loadPrivateFMQueue() }
+        }
+    }
+
+    public func dislikeCurrentFMTrack() {
+        guard let track = currentTrack else { return }
+        KinoHaptics.shared.tap()
+        if track.sourceKind == .netease {
+            Task { await netease.reportFMTrash(trackSourceID: track.sourceID) }
+        }
+        showBanner("已标记不喜欢，切下一首")
+        nextTrack(userInitiated: true)
+    }
+
+    private func loadPrivateFMQueue() async {
+        isBuffering = true
+        if let fmTracks = try? await netease.fetchPersonalFM(), !fmTracks.isEmpty {
+            queue = fmTracks
+            currentIndex = 0
+            startCurrentTrack(autoplay: true)
+            return
+        }
+        // Graceful fallback when not logged in: shuffle NetEase Hot + Apple Top charts as FM radio
+        var fallbackPool: [MusicTrack] = []
+        if let hot = try? await netease.fetchOfficialChartTracks(limit: 30) {
+            fallbackPool.append(contentsOf: hot)
+        }
+        if fallbackPool.isEmpty,
+           let top = try? await appleCatalog.fetchTopSongs(storefront: store.config.appleStorefront, limit: 30) {
+            fallbackPool.append(contentsOf: top)
+        }
+        if !fallbackPool.isEmpty {
+            queue = fallbackPool.shuffled()
+            currentIndex = 0
+            startCurrentTrack(autoplay: true)
+        } else {
+            isBuffering = false
+            showBanner("暂无 FM 曲目，请检查网络或登录网易云")
+        }
+    }
+
+    private func fetchAndAdvanceFM() async {
+        if let more = try? await netease.fetchPersonalFM(), !more.isEmpty {
+            let startIdx = queue.count
+            queue.append(contentsOf: more)
+            currentIndex = startIdx
+            startCurrentTrack(autoplay: true)
+        } else {
+            currentIndex = 0
+            startCurrentTrack(autoplay: true)
+        }
+    }
+
+    // MARK: - Like, Queue Management, Download & Sleep Timer
+
+    public func toggleLikeCurrentTrack() {
+        guard let track = currentTrack else { return }
+        KinoHaptics.shared.tap()
+        let nowLiked = store.toggleFavorite(track)
+        if track.sourceKind == .netease && netease.isAuthenticated {
+            Task { try? await netease.setLike(trackSourceID: track.sourceID, like: nowLiked) }
+        }
+    }
+
+    public func removeFromQueue(at offsets: IndexSet) {
+        let removedCurrent = offsets.contains(currentIndex)
+        for idx in offsets.sorted(by: >) {
+            guard queue.indices.contains(idx) else { continue }
+            queue.remove(at: idx)
+            if idx < currentIndex {
+                currentIndex -= 1
+            }
+        }
+        if queue.isEmpty {
+            pause()
+            currentIndex = 0
+            lyrics = .empty
+        } else if removedCurrent {
+            currentIndex = min(currentIndex, queue.count - 1)
+            startCurrentTrack(autoplay: isPlaying)
+        }
+        persistSnapshot()
+    }
+
+    public func moveQueueItems(from source: IndexSet, to destination: Int) {
+        let currentID = currentTrack?.id
+        queue.move(fromOffsets: source, toOffset: destination)
+        if let cid = currentID, let newIdx = queue.firstIndex(where: { $0.id == cid }) {
+            currentIndex = newIdx
+        }
+        persistSnapshot()
+    }
+
+    public func selectQueueIndex(_ idx: Int) {
+        guard queue.indices.contains(idx) else { return }
+        currentIndex = idx
+        startCurrentTrack(autoplay: true)
+    }
+
+    public func downloadCurrentTrack() {
+        guard let track = currentTrack, !isDownloadingCurrent else { return }
+        if store.isDownloaded(track) {
+            showBanner("该曲目已离线下载")
+            return
+        }
+        isDownloadingCurrent = true
+        Task {
+            defer { isDownloadingCurrent = false }
+            let res: MusicStreamResolution?
+            if let existing = currentResolution, !existing.url.isFileURL {
+                res = existing
+            } else {
+                res = await router.resolvePlayableStream(for: track, quality: store.config.preferredQuality)
+            }
+            guard let resolved = res, !resolved.url.isFileURL else {
+                showBanner("当前曲目无可下载流")
+                return
+            }
+            do {
+                _ = try await store.saveDownloadedTrack(track, from: resolved.url, headers: resolved.headers)
+                showBanner("已离线下载：\(track.title)")
+            } catch {
+                showBanner("下载失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    public func setSleepTimer(minutes: Int?) {
+        sleepTimerTask?.cancel()
+        sleepTimerRemainingMinutes = minutes
+        guard let minutes, minutes > 0 else {
+            showBanner("已关闭定时停止")
+            return
+        }
+        showBanner("\(minutes) 分钟后自动暂停")
+        sleepTimerTask = Task { [weak self] in
+            var remaining = minutes
+            while remaining > 0 {
+                try? await Task.sleep(nanoseconds: 60 * 1_000_000_000)
+                if Task.isCancelled { return }
+                remaining -= 1
+                self?.sleepTimerRemainingMinutes = remaining > 0 ? remaining : nil
+            }
+            if !Task.isCancelled {
+                self?.pause()
+                self?.showBanner("定时已到，播放已暂停")
+            }
+        }
+    }
+
+    // MARK: - Internal Playback Resolution Pipeline
+
+    private func startCurrentTrack(autoplay: Bool, resumeAt: TimeInterval = 0) {
+        guard let track = currentTrack else { return }
+        resolveTask?.cancel()
+        lyricTask?.cancel()
+
+        isBuffering = true
+        currentTime = resumeAt
+        duration = track.duration
+        lyrics = .empty
+        activeSourceLabel = track.sourceLabel
+        activeQualityLabel = track.qualityTag ?? store.config.preferredQuality.shortBadge
+
+        store.recordHistory(track)
+        persistSnapshot()
+
+        resolveTask = Task { [weak self] in
+            guard let self else { return }
+            let resolved = await self.router.resolvePlayableStream(
+                for: track,
+                quality: self.store.config.preferredQuality
+            )
+            if Task.isCancelled { return }
+
+            guard let resolved else {
+                self.isBuffering = false
+                self.isPlaying = false
+                self.showBanner("未找到可用音源，长按封面可手动换源")
+                return
+            }
+
+            self.currentResolution = resolved
+            self.activeQualityLabel = resolved.qualityLabel
+            self.activeSourceLabel = resolved.sourceLabel
+
+            // Load YRC/LRC lyrics in parallel
+            let matchedNcmID = resolved.matchedTrack?.sourceKind == .netease ? resolved.matchedTrack?.sourceID : nil
+            self.loadLyrics(for: track, matchedNeteaseID: matchedNcmID)
+
+            // Cache stream in background if remote & non-trial
+            if !resolved.isTrial && !resolved.url.isFileURL {
+                self.store.cacheStreamInBackground(track: track, url: resolved.url, headers: resolved.headers)
+            }
+
+            self.mountAVPlayer(url: resolved.url, headers: resolved.headers, autoplay: autoplay, resumeAt: resumeAt)
+        }
+    }
+
+    private func mountAVPlayer(url: URL, headers: [String: String], autoplay: Bool, resumeAt: TimeInterval) {
+        teardownObservers()
+        activateAudioSession()
+
+        let item: AVPlayerItem
+        if !url.isFileURL && !headers.isEmpty {
+            let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+            item = AVPlayerItem(asset: asset)
+        } else {
+            item = AVPlayerItem(url: url)
+        }
+
+        if let existing = player {
+            existing.replaceCurrentItem(with: item)
+        } else {
+            player = AVPlayer(playerItem: item)
+            player?.automaticallyWaitsToMinimizeStalling = true
+        }
+
+        if resumeAt > 0.5 {
+            let cm = CMTime(seconds: resumeAt, preferredTimescale: 600)
+            player?.seek(to: cm)
+        }
+
+        attachObservers(to: item)
+
+        if autoplay {
+            player?.playImmediately(atRate: playbackRate)
+            isPlaying = true
+        } else {
+            isPlaying = false
+        }
+        isBuffering = false
+        updateNowPlayingInfo()
+    }
+
+    private func attachObservers(to item: AVPlayerItem) {
+        guard let player else { return }
+        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+        timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let sec = CMTimeGetSeconds(time)
+                if sec.isFinite && sec >= 0 {
+                    self.currentTime = sec
+                }
+                if let dur = self.player?.currentItem?.duration {
+                    let d = CMTimeGetSeconds(dur)
+                    if d.isFinite && d > 0 {
+                        self.duration = d
+                    }
+                }
+                self.isPlaying = (self.player?.timeControlStatus == .playing)
+            }
+        }
+
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.nextTrack(userInitiated: false)
+            }
+        }
+    }
+
+    private func teardownObservers() {
+        if let token = timeObserverToken, let player {
+            player.removeTimeObserver(token)
+            timeObserverToken = nil
+        }
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
+    }
+
+    private func loadLyrics(for track: MusicTrack, matchedNeteaseID: String?) {
+        lyricTask?.cancel()
+        lyricTask = Task { [weak self] in
+            guard let self else { return }
+            var targetSongID: String? = matchedNeteaseID
+            if targetSongID == nil && track.sourceKind == .netease {
+                targetSongID = track.sourceID
+            }
+            if targetSongID == nil {
+                let query = "\(track.title) \(track.artists.first ?? "")"
+                if let matches = try? await self.netease.searchTracks(keyword: query, limit: 3),
+                   let best = MusicSourceRouter.pickBestMatch(for: track, in: matches) {
+                    targetSongID = best.sourceID
+                }
+            }
+            guard let songID = targetSongID, !Task.isCancelled else { return }
+            if let doc = try? await self.netease.fetchLyrics(songID: songID), !Task.isCancelled {
+                self.lyrics = doc
+            }
+        }
+    }
+
+    // MARK: - Audio Session, Lock Screen & Native Dynamic Island
+
+    private func activateAudioSession() {
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, options: [.allowAirPlay, .allowBluetoothA2DP])
+        try? session.setActive(true)
+        #endif
+    }
+
+    private func configureRemoteCommands() {
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.isEnabled = true
+        center.pauseCommand.isEnabled = true
+        center.togglePlayPauseCommand.isEnabled = true
+        center.nextTrackCommand.isEnabled = true
+        center.previousTrackCommand.isEnabled = true
+        center.changePlaybackPositionCommand.isEnabled = true
+
+        center.playCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                if !self.isPlaying { self.togglePlayPause() }
+            }
+            return .success
+        }
+        center.pauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                self?.pause()
+            }
+            return .success
+        }
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                self?.togglePlayPause()
+            }
+            return .success
+        }
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                self?.nextTrack(userInitiated: true)
+            }
+            return .success
+        }
+        center.previousTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                self?.previousTrack()
+            }
+            return .success
+        }
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            if let posEvent = event as? MPChangePlaybackPositionCommandEvent {
+                Task { @MainActor in
+                    self?.seek(to: posEvent.positionTime)
+                }
+                return .success
+            }
+            return .commandFailed
+        }
+    }
+
+    private func updateNowPlayingInfo() {
+        guard let track = currentTrack else { return }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: track.title,
+            MPMediaItemPropertyArtist: track.artistDisplay,
+            MPMediaItemPropertyAlbumTitle: track.album,
+            MPMediaItemPropertyPlaybackDuration: max(duration, track.duration),
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(playbackRate) : 0.0
+        ]
+
+        #if canImport(UIKit)
+        if let artStr = track.artworkURL, let cached = KinoImageCache.shared.cachedImage(for: artStr) {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: cached.size) { _ in cached }
+        }
+        #endif
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func persistSnapshot() {
+        store.savePlaybackSnapshot(
+            queue: queue,
+            index: currentIndex,
+            position: currentTime,
+            isFM: isPrivateFM
+        )
+    }
+
+    public func showBanner(_ text: String) {
+        bannerTask?.cancel()
+        statusBanner = text
+        bannerTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_200_000_000)
+            if !Task.isCancelled {
+                self?.statusBanner = nil
+            }
+        }
+    }
+}

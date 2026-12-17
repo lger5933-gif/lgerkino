@@ -17,6 +17,7 @@ struct MoreHubView: View {
         case biliDetail(BiliDetailTarget)
         case offlineDownloads
         case cloudFiles
+        case localAndCloudMusic
     }
 
     @State private var navPath: [Route] = []
@@ -87,6 +88,8 @@ struct MoreHubView: View {
                     OfflineDownloadsView()
                 case .cloudFiles:
                     CloudFilesBrowserView()
+                case .localAndCloudMusic:
+                    LocalAndCloudMusicView()
                 }
             }
             .onChange(of: popToRootTrigger) { _ in
@@ -174,9 +177,18 @@ struct MoreHubView: View {
     private var contentGroup: some View {
         let siteCount = container.store.mergedSites(includeHidden: false).count
         let offlineCount = OfflineDownloadManager.shared.records.count
+        let localMusicCount = container.musicCoordinator.store.localImportedTracks.count
         return VStack(alignment: .leading, spacing: 10) {
             sectionTitle("内容")
             VStack(spacing: 0) {
+                settingsButtonRow(icon: "music.note", title: "听歌模式", value: "极简手绘播放器") {
+                    container.enterMusicMode()
+                }
+                rowDivider
+                settingsButtonRow(icon: "music.note.list", title: "本地与网盘音乐", value: localMusicCount > 0 ? "\(localMusicCount) 首" : nil) {
+                    navPath.append(.localAndCloudMusic)
+                }
+                rowDivider
                 settingsButtonRow(icon: "film.stack", title: "片源货架", value: siteCount > 0 ? "\(siteCount)" : nil) {
                     navPath.append(.cinema)
                 }

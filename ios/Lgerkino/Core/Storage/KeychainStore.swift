@@ -19,6 +19,7 @@ public enum KeychainKey: String, Sendable {
     case subtitleOpenSubtitlesApiKey = "lgerkino.subtitle.opensubtitles.key"
     case subtitleLLMApiKey = "lgerkino.subtitle.llm.key"
     case subtitleWhisperApiKey = "lgerkino.subtitle.whisper.key"
+    case neteaseMusicCookie = "lgerkino.auth.netease.cookie"
 }
 
 public enum KeychainError: Error, LocalizedError, Equatable {

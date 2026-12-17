@@ -206,6 +206,11 @@ public final class AppContainer: ObservableObject {
             }
         }
     }
+    @Published public var appMode: AppMode {
+        didSet {
+            userDefaults.set(appMode.rawValue, forKey: DefaultsKey.appMode)
+        }
+    }
     @Published public var telemetry: DeviceTelemetry
 
     public let keychain: KeychainStore
@@ -220,6 +225,7 @@ public final class AppContainer: ObservableObject {
     public let searchAggregator: SearchAggregator
     public let vodSourceAggregator: VodSourceAggregator
     public let discoverService: DiscoverCatalogService
+    public let musicCoordinator: MusicPlayerCoordinator
     private let userDefaults: UserDefaults
     private let cloudConfigBox: CloudDriveConfigBox
     private var cancellables: Set<AnyCancellable> = []
@@ -267,6 +273,7 @@ public final class AppContainer: ObservableObject {
         static let mdblistApiKey = "lgerkino.discover.mdblist.key.mirror"
         static let tmdbCustomBaseURL = "lgerkino.discover.tmdb.baseurl.mirror"
         static let tmdbCustomImageBaseURL = "lgerkino.discover.tmdb.imagebaseurl.mirror"
+        static let appMode = "lgerkino.pref.appMode"
     }
 
     public init(
@@ -302,6 +309,7 @@ public final class AppContainer: ObservableObject {
         self.searchAggregator = aggregator
         self.vodSourceAggregator = VodSourceAggregator(tvboxClient: resolvedTVBox)
         self.discoverService = DiscoverCatalogService()
+        self.musicCoordinator = MusicPlayerCoordinator(keychain: keychain)
 
         let storedHaptics = userDefaults.object(forKey: DefaultsKey.hapticsEnabled) as? Bool ?? true
         let storedHoldSpeed = userDefaults.object(forKey: DefaultsKey.holdSpeed) as? Double ?? 2.0
@@ -357,6 +365,7 @@ public final class AppContainer: ObservableObject {
             }
             return .default
         }()
+        let storedAppMode = (userDefaults.string(forKey: DefaultsKey.appMode)).flatMap(AppMode.init(rawValue:)) ?? .cinema
 
         self.hapticsEnabled = storedHaptics
         self.preferredHoldSpeed = storedHoldSpeed
@@ -380,6 +389,7 @@ public final class AppContainer: ObservableObject {
         self.tmdbCustomBaseURL = storedTMDBBase
         self.tmdbCustomImageBaseURL = storedTMDBImageBase
         self.discoverLayout = storedDiscoverLayout
+        self.appMode = storedAppMode
         self.telemetry = DeviceTelemetry.current()
         self.activeSite = resolvedStore.preferredActiveSite()
 
@@ -546,8 +556,23 @@ public final class AppContainer: ObservableObject {
         return target
     }
 
+    public func enterMusicMode() {
+        KinoHaptics.shared.selection()
+        if activePlaybackRequest != nil {
+            activePlaybackRequest = nil
+        }
+        appMode = .music
+    }
+
+    public func enterCinemaMode() {
+        KinoHaptics.shared.selection()
+        musicCoordinator.pauseForCinemaMode()
+        appMode = .cinema
+    }
+
     public func presentPlayer(request: PlaybackMediaRequest) {
         KinoHaptics.shared.tap()
+        musicCoordinator.pauseForCinemaMode()
         activePlaybackRequest = request
     }
 
