@@ -359,7 +359,7 @@ public final class MusicSourceRouter {
         return results
     }
 
-    public static func pickBestMatch(for target: MusicTrack, in candidates: [MusicTrack]) -> MusicTrack? {
+    nonisolated public static func pickBestMatch(for target: MusicTrack, in candidates: [MusicTrack]) -> MusicTrack? {
         guard !candidates.isEmpty else { return nil }
         let targetTitle = MusicTrack.normalizeToken(target.title)
         let targetArtist = MusicTrack.normalizeToken(target.artists.first ?? "")

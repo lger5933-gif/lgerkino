@@ -46,7 +46,7 @@ public final class NeteaseMusicClient: ObservableObject {
     private let session: URLSession
     private var musicUCookie: String = ""
 
-    private static let eapiKey = "e82ckenh8dichen8"
+    nonisolated private static let eapiKey = "e82ckenh8dichen8"
     private static let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 CloudMusic/9.0.60"
 
     public init(keychain: KeychainStore) {
@@ -224,7 +224,7 @@ public final class NeteaseMusicClient: ObservableObject {
 
     // MARK: - Playlist Detail & Link Import
 
-    public static func parsePlaylistID(from rawInput: String) -> String? {
+    nonisolated public static func parsePlaylistID(from rawInput: String) -> String? {
         let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         if trimmed.allSatisfy(\.isNumber), trimmed.count >= 5 {
@@ -478,7 +478,7 @@ public final class NeteaseMusicClient: ObservableObject {
         return (json, setCookies)
     }
 
-    public static func encryptEAPI(apiPath: String, payloadJSON: String) -> String? {
+    nonisolated public static func encryptEAPI(apiPath: String, payloadJSON: String) -> String? {
         let message = "nobody\(apiPath)use\(payloadJSON)md5forencrypt"
         let digest = Insecure.MD5.hash(data: Data(message.utf8))
             .map { String(format: "%02x", $0) }
@@ -490,7 +490,7 @@ public final class NeteaseMusicClient: ObservableObject {
         return encrypted.map { String(format: "%02X", $0) }.joined()
     }
 
-    private static func aes128ECBEncrypt(data: Data, key: Data) -> Data? {
+    nonisolated private static func aes128ECBEncrypt(data: Data, key: Data) -> Data? {
         guard key.count == kCCKeySizeAES128 else { return nil }
         let outLength = data.count + kCCBlockSizeAES128
         var outBytes = [UInt8](repeating: 0, count: outLength)
@@ -519,7 +519,7 @@ public final class NeteaseMusicClient: ObservableObject {
 
     // MARK: - Helpers & Parsers
 
-    public static func extractMusicU(from raw: String) -> String {
+    nonisolated public static func extractMusicU(from raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
         if !trimmed.contains("=") && !trimmed.contains(";") && trimmed.count > 20 {

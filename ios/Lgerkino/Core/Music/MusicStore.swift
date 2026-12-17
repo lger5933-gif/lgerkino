@@ -354,7 +354,7 @@ public final class MusicStore: ObservableObject {
         }
     }
 
-    private static func pruneAutoCacheDirectory(_ dir: URL, maxBytes: Int64) {
+    nonisolated private static func pruneAutoCacheDirectory(_ dir: URL, maxBytes: Int64) {
         guard maxBytes > 0,
               let urls = try? FileManager.default.contentsOfDirectory(
                 at: dir,
