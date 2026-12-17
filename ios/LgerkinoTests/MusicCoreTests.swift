@@ -69,4 +69,97 @@ final class MusicCoreTests: XCTestCase {
         XCTAssertEqual(decoded, .followApp)
         XCTAssertEqual(MusicCustomizationConfig.default.appearanceMode, .followApp)
     }
+
+    func testMatcherRejectsPianoCoversAndMatchesJayChouAcrossScripts() {
+        let target = MusicTrack(sourceKind: .appleMusic, sourceID: "1", title: "告白气球", artists: ["周杰伦"], duration: 215)
+        let badOnly = [
+            MusicTrack(sourceKind: .netease, sourceID: "p1", title: "告白气球 (钢琴版)", artists: ["周杰伦"], duration: 215),
+            MusicTrack(sourceKind: .netease, sourceID: "c1", title: "告白气球 (原唱 周杰伦)", artists: ["RyaVocal"], duration: 215),
+            MusicTrack(sourceKind: .netease, sourceID: "c2", title: "告白气球", artists: ["舟子"], duration: 215),
+            MusicTrack(sourceKind: .netease, sourceID: "dj1", title: "告白气球 (DJ版)", artists: ["周杰伦"], duration: 215)
+        ]
+        XCTAssertNil(MusicSourceRouter.pickBestMatch(for: target, in: badOnly))
+
+        let withJooxAndLive = badOnly + [
+            MusicTrack(sourceKind: .plugin, sourceID: "live1", pluginID: BuiltinMusicSourceKind.gdJoox.pluginID, title: "告白氣球 (Live)", artists: ["周杰倫"], duration: 220),
+            MusicTrack(sourceKind: .plugin, sourceID: "studio1", pluginID: BuiltinMusicSourceKind.gdJoox.pluginID, title: "告白氣球", artists: ["周杰倫"], album: "周杰倫的床邊故事", duration: 215)
+        ]
+        let picked = MusicSourceRouter.pickBestMatch(for: target, in: withJooxAndLive)
+        XCTAssertEqual(picked?.sourceID, "studio1")
+
+        let filtered = MusicSourceRouter.filterAndRankCandidates(for: target, in: withJooxAndLive)
+        XCTAssertEqual(filtered.first?.sourceID, "studio1")
+        XCTAssertFalse(filtered.contains(where: { $0.sourceID == "p1" || $0.sourceID == "c1" || $0.sourceID == "c2" || $0.sourceID == "dj1" }))
+    }
+
+    func testBilibiliMatcherRejectsTutorialsAndMedleys() {
+        let target = MusicTrack(sourceKind: .appleMusic, sourceID: "2", title: "晴天", artists: ["周杰伦"], duration: 269)
+        let biliID = BuiltinMusicSourceKind.bilibiliAudio.pluginID
+        let candidates = [
+            MusicTrack(sourceKind: .plugin, sourceID: "BV_TUT", pluginID: biliID, title: "《晴天》周杰伦-钢琴教程（4/5级）", artists: ["梦露piano"], duration: 265),
+            MusicTrack(sourceKind: .plugin, sourceID: "BV_MIX", pluginID: biliID, title: "【无损音质】周杰伦歌曲精选100首 晴天", artists: ["合集"], duration: 25000),
+            MusicTrack(sourceKind: .plugin, sourceID: "BV_OK", pluginID: biliID, title: "【Hi-Res无损音质】｜《晴天》- 周杰伦", artists: ["VV音乐局"], duration: 270)
+        ]
+        let best = MusicSourceRouter.pickBestMatch(for: target, in: candidates)
+        XCTAssertEqual(best?.sourceID, "BV_OK")
+    }
+
+    func testPluginNameExtractionAndAsyncMusicFreeExecution() async {
+        let paddedPrefix = String(repeating: "// pad\n", count: 800)
+        let jsScript = """
+        \(paddedPrefix)
+        module.exports = {
+            platform: "小秋测试源",
+            async search(query, page, type) {
+                return Promise.resolve({
+                    data: [{ id: "m1", songmid: "mid_999", title: "晴天", artist: "周杰伦", album: "叶惠美" }]
+                });
+            },
+            async getMediaSource(musicItem, quality) {
+                return Promise.resolve({
+                    url: "https://example.com/audio/" + musicItem.songmid + "_" + quality + ".mp3"
+                });
+            }
+        };
+        """
+        let record = MusicPluginRuntime.makeRecord(from: jsScript)
+        XCTAssertEqual(record.name, "小秋测试源")
+        XCTAssertFalse(record.isLXFormat)
+
+        let runtime = MusicPluginRuntime()
+        let tracks = await runtime.search(keyword: "晴天", plugin: record)
+        XCTAssertEqual(tracks.count, 1)
+        XCTAssertEqual(tracks.first?.title, "晴天")
+        XCTAssertNotNil(tracks.first?.pluginExtraJSON)
+
+        if let first = tracks.first {
+            let resolved = await runtime.resolveMediaURL(track: first, quality: .lossless, plugin: record)
+            XCTAssertEqual(resolved?.url.absoluteString, "https://example.com/audio/mid_999_super.mp3")
+        }
+    }
+
+    @MainActor
+    func testStoreBuiltinSeedingRenameToggleDeleteAndRestore() {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("MusicStoreTest_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = MusicStore(baseDirectory: tempDir)
+        XCTAssertEqual(store.plugins.count, BuiltinMusicSourceKind.allCases.count)
+        XCTAssertEqual(store.missingBuiltinPluginCount, 0)
+
+        let jooxID = BuiltinMusicSourceKind.gdJoox.pluginID
+        store.setPluginEnabled(id: jooxID, isEnabled: false)
+        XCTAssertEqual(store.plugins.first(where: { $0.id == jooxID })?.isEnabled, false)
+
+        store.renamePlugin(id: jooxID, newName: "我的无损源")
+        XCTAssertEqual(store.plugins.first(where: { $0.id == jooxID })?.name, "我的无损源")
+
+        store.deletePlugin(id: jooxID)
+        XCTAssertNil(store.plugins.first(where: { $0.id == jooxID }))
+        XCTAssertEqual(store.missingBuiltinPluginCount, 1)
+
+        store.restoreBuiltinPlugins()
+        XCTAssertNotNil(store.plugins.first(where: { $0.id == jooxID }))
+        XCTAssertEqual(store.missingBuiltinPluginCount, 0)
+    }
 }

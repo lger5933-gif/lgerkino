@@ -158,6 +158,8 @@ public struct MusicTrack: Identifiable, Codable, Hashable, Sendable {
     public var sourceKind: MusicSourceKind
     public var sourceID: String
     public var pluginID: String?
+    public var pluginName: String?
+    public var pluginExtraJSON: String?
     public var title: String
     public var artists: [String]
     public var album: String
@@ -175,6 +177,8 @@ public struct MusicTrack: Identifiable, Codable, Hashable, Sendable {
         sourceKind: MusicSourceKind,
         sourceID: String,
         pluginID: String? = nil,
+        pluginName: String? = nil,
+        pluginExtraJSON: String? = nil,
         title: String,
         artists: [String],
         album: String = "",
@@ -191,6 +195,8 @@ public struct MusicTrack: Identifiable, Codable, Hashable, Sendable {
         self.sourceKind = sourceKind
         self.sourceID = sourceID
         self.pluginID = pluginID
+        self.pluginName = pluginName
+        self.pluginExtraJSON = pluginExtraJSON
         self.title = title
         self.artists = artists
         self.album = album
@@ -210,8 +216,13 @@ public struct MusicTrack: Identifiable, Codable, Hashable, Sendable {
     }
 
     public var sourceLabel: String {
-        if sourceKind == .plugin, let pid = pluginID, !pid.isEmpty {
-            return pid
+        if sourceKind == .plugin {
+            if let pname = pluginName, !pname.isEmpty {
+                return pname
+            }
+            if let pid = pluginID, !pid.isEmpty {
+                return pid
+            }
         }
         return sourceKind.displayName
     }
@@ -220,9 +231,13 @@ public struct MusicTrack: Identifiable, Codable, Hashable, Sendable {
         Self.normalizeToken("\(title) \(artists.first ?? "")")
     }
 
+    public static func toSimplifiedChinese(_ raw: String) -> String {
+        raw.applyingTransform(StringTransform(rawValue: "Traditional-Simplified"), reverse: false) ?? raw
+    }
+
     public static func normalizeToken(_ raw: String) -> String {
-        let lower = raw.lowercased()
-        let stripped = lower.replacingOccurrences(of: "\\([^)]*\\)|（[^）]*）|\\[[^\\]]*\\]", with: "", options: .regularExpression)
+        let simplified = toSimplifiedChinese(raw).lowercased()
+        let stripped = simplified.replacingOccurrences(of: "\\([^)]*\\)|（[^）]*）|\\[[^\\]]*\\]|【[^】]*】|《|》", with: "", options: .regularExpression)
         let scalars = stripped.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || $0.value > 0x2E80 }
         return String(String.UnicodeScalarView(scalars))
     }
@@ -616,6 +631,42 @@ public struct MusicDrawerToolConfig: Identifiable, Codable, Equatable, Sendable 
     }
 }
 
+public enum BuiltinMusicSourceKind: String, Codable, CaseIterable, Sendable {
+    case gdJoox = "gd_joox"
+    case gdNetease = "gd_netease"
+    case bilibiliAudio = "bilibili_audio"
+
+    public var pluginID: String { "builtin_\(rawValue)" }
+
+    public var defaultName: String {
+        switch self {
+        case .gdJoox: return "JOOX 无损曲库（周杰伦/全网）"
+        case .gdNetease: return "网易云 VIP 解锁（无损/320k）"
+        case .bilibiliAudio: return "哔哩哔哩原声（全网兜底）"
+        }
+    }
+
+    public var formatSubtitle: String {
+        switch self {
+        case .gdJoox: return "内置免费源 · 支持周杰伦/港台/无损 FLAC"
+        case .gdNetease: return "内置免费源 · 解锁网易云 VIP 完整版"
+        case .bilibiliAudio: return "内置免费源 · 直连 B 站原声无频率限制"
+        }
+    }
+
+    public func makeDefaultRecord() -> MusicPluginRecord {
+        MusicPluginRecord(
+            id: pluginID,
+            name: defaultName,
+            sourceURL: "builtin://\(rawValue)",
+            scriptBody: "",
+            isEnabled: true,
+            isLXFormat: false,
+            builtinKind: self
+        )
+    }
+}
+
 public struct MusicPluginRecord: Identifiable, Codable, Equatable, Sendable {
     public let id: String
     public var name: String
@@ -623,7 +674,17 @@ public struct MusicPluginRecord: Identifiable, Codable, Equatable, Sendable {
     public var scriptBody: String
     public var isEnabled: Bool
     public var isLXFormat: Bool
+    public var builtinKind: BuiltinMusicSourceKind?
     public var addedAt: Date
+
+    public var isBuiltin: Bool { builtinKind != nil }
+
+    public var formatBadge: String {
+        if let builtinKind {
+            return builtinKind.formatSubtitle
+        }
+        return isLXFormat ? "LX Music 脚本" : "MusicFree 脚本"
+    }
 
     public init(
         id: String = UUID().uuidString,
@@ -632,6 +693,7 @@ public struct MusicPluginRecord: Identifiable, Codable, Equatable, Sendable {
         scriptBody: String,
         isEnabled: Bool = true,
         isLXFormat: Bool = false,
+        builtinKind: BuiltinMusicSourceKind? = nil,
         addedAt: Date = Date()
     ) {
         self.id = id
@@ -640,6 +702,7 @@ public struct MusicPluginRecord: Identifiable, Codable, Equatable, Sendable {
         self.scriptBody = scriptBody
         self.isEnabled = isEnabled
         self.isLXFormat = isLXFormat
+        self.builtinKind = builtinKind
         self.addedAt = addedAt
     }
 }

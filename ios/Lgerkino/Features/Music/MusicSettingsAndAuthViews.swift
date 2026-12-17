@@ -11,6 +11,7 @@ import UIKit
 struct MusicSettingsSheet: View {
     @EnvironmentObject private var container: AppContainer
     @ObservedObject var coordinator: MusicPlayerCoordinator
+    @ObservedObject private var store: MusicStore
     let palette: MusicCanvasPalette
     let onPlayLocalOrCloudTrack: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -19,6 +20,17 @@ struct MusicSettingsSheet: View {
     @State private var showingPlugins: Bool = false
     @State private var showingLocalAndCloud: Bool = false
     @State private var cacheSizeText: String = ""
+
+    init(
+        coordinator: MusicPlayerCoordinator,
+        palette: MusicCanvasPalette,
+        onPlayLocalOrCloudTrack: @escaping () -> Void
+    ) {
+        self.coordinator = coordinator
+        self._store = ObservedObject(wrappedValue: coordinator.store)
+        self.palette = palette
+        self.onPlayLocalOrCloudTrack = onPlayLocalOrCloudTrack
+    }
 
     private let storefronts: [(String, String)] = [
         ("cn", "中国大陆"), ("hk", "中国香港"), ("tw", "中国台湾"), ("us", "美国"), ("jp", "日本")
@@ -67,10 +79,10 @@ struct MusicSettingsSheet: View {
                         showingPlugins = true
                     } label: {
                         HStack {
-                            Text("自导入脚本音源")
+                            Text("音源与脚本管理")
                                 .foregroundStyle(.primary)
                             Spacer()
-                            Text("\(coordinator.store.plugins.filter(\.isEnabled).count) 已启用")
+                            Text("\(store.plugins.filter(\.isEnabled).count) 已启用")
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -374,110 +386,255 @@ struct NeteaseLoginSheet: View {
     #endif
 }
 
-// MARK: - Community Script Plugin Manager Sheet (MusicFree / LX Music)
+// MARK: - Community Script & Built-in Source Manager Sheet (MusicFree / LX Music)
 
 struct MusicPluginManagerSheet: View {
     @ObservedObject var coordinator: MusicPlayerCoordinator
+    @ObservedObject private var store: MusicStore
     let palette: MusicCanvasPalette
     @Environment(\.dismiss) private var dismiss
 
     @State private var urlInput: String = ""
+    @State private var customNameInput: String = ""
     @State private var isImporting: Bool = false
     @State private var message: String?
+
+    @State private var renamingPlugin: MusicPluginRecord?
+    @State private var renameDraft: String = ""
+    @State private var deletingPlugin: MusicPluginRecord?
+
+    init(coordinator: MusicPlayerCoordinator, palette: MusicCanvasPalette) {
+        self.coordinator = coordinator
+        self._store = ObservedObject(wrappedValue: coordinator.store)
+        self.palette = palette
+    }
 
     var body: some View {
         NavigationStack {
             List {
-                Section("导入插件脚本（兼容 MusicFree / LX 格式）") {
-                    TextField("粘贴 .js 插件链接", text: $urlInput)
+                Section {
+                    TextField("自定义名称（可选，留空自动识别）", text: $customNameInput)
+                        .autocorrectionDisabled()
+                    TextField("粘贴 .js 插件链接或 plugins.json 订阅", text: $urlInput)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
+                        .keyboardType(.URL)
                     Button {
                         importFromURL()
                     } label: {
-                        HStack {
+                        HStack(spacing: 8) {
                             if isImporting { ProgressView() }
-                            Text(isImporting ? "正在拉取脚本…" : "从链接导入脚本")
+                            Text(isImporting ? "正在拉取脚本…" : "从链接导入脚本 / 订阅")
                         }
                     }
                     .disabled(isImporting || urlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                     #if canImport(UIKit)
-                    Button("从剪贴板直接导入 JS 脚本内容") {
-                        if let paste = UIPasteboard.general.string, !paste.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            let rec = MusicPluginRuntime.makeRecord(from: paste)
-                            coordinator.store.upsertPlugin(rec)
-                            message = "已导入：\(rec.name)"
-                        } else {
-                            message = "剪贴板为空"
-                        }
+                    Button("从剪贴板导入 JS 脚本或链接") {
+                        importFromClipboard()
                     }
+                    .disabled(isImporting)
                     #endif
+                } header: {
+                    Text("导入插件脚本（兼容 MusicFree / LX 格式）")
+                } footer: {
+                    Text("已内置 JOOX 无损曲库、网易云 VIP 解锁与 B 站原声，支持直接播放周杰伦等热门曲目；换源时自动剔除钢琴版与翻唱。")
                 }
 
                 if let message {
                     Section {
-                        Text(message).font(.footnote).foregroundStyle(.secondary)
+                        Text(message)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
                 }
 
-                Section("已安装音源脚本（\(coordinator.store.plugins.count)）") {
-                    if coordinator.store.plugins.isEmpty {
-                        Text("仅提供本地脚本加载框架，不内置第三方源。导入后将自动参与灰歌换源与跨源搜索。")
+                Section {
+                    if store.plugins.isEmpty {
+                        Text("当前没有音源，可点击下方恢复内置免费音源，或导入自定义脚本。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     } else {
-                        ForEach(coordinator.store.plugins) { plugin in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(plugin.name)
-                                    Text(plugin.isLXFormat ? "LX 格式" : "MusicFree 格式")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Toggle("", isOn: Binding(
-                                    get: { plugin.isEnabled },
-                                    set: { _ in coordinator.store.togglePlugin(id: plugin.id) }
-                                ))
-                                .labelsHidden()
-                            }
+                        ForEach(store.plugins) { plugin in
+                            pluginRow(plugin)
                         }
                         .onDelete { offsets in
-                            for idx in offsets {
-                                let id = coordinator.store.plugins[idx].id
-                                coordinator.store.deletePlugin(id: id)
+                            let ids = offsets.compactMap { idx in
+                                store.plugins.indices.contains(idx) ? store.plugins[idx].id : nil
+                            }
+                            for id in ids {
+                                store.deletePlugin(id: id)
                             }
                         }
                     }
+
+                    if store.missingBuiltinPluginCount > 0 {
+                        Button {
+                            store.restoreBuiltinPlugins()
+                            message = "已恢复内置免费音源"
+                        } label: {
+                            Label("恢复内置免费音源（\(store.missingBuiltinPluginCount)）", systemImage: "arrow.counterclockwise")
+                        }
+                    }
+                } header: {
+                    Text("已安装音源（\(store.plugins.count)）")
                 }
             }
-            .navigationTitle("脚本音源管理")
+            .navigationTitle("音源与脚本管理")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
                 }
             }
+            .alert("重命名音源", isPresented: Binding(
+                get: { renamingPlugin != nil },
+                set: { if !$0 { renamingPlugin = nil } }
+            )) {
+                TextField("输入音源名称", text: $renameDraft)
+                Button("取消", role: .cancel) {
+                    renamingPlugin = nil
+                }
+                Button("保存") {
+                    if let target = renamingPlugin {
+                        store.renamePlugin(id: target.id, newName: renameDraft)
+                        message = "已重命名为：\(renameDraft.trimmingCharacters(in: .whitespacesAndNewlines))"
+                    }
+                    renamingPlugin = nil
+                }
+            } message: {
+                Text("给该音源设置一个便于识别的名称")
+            }
+            .alert("删除音源", isPresented: Binding(
+                get: { deletingPlugin != nil },
+                set: { if !$0 { deletingPlugin = nil } }
+            )) {
+                Button("取消", role: .cancel) {
+                    deletingPlugin = nil
+                }
+                Button("删除", role: .destructive) {
+                    if let target = deletingPlugin {
+                        store.deletePlugin(id: target.id)
+                        message = "已删除：\(target.name)"
+                    }
+                    deletingPlugin = nil
+                }
+            } message: {
+                if let target = deletingPlugin {
+                    Text("确定要删除「\(target.name)」吗？\(target.isBuiltin ? "内置音源可随时一键恢复。" : "")")
+                }
+            }
         }
         .preferredColorScheme(palette.preferredColorScheme)
     }
 
+    private func pluginRow(_ plugin: MusicPluginRecord) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(plugin.name)
+                        .font(.system(size: 15, weight: .medium))
+                        .lineLimit(1)
+                    if plugin.isBuiltin {
+                        Text("内置")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Color(hex: 0xC96442), in: Capsule())
+                    }
+                }
+                Text(plugin.formatBadge)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                renameDraft = plugin.name
+                renamingPlugin = plugin
+            } label: {
+                Image(systemName: "pencil")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("重命名")
+
+            Button {
+                deletingPlugin = plugin
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.red.opacity(0.85))
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("删除")
+
+            Toggle("", isOn: Binding(
+                get: { plugin.isEnabled },
+                set: { newValue in
+                    store.setPluginEnabled(id: plugin.id, isEnabled: newValue)
+                }
+            ))
+            .labelsHidden()
+        }
+        .padding(.vertical, 2)
+    }
+
     private func importFromURL() {
+        let targetURL = urlInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !targetURL.isEmpty else { return }
+        let preferred = customNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
         isImporting = true
         message = nil
         Task {
             defer { isImporting = false }
             do {
-                let rec = try await coordinator.pluginRuntime.fetchScript(from: urlInput)
-                coordinator.store.upsertPlugin(rec)
+                var records = try await coordinator.pluginRuntime.fetchScripts(from: targetURL)
+                if records.count == 1 && !preferred.isEmpty {
+                    records[0].name = preferred
+                }
+                for rec in records {
+                    store.upsertPlugin(rec)
+                }
                 urlInput = ""
-                message = "已成功导入脚本：\(rec.name)"
+                customNameInput = ""
+                if records.count == 1, let first = records.first {
+                    message = "已成功导入：\(first.name)"
+                } else {
+                    message = "已成功从订阅导入 \(records.count) 个音源脚本"
+                }
             } catch {
                 message = "导入失败：\(error.localizedDescription)"
             }
         }
     }
+
+    #if canImport(UIKit)
+    private func importFromClipboard() {
+        guard let paste = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !paste.isEmpty else {
+            message = "剪贴板为空"
+            return
+        }
+        if (paste.hasPrefix("http://") || paste.hasPrefix("https://")) && !paste.contains("\n") {
+            urlInput = paste
+            importFromURL()
+            return
+        }
+        let preferred = customNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rec = MusicPluginRuntime.makeRecord(from: paste, preferredName: preferred.isEmpty ? nil : preferred)
+        store.upsertPlugin(rec)
+        customNameInput = ""
+        message = "已导入：\(rec.name)"
+    }
+    #endif
 }
 
 // MARK: - Pure Monochrome Lyric Share Card Generator

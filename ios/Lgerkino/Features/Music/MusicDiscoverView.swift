@@ -442,19 +442,44 @@ struct MusicDiscoverView: View {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return }
         isSearching = true
+        let enabledPlugins = coordinator.store.plugins.filter { $0.isEnabled && !$0.isLXFormat }
+        let storefront = coordinator.store.config.appleStorefront
         Task {
             defer { isSearching = false }
-            async let ncmTask = try? coordinator.netease.searchTracks(keyword: query, limit: 15)
-            async let appleTask = try? coordinator.appleCatalog.searchTracks(keyword: query, country: coordinator.store.config.appleStorefront, limit: 12)
+            async let ncmTask = try? coordinator.netease.searchTracks(keyword: query, limit: 12)
+            async let appleTask = try? coordinator.appleCatalog.searchTracks(keyword: query, country: storefront, limit: 12)
 
-            var combined: [MusicTrack] = []
-            if let ncm = await ncmTask { combined.append(contentsOf: ncm) }
-            if let ap = await appleTask { combined.append(contentsOf: ap) }
-            for plugin in coordinator.store.plugins where plugin.isEnabled {
-                let pRes = await coordinator.pluginRuntime.search(keyword: query, plugin: plugin)
-                combined.append(contentsOf: pRes.prefix(8))
+            // Search enabled plugins concurrently (prioritizing JOOX lossless & user scripts, keeping Bilibili secondary)
+            let pluginTracks: [MusicTrack] = await withTaskGroup(of: (Int, [MusicTrack]).self) { group in
+                for (idx, plugin) in enabledPlugins.enumerated() {
+                    // Avoid redundant GD NetEase search in Discover since native NetEase already searches
+                    if plugin.builtinKind == .gdNetease { continue }
+                    group.addTask {
+                        let res = await coordinator.pluginRuntime.search(keyword: query, plugin: plugin)
+                        return (idx, Array(res.prefix(10)))
+                    }
+                }
+                var collected: [(Int, [MusicTrack])] = []
+                for await pair in group {
+                    collected.append(pair)
+                }
+                return collected.sorted { $0.0 < $1.0 }.flatMap(\.1)
             }
-            searchResults = combined
+
+            let queryAnchor = MusicTrack(sourceKind: .appleMusic, sourceID: "query", title: query, artists: [])
+            var combined: [MusicTrack] = []
+            // Put JOOX & custom music plugin tracks first (directly playable full studio audio including Jay Chou)
+            let primaryPlugins = pluginTracks.filter { $0.pluginID != BuiltinMusicSourceKind.bilibiliAudio.pluginID }
+            let bilibiliPlugins = pluginTracks.filter { $0.pluginID == BuiltinMusicSourceKind.bilibiliAudio.pluginID }
+
+            combined.append(contentsOf: primaryPlugins)
+            if let ap = await appleTask { combined.append(contentsOf: ap) }
+            if let ncm = await ncmTask { combined.append(contentsOf: ncm) }
+            combined.append(contentsOf: bilibiliPlugins)
+
+            // Filter out unwanted piano/cover/karaoke/DJ/tutorial clutter unless the user explicitly searched for them
+            let filtered = combined.filter { !MusicSourceRouter.isUnwantedDerivative(candidate: $0, for: queryAnchor) }
+            searchResults = filtered.isEmpty ? combined : filtered
         }
     }
 

@@ -59,6 +59,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private var player: AVPlayer?
     private var timeObserverToken: Any?
     private var endObserver: NSObjectProtocol?
+    private var itemStatusObserver: NSKeyValueObservation?
     private var resolveTask: Task<Void, Never>?
     private var lyricTask: Task<Void, Never>?
     private var artworkTask: Task<Void, Never>?
@@ -561,9 +562,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 self.refreshNowPlayingArtwork(for: self.queue[self.currentIndex])
             }
 
-            // Load YRC/LRC lyrics in parallel
+            // Load YRC/LRC lyrics in parallel (supports NetEase YRC + built-in JOOX synced LRC)
             let matchedNcmID = resolved.matchedTrack?.sourceKind == .netease ? resolved.matchedTrack?.sourceID : nil
-            self.loadLyrics(for: track, matchedNeteaseID: matchedNcmID)
+            self.loadLyrics(for: track, matchedNeteaseID: matchedNcmID, matchedTrack: resolved.matchedTrack)
 
             // Cache stream in background if remote & non-trial
             if !resolved.isTrial && !resolved.url.isFileURL {
@@ -647,6 +648,17 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 self?.nextTrack(userInitiated: false)
             }
         }
+
+        itemStatusObserver = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
+            if observedItem.status == .failed {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.isBuffering = false
+                    self.isPlaying = false
+                    self.showBanner("当前音源无法播放，长按封面可手动换源")
+                }
+            }
+        }
     }
 
     private func teardownObservers() {
@@ -658,9 +670,11 @@ public final class MusicPlayerCoordinator: ObservableObject {
             NotificationCenter.default.removeObserver(endObserver)
             self.endObserver = nil
         }
+        itemStatusObserver?.invalidate()
+        itemStatusObserver = nil
     }
 
-    private func loadLyrics(for track: MusicTrack, matchedNeteaseID: String?) {
+    private func loadLyrics(for track: MusicTrack, matchedNeteaseID: String?, matchedTrack: MusicTrack? = nil) {
         lyricTask?.cancel()
         lyricTask = Task { [weak self] in
             guard let self else { return }
@@ -675,8 +689,18 @@ public final class MusicPlayerCoordinator: ObservableObject {
                     targetSongID = best.sourceID
                 }
             }
-            guard let songID = targetSongID, !Task.isCancelled else { return }
-            if let doc = try? await self.netease.fetchLyrics(songID: songID), !Task.isCancelled {
+            if let songID = targetSongID, !Task.isCancelled,
+               let doc = try? await self.netease.fetchLyrics(songID: songID),
+               !doc.lines.isEmpty, !Task.isCancelled {
+                self.lyrics = doc
+                return
+            }
+            guard !Task.isCancelled else { return }
+            let builtinCandidate = (matchedTrack?.sourceKind == .plugin ? matchedTrack : nil)
+                ?? (track.sourceKind == .plugin ? track : nil)
+            if let builtinCandidate,
+               let doc = await self.pluginRuntime.fetchBuiltinLyrics(for: builtinCandidate),
+               !Task.isCancelled {
                 self.lyrics = doc
             }
         }

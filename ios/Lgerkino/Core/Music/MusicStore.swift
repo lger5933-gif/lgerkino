@@ -16,6 +16,7 @@ public struct MusicStoreDocument: Codable, Sendable {
     public var lastTrackIndex: Int
     public var lastPlaybackPosition: TimeInterval
     public var lastWasPrivateFM: Bool
+    public var dismissedBuiltinPluginIDs: Set<String>?
 
     public static let empty = MusicStoreDocument(
         playlists: [],
@@ -28,7 +29,8 @@ public struct MusicStoreDocument: Codable, Sendable {
         lastQueue: [],
         lastTrackIndex: 0,
         lastPlaybackPosition: 0,
-        lastWasPrivateFM: false
+        lastWasPrivateFM: false,
+        dismissedBuiltinPluginIDs: []
     )
 }
 
@@ -51,6 +53,12 @@ public final class MusicStore: ObservableObject {
     private let autoCacheDirectory: URL
     private let fm = FileManager.default
     private let persistQueue = DispatchQueue(label: "com.lgerkino.music.store.io", qos: .utility)
+    private var persistWorkItem: DispatchWorkItem?
+
+    public var missingBuiltinPluginCount: Int {
+        let existingIDs = Set(document.plugins.map(\.id))
+        return BuiltinMusicSourceKind.allCases.filter { !existingIDs.contains($0.pluginID) }.count
+    }
 
     public static let supportedAudioExtensions: Set<String> = [
         "mp3", "flac", "m4a", "aac", "wav", "alac", "aiff", "ogg", "opus", "ape", "wv", "dsf", "dff"
@@ -80,15 +88,35 @@ public final class MusicStore: ObservableObject {
         } else {
             self.document = .empty
         }
+
+        seedMissingBuiltinPluginsIfNeeded()
+    }
+
+    private func seedMissingBuiltinPluginsIfNeeded() {
+        let dismissed = document.dismissedBuiltinPluginIDs ?? []
+        let existingIDs = Set(document.plugins.map(\.id))
+        var toInsert: [MusicPluginRecord] = []
+        for kind in BuiltinMusicSourceKind.allCases {
+            if !existingIDs.contains(kind.pluginID) && !dismissed.contains(kind.pluginID) {
+                toInsert.append(kind.makeDefaultRecord())
+            }
+        }
+        if !toInsert.isEmpty {
+            document.plugins.insert(contentsOf: toInsert, at: 0)
+            persist()
+        }
     }
 
     private func persist() {
         let snapshot = document
         let targetURL = documentURL
-        persistQueue.async {
+        persistWorkItem?.cancel()
+        let item = DispatchWorkItem {
             guard let data = try? JSONEncoder().encode(snapshot) else { return }
             try? data.write(to: targetURL, options: .atomic)
         }
+        persistWorkItem = item
+        persistQueue.asyncAfter(deadline: .now() + 0.18, execute: item)
     }
 
     // MARK: - Config
@@ -189,8 +217,15 @@ public final class MusicStore: ObservableObject {
         if let idx = document.plugins.firstIndex(where: { $0.id == plugin.id || ($0.sourceURL != nil && $0.sourceURL == plugin.sourceURL) }) {
             document.plugins[idx] = plugin
         } else {
-            document.plugins.insert(plugin, at: 0)
+            document.plugins.append(plugin)
         }
+        persist()
+    }
+
+    public func setPluginEnabled(id: String, isEnabled: Bool) {
+        guard let idx = document.plugins.firstIndex(where: { $0.id == id }) else { return }
+        guard document.plugins[idx].isEnabled != isEnabled else { return }
+        document.plugins[idx].isEnabled = isEnabled
         persist()
     }
 
@@ -200,9 +235,37 @@ public final class MusicStore: ObservableObject {
         persist()
     }
 
+    public func renamePlugin(id: String, newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let idx = document.plugins.firstIndex(where: { $0.id == id }) else { return }
+        document.plugins[idx].name = trimmed
+        persist()
+    }
+
     public func deletePlugin(id: String) {
+        if let removed = document.plugins.first(where: { $0.id == id }), removed.isBuiltin {
+            var dismissed = document.dismissedBuiltinPluginIDs ?? []
+            dismissed.insert(removed.id)
+            document.dismissedBuiltinPluginIDs = dismissed
+        }
         document.plugins.removeAll { $0.id == id }
         persist()
+    }
+
+    public func restoreBuiltinPlugins() {
+        document.dismissedBuiltinPluginIDs = []
+        let existingIDs = Set(document.plugins.map(\.id))
+        var toInsert: [MusicPluginRecord] = []
+        for kind in BuiltinMusicSourceKind.allCases {
+            if !existingIDs.contains(kind.pluginID) {
+                toInsert.append(kind.makeDefaultRecord())
+            }
+        }
+        if !toInsert.isEmpty {
+            document.plugins.insert(contentsOf: toInsert, at: 0)
+            persist()
+        }
     }
 
     // MARK: - Local File Import (via Files App)
