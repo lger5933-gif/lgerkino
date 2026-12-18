@@ -114,7 +114,7 @@ struct VodDetailView: View {
             ObsidianBackdrop(accentIntensity: 0.85)
 
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
+                LazyVStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
                     heroHeader
 
                     VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
@@ -140,6 +140,7 @@ struct VodDetailView: View {
                 }
             }
             .ignoresSafeArea(edges: .top)
+            .kinoSoftScrollEdge(edges: .top)
 
             if isResolvingPlayURL {
                 resolvingOverlay
@@ -772,11 +773,17 @@ struct VodDetailView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 10)
-                            .kinoGlassCard(
-                                cornerRadius: KinoTheme.Radius.small,
-                                tintOpacity: isLastWatched ? 0.84 : 0.62,
-                                highlighted: isLastWatched
+                            .background(
+                                RoundedRectangle(cornerRadius: KinoTheme.Radius.small, style: .continuous)
+                                    .fill(isLastWatched ? KinoTheme.Palette.amberGlow : KinoTheme.Palette.surface)
                             )
+                            .overlay {
+                                RoundedRectangle(cornerRadius: KinoTheme.Radius.small, style: .continuous)
+                                    .strokeBorder(
+                                        isLastWatched ? KinoTheme.Palette.amberStroke : KinoTheme.Palette.hairline,
+                                        lineWidth: isLastWatched ? 0.8 : 0.55
+                                    )
+                            }
                         }
                         .buttonStyle(KinoPressButtonStyle(scale: 0.95))
                     }

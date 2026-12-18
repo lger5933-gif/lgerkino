@@ -318,11 +318,17 @@ public struct KinoRatingBadgeRow: View {
     public var body: some View {
         let shown = Array(values.prefix(max(0, limit)))
         if !shown.isEmpty {
-            let row = ViewThatFits(in: .horizontal) {
-                ForEach((1...shown.count).reversed(), id: \.self) { count in
-                    HStack(spacing: size * 0.62) {
-                        ForEach(shown.prefix(count)) { badgeValue in
-                            KinoRatingBadge(value: badgeValue, size: size)
+            let row = Group {
+                if shown.count == 1 {
+                    KinoRatingBadge(value: shown[0], size: size)
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        ForEach((1...shown.count).reversed(), id: \.self) { count in
+                            HStack(spacing: size * 0.62) {
+                                ForEach(shown.prefix(count)) { badgeValue in
+                                    KinoRatingBadge(value: badgeValue, size: size)
+                                }
+                            }
                         }
                     }
                 }
@@ -330,21 +336,20 @@ public struct KinoRatingBadgeRow: View {
             .accessibilityElement(children: .combine)
 
             if onPicture {
+                // Zero-blur translucent cinema pill (avoids per-card live `.ultraThinMaterial`
+                // offscreen backdrop passes inside scrolling shelves while staying crisp over artwork).
                 row
                     .environment(\.colorScheme, .dark)
                     .foregroundStyle(.white)
-                    .padding(.horizontal, max(10, size * 0.86))
-                    .padding(.vertical, max(5.5, size * 0.46))
-                    .background {
-                        ZStack {
-                            Rectangle().fill(.ultraThinMaterial)
-                            Color.black.opacity(0.56)
-                        }
-                        .clipShape(Capsule(style: .continuous))
-                    }
+                    .padding(.horizontal, max(9, size * 0.80))
+                    .padding(.vertical, max(4.5, size * 0.42))
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(Color(hex: 0x0B0C10).opacity(0.72))
+                    )
                     .overlay {
                         Capsule(style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
+                            .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
                     }
             } else {
                 row
@@ -384,31 +389,24 @@ public struct KinoCardFactsLine: View {
     }
 
     public var body: some View {
-        let badges = Array(values.prefix(2))
+        let primaryBadge = values.first
         let cleaned = facts.filter { !$0.isEmpty }
-        let shownFacts = (firstFactOnly && !badges.isEmpty) ? Array(cleaned.prefix(1)) : cleaned
+        let shownFacts = (firstFactOnly && primaryBadge != nil) ? Array(cleaned.prefix(1)) : cleaned
 
-        if badges.isEmpty {
-            factsText(shownFacts).lineLimit(1)
-        } else {
-            ViewThatFits(in: .horizontal) {
-                ForEach(Self.candidates(shownFacts.count, badges.count, keepsFacts: keepsFacts), id: \.self) { pair in
-                    HStack(spacing: size * 0.36) {
-                        if pair[0] > 0 {
-                            factsText(Array(shownFacts.prefix(pair[0])) + [""]).fixedSize()
-                        }
-                        badgesRow(Array(badges.prefix(pair[1])))
-                    }
-                }
-
-                if keepsFacts, !shownFacts.isEmpty {
-                    HStack(spacing: size * 0.36) {
-                        factsText(shownFacts).lineLimit(1)
-                        badgesRow(Array(badges.prefix(1)))
-                    }
-                } else {
-                    factsText(shownFacts).lineLimit(1)
-                }
+        // Single-pass zero-backtracking layout (eliminates 5-6 branch `ViewThatFits` multi-pass
+        // measurement on every scrolling poster card across Discover, Calendar, and SeeAll grids).
+        HStack(spacing: size * 0.38) {
+            if !shownFacts.isEmpty {
+                factsText(primaryBadge == nil ? shownFacts : shownFacts + [""])
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(0)
+            }
+            if let badge = primaryBadge {
+                KinoRatingBadge(value: badge, size: size)
+                    .foregroundStyle(badgeColor)
+                    .fixedSize()
+                    .layoutPriority(1)
             }
         }
     }
@@ -433,15 +431,5 @@ public struct KinoCardFactsLine: View {
         Text(parts.joined(separator: " · ").trimmingCharacters(in: .whitespaces))
             .font(.system(size: size, weight: .medium, design: .rounded).monospacedDigit())
             .foregroundStyle(factsColor)
-    }
-
-    private func badgesRow(_ items: [DiscoverRatingValue]) -> some View {
-        HStack(spacing: size * 0.52) {
-            ForEach(items) { badge in
-                KinoRatingBadge(value: badge, size: size)
-            }
-        }
-        .foregroundStyle(badgeColor)
-        .fixedSize()
     }
 }

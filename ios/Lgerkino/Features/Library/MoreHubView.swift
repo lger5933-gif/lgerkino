@@ -41,7 +41,7 @@ struct MoreHubView: View {
     var body: some View {
         NavigationStack(path: $navPath) {
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
+                LazyVStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
                     header
                     quickLibraryCards
                     contentGroup
@@ -57,6 +57,7 @@ struct MoreHubView: View {
                 .kinoDockClearance(sidebar: 52, extra: 34)
                 .frame(maxWidth: .infinity)
             }
+            .kinoSoftScrollEdge()
             .kinoPageEntrance(offsetY: 8)
             .readViewportWidth($viewportWidth)
             .background(ObsidianBackdrop(accentIntensity: 0.85))

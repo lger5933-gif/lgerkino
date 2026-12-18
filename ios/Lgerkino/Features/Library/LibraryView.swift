@@ -5,7 +5,7 @@ struct LibraryView: View {
     @EnvironmentObject private var container: AppContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
-    @State private var cacheSizeLabel: String = KinoImageCache.shared.formattedDiskCacheSize()
+    @State private var cacheSizeLabel: String = "计算中…"
     @State private var cacheCleaned: Bool = false
     @State private var viewportWidth: CGFloat = 393
 
@@ -23,7 +23,7 @@ struct LibraryView: View {
 
     var body: some View {
         ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
+            LazyVStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
                 header
                 quickLibraryCards
                 appearanceCard
@@ -48,10 +48,14 @@ struct LibraryView: View {
             .kinoDockClearance(sidebar: 36, extra: 0)
             .frame(maxWidth: .infinity)
         }
+        .kinoSoftScrollEdge()
         .readViewportWidth($viewportWidth)
-        .onAppear {
-            cacheSizeLabel = KinoImageCache.shared.formattedDiskCacheSize()
+        .task {
             cacheCleaned = false
+            let sizeText = await Task.detached(priority: .utility) {
+                KinoImageCache.shared.formattedDiskCacheSize()
+            }.value
+            cacheSizeLabel = sizeText
         }
         .background(ObsidianBackdrop(accentIntensity: 0.85))
         .sheet(isPresented: $showingHistorySheet) {

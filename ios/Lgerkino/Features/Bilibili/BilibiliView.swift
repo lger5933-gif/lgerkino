@@ -113,7 +113,7 @@ struct BilibiliView: View {
 
     private var bilibiliScrollBody: some View {
         ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
+            LazyVStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
                 topBar
                 feedFilterBar
 
@@ -127,6 +127,7 @@ struct BilibiliView: View {
             .padding(.top, 10)
             .kinoDockClearance(sidebar: 52, extra: 26)
         }
+        .kinoSoftScrollEdge()
         .kinoPageEntrance(offsetY: 8)
         .readViewportWidth($viewportWidth)
         .refreshable {
@@ -180,7 +181,7 @@ struct BilibiliView: View {
 
             Spacer(minLength: 6)
 
-            // Dedicated Bilibili Search Button
+            // Dedicated Bilibili Search Button (liveBlur: false inside ScrollView for locked 120Hz scrolling)
             Button {
                 KinoHaptics.shared.tap()
                 pushBiliSearch()
@@ -189,7 +190,7 @@ struct BilibiliView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
                     .frame(width: 36, height: 36)
-                    .kinoGlassCard(cornerRadius: 18, tintOpacity: 0.68, liveBlur: true)
+                    .kinoGlassCard(cornerRadius: 18, tintOpacity: 0.68, liveBlur: false)
             }
             .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
 
@@ -200,7 +201,7 @@ struct BilibiliView: View {
             } label: {
                 HStack(spacing: 7) {
                     if let prof = bili.profile, bili.isAuthenticated {
-                        KinoPosterImage(urlString: prof.face, cornerRadius: 11, placeholderIcon: "person.crop.circle")
+                        KinoPosterImage(urlString: prof.face, cornerRadius: 11, placeholderIcon: "person.crop.circle", maxPixelSize: 160)
                             .frame(width: 22, height: 22)
                             .clipShape(Circle())
                         Text(prof.uname)
@@ -223,7 +224,7 @@ struct BilibiliView: View {
                     cornerRadius: KinoTheme.Radius.pill,
                     tintOpacity: 0.68,
                     highlighted: bili.isAuthenticated,
-                    liveBlur: true
+                    liveBlur: false
                 )
             }
             .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))

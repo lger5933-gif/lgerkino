@@ -113,6 +113,11 @@ struct DiscoverView: View {
                 isRegular: horizontalSizeClass == .regular
             )
             let stageHeight = heroStageHeight
+            let isDaylight = glassTheme == .daylight
+            let activeShelves = visibleShelves.compactMap { shelf -> (DiscoverShelfKind, [DiscoverItem])? in
+                let items = itemsForShelf(shelf)
+                return items.isEmpty ? nil : (shelf, items)
+            }
 
             ZStack(alignment: .top) {
                 ObsidianBackdrop(accentIntensity: 0.72)
@@ -128,48 +133,46 @@ struct DiscoverView: View {
                 )
 
                 ScrollView(showsIndicators: false) {
+                    // Single flat LazyVStack (no nested LazyVStack!) so shelves truly virtualize on vertical scroll.
                     LazyVStack(alignment: .leading, spacing: 0) {
                         heroPosterStageOverlay(hPad: hPad, stageHeight: stageHeight)
-                            .background(
-                                GeometryReader { geo in
-                                    Color.clear.preference(
-                                        key: KinoHeroScrollOffsetKey.self,
-                                        value: geo.frame(in: .named("discoverScroll")).minY
-                                    )
-                                }
-                            )
+                            .kinoLegacyScrollOffsetProbe(coordinateSpace: "discoverScroll")
 
-                        LazyVStack(alignment: .leading, spacing: 26) {
-                            if discover.isLoading && discover.shelfItems.isEmpty {
-                                loadingPlaceholderSection
-                            } else if let err = discover.lastError, discover.shelfItems.isEmpty {
-                                errorPlaceholderSection(err)
-                            }
-
-                            ForEach(visibleShelves) { shelf in
-                                let items = itemsForShelf(shelf)
-                                if !items.isEmpty {
-                                    shelfRow(shelf: shelf, items: items)
-                                }
-                            }
-
-                            footerControlsSection
-                                .padding(.horizontal, hPad)
+                        if isDaylight {
+                            KinoTopRoundedShape(radius: 26)
+                                .fill(KinoTheme.Palette.canvas)
+                                .frame(height: 24)
+                                .padding(.top, -20)
                         }
-                        .padding(.top, glassTheme == .daylight ? 24 : 18)
-                        .kinoDockClearance(sidebar: 36, extra: 4)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background {
-                            if glassTheme == .daylight {
-                                KinoTopRoundedShape(radius: 26)
-                                    .fill(KinoTheme.Palette.canvas)
-                            }
+
+                        if discover.isLoading && discover.shelfItems.isEmpty {
+                            loadingPlaceholderSection
+                                .padding(.top, isDaylight ? 2 : 18)
+                                .frame(maxWidth: .infinity)
+                                .background(isDaylight ? KinoTheme.Palette.canvas : Color.clear)
+                        } else if let err = discover.lastError, discover.shelfItems.isEmpty {
+                            errorPlaceholderSection(err)
+                                .padding(.top, isDaylight ? 2 : 18)
+                                .frame(maxWidth: .infinity)
+                                .background(isDaylight ? KinoTheme.Palette.canvas : Color.clear)
                         }
-                        .padding(.top, glassTheme == .daylight ? -20 : 0)
+
+                        ForEach(activeShelves, id: \.0.id) { shelf, items in
+                            shelfRow(shelf: shelf, items: items)
+                                .padding(.top, shelf == activeShelves.first?.0 ? (isDaylight ? 2 : 18) : 0)
+                                .padding(.bottom, 26)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(isDaylight ? KinoTheme.Palette.canvas : Color.clear)
+                        }
+
+                        footerControlsSection
+                            .padding(.horizontal, hPad)
+                            .kinoDockClearance(sidebar: 36, extra: 4)
+                            .frame(maxWidth: .infinity)
+                            .background(isDaylight ? KinoTheme.Palette.canvas : Color.clear)
                     }
                 }
-                .coordinateSpace(name: "discoverScroll")
-                .onPreferenceChange(KinoHeroScrollOffsetKey.self) { minY in
+                .kinoTrackScrollOffset(coordinateSpace: "discoverScroll") { minY in
                     heroScrollBox.model.updateFromScroll(rawOffset: minY, stageHeight: stageHeight)
                 }
                 .refreshable {
@@ -189,10 +192,9 @@ struct DiscoverView: View {
                 .ignoresSafeArea(edges: .top)
                 .kinoSoftScrollEdge()
 
-                // Floating top chrome adapts smoothly when scrolled past the dark hero onto warm paper
+                // Floating top chrome observes ONLY the discrete boolean threshold (re-renders once per crossing, never 120Hz).
                 DiscoverFloatingTopBar(
-                    scrollModel: heroScrollBox.model,
-                    stageHeight: stageHeight,
+                    headerThreshold: heroScrollBox.headerThreshold,
                     glassTheme: glassTheme,
                     accentPalette: accentPalette,
                     hPad: hPad,
@@ -683,8 +685,7 @@ struct DiscoverView: View {
 // MARK: - Scroll-Adaptive Floating Top Bar (Zero Parent Re-Render)
 
 private struct DiscoverFloatingTopBar: View {
-    @ObservedObject var scrollModel: KinoHeroScrollModel
-    let stageHeight: CGFloat
+    @ObservedObject var headerThreshold: KinoHeroHeaderThreshold
     let glassTheme: KinoGlassTheme
     let accentPalette: KinoAccentPalette
     let hPad: CGFloat
@@ -694,7 +695,7 @@ private struct DiscoverFloatingTopBar: View {
     let onTapSearch: () -> Void
 
     private var isScrolledPastHero: Bool {
-        scrollModel.delta < -(stageHeight - 104)
+        headerThreshold.isScrolledPastHero
     }
 
     var body: some View {
@@ -763,18 +764,7 @@ private struct DiscoverFloatingTopBar: View {
                 .accessibilityLabel("搜索片库")
             }
             .padding(3)
-            .background {
-                Capsule(style: .continuous)
-                    .fill(onLightPaper ? Color(hex: 0xFAF7F0).opacity(0.88) : Color.black.opacity(0.36))
-                    .background(.ultraThinMaterial, in: Capsule(style: .continuous))
-            }
-            .overlay {
-                Capsule(style: .continuous)
-                    .strokeBorder(
-                        onLightPaper ? Color(hex: 0x3A2E22).opacity(0.12) : Color.white.opacity(0.20),
-                        lineWidth: 0.65
-                    )
-            }
+            .kinoLiquidGlass(interactive: true, clear: !onLightPaper, in: Capsule(style: .continuous))
         }
         .padding(.horizontal, hPad)
         .padding(.top, topPadding)
@@ -782,8 +772,7 @@ private struct DiscoverFloatingTopBar: View {
         .background {
             if isScrolledPastHero {
                 Rectangle()
-                    .fill(glassTheme == .daylight ? KinoTheme.Palette.canvas.opacity(0.92) : Color(hex: 0x131210).opacity(0.84))
-                    .background(.ultraThinMaterial)
+                    .fill(glassTheme == .daylight ? KinoTheme.Palette.canvas.opacity(0.92) : Color(hex: 0x131210).opacity(0.86))
                     .overlay(alignment: .bottom) {
                         Rectangle()
                             .fill(KinoTheme.Palette.hairline)

@@ -141,15 +141,11 @@ struct WatchNowView: View {
         horizontalSizeClass == .regular && viewportWidth >= 680
     }
 
-    private var heroStageHeight: CGFloat {
-        if upNextEntries.isEmpty {
+    private func heroStageHeight(isEmpty: Bool) -> CGFloat {
+        if isEmpty {
             return isRegularLayout ? 400 : 364
         }
         return isRegularLayout ? 520 : 480
-    }
-
-    private var heroArtworkURLs: [String] {
-        upNextEntries.map { KinoHeroArtwork.highResPoster($0.posterURL) }
     }
 
     private var upNextEntries: [WatchNowEntry] {
@@ -160,14 +156,9 @@ struct WatchNowView: View {
         )
     }
 
-    private var safeHeroIndex: Int {
-        guard !upNextEntries.isEmpty else { return 0 }
-        return min(max(0, selectedHeroIndex), upNextEntries.count - 1)
-    }
-
-    private var activeHeroEntry: WatchNowEntry? {
-        guard !upNextEntries.isEmpty else { return nil }
-        return upNextEntries[safeHeroIndex]
+    private func safeHeroIndex(count: Int) -> Int {
+        guard count > 0 else { return 0 }
+        return min(max(0, selectedHeroIndex), count - 1)
     }
 
     private var primaryInk: Color { KinoTheme.Palette.textPrimary }
@@ -190,29 +181,29 @@ struct WatchNowView: View {
         }
     }
 
-    private var cardShadow: Color {
-        glassTheme == .daylight
-            ? Color(hex: 0x2B2118).opacity(0.08)
-            : Color.black.opacity(0.32)
-    }
-
     var body: some View {
         NavigationStack(path: $navPath) {
+            // Compute merged Up-Next list ONCE per body pass (instead of re-sorting 7+ times across hero & shelves).
+            let entries = upNextEntries
+            let currentHeroIdx = safeHeroIndex(count: entries.count)
+            let activeEntry: WatchNowEntry? = entries.indices.contains(currentHeroIdx) ? entries[currentHeroIdx] : nil
+            let artworkURLs = entries.map { KinoHeroArtwork.highResPoster($0.posterURL) }
             let hPad = KinoLayoutMetrics.horizontalPadding(
                 forWidth: viewportWidth,
                 isRegular: horizontalSizeClass == .regular
             )
-            let stageHeight = heroStageHeight
+            let stageHeight = heroStageHeight(isEmpty: entries.isEmpty)
+            let isDaylight = glassTheme == .daylight
 
             ZStack(alignment: .top) {
                 ObsidianBackdrop(accentIntensity: 0.72)
 
                 // Pinned full-bleed theatrical poster stage (or atmospheric cinema marquee when empty)
-                if !upNextEntries.isEmpty {
+                if !entries.isEmpty {
                     KinoHeroBackdropStage(
                         scrollModel: heroScrollBox.model,
-                        urls: heroArtworkURLs,
-                        index: safeHeroIndex,
+                        urls: artworkURLs,
+                        index: currentHeroIdx,
                         height: stageHeight + 60,
                         mistStart: 0.42,
                         scrimStyle: .cinematicPoster
@@ -224,48 +215,54 @@ struct WatchNowView: View {
                 ScrollView(showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         Group {
-                            if upNextEntries.isEmpty {
+                            if entries.isEmpty {
                                 emptyHeroStageOverlay(hPad: hPad, stageHeight: stageHeight)
                             } else {
-                                upNextPosterStageOverlay(hPad: hPad, stageHeight: stageHeight)
-                            }
-                        }
-                        .background(
-                            GeometryReader { geo in
-                                Color.clear.preference(
-                                    key: KinoHeroScrollOffsetKey.self,
-                                    value: geo.frame(in: .named("watchNowScroll")).minY
+                                upNextPosterStageOverlay(
+                                    entries: entries,
+                                    safeIdx: currentHeroIdx,
+                                    hPad: hPad,
+                                    stageHeight: stageHeight
                                 )
                             }
-                        )
-
-                        VStack(alignment: .leading, spacing: 26) {
-                            quickAccessStrip(hPad: hPad)
-
-                            if !container.store.history.isEmpty {
-                                continueWatchingShelf(hPad: hPad)
-                            }
-
-                            if !container.store.favorites.isEmpty || !container.store.liveFavorites.isEmpty {
-                                favoritesShelf(hPad: hPad)
-                            }
-
-                            pinnedSourcesShelf(hPad: hPad)
                         }
-                        .padding(.top, glassTheme == .daylight ? 22 : 16)
-                        .kinoDockClearance(sidebar: 36, extra: 4)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background {
-                            if glassTheme == .daylight {
-                                KinoTopRoundedShape(radius: 26)
-                                    .fill(KinoTheme.Palette.canvas)
-                            }
+                        .kinoLegacyScrollOffsetProbe(coordinateSpace: "watchNowScroll")
+
+                        // Top-rounded architectural deck cap on daylight paper (keeps LazyVStack flat & lazy).
+                        if isDaylight {
+                            KinoTopRoundedShape(radius: 26)
+                                .fill(KinoTheme.Palette.canvas)
+                                .frame(height: 22)
+                                .padding(.top, -20)
                         }
-                        .padding(.top, glassTheme == .daylight ? -20 : 0)
+
+                        quickAccessStrip(hPad: hPad)
+                            .padding(.top, isDaylight ? 2 : 16)
+                            .padding(.bottom, 26)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(isDaylight ? KinoTheme.Palette.canvas : Color.clear)
+
+                        if !container.store.history.isEmpty {
+                            continueWatchingShelf(hPad: hPad)
+                                .padding(.bottom, 26)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(isDaylight ? KinoTheme.Palette.canvas : Color.clear)
+                        }
+
+                        if !container.store.favorites.isEmpty || !container.store.liveFavorites.isEmpty {
+                            favoritesShelf(hPad: hPad)
+                                .padding(.bottom, 26)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(isDaylight ? KinoTheme.Palette.canvas : Color.clear)
+                        }
+
+                        pinnedSourcesShelf(hPad: hPad)
+                            .kinoDockClearance(sidebar: 36, extra: 4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(isDaylight ? KinoTheme.Palette.canvas : Color.clear)
                     }
                 }
-                .coordinateSpace(name: "watchNowScroll")
-                .onPreferenceChange(KinoHeroScrollOffsetKey.self) { minY in
+                .kinoTrackScrollOffset(coordinateSpace: "watchNowScroll") { minY in
                     heroScrollBox.model.updateFromScroll(rawOffset: minY, stageHeight: stageHeight)
                 }
                 .refreshable {
@@ -277,7 +274,7 @@ struct WatchNowView: View {
                 .kinoSoftScrollEdge()
 
                 // Floating top chrome overlaid cleanly inside safe area
-                floatingTopBar
+                floatingTopBar(activeEntry: activeEntry)
                     .padding(.horizontal, hPad)
                     .padding(.top, horizontalSizeClass == .regular ? 14 : 6)
             }
@@ -348,7 +345,7 @@ struct WatchNowView: View {
 
     // MARK: - Floating Translucent Top Bar (Over Poster Vignette)
 
-    private var floatingTopBar: some View {
+    private func floatingTopBar(activeEntry: WatchNowEntry?) -> some View {
         HStack(alignment: .center) {
             Text("现在观看")
                 .font(.system(size: 24, weight: .bold))
@@ -358,7 +355,7 @@ struct WatchNowView: View {
             Spacer()
 
             Menu {
-                if let active = activeHeroEntry, let vodHist = active.vodHistoryItem {
+                if let active = activeEntry, let vodHist = active.vodHistoryItem {
                     Button(role: .destructive) {
                         KinoHaptics.shared.tap()
                         container.store.removeHistory(id: vodHist.id)
@@ -397,15 +394,7 @@ struct WatchNowView: View {
                     .font(.system(size: 14.5, weight: .semibold))
                     .foregroundStyle(Color.white)
                     .frame(width: 38, height: 38)
-                    .background {
-                        Circle()
-                            .fill(Color.black.opacity(0.36))
-                            .background(.ultraThinMaterial, in: Circle())
-                    }
-                    .overlay {
-                        Circle().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.65)
-                    }
-                    .shadow(color: Color.black.opacity(0.28), radius: 10, x: 0, y: 4)
+                    .kinoLiquidGlass(interactive: true, clear: true, in: Circle())
             }
             .accessibilityLabel("更多操作")
         }
@@ -413,13 +402,20 @@ struct WatchNowView: View {
 
     // MARK: - Full-Bleed Theatrical Up-Next Poster Stage
 
-    private func upNextPosterStageOverlay(hPad: CGFloat, stageHeight: CGFloat) -> some View {
+    private func upNextPosterStageOverlay(
+        entries: [WatchNowEntry],
+        safeIdx: Int,
+        hPad: CGFloat,
+        stageHeight: CGFloat
+    ) -> some View {
         let bottomClearance: CGFloat = glassTheme == .daylight ? 38 : 22
 
         return TabView(selection: $selectedHeroIndex) {
-            ForEach(Array(upNextEntries.enumerated()), id: \.element.id) { index, entry in
+            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                 upNextPosterSlide(
                     entry: entry,
+                    totalCount: entries.count,
+                    safeIdx: safeIdx,
                     hPad: hPad,
                     bottomClearance: bottomClearance
                 )
@@ -431,7 +427,13 @@ struct WatchNowView: View {
         .frame(height: stageHeight)
     }
 
-    private func upNextPosterSlide(entry: WatchNowEntry, hPad: CGFloat, bottomClearance: CGFloat) -> some View {
+    private func upNextPosterSlide(
+        entry: WatchNowEntry,
+        totalCount: Int,
+        safeIdx: Int,
+        hPad: CGFloat,
+        bottomClearance: CGFloat
+    ) -> some View {
         let episode = KinoEpisodeTitle.clean(entry.episodeLabel)
         let sourceTag = entry.kind == .bilibili ? "哔哩哔哩" : entry.sourceName
 
@@ -489,17 +491,15 @@ struct WatchNowView: View {
                     .multilineTextAlignment(.leading)
                     .shadow(color: Color.black.opacity(0.45), radius: 10, x: 0, y: 3)
 
-                // Sleek playback progress rail + resume timestamp
+                // Sleek playback progress rail + resume timestamp (zero GeometryReader)
                 VStack(alignment: .leading, spacing: 6) {
                     if entry.duration > 0 {
-                        GeometryReader { barGeo in
-                            ZStack(alignment: .leading) {
-                                Capsule(style: .continuous)
-                                    .fill(Color.white.opacity(0.24))
-                                Capsule(style: .continuous)
-                                    .fill(accentPalette.primary)
-                                    .frame(width: max(8, barGeo.size.width * entry.progressFraction))
-                            }
+                        ZStack(alignment: .leading) {
+                            Capsule(style: .continuous)
+                                .fill(Color.white.opacity(0.24))
+                            Capsule(style: .continuous)
+                                .fill(accentPalette.primary)
+                                .scaleEffect(x: max(0.03, entry.progressFraction), y: 1, anchor: .leading)
                         }
                         .frame(height: 3.5)
                         .frame(maxWidth: isRegularLayout ? 420 : .infinity)
@@ -527,15 +527,14 @@ struct WatchNowView: View {
                         .padding(.horizontal, 22)
                         .padding(.vertical, 11)
                         .background(Color(hex: 0xFAF8F4), in: Capsule(style: .continuous))
-                        .shadow(color: Color.black.opacity(0.28), radius: 10, x: 0, y: 4)
                     }
                     .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
 
-                    if upNextEntries.count > 1 {
+                    if totalCount > 1 {
                         Button {
                             KinoHaptics.shared.selection()
                             withAnimation(KinoTheme.Motion.snappy) {
-                                selectedHeroIndex = (safeHeroIndex + 1) % upNextEntries.count
+                                selectedHeroIndex = (safeIdx + 1) % totalCount
                             }
                         } label: {
                             Image(systemName: "chevron.right")
@@ -553,13 +552,13 @@ struct WatchNowView: View {
 
                     Spacer()
 
-                    if upNextEntries.count > 1 {
+                    if totalCount > 1 {
                         HStack(spacing: 5) {
-                            ForEach(0..<upNextEntries.count, id: \.self) { idx in
+                            ForEach(0..<totalCount, id: \.self) { idx in
                                 Capsule(style: .continuous)
-                                    .fill(idx == safeHeroIndex ? Color.white : Color.white.opacity(0.32))
-                                    .frame(width: idx == safeHeroIndex ? 18 : 5.5, height: 5)
-                                    .animation(KinoTheme.Motion.snappy, value: safeHeroIndex)
+                                    .fill(idx == safeIdx ? Color.white : Color.white.opacity(0.32))
+                                    .frame(width: idx == safeIdx ? 18 : 5.5, height: 5)
+                                    .animation(KinoTheme.Motion.snappy, value: safeIdx)
                             }
                         }
                     }
@@ -717,7 +716,6 @@ struct WatchNowView: View {
                 Capsule(style: .continuous)
                     .strokeBorder(cardStroke, lineWidth: 0.65)
             }
-            .shadow(color: cardShadow.opacity(0.55), radius: 5, x: 0, y: 2)
         }
         .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
     }
@@ -776,14 +774,12 @@ struct WatchNowView: View {
                                                 .font(KinoTheme.Typography.progressMetric)
                                                 .foregroundStyle(Color.white.opacity(0.86))
                                         }
-                                        GeometryReader { bar in
-                                            ZStack(alignment: .leading) {
-                                                Capsule(style: .continuous)
-                                                    .fill(Color.white.opacity(0.28))
-                                                Capsule(style: .continuous)
-                                                    .fill(accentPalette.primary)
-                                                    .frame(width: max(5, bar.size.width * hist.progressFraction))
-                                            }
+                                        ZStack(alignment: .leading) {
+                                            Capsule(style: .continuous)
+                                                .fill(Color.white.opacity(0.28))
+                                            Capsule(style: .continuous)
+                                                .fill(accentPalette.primary)
+                                                .frame(width: max(5, (cardWidth - 20) * hist.progressFraction))
                                         }
                                         .frame(height: 3)
                                     }
@@ -791,7 +787,6 @@ struct WatchNowView: View {
                                     .padding(.bottom, 9)
                                 }
                                 .frame(width: cardWidth, height: cardHeight)
-                                .shadow(color: cardShadow.opacity(0.8), radius: 8, x: 0, y: 3)
 
                                 Text(hist.vodName)
                                     .font(.system(size: 13.5, weight: .semibold))
@@ -839,7 +834,7 @@ struct WatchNowView: View {
             .padding(.horizontal, hPad)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
+                LazyHStack(spacing: 12) {
                     ForEach(container.store.favorites.prefix(16)) { fav in
                         VStack(alignment: .leading, spacing: 6) {
                             KinoPosterImage(
@@ -849,7 +844,6 @@ struct WatchNowView: View {
                                 showBorder: true
                             )
                             .frame(width: cardWidth, height: cardHeight)
-                            .shadow(color: cardShadow.opacity(0.75), radius: 7, x: 0, y: 3)
 
                             Text(fav.vodName)
                                 .font(.system(size: 13, weight: .medium))
@@ -883,7 +877,6 @@ struct WatchNowView: View {
                                 )
                             }
                             .frame(width: cardWidth, height: cardHeight)
-                            .shadow(color: cardShadow.opacity(0.75), radius: 7, x: 0, y: 3)
 
                             Text(liveFav.channelName)
                                 .font(.system(size: 13, weight: .medium))

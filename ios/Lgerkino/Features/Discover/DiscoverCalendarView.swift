@@ -70,7 +70,7 @@ struct DiscoverCalendarView: View {
                 .animation(.easeInOut(duration: 0.35), value: heroPaint?.red)
 
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 18) {
+                LazyVStack(alignment: .leading, spacing: 18) {
                     modeAndWeekdayBar
 
                     if displayedItems.isEmpty {
