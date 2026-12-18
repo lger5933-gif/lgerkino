@@ -94,7 +94,7 @@ struct LiveView: View {
     var body: some View {
         ZStack {
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
+                LazyVStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
                     headerAndModeSwitcher
 
                     switch mode {
@@ -110,6 +110,7 @@ struct LiveView: View {
                 .padding(.top, 10)
                 .kinoDockClearance(sidebar: 52, extra: 26)
             }
+            .kinoSoftScrollEdge()
             .kinoPageEntrance(offsetY: 8)
             .readViewportWidth($viewportWidth)
             .refreshable {
@@ -250,7 +251,7 @@ struct LiveView: View {
                     .foregroundStyle(KinoTheme.Palette.amberBright)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.68, highlighted: true, liveBlur: true)
+                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.68, highlighted: true, liveBlur: false)
                 }
                 .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
             }
@@ -406,13 +407,9 @@ struct LiveView: View {
                     VStack {
                         HStack {
                             HStack(spacing: 4) {
-                                if liveState == true {
-                                    KinoPulseDot(color: KinoTheme.Palette.liveRed, size: 5.5)
-                                } else {
-                                    Circle()
-                                        .fill(liveState == false ? KinoTheme.Palette.textTertiary : KinoTheme.Palette.liveRed)
-                                        .frame(width: 5.5, height: 5.5)
-                                }
+                                Circle()
+                                    .fill(liveState == false ? KinoTheme.Palette.textTertiary : KinoTheme.Palette.liveRed)
+                                    .frame(width: 5.5, height: 5.5)
                                 Text(streamer.platformName)
                                     .font(.system(size: 10, weight: .semibold))
                                     .foregroundStyle(Color.white)
@@ -468,7 +465,8 @@ struct LiveView: View {
                                 KinoPosterImage(
                                     urlString: streamer.userHeadImg,
                                     cornerRadius: 9,
-                                    placeholderIcon: "person.fill"
+                                    placeholderIcon: "person.fill",
+                                    maxPixelSize: 160
                                 )
                                 .frame(width: 18, height: 18)
                                 .clipShape(Circle())
@@ -799,7 +797,10 @@ struct LiveView: View {
                     VStack {
                         HStack {
                             HStack(spacing: 4) {
-                                KinoPulseDot(color: KinoTheme.Palette.liveRed, size: 5)
+                                // Static crisp dot inside dense live-room grids (avoids 20+ concurrent infinite CoreAnimation loops during scroll).
+                                Circle()
+                                    .fill(KinoTheme.Palette.liveRed)
+                                    .frame(width: 5.5, height: 5.5)
                                 Text("LIVE")
                                     .font(.system(size: 9.5, weight: .bold).monospacedDigit())
                                     .foregroundStyle(Color.white)
@@ -858,7 +859,8 @@ struct LiveView: View {
                                 KinoPosterImage(
                                     urlString: room.userHeadImg,
                                     cornerRadius: 9,
-                                    placeholderIcon: "person.fill"
+                                    placeholderIcon: "person.fill",
+                                    maxPixelSize: 160
                                 )
                                 .frame(width: 18, height: 18)
                                 .clipShape(Circle())
@@ -1112,7 +1114,7 @@ struct LiveView: View {
             } label: {
                 HStack(spacing: 12) {
                     if let logo = channel.logo, !logo.isEmpty {
-                        KinoPosterImage(urlString: logo, cornerRadius: 9, placeholderIcon: "tv")
+                        KinoPosterImage(urlString: logo, cornerRadius: 9, placeholderIcon: "tv", maxPixelSize: 160)
                             .frame(width: 44, height: 44)
                             .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                     } else {
@@ -1143,17 +1145,16 @@ struct LiveView: View {
                         }
 
                         if let current = epg?.current {
+                            let progress = min(1, max(0.03, current.progress(at: Date())))
                             Text(current.title)
                                 .font(KinoTheme.Typography.micro)
                                 .foregroundStyle(KinoTheme.Palette.amberBright)
                                 .lineLimit(1)
-                            GeometryReader { geo in
-                                ZStack(alignment: .leading) {
-                                    Capsule().fill(KinoTheme.Palette.surfaceElevated)
-                                    Capsule()
-                                        .fill(KinoTheme.Palette.amber)
-                                        .frame(width: max(4, geo.size.width * current.progress(at: Date())))
-                                }
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(KinoTheme.Palette.surfaceElevated)
+                                Capsule()
+                                    .fill(KinoTheme.Palette.amber)
+                                    .scaleEffect(x: progress, y: 1, anchor: .leading)
                             }
                             .frame(height: 2.5)
                         } else {

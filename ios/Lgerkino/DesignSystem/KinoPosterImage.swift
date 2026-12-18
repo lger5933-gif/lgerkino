@@ -1,3 +1,4 @@
+import Accelerate
 import CryptoKit
 import ImageIO
 import SwiftUI
@@ -45,9 +46,29 @@ public final class KinoImageCache: @unchecked Sendable {
     public static let shared = KinoImageCache()
 
     #if canImport(UIKit)
+    private struct InflightEntry {
+        let token: UInt64
+        let task: Task<UIImage?, Never>
+        var waiters: Int
+    }
+
+    private final class AtomicReleaseOnce: @unchecked Sendable {
+        private let lock = NSLock()
+        private var released = false
+
+        func claim() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if released { return false }
+            released = true
+            return true
+        }
+    }
+
     private let memoryCache = NSCache<NSString, UIImage>()
     private let inflightLock = NSLock()
-    private var inflightTasks: [String: Task<UIImage?, Never>] = [:]
+    private var nextInflightToken: UInt64 = 1
+    private var inflightTasks: [String: InflightEntry] = [:]
     private let networkGate = KinoImageDecodeGate(maxConcurrent: 6)
     private let decodeGate = KinoImageDecodeGate(maxConcurrent: 3)
     #endif
@@ -132,19 +153,26 @@ public final class KinoImageCache: @unchecked Sendable {
         guard !Task.isCancelled else { return nil }
 
         let taskKey = memoryKey(for: trimmed, maxPixelSize: bucketSize)
-        let task: Task<UIImage?, Never> = {
+        let (task, token): (Task<UIImage?, Never>, UInt64) = {
             inflightLock.lock()
             defer { inflightLock.unlock() }
-            if let existing = inflightTasks[taskKey] {
-                return existing
+            if var existing = inflightTasks[taskKey] {
+                existing.waiters += 1
+                inflightTasks[taskKey] = existing
+                return (existing.task, existing.token)
             }
+            let assignedToken = nextInflightToken
+            nextInflightToken &+= 1
             let created = Task.detached(priority: .utility) { [weak self] () -> UIImage? in
                 guard let self else { return nil }
                 defer {
                     self.inflightLock.lock()
-                    self.inflightTasks.removeValue(forKey: taskKey)
+                    if self.inflightTasks[taskKey]?.token == assignedToken {
+                        self.inflightTasks.removeValue(forKey: taskKey)
+                    }
                     self.inflightLock.unlock()
                 }
+                guard !Task.isCancelled else { return nil }
 
                 let fileHash = self.diskKey(for: trimmed)
                 let fileURL = self.diskDirectory.appendingPathComponent(fileHash)
@@ -152,13 +180,17 @@ public final class KinoImageCache: @unchecked Sendable {
                 // 1. Off-main-thread disk hit -> bounded ImageIO downsample directly from disk URL
                 if FileManager.default.fileExists(atPath: fileURL.path) {
                     await self.decodeGate.acquire()
-                    let decoded = Self.downsampleImage(at: fileURL, maxPixelSize: bucketSize)
+                    let decoded: UIImage? = Task.isCancelled
+                        ? nil
+                        : Self.downsampleImage(at: fileURL, maxPixelSize: bucketSize)
                     await self.decodeGate.release()
                     if let decoded {
                         self.storeInMemory(decoded, key: taskKey)
                         return decoded
                     }
                 }
+
+                guard !Task.isCancelled else { return nil }
 
                 // 2. Network fetch with bounded concurrency, anti-hotlink headers & CDN fallback
                 let candidates = Self.candidateURLs(for: trimmed, maxPixelSize: bucketSize)
@@ -167,6 +199,7 @@ public final class KinoImageCache: @unchecked Sendable {
                 var downloaded: Data?
                 await self.networkGate.acquire()
                 outer: for (candidateIdx, url) in candidates.enumerated() {
+                    if Task.isCancelled { break outer }
                     let host = url.host?.lowercased() ?? ""
                     let isTMDB = host.contains("tmdb.org") || host.contains("themoviedb.org")
                     let isBangumi = host.contains("bgm.tv")
@@ -174,6 +207,7 @@ public final class KinoImageCache: @unchecked Sendable {
                     let maxAttempts = (isTMDB || isBangumi || isDouban) ? 2 : 1
 
                     for attempt in 0..<maxAttempts {
+                        if Task.isCancelled { break outer }
                         var request = URLRequest(url: url, timeoutInterval: isBangumi ? 10 : 12)
                         request.setValue(TVBoxClient.defaultUserAgent, forHTTPHeaderField: "User-Agent")
                         request.setValue("image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
@@ -208,22 +242,136 @@ public final class KinoImageCache: @unchecked Sendable {
                     }
                 }
                 await self.networkGate.release()
-                guard let data = downloaded else { return nil }
+                guard !Task.isCancelled, let data = downloaded else { return nil }
 
-                // Decode under bounded concurrency before persisting so corrupt/HTML responses never poison disk cache
+                // Decode under bounded concurrency before persisting so corrupt/HTML responses never poison disk cache.
+                // Force off-main-thread decode on fallback `UIImage(data:)` via `preparingForDisplay()`.
                 await self.decodeGate.acquire()
-                let decoded = Self.downsampleImage(data: data, maxPixelSize: bucketSize) ?? UIImage(data: data)
+                let decoded: UIImage?
+                if Task.isCancelled {
+                    decoded = nil
+                } else if let thumb = Self.downsampleImage(data: data, maxPixelSize: bucketSize) {
+                    decoded = thumb
+                } else if let raw = UIImage(data: data) {
+                    decoded = raw.preparingForDisplay() ?? raw
+                } else {
+                    decoded = nil
+                }
                 await self.decodeGate.release()
                 guard let decoded else { return nil }
                 try? data.write(to: fileURL, options: .atomic)
                 self.storeInMemory(decoded, key: taskKey)
                 return decoded
             }
-            inflightTasks[taskKey] = created
-            return created
+            inflightTasks[taskKey] = InflightEntry(token: assignedToken, task: created, waiters: 1)
+            return (created, assignedToken)
         }()
 
-        return await task.value
+        // If every cell waiting on this image scrolls off-screen, cancel the detached task so
+        // fast-fling scrolling never starves newly visible posters of network/decode slots.
+        let releaseOnce = AtomicReleaseOnce()
+        return await withTaskCancellationHandler {
+            let result = await task.value
+            if releaseOnce.claim() {
+                releaseWaiter(for: taskKey, token: token, cancelIfZero: false)
+            }
+            return result
+        } onCancel: {
+            if releaseOnce.claim() {
+                releaseWaiter(for: taskKey, token: token, cancelIfZero: true)
+            }
+        }
+    }
+
+    private func releaseWaiter(for taskKey: String, token: UInt64, cancelIfZero: Bool) {
+        inflightLock.lock()
+        defer { inflightLock.unlock() }
+        guard var entry = inflightTasks[taskKey], entry.token == token else { return }
+        entry.waiters = max(0, entry.waiters - 1)
+        if entry.waiters == 0 && cancelIfZero {
+            entry.task.cancel()
+            inflightTasks.removeValue(forKey: taskKey)
+        } else {
+            inflightTasks[taskKey] = entry
+        }
+    }
+
+    /// Pre-blurred 160px ambient backdrop bitmap cached in memory — eliminates live SwiftUI `.blur()`
+    /// and `.drawingGroup()` offscreen render passes inside ScrollViews (e.g. VodDetailView header).
+    public func memoryCachedBlurredImage(for urlString: String) -> UIImage? {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return memoryCache.object(forKey: "blur160::\(trimmed)" as NSString)
+    }
+
+    public func loadBlurredImage(from urlString: String) async -> UIImage? {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let blurKey = "blur160::\(trimmed)"
+        if let hit = memoryCache.object(forKey: blurKey as NSString) {
+            return hit
+        }
+        guard let base = await loadImage(from: trimmed, maxPixelSize: 160),
+              let cgImage = base.cgImage else {
+            return nil
+        }
+        let blurred = await Task.detached(priority: .utility) {
+            Self.preblurThumbnail(cgImage)
+        }.value
+        if let blurred {
+            storeInMemory(blurred, key: blurKey)
+            return blurred
+        }
+        return base
+    }
+
+    private static func preblurThumbnail(_ cgImage: CGImage) -> UIImage? {
+        let width = max(16, min(160, cgImage.width))
+        let height = max(16, min(160, cgImage.height))
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        let bytesPerRow = width * 4
+        let bufferSize = bytesPerRow * height
+        guard let srcData = malloc(bufferSize), let tmpData = malloc(bufferSize) else { return nil }
+        defer {
+            free(srcData)
+            free(tmpData)
+        }
+        guard let ctx = CGContext(
+            data: srcData,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else { return nil }
+        ctx.interpolationQuality = .low
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        var bufA = vImage_Buffer(data: srcData, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: bytesPerRow)
+        var bufB = vImage_Buffer(data: tmpData, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: bytesPerRow)
+        let kernel: UInt32 = 17
+        for pass in 0..<3 {
+            if pass % 2 == 0 {
+                vImageBoxConvolve_ARGB8888(&bufA, &bufB, nil, 0, 0, kernel, kernel, nil, vImage_Flags(kvImageEdgeExtend))
+            } else {
+                vImageBoxConvolve_ARGB8888(&bufB, &bufA, nil, 0, 0, kernel, kernel, nil, vImage_Flags(kvImageEdgeExtend))
+            }
+        }
+        // 3 passes leaves result in bufB (tmpData)
+        guard let outCtx = CGContext(
+            data: tmpData,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ), let outCG = outCtx.makeImage() else {
+            return nil
+        }
+        return UIImage(cgImage: outCG)
     }
 
     private func storeInMemory(_ image: UIImage, key: String) {
@@ -445,25 +593,33 @@ public struct KinoPosterImage: View {
         #endif
     }
 
+    private struct LoadKey: Equatable {
+        let maxPixelSize: Int
+        let urlString: String
+        let retryNonce: Int
+    }
+
     public var body: some View {
-        // Color.clear / gradient is the sole layout-driving view so decoded image intrinsic dimensions
-        // never push grid columns wider — zero GeometryReader overhead per cell!
-        LinearGradient(
-            colors: [
-                KinoTheme.Palette.surfaceElevated,
-                KinoTheme.Palette.surface
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
+        // Color.clear (when loaded) or placeholder gradient is the sole layout-driving view so decoded
+        // image intrinsic dimensions never push grid columns wider — zero GeometryReader overhead per cell!
+        Group {
+            #if canImport(UIKit)
+            if loadedImage != nil {
+                Color.clear
+            } else {
+                placeholderGradient
+            }
+            #else
+            placeholderGradient
+            #endif
+        }
         .overlay {
             #if canImport(UIKit)
             if let img = loadedImage {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFill()
-                    // Opacity-only reveal: animating a Gaussian blur + scale on every newly loaded cell
-                    // forced an offscreen render pass per poster while scrolling (visible stutter in grids).
+                    // Opacity-only reveal: zero offscreen Gaussian blur during scroll.
                     .opacity(revealed ? 1 : 0)
             } else {
                 Image(systemName: failed ? "photo.slash" : placeholderIcon)
@@ -476,7 +632,6 @@ public struct KinoPosterImage: View {
                 .foregroundStyle(KinoTheme.Palette.textTertiary)
             #endif
         }
-        .clipped()
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay {
             if showBorder {
@@ -491,7 +646,7 @@ public struct KinoPosterImage: View {
             }
             #endif
         }
-        .task(id: "\(maxPixelSize)::\(urlString)::\(retryNonce)") {
+        .task(id: LoadKey(maxPixelSize: maxPixelSize, urlString: urlString, retryNonce: retryNonce)) {
             #if canImport(UIKit)
             failed = false
             if let cached = KinoImageCache.shared.memoryCachedImage(for: urlString, maxPixelSize: maxPixelSize) {
@@ -523,12 +678,23 @@ public struct KinoPosterImage: View {
             #endif
         }
     }
+
+    private var placeholderGradient: some View {
+        LinearGradient(
+            colors: [
+                KinoTheme.Palette.surfaceElevated,
+                KinoTheme.Palette.surface
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
 }
 
-// MARK: - Pre-Downsampled Low-Cost Atmospheric Backdrop Artwork (Zero Scroll-Blur Jank)
+// MARK: - Pre-Blurred Off-Main-Thread Atmospheric Backdrop Artwork (Zero Scroll-Blur Jank)
 
-/// Renders a deeply softened, GPU-rasterized poster backdrop using a 160px downsampled image
-/// instead of live-blurring full-res covers on every scroll frame.
+/// Renders a deeply softened poster backdrop pre-blurred off-main-thread via `vImage` on a 160px thumbnail,
+/// avoiding live SwiftUI `.blur()` and `.drawingGroup()` offscreen compositing passes during scrolling.
 public struct KinoAmbientArtwork: View {
     public let urlString: String
     public var blurRadius: CGFloat = 20
@@ -543,7 +709,7 @@ public struct KinoAmbientArtwork: View {
         self.blurRadius = blurRadius
         self.opacity = opacity
         #if canImport(UIKit)
-        _image = State(initialValue: KinoImageCache.shared.memoryCachedImage(for: urlString, maxPixelSize: 160))
+        _image = State(initialValue: KinoImageCache.shared.memoryCachedBlurredImage(for: urlString))
         #endif
     }
 
@@ -555,10 +721,8 @@ public struct KinoAmbientArtwork: View {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFill()
-                        .blur(radius: blurRadius, opaque: true)
-                        .scaleEffect(1.16)
+                        .scaleEffect(1.12)
                         .opacity(opacity)
-                        .drawingGroup()
                         .transition(.opacity)
                 }
                 #endif
@@ -567,12 +731,12 @@ public struct KinoAmbientArtwork: View {
             .allowsHitTesting(false)
             .task(id: urlString) {
                 #if canImport(UIKit)
-                if let mem = KinoImageCache.shared.memoryCachedImage(for: urlString, maxPixelSize: 160) {
+                if let mem = KinoImageCache.shared.memoryCachedBlurredImage(for: urlString) {
                     image = mem
                     return
                 }
-                if let fetched = await KinoImageCache.shared.loadImage(from: urlString, maxPixelSize: 160) {
-                    withAnimation(.easeOut(duration: 0.35)) {
+                if let fetched = await KinoImageCache.shared.loadBlurredImage(from: urlString) {
+                    withAnimation(.easeOut(duration: 0.25)) {
                         image = fetched
                     }
                 }

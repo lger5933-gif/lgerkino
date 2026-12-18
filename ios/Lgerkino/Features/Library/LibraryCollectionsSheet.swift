@@ -89,7 +89,7 @@ struct WatchHistorySheet: View {
             navPath.append(item.asVodItem)
         } label: {
             HStack(spacing: 12) {
-                KinoPosterImage(urlString: item.vodPic, cornerRadius: 8)
+                KinoPosterImage(urlString: item.vodPic, cornerRadius: 8, maxPixelSize: 180)
                     .frame(width: 58, height: 84)
 
                 VStack(alignment: .leading, spacing: 5) {
@@ -125,13 +125,11 @@ struct WatchHistorySheet: View {
                             .foregroundStyle(KinoTheme.Palette.textTertiary)
                     }
 
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.08))
-                            Capsule()
-                                .fill(KinoTheme.Palette.amberButtonGradient)
-                                .frame(width: max(8, geo.size.width * item.progressFraction))
-                        }
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.08))
+                        Capsule()
+                            .fill(KinoTheme.Palette.amberButtonGradient)
+                            .scaleEffect(x: max(0.03, item.progressFraction), y: 1, anchor: .leading)
                     }
                     .frame(height: 3)
                 }

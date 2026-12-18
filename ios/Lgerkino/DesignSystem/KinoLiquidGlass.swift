@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // MARK: - iOS 26 Native Liquid Glass Container & Modifiers (with iOS 16-18 Frosted Glass Fallback)
 
@@ -24,7 +27,7 @@ public struct KinoGlassGroup<Content: View>: View {
 }
 
 public extension View {
-    /// Applies native iOS 26 `.glassEffect` when available, falling back to high-saturation frosted glass on iOS 16-18.
+    /// Applies native iOS 26 `.glassEffect` when available, falling back to crystal-clear frosted glass on iOS 16-18.
     @ViewBuilder
     func kinoLiquidGlass<S: InsettableShape>(
         tint: Color? = nil,
@@ -42,24 +45,26 @@ public extension View {
                 ZStack {
                     shape.fill(.ultraThinMaterial)
                     if let tint {
-                        shape.fill(tint.opacity(0.24))
-                    } else {
+                        shape.fill(tint.opacity(clear ? 0.14 : 0.22))
+                    } else if !clear {
                         shape.fill(Color.black.opacity(0.10))
-                        shape.fill(Color.white.opacity(0.05))
                     }
                     shape.fill(
                         LinearGradient(
-                            colors: [Color.white.opacity(0.14), Color.white.opacity(0.0)],
+                            colors: [
+                                Color.white.opacity(clear ? 0.22 : 0.15),
+                                Color.white.opacity(0.0)
+                            ],
                             startPoint: .top,
-                            endPoint: UnitPoint(x: 0.5, y: 0.5)
+                            endPoint: UnitPoint(x: 0.5, y: 0.45)
                         )
                     )
                     shape.strokeBorder(
                         LinearGradient(
                             colors: [
-                                Color.white.opacity(0.32),
+                                Color.white.opacity(clear ? 0.48 : 0.34),
                                 Color.white.opacity(0.10),
-                                Color.white.opacity(0.18)
+                                Color.white.opacity(clear ? 0.28 : 0.18)
                             ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
@@ -69,6 +74,16 @@ public extension View {
                 }
             }
             .clipShape(shape)
+        }
+    }
+
+    /// Associates a Liquid Glass element with a morphing namespace ID on iOS 26+ (no-op on iOS 16-18).
+    @ViewBuilder
+    func kinoGlassEffectID<ID: Hashable & Sendable>(_ id: ID, in namespace: Namespace.ID) -> some View {
+        if #available(iOS 26.0, *) {
+            self.glassEffectID(id, in: namespace)
+        } else {
+            self
         }
     }
 
@@ -193,13 +208,67 @@ public struct KinoCapsulePlayButton: View {
 }
 
 public extension View {
-    /// iOS 26 soft scroll-edge (content dissolves under the status bar / floating chrome like system apps).
+    /// iOS 26 soft scroll-edge so scrolling content dissolves cleanly under top & bottom Liquid Glass chrome.
     @ViewBuilder
-    func kinoSoftScrollEdge() -> some View {
+    func kinoSoftScrollEdge(edges: Edge.Set = .vertical) -> some View {
         if #available(iOS 26.0, *) {
-            self.scrollEdgeEffectStyle(.soft, for: .top)
+            self.scrollEdgeEffectStyle(.soft, for: edges)
         } else {
             self
         }
     }
 }
+
+#if canImport(UIKit)
+/// GPU-composited capsule shadow backed by an explicit `CALayer.shadowPath`.
+/// Casting shadows directly on a live `.material` / `UIVisualEffectView` forces an offscreen
+/// alpha-mask pass on every scroll frame; a pre-computed `shadowPath` eliminates that pass entirely.
+public struct KinoStaticCapsuleShadow: UIViewRepresentable {
+    public var opacity: Float
+    public var radius: CGFloat
+    public var yOffset: CGFloat
+
+    public init(opacity: Float = 0.24, radius: CGFloat = 14, yOffset: CGFloat = 6) {
+        self.opacity = opacity
+        self.radius = radius
+        self.yOffset = yOffset
+    }
+
+    public func makeUIView(context: Context) -> ShadowPathView {
+        let view = ShadowPathView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        return view
+    }
+
+    public func updateUIView(_ uiView: ShadowPathView, context: Context) {
+        uiView.apply(opacity: opacity, radius: radius, yOffset: yOffset)
+    }
+
+    public final class ShadowPathView: UIView {
+        private var lastBounds: CGRect = .zero
+
+        func apply(opacity: Float, radius: CGFloat, yOffset: CGFloat) {
+            layer.shadowColor = UIColor.black.cgColor
+            layer.shadowOpacity = opacity
+            layer.shadowRadius = radius
+            layer.shadowOffset = CGSize(width: 0, height: yOffset)
+            updatePathIfNeeded()
+        }
+
+        public override func layoutSubviews() {
+            super.layoutSubviews()
+            updatePathIfNeeded()
+        }
+
+        private func updatePathIfNeeded() {
+            guard bounds.width > 0, bounds.height > 0, bounds != lastBounds else { return }
+            lastBounds = bounds
+            layer.shadowPath = UIBezierPath(
+                roundedRect: bounds,
+                cornerRadius: bounds.height * 0.5
+            ).cgPath
+        }
+    }
+}
+#endif

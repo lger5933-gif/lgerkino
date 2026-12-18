@@ -1,3 +1,4 @@
+import Combine
 import CoreGraphics
 #if canImport(UIKit)
 import UIKit
@@ -72,6 +73,35 @@ final class Phase10LiquidGlassAndPainterTests: XCTestCase {
         XCTAssertNotNil(painted)
         XCTAssertEqual(painted?.image.width, 120)
         XCTAssertEqual(painted?.image.height, 180)
+    }
+
+    @MainActor
+    func testHeroScrollBoxHeaderThresholdFlipsOnlyAtBoundary() {
+        let box = KinoHeroScrollBox()
+        var changeCount = 0
+        let cancellable = box.headerThreshold.$isScrolledPastHero.dropFirst().sink { _ in
+            changeCount += 1
+        }
+        defer { cancellable.cancel() }
+
+        // Initial rest + intermediate hero scrolling should NOT trigger floating top bar updates.
+        box.model.updateFromScroll(rawOffset: 0, stageHeight: 500)
+        box.model.updateFromScroll(rawOffset: -120, stageHeight: 500)
+        box.model.updateFromScroll(rawOffset: -300, stageHeight: 500)
+        XCTAssertFalse(box.headerThreshold.isScrolledPastHero)
+        XCTAssertEqual(changeCount, 0)
+
+        // Crossing past -(500 - 104) = -396 flips threshold exactly once, and further deep scrolling emits 0 updates.
+        box.model.updateFromScroll(rawOffset: -410, stageHeight: 500)
+        box.model.updateFromScroll(rawOffset: -900, stageHeight: 500)
+        box.model.updateFromScroll(rawOffset: -1800, stageHeight: 500)
+        XCTAssertTrue(box.headerThreshold.isScrolledPastHero)
+        XCTAssertEqual(changeCount, 1)
+
+        // Scrolling back above the hero boundary flips back once.
+        box.model.updateFromScroll(rawOffset: -100, stageHeight: 500)
+        XCTAssertFalse(box.headerThreshold.isScrolledPastHero)
+        XCTAssertEqual(changeCount, 2)
     }
 
     // MARK: - WatchNow Cross-Source Merging & Sorting

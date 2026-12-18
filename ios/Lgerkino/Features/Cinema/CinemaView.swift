@@ -107,13 +107,6 @@ struct CinemaView: View {
         }
     }
 
-    private var activeSourceLabel: String {
-        if isAggregatedActive {
-            return "全部聚合"
-        }
-        return container.activeSite?.name ?? "添加片源"
-    }
-
     private var detectedCatPawWebsiteURL: URL? {
         guard !isAggregatedActive else { return nil }
         for cat in categories {
@@ -207,14 +200,20 @@ struct CinemaView: View {
     // MARK: - Extracted Cinema Scroll Body (Supports Standalone Tab & Embedded Push)
 
     private var cinemaScrollBody: some View {
-        ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
-                topBar
+        let visibleSites = allVisibleSites
+        let prioritized = VodSourceAggregator.prioritizedAggregationSites(from: visibleSites, limit: 10)
+        let aggregatedActive = container.isCinemaAggregatedMode && prioritized.count > 1
+        let catPawURL = aggregatedActive ? nil : detectedCatPawWebsiteURL
+        let hPad = KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular)
 
-                if !isAggregatedActive,
+        return ScrollView(showsIndicators: false) {
+            LazyVStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
+                topBar(allSites: visibleSites, aggregatedActive: aggregatedActive)
+
+                if !aggregatedActive,
                    let active = container.activeSite,
-                   CatPawBundleHelper.isConfigCenterSite(active) || detectedCatPawWebsiteURL != nil {
-                    catPawConfigBannerCard(site: active, directURL: detectedCatPawWebsiteURL)
+                   CatPawBundleHelper.isConfigCenterSite(active) || catPawURL != nil {
+                    catPawConfigBannerCard(site: active, directURL: catPawURL)
                 }
 
                 if !container.store.localLoopbackCatVodSubscriptions.isEmpty,
@@ -224,7 +223,7 @@ struct CinemaView: View {
                     loopbackCatVodAlertStrip
                 }
 
-                if container.activeSite == nil && prioritizedSites.isEmpty {
+                if container.activeSite == nil && prioritized.isEmpty {
                     emptySiteCard
                 } else if !heroCandidates.isEmpty {
                     heroSpotlightCarousel
@@ -232,9 +231,9 @@ struct CinemaView: View {
 
                 continueWatchingSection
 
-                if container.activeSite != nil || !prioritizedSites.isEmpty {
-                    if isAggregatedActive {
-                        aggregatedSourceFilterBar
+                if container.activeSite != nil || !prioritized.isEmpty {
+                    if aggregatedActive {
+                        aggregatedSourceFilterBar(sites: prioritized)
                         aggregatedPosterSection
                     } else {
                         categoryAndFilterSection
@@ -242,10 +241,11 @@ struct CinemaView: View {
                     }
                 }
             }
-            .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
+            .padding(.horizontal, hPad)
             .padding(.top, 10)
             .kinoDockClearance(sidebar: 52, extra: 26)
         }
+        .kinoSoftScrollEdge()
         .kinoPageEntrance(offsetY: 8)
         .readViewportWidth($viewportWidth)
         .refreshable {
@@ -269,8 +269,9 @@ struct CinemaView: View {
 
     // MARK: - Minimal Top Bar
 
-    private var topBar: some View {
+    private func topBar(allSites: [SiteConfig], aggregatedActive: Bool) -> some View {
         let mountedCount = container.store.cloudDriveConfig.totalMountedCount
+        let sourceLabel = aggregatedActive ? "全部聚合" : (container.activeSite?.name ?? "添加片源")
         return HStack(spacing: 10) {
             if isEmbedded {
                 Button {
@@ -294,7 +295,7 @@ struct CinemaView: View {
 
             Spacer(minLength: 6)
 
-            // Config Center button
+            // Config Center button (liveBlur: false inside ScrollView for locked 120Hz scrolling)
             Button {
                 KinoHaptics.shared.tap()
                 showingConfigCenter = true
@@ -310,7 +311,7 @@ struct CinemaView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.72, highlighted: mountedCount == 0, liveBlur: true)
+                .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.72, highlighted: mountedCount == 0, liveBlur: false)
             }
             .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
             .accessibilityLabel("打开配置中心")
@@ -318,7 +319,7 @@ struct CinemaView: View {
             // Source / Aggregation switcher capsule
             Button {
                 KinoHaptics.shared.tap()
-                let hasAnySites = !allVisibleSites.isEmpty
+                let hasAnySites = !allSites.isEmpty
                     || container.store.document.cachedSites.values.contains(where: { !$0.isEmpty })
                 if !hasAnySites {
                     showingSourceManager = true
@@ -331,7 +332,7 @@ struct CinemaView: View {
                         KinoIrisLoader()
                             .scaleEffect(0.65)
                             .tint(KinoTheme.Palette.amber)
-                    } else if isAggregatedActive {
+                    } else if aggregatedActive {
                         Image(systemName: "square.stack.3d.up.fill")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(KinoTheme.Palette.amberBright)
@@ -340,7 +341,7 @@ struct CinemaView: View {
                             .fill(container.activeSite != nil ? KinoTheme.Palette.onlineGreen : KinoTheme.Palette.amber)
                             .frame(width: 6, height: 6)
                     }
-                    Text(activeSourceLabel)
+                    Text(sourceLabel)
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(KinoTheme.Palette.textPrimary)
                         .lineLimit(1)
@@ -350,7 +351,7 @@ struct CinemaView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.72, highlighted: isAggregatedActive, liveBlur: true)
+                .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.72, highlighted: aggregatedActive, liveBlur: false)
             }
             .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
         }
@@ -583,7 +584,7 @@ struct CinemaView: View {
                 }
 
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
+                    LazyHStack(spacing: 12) {
                         ForEach(items.prefix(12)) { hist in
                             continueWatchingCard(hist)
                         }
@@ -687,7 +688,7 @@ struct CinemaView: View {
 
     // MARK: - Aggregated Mode Source Filter & Grid
 
-    private var aggregatedSourceFilterBar: some View {
+    private func aggregatedSourceFilterBar(sites: [SiteConfig]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 KinoFilterPill(
@@ -701,7 +702,7 @@ struct CinemaView: View {
                     }
                 }
 
-                ForEach(prioritizedSites) { site in
+                ForEach(sites) { site in
                     KinoFilterPill(
                         title: site.name,
                         isSelected: selectedAggSourceFilterId == site.id,
@@ -719,7 +720,8 @@ struct CinemaView: View {
     }
 
     private var aggregatedPosterSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let items = displayedAggregatedItems
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("最新片库")
                     .font(KinoTheme.Typography.sectionTitle)
@@ -738,13 +740,13 @@ struct CinemaView: View {
                 .buttonStyle(.plain)
             }
 
-            if isLoading && displayedAggregatedItems.isEmpty {
+            if isLoading && items.isEmpty {
                 skeletonGrid
-            } else if displayedAggregatedItems.isEmpty {
+            } else if items.isEmpty {
                 emptyResultsCard
             } else {
                 LazyVGrid(columns: gridColumns, spacing: 14) {
-                    ForEach(displayedAggregatedItems) { entry in
+                    ForEach(items) { entry in
                         let displayItem: VodItem = {
                             if selectedAggSourceFilterId != "__ALL__",
                                let exact = entry.sources.first(where: { $0.siteId == selectedAggSourceFilterId }) {
@@ -978,35 +980,26 @@ struct CinemaView: View {
     }
 
     private func posterCard(_ vod: VodItem, sourceCount: Int, alternatives: [VodItem]) -> some View {
-        Button {
+        let hasTopBadges = sourceCount > 1 || !(vod.vodRemarks?.isEmpty ?? true)
+        return Button {
             KinoHaptics.shared.tap()
             openVodOrConfig(vod, alternatives: alternatives)
         } label: {
             VStack(alignment: .leading, spacing: 7) {
-                ZStack {
-                    KinoPosterImage(urlString: vod.vodPic, cornerRadius: 12, maxPixelSize: 460)
+                ZStack(alignment: .top) {
+                    // Single clip pass for image + subtle top vignette + hairline border (eliminates double clip & dual gradients per grid cell).
+                    KinoPosterImage(urlString: vod.vodPic, cornerRadius: 0, maxPixelSize: 460, showBorder: false)
                         .aspectRatio(2 / 3, contentMode: .fit)
 
-                    // Subtle editorial top/bottom vignette for crisp badge legibility
-                    VStack(spacing: 0) {
+                    if hasTopBadges {
                         LinearGradient(
                             colors: [Color.black.opacity(0.36), Color.clear],
                             startPoint: .top,
                             endPoint: .bottom
                         )
-                        .frame(height: 34)
-                        Spacer()
-                        LinearGradient(
-                            colors: [Color.clear, Color.black.opacity(0.45)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        .frame(height: 32)
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .allowsHitTesting(false)
+                        .frame(height: 36)
+                        .allowsHitTesting(false)
 
-                    VStack {
                         HStack(spacing: 4) {
                             if sourceCount > 1 {
                                 Text("\(sourceCount)源")
@@ -1028,8 +1021,12 @@ struct CinemaView: View {
                             }
                         }
                         .padding(6)
-                        Spacer()
                     }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(KinoTheme.Palette.hairline, lineWidth: 0.6)
                 }
 
                 VStack(alignment: .leading, spacing: 2) {

@@ -134,11 +134,10 @@ struct AdaptiveRootView: View {
                         .environment(\.kinoIsTabActive, isActive)
                         .environment(\.kinoOverrideViewportWidth, isActive ? contentWidth : nil)
                         .opacity(isActive ? 1 : 0)
-                        .offset(y: isActive ? 0 : 6)
                         .allowsHitTesting(isActive)
                         .accessibilityHidden(!isActive)
                         .zIndex(isActive ? 1 : 0)
-                        .animation(KinoTheme.Motion.pageTransition, value: isActive)
+                        .animation(.easeOut(duration: 0.16), value: isActive)
                 }
             }
         }
@@ -172,50 +171,40 @@ struct AdaptiveRootView: View {
         // lift the dock off the screen edge there instead of 4pt.
         let hasHomeIndicator = bottomSafeArea > 0
         let dockBottomPadding: CGFloat = hasHomeIndicator ? (isCenteredIsland ? 10 : 4) : 12
+        let horizontalInset: CGFloat = isCenteredIsland ? 0 : 16
+        let resolvedDockWidth = isCenteredIsland
+            ? min(420, max(260, windowWidth - 32))
+            : max(260, windowWidth - horizontalInset * 2)
         let showDock = container.isRootTabBarVisible && !isKeyboardVisible
-        // Generous clearance: dock (56) + bottom padding + 46pt safe breathing room so bottom rows never sit under the bar.
-        let chromeInset: CGFloat = container.isRootTabBarVisible ? 56 + dockBottomPadding + 46 : 0
+        // Generous clearance: dock (58) + bottom padding + 38pt breathing room so last rows scroll cleanly above the bar.
+        let chromeInset: CGFloat = container.isRootTabBarVisible ? 58 + dockBottomPadding + 38 : 0
         return ZStack(alignment: .bottom) {
             persistentTabStage()
                 .environment(\.kinoBottomChromeInset, chromeInset)
 
             if showDock {
-                // Soft bottom canvas fade veil so scrolling text/posters dissolve cleanly behind the floating bar.
-                LinearGradient(
-                    stops: [
-                        .init(color: KinoTheme.Palette.canvas.opacity(0.0), location: 0.0),
-                        .init(color: KinoTheme.Palette.canvas.opacity(0.76), location: 0.50),
-                        .init(color: KinoTheme.Palette.canvas.opacity(0.96), location: 1.0)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 68 + dockBottomPadding + max(bottomSafeArea, 18))
-                .frame(maxWidth: .infinity)
-                .ignoresSafeArea(edges: .bottom)
-                .allowsHitTesting(false)
-                .transition(.opacity)
-
+                // No opaque canvas gradient veil behind the dock: scrolling posters & vibrant hero colors
+                // flow directly underneath the crystal-clear Liquid Glass capsule for genuine optical refraction.
                 FloatingGlassDock(
                     tabs: container.dockTabs,
                     selectedTab: container.selectedTab,
                     accentPalette: container.accentPalette,
                     namespace: dockNamespace,
+                    dockWidth: resolvedDockWidth,
                     isWideIsland: isCenteredIsland,
                     onSelect: { tab in
                         selectOrPop(tab)
                     }
                 )
                 .frame(maxWidth: isCenteredIsland ? 420 : .infinity)
-                .padding(.horizontal, isCenteredIsland ? 0 : 16)
+                .padding(.horizontal, horizontalInset)
                 .padding(.bottom, dockBottomPadding)
                 .ignoresSafeArea(.keyboard, edges: .bottom)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .animation(KinoTheme.Motion.standard, value: showDock)
-        // Tab content now follows the keyboard (search fields / results are no longer covered);
-        // the dock hides while typing instead of floating over the keyboard.
+        // Tab content follows the keyboard; the dock hides while typing instead of floating over it.
     }
 
     // MARK: - iPad Regular Floating Glass Sidebar Shell
@@ -476,7 +465,7 @@ struct AdaptiveRootView: View {
     }
 }
 
-// MARK: - Silky Floating Liquid Glass Dock
+// MARK: - Crystal-Clear Floating Liquid Glass Dock (iOS 26 Native Liquid Glass + 120Hz iOS 16-18 Fallback)
 
 private struct FloatingGlassDock: View {
     @Environment(\.kinoGlassTheme) private var rawGlassTheme
@@ -486,54 +475,56 @@ private struct FloatingGlassDock: View {
     let selectedTab: AppTab
     let accentPalette: KinoAccentPalette
     let namespace: Namespace.ID
+    let dockWidth: CGFloat
     var isWideIsland: Bool = false
     let onSelect: (AppTab) -> Void
 
-    /// Finger-tracking index while the user drags across the dock (system tab-bar behaviour).
+    /// Finger-tracking index while the user drags across the dock (native iOS 26 liquid lens scrub).
     @State private var scrubIndex: Int?
     @State private var scrubStartIndex: Int?
-    @State private var dockWidth: CGFloat = 0
 
     private var glassTheme: KinoGlassTheme { rawGlassTheme.resolved(for: dockScheme) }
-    /// One spring for every pill movement: critically-damped enough to never wobble, fast enough to feel direct.
-    private static let glide = Animation.spring(response: 0.34, dampingFraction: 0.82)
+    /// Critically-damped glide spring for fluid, bounce-free pill transitions.
+    private static let glide = Animation.spring(response: 0.30, dampingFraction: 0.82)
 
     var body: some View {
-        let isTranslucent = glassTheme.isLightGlass
+        let isDaylight = glassTheme == .daylight
+        let isTranslucent = glassTheme == .translucent
         let selectedIndex = tabs.firstIndex(of: selectedTab) ?? 0
         let highlighted = scrubIndex ?? selectedIndex
         let isScrubbing = scrubIndex != nil
-        KinoGlassGroup(spacing: 6) {
+
+        KinoGlassGroup(spacing: 8) {
             HStack(spacing: isWideIsland ? 6 : 2) {
                 ForEach(Array(tabs.enumerated()), id: \.offset) { idx, tab in
                     let isOn = idx == highlighted
                     Button {
                         onSelect(tab)
                     } label: {
-                        VStack(spacing: 3) {
+                        VStack(spacing: 2.5) {
                             Image(systemName: isOn ? tab.selectedSystemImage : tab.systemImage)
-                                .font(.system(size: 16.5, weight: isOn ? .semibold : .regular))
-                                .scaleEffect(isOn ? (isScrubbing ? 1.16 : 1.08) : 1.0)
-                                .frame(height: 19)
+                                .font(.system(size: 18, weight: isOn ? .semibold : .medium))
+                                .scaleEffect(isOn ? (isScrubbing ? 1.14 : 1.04) : 1.0)
+                                .frame(height: 22)
 
                             Text(tab.title)
                                 .font(.system(size: 9.5, weight: isOn ? .semibold : .medium))
                                 .lineLimit(1)
                         }
-                        .foregroundStyle(isOn ? accentPalette.bright : KinoTheme.Palette.ink.opacity(0.92))
+                        .foregroundStyle(
+                            isOn
+                                ? activeForeground(isDaylight: isDaylight)
+                                : inactiveForeground(isDaylight: isDaylight)
+                        )
                         .frame(maxWidth: .infinity)
-                        .frame(height: 48)
+                        .frame(height: 50)
                         .background {
                             if isOn {
-                                Capsule(style: .continuous)
-                                    .fill(pillFill(isTranslucent: isTranslucent, scrubbing: isScrubbing))
-                                    .overlay {
-                                        Capsule(style: .continuous)
-                                            .strokeBorder(pillRim(isTranslucent: isTranslucent), lineWidth: 0.5)
-                                    }
-                                    .padding(.horizontal, isScrubbing ? 1 : 4)
-                                    .padding(.vertical, isScrubbing ? 0 : 3)
-                                    .matchedGeometryEffect(id: "dockPill", in: namespace)
+                                activePillLens(
+                                    isDaylight: isDaylight,
+                                    isTranslucent: isTranslucent,
+                                    scrubbing: isScrubbing
+                                )
                             }
                         }
                         .contentShape(Rectangle())
@@ -544,58 +535,72 @@ private struct FloatingGlassDock: View {
             }
             .animation(Self.glide, value: highlighted)
             .animation(Self.glide, value: isScrubbing)
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 6)
             .padding(.vertical, 4)
-            .background {
-                GeometryReader { geo in
-                    Color.clear
-                        .onAppear { dockWidth = geo.size.width }
-                        .onChange(of: geo.size.width) { dockWidth = $0 }
-                }
-            }
             .simultaneousGesture(scrubGesture)
-            .background {
-                if glassTheme == .daylight {
-                    Capsule(style: .continuous)
-                        .fill(.thickMaterial)
-                        .overlay {
-                            Capsule(style: .continuous)
-                                .fill(Color(hex: 0xFAF7F0).opacity(0.88))
-                        }
-                        .overlay {
-                            Capsule(style: .continuous)
-                                .strokeBorder(Color(hex: 0x3A2E22).opacity(0.11), lineWidth: 0.7)
-                        }
-                } else {
-                    Capsule(style: .continuous)
-                        .fill(.regularMaterial)
-                        .overlay {
-                            Capsule(style: .continuous)
-                                .fill(Color(hex: 0x1B1916).opacity(glassTheme == .translucent ? 0.58 : 0.84))
-                        }
-                        .overlay {
-                            Capsule(style: .continuous)
-                                .strokeBorder(Color(hex: 0xF5EFE6).opacity(0.16), lineWidth: 0.65)
-                        }
-                }
-            }
-            .clipShape(Capsule(style: .continuous))
-            .shadow(
-                color: Color(hex: 0x2B2118).opacity(glassTheme == .daylight ? 0.11 : 0.36),
-                radius: 16, x: 0, y: 6
+            .modifier(
+                LiquidGlassDockChromeModifier(
+                    glassTheme: glassTheme,
+                    isScrubbing: isScrubbing
+                )
             )
         }
+    }
+
+    @ViewBuilder
+    private func activePillLens(isDaylight: Bool, isTranslucent: Bool, scrubbing: Bool) -> some View {
+        let capsule = Capsule(style: .continuous)
+        if #available(iOS 26.0, *) {
+            if scrubbing {
+                // Magnifying refractive liquid lens that swells cleanly above the bar while scrubbing across tabs.
+                capsule
+                    .fill(Color.clear)
+                    .glassEffect(Glass.clear.interactive(), in: capsule)
+                    .scaleEffect(x: 1.08, y: 1.18)
+                    .matchedGeometryEffect(id: "dockPill", in: namespace)
+                    .glassEffectID("dockScrubLens", in: namespace)
+            } else {
+                capsule
+                    .fill(pillFill(isDaylight: isDaylight, isTranslucent: isTranslucent, scrubbing: false))
+                    .overlay {
+                        capsule
+                            .strokeBorder(pillRimGradient(isDaylight: isDaylight, isTranslucent: isTranslucent), lineWidth: 0.6)
+                    }
+                    .padding(.horizontal, 2)
+                    .padding(.vertical, 1)
+                    .matchedGeometryEffect(id: "dockPill", in: namespace)
+            }
+        } else {
+            capsule
+                .fill(pillFill(isDaylight: isDaylight, isTranslucent: isTranslucent, scrubbing: scrubbing))
+                .overlay {
+                    capsule
+                        .strokeBorder(pillRimGradient(isDaylight: isDaylight, isTranslucent: isTranslucent), lineWidth: scrubbing ? 0.9 : 0.6)
+                }
+                .scaleEffect(x: scrubbing ? 1.07 : 1.0, y: scrubbing ? 1.15 : 1.0)
+                .padding(.horizontal, scrubbing ? 0 : 2)
+                .padding(.vertical, scrubbing ? 0 : 1)
+                .matchedGeometryEffect(id: "dockPill", in: namespace)
+        }
+    }
+
+    private func activeForeground(isDaylight: Bool) -> Color {
+        isDaylight ? accentPalette.deep : accentPalette.bright
+    }
+
+    private func inactiveForeground(isDaylight: Bool) -> Color {
+        isDaylight ? Color(hex: 0x1E1A16).opacity(0.84) : Color.white.opacity(0.88)
     }
 
     private var scrubGesture: some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .local)
             .onChanged { value in
                 guard dockWidth > 16, !tabs.isEmpty else { return }
-                let inner = dockWidth - 16
-                let x = min(max(0, value.location.x - 8), inner - 0.5)
+                let inner = dockWidth - 12
+                let x = min(max(0, value.location.x - 6), inner - 0.5)
                 let idx = min(tabs.count - 1, max(0, Int(x / (inner / CGFloat(tabs.count)))))
                 if scrubStartIndex == nil {
-                    let startX = min(max(0, value.startLocation.x - 8), inner - 0.5)
+                    let startX = min(max(0, value.startLocation.x - 6), inner - 0.5)
                     scrubStartIndex = min(tabs.count - 1, max(0, Int(startX / (inner / CGFloat(tabs.count)))))
                 }
                 if scrubIndex != idx {
@@ -615,31 +620,120 @@ private struct FloatingGlassDock: View {
             }
     }
 
-    private func pillFill(isTranslucent: Bool, scrubbing: Bool) -> Color {
-        if glassTheme == .daylight {
-            return Color(hex: 0x3A2E22).opacity(scrubbing ? 0.11 : 0.075)
+    private func pillFill(isDaylight: Bool, isTranslucent: Bool, scrubbing: Bool) -> Color {
+        if isDaylight {
+            return Color(hex: 0x1E1A16).opacity(scrubbing ? 0.10 : 0.065)
         }
-        return Color(hex: 0xF5EFE6).opacity(scrubbing ? 0.22 : (isTranslucent ? 0.18 : 0.12))
+        return Color.white.opacity(scrubbing ? 0.22 : (isTranslucent ? 0.18 : 0.14))
     }
 
-    private func pillRim(isTranslucent: Bool) -> Color {
-        glassTheme == .daylight ? Color(hex: 0xFFFDF8).opacity(0.82) : Color(hex: 0xF5EFE6).opacity(isTranslucent ? 0.24 : 0.14)
+    private func pillRimGradient(isDaylight: Bool, isTranslucent: Bool) -> LinearGradient {
+        if isDaylight {
+            return LinearGradient(
+                colors: [Color.white.opacity(0.95), Color(hex: 0x3A2E22).opacity(0.08), Color.white.opacity(0.65)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        return LinearGradient(
+            colors: [
+                Color.white.opacity(isTranslucent ? 0.42 : 0.30),
+                Color.white.opacity(0.06),
+                Color.white.opacity(isTranslucent ? 0.24 : 0.16)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
     }
 }
 
-/// iOS 26 Liquid Glass already renders its own depth & shadow; stacking a large blurred shadow under it
-/// costs an offscreen pass every frame and makes the dock look heavier than system bars.
-private struct DockDepthModifier: ViewModifier {
-    let theme: KinoGlassTheme
+/// GPU-native Liquid Glass capsule surface for the bottom floating dock.
+/// - iOS 26+: Real WindowServer `.glassEffect(.clear/.regular)` with optical refraction and zero SwiftUI offscreen shadow pass.
+/// - iOS 16-18: Crystal-clear `.ultraThinMaterial` with specular meniscus rim and pre-pathed `KinoStaticCapsuleShadow` (zero scroll hitching).
+private struct LiquidGlassDockChromeModifier: ViewModifier {
+    let glassTheme: KinoGlassTheme
+    let isScrubbing: Bool
 
     func body(content: Content) -> some View {
+        let capsule = Capsule(style: .continuous)
         if #available(iOS 26.0, *) {
+            // Native iOS 26 Liquid Glass: crystal-clear refractive capsule matching system TabView glass,
+            // letting scrolling posters & vibrant backdrops refract smoothly through the curved rim at 120Hz.
+            let baseGlass: Glass = {
+                switch glassTheme {
+                case .daylight:
+                    return Glass.regular.tint(Color.white.opacity(0.18)).interactive()
+                case .translucent:
+                    return Glass.clear.interactive()
+                case .obsidian:
+                    return Glass.clear.tint(Color(hex: 0x161412).opacity(0.16)).interactive()
+                }
+            }()
             content
+                .glassEffect(baseGlass, in: capsule)
         } else {
-            content.shadow(
-                color: Color.black.opacity(theme == .daylight ? 0.10 : (theme.isLightGlass ? 0.14 : 0.32)),
-                radius: 18, x: 0, y: 8
-            )
+            let isDaylight = glassTheme == .daylight
+            let isTranslucent = glassTheme == .translucent
+            content
+                .background {
+                    ZStack {
+                        capsule.fill(.ultraThinMaterial)
+
+                        // Light optical glaze — translucent enough that posters & hero colors gleam cleanly through.
+                        if isDaylight {
+                            capsule.fill(Color(hex: 0xFCFBF8).opacity(0.46))
+                        } else if isTranslucent {
+                            capsule.fill(Color.white.opacity(0.08))
+                        } else {
+                            capsule.fill(Color(hex: 0x141311).opacity(0.28))
+                        }
+
+                        // Curved top-edge liquid meniscus highlight.
+                        capsule.fill(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: Color.white.opacity(isDaylight ? 0.52 : 0.22), location: 0.0),
+                                    .init(color: Color.white.opacity(isDaylight ? 0.14 : 0.04), location: 0.28),
+                                    .init(color: Color.clear, location: 0.56),
+                                    .init(color: Color.white.opacity(isDaylight ? 0.24 : 0.09), location: 1.0)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+
+                        // Crisp optical specular rim highlight.
+                        capsule.strokeBorder(
+                            LinearGradient(
+                                colors: isDaylight
+                                    ? [
+                                        Color.white.opacity(0.95),
+                                        Color(hex: 0x3A2E22).opacity(0.10),
+                                        Color.white.opacity(0.70)
+                                    ]
+                                    : [
+                                        Color.white.opacity(isTranslucent ? 0.60 : 0.48),
+                                        Color.white.opacity(0.12),
+                                        Color.white.opacity(isTranslucent ? 0.36 : 0.28)
+                                    ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 0.85
+                        )
+                    }
+                    .clipShape(capsule)
+                }
+                #if canImport(UIKit)
+                .background {
+                    // Explicit CALayer.shadowPath behind the material: zero offscreen alpha-mask shadow pass during 120Hz scroll.
+                    KinoStaticCapsuleShadow(
+                        opacity: isDaylight ? 0.11 : 0.30,
+                        radius: isScrubbing ? 18 : 14,
+                        yOffset: 6
+                    )
+                }
+                #endif
         }
     }
 }

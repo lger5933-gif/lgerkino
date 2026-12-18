@@ -93,6 +93,7 @@ public actor KinoCoverPainter {
 
     private var cache: [String: KinoCoverPaint] = [:]
     private var lruKeys: [String] = []
+    private var inflight: [String: Task<KinoCoverPaint?, Never>] = [:]
     private let maxCacheCount = 16
 
     public init() {}
@@ -107,15 +108,23 @@ public actor KinoCoverPainter {
             return hit
         }
 
-        #if canImport(UIKit)
-        guard let uiImage = await KinoImageCache.shared.loadImage(from: trimmed, maxPixelSize: 960),
-              let cgImage = uiImage.cgImage else {
-            return nil
+        if let existing = inflight[trimmed] {
+            return await existing.value
         }
 
-        let painted = await Task.detached(priority: .utility) {
-            Self.renderBlurredMelt(cgImage: cgImage)
-        }.value
+        #if canImport(UIKit)
+        let job = Task<KinoCoverPaint?, Never> {
+            guard let uiImage = await KinoImageCache.shared.loadImage(from: trimmed, maxPixelSize: 960),
+                  let cgImage = uiImage.cgImage else {
+                return nil
+            }
+            return await Task.detached(priority: .utility) {
+                Self.renderBlurredMelt(cgImage: cgImage)
+            }.value
+        }
+        inflight[trimmed] = job
+        let painted = await job.value
+        inflight.removeValue(forKey: trimmed)
 
         if let painted {
             insertCache(painted, for: trimmed)
@@ -447,57 +456,59 @@ public struct KinoFullBleedBackdrop: View {
     public var body: some View {
         let isOffScreen = scrollOffset < -(height + 60)
         let stretch = max(0, scrollOffset)
+        let pullScale = height > 0 ? (1.0 + stretch / height) : 1.0
         let parallaxY = scrollOffset < 0 ? scrollOffset * 0.78 : 0
 
         ZStack {
-            if !isOffScreen {
-                if let paint {
-                    Color.clear
-                        .frame(maxWidth: .infinity)
-                        .frame(height: height + stretch)
-                        .overlay {
-                            Image(decorative: paint.image, scale: 1.0, orientation: .up)
-                                .resizable()
-                                .scaledToFill()
-                        }
-                        .overlay {
-                            if glassTheme == .daylight {
-                                // Warm paper dissolve: poster melts organically into warm parchment (`#F5F1E8`) with zero harsh cliff.
-                                LinearGradient(
-                                    stops: [
-                                        .init(color: Color(hex: 0xF5F1E8).opacity(0.32), location: 0.0),
-                                        .init(color: Color.clear, location: 0.16),
-                                        .init(color: Color.clear, location: 0.34),
-                                        .init(color: paint.mistColor.opacity(0.68), location: 0.62),
-                                        .init(color: Color(hex: 0xF5F1E8).opacity(0.95), location: 0.86),
-                                        .init(color: Color(hex: 0xF5F1E8), location: 1.0)
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                                .allowsHitTesting(false)
-                            }
-                        }
-                        .clipped()
-                        .transition(.opacity.animation(.easeOut(duration: 0.28)))
-                } else {
-                    LinearGradient(
-                        colors: glassTheme == .daylight
-                            ? [Color(hex: 0xEAE3D5), Color(hex: 0xF5F1E8)]
-                            : [Color(hex: 0x1E1B18), Color(hex: 0x131210)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .frame(height: height + stretch)
+            if let paint {
+                Color.clear
+                    .frame(maxWidth: .infinity)
+                    .frame(height: height)
                     .overlay {
-                        if isLoadingSlow {
-                            KinoIrisLoader(size: 30)
+                        Image(decorative: paint.image, scale: 1.0, orientation: .up)
+                            .resizable()
+                            .scaledToFill()
+                    }
+                    .overlay {
+                        if glassTheme == .daylight {
+                            // Warm paper dissolve: poster melts organically into warm parchment (`#F5F1E8`) with zero harsh cliff.
+                            LinearGradient(
+                                stops: [
+                                    .init(color: Color(hex: 0xF5F1E8).opacity(0.32), location: 0.0),
+                                    .init(color: Color.clear, location: 0.16),
+                                    .init(color: Color.clear, location: 0.34),
+                                    .init(color: paint.mistColor.opacity(0.68), location: 0.62),
+                                    .init(color: Color(hex: 0xF5F1E8).opacity(0.95), location: 0.86),
+                                    .init(color: Color(hex: 0xF5F1E8), location: 1.0)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .allowsHitTesting(false)
                         }
+                    }
+                    .clipped()
+                    .transition(.opacity.animation(.easeOut(duration: 0.24)))
+            } else {
+                LinearGradient(
+                    colors: glassTheme == .daylight
+                        ? [Color(hex: 0xEAE3D5), Color(hex: 0xF5F1E8)]
+                        : [Color(hex: 0x1E1B18), Color(hex: 0x131210)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: height)
+                .overlay {
+                    if isLoadingSlow {
+                        KinoIrisLoader(size: 30)
                     }
                 }
             }
         }
+        // Pure GPU scale + offset instead of per-frame `.frame(height:)` relayout or view destruction.
+        .scaleEffect(pullScale, anchor: .top)
         .offset(y: parallaxY - stretch)
+        .opacity(isOffScreen ? 0 : 1)
         .ignoresSafeArea(edges: .top)
         .task(id: urlString) {
             isLoadingSlow = false

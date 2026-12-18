@@ -104,16 +104,9 @@ struct DiscoverDetailView: View {
                 .animation(.easeInOut(duration: 0.35), value: heroPaint?.red)
 
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     heroHeader
-                        .background(
-                            GeometryReader { geo in
-                                Color.clear.preference(
-                                    key: DiscoverDetailScrollKey.self,
-                                    value: geo.frame(in: .named("discoverDetailScroll")).minY
-                                )
-                            }
-                        )
+                        .kinoLegacyScrollOffsetProbe(coordinateSpace: "discoverDetailScroll")
 
                     VStack(alignment: .leading, spacing: 22) {
                         matchedSourcesSection
@@ -145,8 +138,7 @@ struct DiscoverDetailView: View {
                     .frame(maxWidth: .infinity)
                 }
             }
-            .coordinateSpace(name: "discoverDetailScroll")
-            .onPreferenceChange(DiscoverDetailScrollKey.self) { val in
+            .kinoTrackScrollOffset(coordinateSpace: "discoverDetailScroll") { val in
                 heroScrollBox.model.updateDetailOffset(val, heroHeight: heroHeight)
                 let shouldShow = val < -(heroHeight * 0.50)
                 if showCompactNavTitle != shouldShow {
@@ -154,6 +146,7 @@ struct DiscoverDetailView: View {
                 }
             }
             .ignoresSafeArea(edges: .top)
+            .kinoSoftScrollEdge(edges: .top)
         }
         .readViewportWidth($viewportWidth)
         .navigationTitle(showCompactNavTitle ? effectiveTitle : "")
@@ -749,12 +742,5 @@ private struct DiscoverDetailBackdropWrapper: View {
             scrollOffset: scrollModel.clampedOffset,
             onPaintResolved: onPaintResolved
         )
-    }
-}
-
-private struct DiscoverDetailScrollKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
     }
 }

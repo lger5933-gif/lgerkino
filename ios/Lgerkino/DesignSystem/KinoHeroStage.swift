@@ -11,12 +11,30 @@ import UIKit
 // re-diffing the entire LazyVStack at 120Hz. `KinoHeroScrollBox` keeps the `KinoHeroScrollModel`
 // reference stable across view updates while ONLY `KinoHeroBackdropStage` observes it via `@ObservedObject`.
 
+/// Discrete boolean threshold observable so floating top bars only re-render ONCE when crossing
+/// the hero boundary instead of subscribing to 120Hz scroll-offset ticks.
+@MainActor
+public final class KinoHeroHeaderThreshold: ObservableObject {
+    @Published public private(set) var isScrolledPastHero: Bool = false
+
+    public init() {}
+
+    public func update(isPast: Bool) {
+        if isScrolledPastHero != isPast {
+            isScrolledPastHero = isPast
+        }
+    }
+}
+
 @MainActor
 public final class KinoHeroScrollBox {
     public let model: KinoHeroScrollModel
+    public let headerThreshold: KinoHeroHeaderThreshold
 
     public init() {
-        self.model = KinoHeroScrollModel()
+        let threshold = KinoHeroHeaderThreshold()
+        self.headerThreshold = threshold
+        self.model = KinoHeroScrollModel(headerThreshold: threshold)
     }
 }
 
@@ -27,10 +45,14 @@ public final class KinoHeroScrollModel: ObservableObject {
     @Published public private(set) var delta: CGFloat = 0
     @Published public private(set) var clampedOffset: CGFloat = 0
 
+    private weak var headerThreshold: KinoHeroHeaderThreshold?
+
     /// Captured once on initial rest layout (non-@Published so it NEVER triggers parent relayout).
     private var capturedRestOffset: CGFloat?
 
-    public init() {}
+    public init(headerThreshold: KinoHeroHeaderThreshold? = nil) {
+        self.headerThreshold = headerThreshold
+    }
 
     /// Updates scroll delta without touching parent `@State` or feeding back into hero frame height.
     public func updateFromScroll(rawOffset: CGFloat, stageHeight: CGFloat) {
@@ -49,6 +71,7 @@ public final class KinoHeroScrollModel: ObservableObject {
         if abs(nextDelta - delta) > 0.75 {
             delta = nextDelta
         }
+        headerThreshold?.update(isPast: nextDelta < -(stageHeight - 104))
     }
 
     public func updateDetailOffset(_ rawOffset: CGFloat, heroHeight: CGFloat) {
@@ -57,6 +80,7 @@ public final class KinoHeroScrollModel: ObservableObject {
         if abs(clamped - clampedOffset) > 0.75 {
             clampedOffset = clamped
         }
+        headerThreshold?.update(isPast: rawOffset < -(heroHeight * 0.50))
     }
 
     public func resetAnchor() {
@@ -113,33 +137,35 @@ struct KinoHeroBackdropStage: View {
     var body: some View {
         let scrollDelta = scrollModel.delta
         let stretch = max(0, scrollDelta)
+        let pullScale = height > 0 ? (1.0 + stretch / height) : 1.0
         let lift = min(0, scrollDelta) * 0.52
         let hidden = scrollDelta < -(height + 80)
 
         ZStack(alignment: .top) {
-            if !hidden {
-                if let paint = paints[currentURL] {
-                    artwork(paint, stretch: stretch)
-                        .id(currentURL)
-                        .scaleEffect(didRevealFirstArtwork ? 1.0 : 1.03)
-                        .transition(.opacity)
-                        .onAppear {
-                            if !didRevealFirstArtwork {
-                                withAnimation(.easeOut(duration: 0.28)) {
-                                    didRevealFirstArtwork = true
-                                }
+            if let paint = paints[currentURL] {
+                artwork(paint)
+                    .id(currentURL)
+                    .scaleEffect(didRevealFirstArtwork ? 1.0 : 1.03)
+                    .transition(.opacity)
+                    .onAppear {
+                        if !didRevealFirstArtwork {
+                            withAnimation(.easeOut(duration: 0.28)) {
+                                didRevealFirstArtwork = true
                             }
                         }
-                } else {
-                    placeholder(stretch: stretch)
-                }
+                    }
+            } else {
+                placeholder
             }
         }
         .animation(.easeInOut(duration: 0.26), value: currentURL)
         .animation(.easeOut(duration: 0.24), value: paints[currentURL] != nil)
         .frame(maxWidth: .infinity, alignment: .top)
-        .frame(height: height + stretch, alignment: .top)
+        .frame(height: height, alignment: .top)
+        // GPU-only pull-down scale & parallax lift (zero frame relayout, zero texture teardown on scroll).
+        .scaleEffect(pullScale, anchor: .top)
         .offset(y: lift)
+        .opacity(hidden ? 0 : 1)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .ignoresSafeArea(edges: .top)
         .allowsHitTesting(false)
@@ -154,10 +180,10 @@ struct KinoHeroBackdropStage: View {
         }
     }
 
-    private func artwork(_ paint: KinoCoverPaint, stretch: CGFloat) -> some View {
+    private func artwork(_ paint: KinoCoverPaint) -> some View {
         Color.clear
             .frame(maxWidth: .infinity)
-            .frame(height: height + stretch)
+            .frame(height: height)
             .overlay {
                 Image(decorative: paint.image, scale: 1.0, orientation: .up)
                     .resizable()
@@ -237,7 +263,7 @@ struct KinoHeroBackdropStage: View {
         }
     }
 
-    private func placeholder(stretch: CGFloat) -> some View {
+    private var placeholder: some View {
         LinearGradient(
             colors: scrimStyle == .cinematicPoster
                 ? [Color(hex: 0x221E1A), Color(hex: 0x171512), Color(hex: 0x131210)]
@@ -248,7 +274,7 @@ struct KinoHeroBackdropStage: View {
             endPoint: .bottom
         )
         .frame(maxWidth: .infinity)
-        .frame(height: height + stretch)
+        .frame(height: height)
         .overlay {
             if !currentURL.isEmpty && isTabActive {
                 KinoIrisLoader(size: 28)
@@ -333,10 +359,50 @@ public struct KinoTopRoundedShape: Shape {
     }
 }
 
-/// Reusable preference key for zero-parent-rerender hero scroll tracking.
+/// Reusable preference key for zero-parent-rerender hero scroll tracking on iOS 16-17.
 struct KinoHeroScrollOffsetKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = nextValue()
+    }
+}
+
+/// Bridges native `onScrollGeometryChange` on iOS 18+ (zero GeometryReader / PreferenceKey overhead)
+/// while preserving `PreferenceKey` compatibility on iOS 16-17.
+extension View {
+    @ViewBuilder
+    func kinoTrackScrollOffset(
+        coordinateSpace: String,
+        onChange: @escaping (CGFloat) -> Void
+    ) -> some View {
+        if #available(iOS 18.0, *) {
+            self.onScrollGeometryChange(for: CGFloat.self) { geo in
+                let raw = -(geo.contentOffset.y + geo.contentInsets.top)
+                return (raw * 2).rounded() / 2
+            } action: { _, newMinY in
+                onChange(newMinY)
+            }
+        } else {
+            self
+                .coordinateSpace(name: coordinateSpace)
+                .onPreferenceChange(KinoHeroScrollOffsetKey.self, perform: onChange)
+        }
+    }
+
+    /// Attaches the iOS 16-17 `GeometryReader` probe ONLY when `onScrollGeometryChange` is unavailable.
+    @ViewBuilder
+    func kinoLegacyScrollOffsetProbe(coordinateSpace: String) -> some View {
+        if #available(iOS 18.0, *) {
+            self
+        } else {
+            self.background(
+                GeometryReader { geo in
+                    Color.clear.preference(
+                        key: KinoHeroScrollOffsetKey.self,
+                        value: geo.frame(in: .named(coordinateSpace)).minY
+                    )
+                }
+            )
+        }
     }
 }

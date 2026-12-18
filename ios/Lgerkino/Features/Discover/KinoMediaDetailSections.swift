@@ -44,7 +44,7 @@ public struct KinoEpisodeStillCard: View {
                         urlString: stillURL?.isEmpty == false ? stillURL! : (fallbackURL ?? ""),
                         cornerRadius: 14,
                         placeholderIcon: "rectangle.on.rectangle.angled",
-                        maxPixelSize: 700,
+                        maxPixelSize: 520,
                         showBorder: true
                     )
                     .frame(width: 236, height: 133)
@@ -60,15 +60,13 @@ public struct KinoEpisodeStillCard: View {
                     }
 
                     if let progress {
-                        GeometryReader { proxy in
-                            let clamped = min(1, max(0, progress))
-                            ZStack(alignment: .leading) {
-                                Color.white.opacity(0.22)
-                                Color.white.opacity(0.92)
-                                    .frame(width: proxy.size.width * clamped)
-                            }
+                        let clamped = min(1, max(0, progress))
+                        ZStack(alignment: .leading) {
+                            Color.white.opacity(0.22)
+                            Color.white.opacity(0.92)
+                                .frame(width: 216 * clamped)
                         }
-                        .frame(height: 3)
+                        .frame(width: 216, height: 3)
                         .clipShape(Capsule())
                         .padding(.horizontal, 10)
                         .padding(.bottom, 8)
@@ -114,6 +112,11 @@ public struct KinoCircularAvatarView: View {
         self.urlString = urlString
         self.name = name
         self.size = size
+        #if canImport(UIKit)
+        if let urlString, !urlString.isEmpty {
+            _image = State(initialValue: KinoImageCache.shared.memoryCachedImage(for: urlString, maxPixelSize: 180))
+        }
+        #endif
     }
 
     public var body: some View {
@@ -148,7 +151,11 @@ public struct KinoCircularAvatarView: View {
                 image = nil
                 return
             }
-            image = await KinoImageCache.shared.loadImage(from: urlString, maxPixelSize: 420)
+            if let hit = KinoImageCache.shared.memoryCachedImage(for: urlString, maxPixelSize: 180) {
+                image = hit
+                return
+            }
+            image = await KinoImageCache.shared.loadImage(from: urlString, maxPixelSize: 180)
         }
         #endif
         .accessibilityLabel(name)
