@@ -157,7 +157,7 @@ struct MusicDiscoverView: View {
                                 onDismissToPlayer()
                             } label: {
                                 HStack(spacing: 12) {
-                                    MusicArtworkImage(urlString: track.artworkURL, maxPixelSize: 160, isDarkCanvas: palette.isDark)
+                                    MusicArtworkImage(urlString: MusicArtworkURLNormalizer.upgradeToHD(track.artworkURL), maxPixelSize: 240, isDarkCanvas: palette.isDark)
                                         .frame(width: 44, height: 44)
                                         .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
                                     VStack(alignment: .leading, spacing: 3) {
@@ -293,7 +293,7 @@ struct MusicDiscoverView: View {
                                     .font(.system(size: 12, design: .monospaced))
                                     .foregroundStyle(idx < 3 ? palette.textPrimary : palette.textTertiary)
                                     .frame(width: 22, alignment: .leading)
-                                MusicArtworkImage(urlString: track.artworkURL, maxPixelSize: 160, isDarkCanvas: palette.isDark)
+                                MusicArtworkImage(urlString: MusicArtworkURLNormalizer.upgradeToHD(track.artworkURL), maxPixelSize: 240, isDarkCanvas: palette.isDark)
                                     .frame(width: 40, height: 40)
                                     .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
                                 VStack(alignment: .leading, spacing: 2) {
@@ -337,7 +337,7 @@ struct MusicDiscoverView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 8) {
                                 PhysicalVinylSleeveView(
-                                    artworkURL: album.artworkURL,
+                                    artworkURL: MusicArtworkURLNormalizer.upgradeToHD(album.artworkURL),
                                     sleeveSize: 118,
                                     isPlaying: false,
                                     palette: palette,
@@ -426,18 +426,18 @@ struct MusicDiscoverView: View {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return }
         isSearching = true
-        let enabledPlugins = coordinator.store.plugins.filter { $0.isEnabled && !$0.isLXFormat }
+        let routingPlan = MusicSourceFilter.selectRoutingPlan(from: coordinator.store.plugins)
+        let activePlugins = routingPlan.allActiveSearchPlugins
+        let losslessPrimaryIDs = Set(routingPlan.losslessPrimary.map(\.id))
         let storefront = coordinator.store.config.appleStorefront
         Task {
             defer { isSearching = false }
             async let ncmTask = try? coordinator.netease.searchTracks(keyword: query, limit: 12)
             async let appleTask = try? coordinator.appleCatalog.searchTracks(keyword: query, country: storefront, limit: 12)
 
-            // Search enabled plugins concurrently (prioritizing JOOX lossless & user scripts, keeping Bilibili secondary)
+            // Search only lossless-primary + 1–2 reliable fallback sources (useless/noisy sources are blocked).
             let pluginTracks: [MusicTrack] = await withTaskGroup(of: (Int, [MusicTrack]).self) { group in
-                for (idx, plugin) in enabledPlugins.enumerated() {
-                    // Avoid redundant GD NetEase search in Discover since native NetEase already searches
-                    if plugin.builtinKind == .gdNetease { continue }
+                for (idx, plugin) in activePlugins.enumerated() {
                     group.addTask {
                         let res = await coordinator.pluginRuntime.search(keyword: query, plugin: plugin)
                         return (idx, Array(res.prefix(10)))
@@ -452,14 +452,14 @@ struct MusicDiscoverView: View {
 
             let queryAnchor = MusicTrack(sourceKind: .appleMusic, sourceID: "query", title: query, artists: [])
             var combined: [MusicTrack] = []
-            // Put JOOX & custom music plugin tracks first (directly playable full studio audio including Jay Chou)
-            let primaryPlugins = pluginTracks.filter { $0.pluginID != BuiltinMusicSourceKind.bilibiliAudio.pluginID }
-            let bilibiliPlugins = pluginTracks.filter { $0.pluginID == BuiltinMusicSourceKind.bilibiliAudio.pluginID }
+            // Lossless primary sources first -> NetEase -> Apple Music -> reliable fallback sources
+            let primaryPlugins = pluginTracks.filter { $0.pluginID.map { losslessPrimaryIDs.contains($0) } ?? false }
+            let fallbackPlugins = pluginTracks.filter { !($0.pluginID.map { losslessPrimaryIDs.contains($0) } ?? false) }
 
             combined.append(contentsOf: primaryPlugins)
-            if let ap = await appleTask { combined.append(contentsOf: ap) }
             if let ncm = await ncmTask { combined.append(contentsOf: ncm) }
-            combined.append(contentsOf: bilibiliPlugins)
+            if let ap = await appleTask { combined.append(contentsOf: ap) }
+            combined.append(contentsOf: fallbackPlugins)
 
             // Filter out unwanted piano/cover/karaoke/DJ/tutorial clutter unless the user explicitly searched for them
             let filtered = combined.filter { !MusicSourceRouter.isUnwantedDerivative(candidate: $0, for: queryAnchor) }

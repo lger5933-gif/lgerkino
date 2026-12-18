@@ -321,7 +321,7 @@ struct MusicLibraryView: View {
                                     .foregroundStyle(palette.textTertiary)
                                     .frame(width: 24, alignment: .leading)
 
-                                MusicArtworkImage(urlString: pl.coverURL, maxPixelSize: 160, isDarkCanvas: palette.isDark)
+                                MusicArtworkImage(urlString: MusicArtworkURLNormalizer.upgradeToHD(pl.coverURL), maxPixelSize: 240, isDarkCanvas: palette.isDark)
                                     .frame(width: 40, height: 40)
                                     .padding(3)
                                     .background(palette.paperSleeve, in: RoundedRectangle(cornerRadius: 2))
@@ -396,7 +396,7 @@ struct MusicLibraryView: View {
                                     .foregroundStyle(palette.textTertiary)
                                     .frame(width: 24, alignment: .leading)
 
-                                MusicArtworkImage(urlString: track.artworkURL, maxPixelSize: 160, isDarkCanvas: palette.isDark)
+                                MusicArtworkImage(urlString: MusicArtworkURLNormalizer.upgradeToHD(track.artworkURL), maxPixelSize: 240, isDarkCanvas: palette.isDark)
                                     .frame(width: 42, height: 42)
                                     .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
 

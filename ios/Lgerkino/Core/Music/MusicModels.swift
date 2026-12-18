@@ -201,7 +201,7 @@ public struct MusicTrack: Identifiable, Codable, Hashable, Sendable {
         self.artists = artists
         self.album = album
         self.duration = duration
-        self.artworkURL = artworkURL
+        self.artworkURL = MusicArtworkURLNormalizer.upgradeToHD(artworkURL)
         self.streamURL = streamURL
         self.streamHeaders = streamHeaders
         self.localRelativePath = localRelativePath
@@ -241,6 +241,269 @@ public struct MusicTrack: Identifiable, Codable, Hashable, Sendable {
         let scalars = stripped.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || $0.value > 0x2E80 }
         return String(String.UnicodeScalarView(scalars))
     }
+
+    public func upgradingArtworkToHD() -> MusicTrack {
+        let upgraded = MusicArtworkURLNormalizer.upgradeToHD(artworkURL)
+        guard upgraded != artworkURL else { return self }
+        var copy = self
+        copy.artworkURL = upgraded
+        return copy
+    }
+}
+
+// MARK: - Unified HD Cover Artwork URL Normalizer (>= 600x600, Target 800x800+)
+
+public enum MusicArtworkURLNormalizer {
+    private static let appleDimRegex = try? NSRegularExpression(
+        pattern: "/(\\d+)x(\\d+)(?:bb|cc|sr|bf|fa|ac|wh)?(?:-\\d+)?\\.(jpg|jpeg|png|webp)",
+        options: .caseInsensitive
+    )
+    private static let neteaseParamRegex = try? NSRegularExpression(
+        pattern: "([?&]param=)(\\d+)y(\\d+)",
+        options: .caseInsensitive
+    )
+    private static let qqCoverRegex = try? NSRegularExpression(
+        pattern: "(T00[12]R)(\\d+)x(\\d+)(M000)",
+        options: .caseInsensitive
+    )
+    private static let qqGenericDimRegex = try? NSRegularExpression(
+        pattern: "(music/photo_new/[^/]*R)(\\d+)x(\\d+)",
+        options: .caseInsensitive
+    )
+    private static let kugouSizeRegex = try? NSRegularExpression(
+        pattern: "(stdmusic)/(?:\\{size\\}|100|120|150|200|240|300|400|480)/",
+        options: .caseInsensitive
+    )
+    private static let kuwoSizeRegex = try? NSRegularExpression(
+        pattern: "(/(?:star/)?albumcover/)(?:70|100|120|240|300)/",
+        options: .caseInsensitive
+    )
+    private static let miguDimRegex = try? NSRegularExpression(
+        pattern: "_(\\d+)x(\\d+)(\\.(?:jpg|jpeg|png|webp))",
+        options: .caseInsensitive
+    )
+    private static let jooxCoverRegex = try? NSRegularExpression(
+        pattern: "(/JOOXcover/\\d+/[^/]+/)(\\d+)$",
+        options: .caseInsensitive
+    )
+    private static let biliResizeRegex = try? NSRegularExpression(
+        pattern: "@\\d+w_\\d+h[^\\s?]*$",
+        options: .caseInsensitive
+    )
+    private static let smallDimDetectRegex = try? NSRegularExpression(
+        pattern: "(?:^|[/_=?R-])(\\d{2,3})[xy](\\d{2,3})(?:[^\\d]|$)",
+        options: .caseInsensitive
+    )
+
+    private static func extractHost(from urlStr: String) -> String {
+        if let h = URL(string: urlStr)?.host?.lowercased(), !h.isEmpty {
+            return h
+        }
+        guard let schemeRange = urlStr.range(of: "://") else { return "" }
+        let afterScheme = urlStr[schemeRange.upperBound...]
+        let hostPart = afterScheme.prefix { $0 != "/" && $0 != "?" && $0 != "#" && $0 != ":" }
+        return hostPart.lowercased()
+    }
+
+    /// Rewrites album cover URLs across Apple Music, NetEase, QQ, Kuwo, Kugou, Migu, JOOX, and Bilibili
+    /// to HTTPS and >= 600x600 (targeting 800x800+) resolution.
+    public static func upgradeToHD(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        var urlStr = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !urlStr.isEmpty else { return nil }
+
+        if urlStr.hasPrefix("//") {
+            urlStr = "https:" + urlStr
+        } else if urlStr.lowercased().hasPrefix("http://") {
+            urlStr = "https://" + urlStr.dropFirst("http://".count)
+        }
+
+        let host = extractHost(from: urlStr)
+
+        // 1. Apple Music / iTunes (mzstatic.com) -> 800x800bb (strip -60 JPEG compression suffix too)
+        if host.contains("mzstatic.com") || host.contains("itunes.apple.com") {
+            if urlStr.contains("{w}x{h}") {
+                urlStr = urlStr.replacingOccurrences(of: "{w}x{h}", with: "800x800")
+            }
+            if let regex = appleDimRegex {
+                let ns = urlStr as NSString
+                if let match = regex.firstMatch(in: urlStr, range: NSRange(location: 0, length: ns.length)),
+                   match.numberOfRanges >= 4 {
+                    let w = Int(ns.substring(with: match.range(at: 1))) ?? 0
+                    let h = Int(ns.substring(with: match.range(at: 2))) ?? 0
+                    let ext = ns.substring(with: match.range(at: 3))
+                    let fullToken = ns.substring(with: match.range(at: 0))
+                    let hasLowQualitySuffix = fullToken.contains("-")
+                    let targetDim = max(800, min(max(w, h), 1200))
+                    if min(w, h) < 800 || hasLowQualitySuffix {
+                        urlStr = ns.replacingCharacters(in: match.range(at: 0), with: "/\(targetDim)x\(targetDim)bb.\(ext)")
+                    }
+                }
+            }
+            return urlStr
+        }
+
+        // 2. NetEase Cloud Music (music.126.net) -> ?param=800y800
+        if host.contains("126.net") || host.contains("music.163.com") {
+            if let regex = neteaseParamRegex {
+                let ns = urlStr as NSString
+                if let match = regex.firstMatch(in: urlStr, range: NSRange(location: 0, length: ns.length)),
+                   match.numberOfRanges >= 4 {
+                    let prefix = ns.substring(with: match.range(at: 1))
+                    let w = Int(ns.substring(with: match.range(at: 2))) ?? 0
+                    let h = Int(ns.substring(with: match.range(at: 3))) ?? 0
+                    if min(w, h) < 800 {
+                        urlStr = ns.replacingCharacters(in: match.range(at: 0), with: "\(prefix)800y800")
+                    }
+                    return urlStr
+                }
+            }
+            if !urlStr.contains("?") {
+                urlStr += "?param=800y800"
+            }
+            return urlStr
+        }
+
+        // 3. QQ Music (y.gtimg.cn / y.qq.com) -> T002R800x800M000
+        if host.contains("gtimg.cn") || host.contains("qq.com") {
+            if let regex = qqCoverRegex {
+                let ns = urlStr as NSString
+                if let match = regex.firstMatch(in: urlStr, range: NSRange(location: 0, length: ns.length)),
+                   match.numberOfRanges >= 5 {
+                    let w = Int(ns.substring(with: match.range(at: 2))) ?? 0
+                    let h = Int(ns.substring(with: match.range(at: 3))) ?? 0
+                    if min(w, h) < 800 {
+                        let p1 = ns.substring(with: match.range(at: 1))
+                        let p4 = ns.substring(with: match.range(at: 4))
+                        urlStr = ns.replacingCharacters(in: match.range(at: 0), with: "\(p1)800x800\(p4)")
+                    }
+                    return urlStr
+                }
+            }
+            if let regex = qqGenericDimRegex {
+                let ns = urlStr as NSString
+                if let match = regex.firstMatch(in: urlStr, range: NSRange(location: 0, length: ns.length)),
+                   match.numberOfRanges >= 4 {
+                    let w = Int(ns.substring(with: match.range(at: 2))) ?? 0
+                    let h = Int(ns.substring(with: match.range(at: 3))) ?? 0
+                    if min(w, h) < 800 {
+                        let p1 = ns.substring(with: match.range(at: 1))
+                        urlStr = ns.replacingCharacters(in: match.range(at: 0), with: "\(p1)800x800")
+                    }
+                }
+            }
+            return urlStr
+        }
+
+        // 4. Kugou (kugou.com) -> strip size bucket to fetch original full-res artwork
+        if host.contains("kugou.com") {
+            if let regex = kugouSizeRegex {
+                let ns = urlStr as NSString
+                urlStr = regex.stringByReplacingMatches(
+                    in: urlStr,
+                    range: NSRange(location: 0, length: ns.length),
+                    withTemplate: "$1/"
+                )
+            }
+            return urlStr
+        }
+
+        // 5. Kuwo (kuwo.cn) -> upgrade 120/240/300 to 500 (highest reliable Kuwo CDN bucket; playback also enriches >= 800x800)
+        if host.contains("kuwo.cn") {
+            if let regex = kuwoSizeRegex {
+                let ns = urlStr as NSString
+                if let match = regex.firstMatch(in: urlStr, range: NSRange(location: 0, length: ns.length)),
+                   match.numberOfRanges >= 2 {
+                    let prefix = ns.substring(with: match.range(at: 1))
+                    urlStr = ns.replacingCharacters(in: match.range(at: 0), with: "\(prefix)500/")
+                }
+            }
+            return urlStr
+        }
+
+        // 6. Migu (migu.cn) -> upgrade small _WxH to _800x800
+        if host.contains("migu.cn") {
+            if let regex = miguDimRegex {
+                let ns = urlStr as NSString
+                if let match = regex.firstMatch(in: urlStr, range: NSRange(location: 0, length: ns.length)),
+                   match.numberOfRanges >= 4 {
+                    let w = Int(ns.substring(with: match.range(at: 1))) ?? 0
+                    let h = Int(ns.substring(with: match.range(at: 2))) ?? 0
+                    let ext = ns.substring(with: match.range(at: 3))
+                    if min(w, h) < 800 {
+                        urlStr = ns.replacingCharacters(in: match.range(at: 0), with: "_800x800\(ext)")
+                    }
+                }
+            }
+            return urlStr
+        }
+
+        // 7. JOOX (image.joox.com) -> upgrade /100, /150, /300, /500 to /1000 HD
+        if host.contains("joox.com") {
+            if let regex = jooxCoverRegex {
+                let ns = urlStr as NSString
+                if let match = regex.firstMatch(in: urlStr, range: NSRange(location: 0, length: ns.length)),
+                   match.numberOfRanges >= 3 {
+                    let dim = Int(ns.substring(with: match.range(at: 2))) ?? 0
+                    if dim < 1000 {
+                        let prefix = ns.substring(with: match.range(at: 1))
+                        urlStr = ns.replacingCharacters(in: match.range(at: 0), with: "\(prefix)1000")
+                    }
+                }
+            }
+            return urlStr
+        }
+
+        // 8. Bilibili (hdslb.com) -> strip @320w_200h... thumbnail suffix for full-res
+        if host.contains("hdslb.com") || host.contains("bilibili.com") {
+            if let regex = biliResizeRegex {
+                let ns = urlStr as NSString
+                urlStr = regex.stringByReplacingMatches(
+                    in: urlStr,
+                    range: NSRange(location: 0, length: ns.length),
+                    withTemplate: ""
+                )
+            }
+            return urlStr
+        }
+
+        return urlStr
+    }
+
+    /// Provides a safe `/500` fallback URL when a rare JOOX cover lacks `/1000`.
+    public static func jooxFallback500URL(for urlString: String) -> String? {
+        guard urlString.lowercased().contains("image.joox.com"),
+              urlString.hasSuffix("/1000") else { return nil }
+        return String(urlString.dropLast(4)) + "500"
+    }
+
+    /// True when the artwork URL is missing, non-square video thumbnail, or known to be < 600px.
+    public static func needsHDEnrichment(_ raw: String?) -> Bool {
+        guard let upgraded = upgradeToHD(raw), !upgraded.isEmpty else { return true }
+        let host = extractHost(from: upgraded)
+        if host.contains("kuwo.cn") || host.contains("hdslb.com") || host.contains("bilibili.com") {
+            return true
+        }
+        if let regex = smallDimDetectRegex {
+            let ns = upgraded as NSString
+            if let match = regex.firstMatch(in: upgraded, range: NSRange(location: 0, length: ns.length)),
+               match.numberOfRanges >= 3 {
+                let w = Int(ns.substring(with: match.range(at: 1))) ?? 0
+                let h = Int(ns.substring(with: match.range(at: 2))) ?? 0
+                if w > 0 && h > 0 && min(w, h) < 600 {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /// True when `candidate` is a strictly better HD studio artwork than `existing`.
+    public static func shouldUpgrade(existing: String?, with candidate: String?) -> Bool {
+        guard let cleanCand = upgradeToHD(candidate), !cleanCand.isEmpty else { return false }
+        guard let cleanExisting = upgradeToHD(existing), !cleanExisting.isEmpty else { return true }
+        return needsHDEnrichment(cleanExisting) && !needsHDEnrichment(cleanCand)
+    }
 }
 
 // MARK: - Playlist & Account Models
@@ -272,7 +535,7 @@ public struct MusicPlaylist: Identifiable, Codable, Hashable, Sendable {
         self.id = id
         self.title = title
         self.subtitle = subtitle
-        self.coverURL = coverURL
+        self.coverURL = MusicArtworkURLNormalizer.upgradeToHD(coverURL)
         self.sourceKind = sourceKind
         self.remoteID = remoteID
         self.trackCount = trackCount ?? tracks.count
@@ -283,6 +546,13 @@ public struct MusicPlaylist: Identifiable, Codable, Hashable, Sendable {
 
     public var displayCount: Int {
         max(trackCount, tracks.count)
+    }
+
+    public func upgradingArtworkToHD() -> MusicPlaylist {
+        var copy = self
+        copy.coverURL = MusicArtworkURLNormalizer.upgradeToHD(coverURL)
+        copy.tracks = tracks.map { $0.upgradingArtworkToHD() }
+        return copy
     }
 }
 
@@ -388,20 +658,45 @@ public struct MusicLyricDocument: Equatable, Codable, Sendable {
     }
 
     public init(lines: [MusicLyricLine], hasWordTiming: Bool, hasTranslation: Bool) {
-        self.lines = lines
+        // Guarantee ascending startTime order so O(log N) binary search during scrubbing is always exact.
+        var isAlreadySorted = true
+        if lines.count > 1 {
+            for idx in 1..<lines.count where lines[idx].startTime < lines[idx - 1].startTime {
+                isAlreadySorted = false
+                break
+            }
+        }
+        if isAlreadySorted {
+            self.lines = lines
+        } else {
+            self.lines = lines.enumerated()
+                .sorted { lhs, rhs in
+                    if lhs.element.startTime != rhs.element.startTime {
+                        return lhs.element.startTime < rhs.element.startTime
+                    }
+                    return lhs.offset < rhs.offset
+                }
+                .map(\.element)
+        }
         self.hasWordTiming = hasWordTiming
         self.hasTranslation = hasTranslation
     }
 
     /// O(log N) binary search for active lyric line index at `time`.
+    /// Returns `nil` when `time` precedes the first line; otherwise returns the latest line whose `startTime <= time + 0.02`.
     public func activeLineIndex(at time: TimeInterval) -> Int? {
-        guard !lines.isEmpty else { return nil }
+        guard !lines.isEmpty, time.isFinite else { return nil }
+        let clampedTime = max(0, time)
+        let lookahead: TimeInterval = 0.02
+        if clampedTime + lookahead < lines[0].startTime {
+            return nil
+        }
         var low = 0
         var high = lines.count - 1
         var answer: Int?
         while low <= high {
             let mid = (low + high) / 2
-            if lines[mid].startTime <= time + 0.05 {
+            if lines[mid].startTime <= clampedTime + lookahead {
                 answer = mid
                 low = mid + 1
             } else {
@@ -442,14 +737,29 @@ public struct MusicLyricDocument: Equatable, Codable, Sendable {
     }
 
     private static func parseYRC(_ raw: String, translations: [(TimeInterval, String)]) -> [MusicLyricLine] {
-        var result: [MusicLyricLine] = []
+        var result: [(Int, MusicLyricLine)] = []
         let linePattern = try? NSRegularExpression(pattern: "^\\[(\\d+),(\\d+)\\](.*)$")
         let wordPattern = try? NSRegularExpression(pattern: "\\((\\d+),(\\d+),\\d+\\)([^\\(]*)")
+        let offsetPattern = try? NSRegularExpression(pattern: "^\\[offset:\\s*([+-]?\\d+)\\s*\\]$", options: .caseInsensitive)
+        var offsetSeconds: TimeInterval = 0
+        var seq = 0
 
-        for rawLine in raw.components(separatedBy: .newlines) {
+        let normalizedRaw = raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+
+        for rawLine in normalizedRaw.components(separatedBy: "\n") {
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty, !trimmed.hasPrefix("{") else { continue }
             let nsLine = trimmed as NSString
+
+            if let offMatch = offsetPattern?.firstMatch(in: trimmed, range: NSRange(location: 0, length: nsLine.length)),
+               offMatch.numberOfRanges >= 2,
+               let offMs = Double(nsLine.substring(with: offMatch.range(at: 1))) {
+                offsetSeconds = offMs / 1000.0
+                continue
+            }
+
             guard let lineMatch = linePattern?.firstMatch(in: trimmed, range: NSRange(location: 0, length: nsLine.length)),
                   lineMatch.numberOfRanges >= 4 else { continue }
 
@@ -460,39 +770,73 @@ public struct MusicLyricDocument: Equatable, Codable, Sendable {
 
             var words: [MusicLyricWord] = []
             var combinedText = ""
-            if let matches = wordPattern?.matches(in: body, range: NSRange(location: 0, length: nsBody.length)) {
+            if let matches = wordPattern?.matches(in: body, range: NSRange(location: 0, length: nsBody.length)), !matches.isEmpty {
                 for match in matches where match.numberOfRanges >= 4 {
-                    let wStart = (Double(nsBody.substring(with: match.range(at: 1))) ?? startMs) / 1000.0
+                    let wStartRaw = (Double(nsBody.substring(with: match.range(at: 1))) ?? startMs) / 1000.0
+                    let wStart = max(0, wStartRaw - offsetSeconds)
                     let wDur = (Double(nsBody.substring(with: match.range(at: 2))) ?? 0) / 1000.0
-                    let token = nsBody.substring(with: match.range(at: 3))
+                    let token = decodeLyricEntities(nsBody.substring(with: match.range(at: 3)))
                     if !token.isEmpty {
                         words.append(MusicLyricWord(startTime: wStart, duration: wDur, text: token))
                         combinedText += token
                     }
                 }
+            } else {
+                combinedText = decodeLyricEntities(body)
             }
             let cleanText = combinedText.trimmingCharacters(in: .whitespaces)
             guard !cleanText.isEmpty else { continue }
-            let startSec = startMs / 1000.0
+            let startSec = max(0, startMs / 1000.0 - offsetSeconds)
             let translation = nearestTranslation(for: startSec, in: translations)
-            result.append(MusicLyricLine(
-                startTime: startSec,
-                duration: durMs / 1000.0,
-                text: cleanText,
-                translation: translation,
-                words: words
+            result.append((
+                seq,
+                MusicLyricLine(
+                    startTime: startSec,
+                    duration: max(0, durMs / 1000.0),
+                    text: cleanText,
+                    translation: translation,
+                    words: words
+                )
             ))
+            seq += 1
         }
-        return result.sorted { $0.startTime < $1.startTime }
+        return result
+            .sorted { lhs, rhs in
+                if lhs.1.startTime != rhs.1.startTime { return lhs.1.startTime < rhs.1.startTime }
+                return lhs.0 < rhs.0
+            }
+            .map(\.1)
+    }
+
+    private struct ParsedLRCEntry {
+        let time: TimeInterval
+        let text: String?
+        let order: Int
     }
 
     private static func parseLRC(_ raw: String, translations: [(TimeInterval, String)]) -> [MusicLyricLine] {
-        let entries = parseLRCMap(raw)
-        return entries.enumerated().map { idx, pair in
-            let (time, text) = pair
+        let allEntries = parseLRCEntries(raw)
+        let lyricEntries = allEntries.filter { $0.text != nil }
+        guard !lyricEntries.isEmpty else { return [] }
+
+        let gapTimes = allEntries.compactMap { $0.text == nil ? $0.time : nil }
+
+        return lyricEntries.enumerated().map { idx, entry in
+            let time = entry.time
+            let text = entry.text ?? ""
+            let nextLyricTime = (idx + 1 < lyricEntries.count) ? lyricEntries[idx + 1].time : nil
+            let nextGapTime = gapTimes.first { $0 > time + 0.1 }
+            let endBoundary: TimeInterval?
+            switch (nextLyricTime, nextGapTime) {
+            case let (l?, g?): endBoundary = min(l, g)
+            case let (l?, nil): endBoundary = l
+            case let (nil, g?): endBoundary = g
+            case (nil, nil): endBoundary = nil
+            }
+
             let dur: TimeInterval
-            if idx + 1 < entries.count {
-                dur = max(0.5, min(14.0, entries[idx + 1].0 - time))
+            if let endBoundary {
+                dur = max(0.5, min(14.0, endBoundary - time))
             } else {
                 dur = 4.5
             }
@@ -506,14 +850,24 @@ public struct MusicLyricDocument: Equatable, Codable, Sendable {
     }
 
     private static func parseLRCMap(_ raw: String) -> [(TimeInterval, String)] {
+        parseLRCEntries(raw).compactMap { entry in
+            guard let text = entry.text else { return nil }
+            return (entry.time, text)
+        }
+    }
+
+    private static func parseLRCEntries(_ raw: String) -> [ParsedLRCEntry] {
         guard !raw.isEmpty else { return [] }
         let normalizedRaw = raw
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
-        let pattern = try? NSRegularExpression(pattern: "\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?\\]")
-        let offsetPattern = try? NSRegularExpression(pattern: "^\\[offset:([+-]?\\d+)\\]$", options: .caseInsensitive)
+        let leadingPrefixPattern = try? NSRegularExpression(pattern: "^((?:\\[\\d{1,3}:\\d{2}(?:[.:]\\d{1,6})?\\]\\s*)+)(.*)$")
+        let tagPattern = try? NSRegularExpression(pattern: "\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,6}))?\\]")
+        let enhancedWordTagPattern = try? NSRegularExpression(pattern: "<\\d{1,3}:\\d{2}(?:[.:]\\d{1,6})?>")
+        let offsetPattern = try? NSRegularExpression(pattern: "^\\[offset:\\s*([+-]?\\d+)\\s*\\]$", options: .caseInsensitive)
         var offsetSeconds: TimeInterval = 0
-        var pairs: [(TimeInterval, String)] = []
+        var entries: [ParsedLRCEntry] = []
+        var seq = 0
 
         for rawLine in normalizedRaw.components(separatedBy: "\n") {
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
@@ -527,36 +881,64 @@ public struct MusicLyricDocument: Equatable, Codable, Sendable {
                 continue
             }
 
-            guard let matches = pattern?.matches(in: trimmed, range: NSRange(location: 0, length: nsLine.length)),
+            let timestampPrefix: String
+            let rawBody: String
+            if let leadMatch = leadingPrefixPattern?.firstMatch(in: trimmed, range: NSRange(location: 0, length: nsLine.length)),
+               leadMatch.numberOfRanges >= 3 {
+                timestampPrefix = nsLine.substring(with: leadMatch.range(at: 1))
+                rawBody = nsLine.substring(with: leadMatch.range(at: 2))
+            } else if let matches = tagPattern?.matches(in: trimmed, range: NSRange(location: 0, length: nsLine.length)),
+                      !matches.isEmpty {
+                let lastEnd = matches.last.map { $0.range.location + $0.range.length } ?? 0
+                timestampPrefix = nsLine.substring(to: lastEnd)
+                rawBody = nsLine.substring(from: lastEnd)
+            } else {
+                continue
+            }
+
+            let nsPrefix = timestampPrefix as NSString
+            guard let matches = tagPattern?.matches(in: timestampPrefix, range: NSRange(location: 0, length: nsPrefix.length)),
                   !matches.isEmpty else { continue }
-            let lastEnd = matches.last.map { $0.range.location + $0.range.length } ?? 0
-            let lyricText = decodeLyricEntities(nsLine.substring(from: lastEnd)).trimmingCharacters(in: .whitespaces)
-            guard !lyricText.isEmpty else { continue }
+
+            let cleanedBody: String
+            if let wordRegex = enhancedWordTagPattern {
+                let nsBody = rawBody as NSString
+                cleanedBody = wordRegex.stringByReplacingMatches(
+                    in: rawBody,
+                    range: NSRange(location: 0, length: nsBody.length),
+                    withTemplate: ""
+                )
+            } else {
+                cleanedBody = rawBody
+            }
+
+            let lyricText = decodeLyricEntities(cleanedBody).trimmingCharacters(in: .whitespaces)
             if lyricText.contains("歌词来自第三方") || lyricText.contains("歌詞來自第三方") {
                 continue
             }
 
             for match in matches where match.numberOfRanges >= 3 {
-                let mins = Double(nsLine.substring(with: match.range(at: 1))) ?? 0
+                let mins = Double(nsPrefix.substring(with: match.range(at: 1))) ?? 0
                 // Skip bogus sentinel timestamps like [999:00.00]
                 if mins >= 99 { continue }
-                let secs = Double(nsLine.substring(with: match.range(at: 2))) ?? 0
+                let secs = Double(nsPrefix.substring(with: match.range(at: 2))) ?? 0
                 var frac: Double = 0
                 if match.range(at: 3).location != NSNotFound {
-                    let fracStr = nsLine.substring(with: match.range(at: 3))
-                    if fracStr.count == 2 {
-                        frac = (Double(fracStr) ?? 0) / 100.0
-                    } else if fracStr.count == 3 {
-                        frac = (Double(fracStr) ?? 0) / 1000.0
-                    } else {
-                        frac = (Double(fracStr) ?? 0) / 10.0
+                    let fracStr = nsPrefix.substring(with: match.range(at: 3))
+                    if let fracVal = Double(fracStr), !fracStr.isEmpty {
+                        frac = fracVal / pow(10.0, Double(fracStr.count))
                     }
                 }
                 let t = max(0, mins * 60 + secs + frac - offsetSeconds)
-                pairs.append((t, lyricText))
+                entries.append(ParsedLRCEntry(time: t, text: lyricText.isEmpty ? nil : lyricText, order: seq))
+                seq += 1
             }
         }
-        return pairs.sorted { $0.0 < $1.0 }
+
+        return entries.sorted { lhs, rhs in
+            if lhs.time != rhs.time { return lhs.time < rhs.time }
+            return lhs.order < rhs.order
+        }
     }
 
     private static func decodeLyricEntities(_ raw: String) -> String {
@@ -694,6 +1076,16 @@ public struct MusicDrawerToolConfig: Identifiable, Codable, Equatable, Sendable 
     }
 }
 
+public enum MusicSourceTier: Int, Codable, Comparable, Sendable {
+    case losslessPrimary = 0
+    case reliableFallback = 1
+    case blocked = 2
+
+    public static func < (lhs: MusicSourceTier, rhs: MusicSourceTier) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+}
+
 public enum BuiltinMusicSourceKind: String, Codable, CaseIterable, Sendable {
     case gdJoox = "gd_joox"
     case miguDirect = "migu_direct"
@@ -702,21 +1094,60 @@ public enum BuiltinMusicSourceKind: String, Codable, CaseIterable, Sendable {
 
     public var pluginID: String { "builtin_\(rawValue)" }
 
+    /// Default active state: lossless primary + 2 reliable studio fallbacks; noisy/video sources blocked by default.
+    public var defaultEnabled: Bool {
+        switch self {
+        case .gdJoox, .miguDirect, .gdNetease:
+            return true
+        case .bilibiliAudio:
+            return false
+        }
+    }
+
+    public var sourceTier: MusicSourceTier {
+        switch self {
+        case .gdJoox:
+            return .losslessPrimary
+        case .miguDirect, .gdNetease:
+            return .reliableFallback
+        case .bilibiliAudio:
+            return .blocked
+        }
+    }
+
+    public var priorityRank: Int {
+        switch self {
+        case .gdJoox: return 0
+        case .miguDirect: return 1
+        case .gdNetease: return 2
+        case .bilibiliAudio: return 99
+        }
+    }
+
+    public var roleBadge: String {
+        switch self {
+        case .gdJoox: return "无损优先"
+        case .miguDirect: return "兜底 1"
+        case .gdNetease: return "兜底 2"
+        case .bilibiliAudio: return "默认屏蔽"
+        }
+    }
+
     public var defaultName: String {
         switch self {
-        case .gdJoox: return "JOOX 无损曲库（智能防限流）"
-        case .miguDirect: return "酷我直连（免限流完整版）"
-        case .gdNetease: return "网易云 VIP 解锁（无损/320k）"
-        case .bilibiliAudio: return "哔哩哔哩原声（全网直连兜底）"
+        case .gdJoox: return "JOOX 无损曲库（默认优先）"
+        case .miguDirect: return "酷我无损直连（高稳兜底）"
+        case .gdNetease: return "网易云 VIP 解锁（无损兜底）"
+        case .bilibiliAudio: return "哔哩哔哩原声（默认屏蔽）"
         }
     }
 
     public var formatSubtitle: String {
         switch self {
-        case .gdJoox: return "内置无损源 · JOOX 原版 FLAC/320K，智能节流防 429"
-        case .miguDirect: return "内置直连源 · 酷我官方曲库完整版，独立通道零拥堵"
-        case .gdNetease: return "内置解锁源 · 网易云曲目直连解锁完整版"
-        case .bilibiliAudio: return "内置高稳源 · 全站直搜 + 免 412 直链 + 多节点容灾"
+        case .gdJoox: return "无损优先 · JOOX 原版 FLAC/320K，智能防限流"
+        case .miguDirect: return "高稳兜底 · 酷我官方曲库 FLAC/320K 独立通道"
+        case .gdNetease: return "VIP 兜底 · 网易云曲目无损/320K 直连解锁"
+        case .bilibiliAudio: return "已默认屏蔽 · 非无损视频音轨，按需手动开启"
         }
     }
 
@@ -726,7 +1157,7 @@ public enum BuiltinMusicSourceKind: String, Codable, CaseIterable, Sendable {
             name: defaultName,
             sourceURL: "builtin://\(rawValue)",
             scriptBody: "",
-            isEnabled: true,
+            isEnabled: defaultEnabled,
             isLXFormat: false,
             builtinKind: self
         )
