@@ -369,6 +369,35 @@ extension View {
 
 // MARK: - Cached Async Artwork View (Same 640px Bucket as NowPlaying + Zero Flash)
 
+#if canImport(UIKit)
+private enum MusicArtworkImageLoader {
+    static func memoryCached(for key: String, maxPixelSize: Int) -> UIImage? {
+        if let mem = KinoImageCache.shared.memoryCachedImage(for: key, maxPixelSize: maxPixelSize) {
+            return mem
+        }
+        if let fallback = MusicArtworkURLNormalizer.jooxFallback500URL(for: key),
+           let mem = KinoImageCache.shared.memoryCachedImage(for: fallback, maxPixelSize: maxPixelSize) {
+            return mem
+        }
+        return nil
+    }
+
+    static func load(for key: String, maxPixelSize: Int) async -> UIImage? {
+        if let mem = memoryCached(for: key, maxPixelSize: maxPixelSize) {
+            return mem
+        }
+        if let fetched = await KinoImageCache.shared.loadImage(from: key, maxPixelSize: maxPixelSize) {
+            return fetched
+        }
+        guard !Task.isCancelled,
+              let fallback = MusicArtworkURLNormalizer.jooxFallback500URL(for: key) else {
+            return nil
+        }
+        return await KinoImageCache.shared.loadImage(from: fallback, maxPixelSize: maxPixelSize)
+    }
+}
+#endif
+
 struct MusicArtworkImage: View {
     let urlString: String?
     var placeholderSymbol: String = "music.note"
@@ -414,12 +443,12 @@ struct MusicArtworkImage: View {
                 loadedKey = ""
                 return
             }
-            if let mem = KinoImageCache.shared.memoryCachedImage(for: key, maxPixelSize: maxPixelSize) {
+            if let mem = MusicArtworkImageLoader.memoryCached(for: key, maxPixelSize: maxPixelSize) {
                 loadedImage = mem
                 loadedKey = key
                 return
             }
-            let fetched = await KinoImageCache.shared.loadImage(from: key, maxPixelSize: maxPixelSize)
+            let fetched = await MusicArtworkImageLoader.load(for: key, maxPixelSize: maxPixelSize)
             if !Task.isCancelled {
                 loadedImage = fetched
                 loadedKey = key
@@ -433,7 +462,7 @@ struct MusicArtworkImage: View {
         let key = normalizedURL
         guard !key.isEmpty else { return nil }
         // Instant synchronous memory hit avoids any 1-frame blank flash during swipe swap.
-        if let mem = KinoImageCache.shared.memoryCachedImage(for: key, maxPixelSize: maxPixelSize) {
+        if let mem = MusicArtworkImageLoader.memoryCached(for: key, maxPixelSize: maxPixelSize) {
             return mem
         }
         return loadedKey == key ? loadedImage : nil
@@ -915,12 +944,7 @@ struct PhysicalVinylSleeveView: View {
             }
             #if canImport(UIKit)
             let pixelSize = isHeroScale ? 960 : 480
-            let image: UIImage?
-            if let mem = KinoImageCache.shared.memoryCachedImage(for: key, maxPixelSize: pixelSize) {
-                image = mem
-            } else {
-                image = await KinoImageCache.shared.loadImage(from: key, maxPixelSize: pixelSize)
-            }
+            let image = await MusicArtworkImageLoader.load(for: key, maxPixelSize: pixelSize)
             guard !Task.isCancelled else { return }
             if let image {
                 let extracted = await MusicVinylTintExtractor.shared.extractTint(for: key, image: image)
