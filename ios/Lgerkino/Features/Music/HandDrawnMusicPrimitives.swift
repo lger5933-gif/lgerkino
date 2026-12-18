@@ -25,6 +25,16 @@ struct MusicCanvasPalette: Equatable {
         isDark ? Color(hex: 0x131210) : Color(hex: 0xF5F1E8)
     }
 
+    /// Warm Rice-Paper vertical top stop (#F8F5EE -> #F5F1E8)
+    var canvasTop: Color {
+        isDark ? Color(hex: 0x161412) : Color(hex: 0xF8F5EE)
+    }
+
+    /// Warm Rice-Paper vertical bottom stop (#F8F5EE -> #F5F1E8)
+    var canvasBottom: Color {
+        isDark ? Color(hex: 0x131210) : Color(hex: 0xF5F1E8)
+    }
+
     /// Recessed Warm Linen Sand (#EBE5D9) / Deep Charcoal Tray (#1B1916)
     var canvasRecessed: Color {
         isDark ? Color(hex: 0x1B1916) : Color(hex: 0xEBE5D9)
@@ -40,19 +50,67 @@ struct MusicCanvasPalette: Equatable {
         isDark ? Color(hex: 0x2A2722) : Color(hex: 0xEDE7DC)
     }
 
-    /// Deep Warm Espresso Ink (#1E1A16) / Warm Ivory (#F4F0E8)
+    /// Deep Warm Espresso Ink (#24201C) / Warm Ivory (#F4F0E8)
     var textPrimary: Color {
-        isDark ? Color(hex: 0xF4F0E8, opacity: 0.95) : Color(hex: 0x1E1A16, opacity: 0.94)
+        isDark ? Color(hex: 0xF4F0E8, opacity: 0.95) : Color(hex: 0x24201C)
     }
 
-    /// Muted Umber (#675E54) / Warm Stone (#A8A095)
+    /// Muted Umber (#7D746A) / Warm Stone (#A8A095)
     var textSecondary: Color {
-        isDark ? Color(hex: 0xA8A095, opacity: 0.82) : Color(hex: 0x675E54, opacity: 0.85)
+        isDark ? Color(hex: 0xA8A095, opacity: 0.84) : Color(hex: 0x7D746A)
     }
 
     /// Driftwood (#948A7E) / Dim Warm Gray (#7A7268)
     var textTertiary: Color {
         isDark ? Color(hex: 0x7A7268, opacity: 0.72) : Color(hex: 0x948A7E, opacity: 0.76)
+    }
+
+    /// Editorial Chinese/Western Song Title Ink (#24201C)
+    var titleInk: Color {
+        isDark ? Color(hex: 0xF4F0E8, opacity: 0.95) : Color(hex: 0x24201C)
+    }
+
+    /// Editorial Artist · Album Subtitle Ink (#7D746A)
+    var subtitleInk: Color {
+        isDark ? Color(hex: 0xA8A095, opacity: 0.84) : Color(hex: 0x7D746A)
+    }
+
+    /// Active Lyric Dark Ink (#4A433C)
+    var lyricActiveInk: Color {
+        isDark ? Color(hex: 0xF4F0E8, opacity: 0.93) : Color(hex: 0x4A433C)
+    }
+
+    /// Intro Preview Lyric Ink (#5A524A)
+    var lyricIntroInk: Color {
+        isDark ? Color(hex: 0xE6DFD5, opacity: 0.80) : Color(hex: 0x5A524A)
+    }
+
+    /// Distance +1 Lyric Ink (#BDB5AA)
+    var lyricFade1Ink: Color {
+        isDark ? Color(hex: 0xA8A095, opacity: 0.56) : Color(hex: 0xBDB5AA)
+    }
+
+    /// Distance +2 Lyric Ink (#CBC4BA)
+    var lyricFade2Ink: Color {
+        isDark ? Color(hex: 0x8F877D, opacity: 0.40) : Color(hex: 0xCBC4BA)
+    }
+
+    /// Distance +3 Lyric Ink (#D8D1C7)
+    var lyricFade3Ink: Color {
+        isDark ? Color(hex: 0x7A7268, opacity: 0.28) : Color(hex: 0xD8D1C7)
+    }
+
+    /// Curved Tonearm Metallic Umber Ink (#4D453E)
+    var tonearmInk: Color {
+        isDark ? Color(hex: 0xC9C0B5) : Color(hex: 0x4D453E)
+    }
+
+    var tonearmPivotFill: Color {
+        isDark ? Color(hex: 0x24211D) : Color(hex: 0xF7F3EB)
+    }
+
+    var tonearmPivotRing: Color {
+        isDark ? Color(hex: 0xF5EFE6, opacity: 0.24) : Color(hex: 0xC5BEB3)
     }
 
     /// Architectural precision hairline (0.5pt warm sepia)
@@ -66,22 +124,22 @@ struct MusicCanvasPalette: Equatable {
 
     /// Primary ink for Braun-inspired scales and fine-liner strokes
     var inkStroke: Color {
-        isDark ? Color(hex: 0xF4F0E8, opacity: 0.90) : Color(hex: 0x1E1A16, opacity: 0.90)
+        isDark ? Color(hex: 0xF4F0E8, opacity: 0.90) : Color(hex: 0x24201C, opacity: 0.90)
     }
 
-    /// Lgerkino Warm Terracotta / Braun Precision Indicator (#C96442 / #DF8C5E)
+    /// Lgerkino Vermilion Precision Indicator & Tonearm Stylus (#C0583A / #DF8C5E)
     var vermilion: Color {
-        isDark ? Color(hex: 0xDF8C5E) : Color(hex: 0xC96442)
+        isDark ? Color(hex: 0xDF8C5E) : Color(hex: 0xC0583A)
     }
 
     /// Hanko Vermilion Seal Red for liked heart & active accent
     var sealRed: Color {
-        isDark ? Color(hex: 0xE06256) : Color(hex: 0xC84336)
+        isDark ? Color(hex: 0xE06256) : Color(hex: 0xC0583A)
     }
 
     /// Archival Cotton-Rag Album Jacket Board
     var paperSleeve: Color {
-        isDark ? Color(hex: 0x2B2722) : Color(hex: 0xFAF6EE)
+        isDark ? Color(hex: 0x2B2722) : Color(hex: 0xFAF8F3)
     }
 
     var paperInnerBorder: Color {
@@ -181,14 +239,18 @@ struct PaperListeningCanvasBackground: View {
 
     var body: some View {
         ZStack {
-            palette.canvas
+            LinearGradient(
+                colors: [palette.canvasTop, palette.canvasBottom],
+                startPoint: .top,
+                endPoint: .bottom
+            )
 
             // Warm top-down archival skylight & gentle vintage paper edge patina
             RadialGradient(
                 colors: [
                     palette.isDark
                         ? Color(hex: 0xDF8C5E, opacity: 0.055)
-                        : Color(hex: 0xFFFDF8, opacity: 0.76),
+                        : Color(hex: 0xFFFDF8, opacity: 0.58),
                     Color.clear
                 ],
                 center: UnitPoint(x: 0.5, y: 0.16),
@@ -307,10 +369,39 @@ extension View {
 
 // MARK: - Cached Async Artwork View (Same 640px Bucket as NowPlaying + Zero Flash)
 
+#if canImport(UIKit)
+private enum MusicArtworkImageLoader {
+    static func memoryCached(for key: String, maxPixelSize: Int) -> UIImage? {
+        if let mem = KinoImageCache.shared.memoryCachedImage(for: key, maxPixelSize: maxPixelSize) {
+            return mem
+        }
+        if let fallback = MusicArtworkURLNormalizer.jooxFallback500URL(for: key),
+           let mem = KinoImageCache.shared.memoryCachedImage(for: fallback, maxPixelSize: maxPixelSize) {
+            return mem
+        }
+        return nil
+    }
+
+    static func load(for key: String, maxPixelSize: Int) async -> UIImage? {
+        if let mem = memoryCached(for: key, maxPixelSize: maxPixelSize) {
+            return mem
+        }
+        if let fetched = await KinoImageCache.shared.loadImage(from: key, maxPixelSize: maxPixelSize) {
+            return fetched
+        }
+        guard !Task.isCancelled,
+              let fallback = MusicArtworkURLNormalizer.jooxFallback500URL(for: key) else {
+            return nil
+        }
+        return await KinoImageCache.shared.loadImage(from: fallback, maxPixelSize: maxPixelSize)
+    }
+}
+#endif
+
 struct MusicArtworkImage: View {
     let urlString: String?
     var placeholderSymbol: String = "music.note"
-    var maxPixelSize: Int = 640
+    var maxPixelSize: Int = 960
     var isDarkCanvas: Bool = false
 
     #if canImport(UIKit)
@@ -319,9 +410,7 @@ struct MusicArtworkImage: View {
     #endif
 
     private var normalizedURL: String {
-        let trimmed = (urlString ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.lowercased().hasPrefix("http://") else { return trimmed }
-        return "https://" + trimmed.dropFirst("http://".count)
+        MusicArtworkURLNormalizer.upgradeToHD(urlString) ?? ""
     }
 
     var body: some View {
@@ -354,12 +443,12 @@ struct MusicArtworkImage: View {
                 loadedKey = ""
                 return
             }
-            if let mem = KinoImageCache.shared.memoryCachedImage(for: key, maxPixelSize: maxPixelSize) {
+            if let mem = MusicArtworkImageLoader.memoryCached(for: key, maxPixelSize: maxPixelSize) {
                 loadedImage = mem
                 loadedKey = key
                 return
             }
-            let fetched = await KinoImageCache.shared.loadImage(from: key, maxPixelSize: maxPixelSize)
+            let fetched = await MusicArtworkImageLoader.load(for: key, maxPixelSize: maxPixelSize)
             if !Task.isCancelled {
                 loadedImage = fetched
                 loadedKey = key
@@ -373,7 +462,7 @@ struct MusicArtworkImage: View {
         let key = normalizedURL
         guard !key.isEmpty else { return nil }
         // Instant synchronous memory hit avoids any 1-frame blank flash during swipe swap.
-        if let mem = KinoImageCache.shared.memoryCachedImage(for: key, maxPixelSize: maxPixelSize) {
+        if let mem = MusicArtworkImageLoader.memoryCached(for: key, maxPixelSize: maxPixelSize) {
             return mem
         }
         return loadedKey == key ? loadedImage : nil
@@ -381,7 +470,7 @@ struct MusicArtworkImage: View {
     #endif
 }
 
-// MARK: - GPU-Cached 180g Audiophile Vinyl Platter Texture (Rendered Once, 0% Per-Frame Draw Cost)
+// MARK: - GPU-Cached Translucent Smoky Vinyl Groove, Highlight & Label Overlay (Rendered Once, 0% Per-Frame Draw Cost)
 
 #if canImport(UIKit)
 private final class VinylPlatterTextureCache: @unchecked Sendable {
@@ -389,7 +478,7 @@ private final class VinylPlatterTextureCache: @unchecked Sendable {
     private let lock = NSLock()
     private var cache: [Int: UIImage] = [:]
 
-    func platterImage(pixelDiameter: Int) -> UIImage {
+    func platterOverlayImage(pixelDiameter: Int) -> UIImage {
         let bucket = pixelDiameter <= 260 ? 240 : (pixelDiameter <= 520 ? 480 : 720)
         lock.lock()
         if let existing = cache[bucket] {
@@ -398,14 +487,17 @@ private final class VinylPlatterTextureCache: @unchecked Sendable {
         }
         lock.unlock()
 
-        let rendered = renderPlatter(diameter: CGFloat(bucket))
+        let rendered = renderPlatterOverlay(diameter: CGFloat(bucket))
         lock.lock()
         cache[bucket] = rendered
         lock.unlock()
         return rendered
     }
 
-    private func renderPlatter(diameter: CGFloat) -> UIImage {
+    /// Renders fine concentric grooves, 2 soft diagonal specular highlights (clearly visible while spinning),
+    /// outer rim highlight, and off-white #F2ECE0 center paper label ("SIDE A" / "33 RPM") on a transparent layer
+    /// so the smoky colored vinyl body behind it can smoothly transition hue on track switches with zero re-rendering.
+    private func renderPlatterOverlay(diameter: CGFloat) -> UIImage {
         let size = CGSize(width: diameter, height: diameter)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1.0
@@ -415,90 +507,191 @@ private final class VinylPlatterTextureCache: @unchecked Sendable {
             let cg = ctx.cgContext
             let center = CGPoint(x: diameter * 0.5, y: diameter * 0.5)
             let radius = diameter * 0.5 - 1.0
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
 
-            // 1. Deep satin charcoal-black vinyl body
             cg.saveGState()
             cg.addArc(center: center, radius: radius, startAngle: 0, endAngle: .pi * 2, clockwise: false)
             cg.clip()
 
-            let colorSpace = CGColorSpaceCreateDeviceRGB()
-            let baseColors = [
-                UIColor(red: 0.145, green: 0.138, blue: 0.132, alpha: 1).cgColor,
-                UIColor(red: 0.075, green: 0.071, blue: 0.068, alpha: 1).cgColor,
-                UIColor(red: 0.115, green: 0.110, blue: 0.104, alpha: 1).cgColor,
-                UIColor(red: 0.055, green: 0.052, blue: 0.050, alpha: 1).cgColor
+            // 1. Subtle translucent depth vignette across playing surface
+            let depthColors = [
+                UIColor(white: 0.0, alpha: 0.06).cgColor,
+                UIColor(white: 1.0, alpha: 0.04).cgColor,
+                UIColor(white: 0.0, alpha: 0.14).cgColor
             ] as CFArray
-            let locations: [CGFloat] = [0.0, 0.38, 0.72, 1.0]
-            if let radial = CGGradient(colorsSpace: colorSpace, colors: baseColors, locations: locations) {
-                cg.drawRadialGradient(radial, startCenter: center, startRadius: radius * 0.16, endCenter: center, endRadius: radius, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+            let depthLocs: [CGFloat] = [0.32, 0.70, 1.0]
+            if let radial = CGGradient(colorsSpace: colorSpace, colors: depthColors, locations: depthLocs) {
+                cg.drawRadialGradient(
+                    radial,
+                    startCenter: center,
+                    startRadius: radius * 0.30,
+                    endCenter: center,
+                    endRadius: radius,
+                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+                )
             }
 
-            // 2. Soft diagonal gallery light sheen (B&O Beogram inspired anisotropic reflection)
+            // 2. Dense fine concentric vinyl micro-grooves + 2 quiet track separation bands
+            let grooveCount = 30
+            let minRatio: CGFloat = 0.37
+            let maxRatio: CGFloat = 0.972
+            for idx in 0..<grooveCount {
+                let t = CGFloat(idx) / CGFloat(max(1, grooveCount - 1))
+                let rRatio = minRatio + (maxRatio - minRatio) * t
+                let isTrackBand = (idx == 9 || idx == 20)
+
+                // Dark recessed groove valley
+                cg.setStrokeColor(UIColor(white: 0.0, alpha: isTrackBand ? 0.24 : 0.13).cgColor)
+                cg.setLineWidth(isTrackBand ? max(1.1, diameter * 0.0028) : max(0.55, diameter * 0.0014))
+                cg.addArc(center: center, radius: radius * rRatio, startAngle: 0, endAngle: .pi * 2, clockwise: false)
+                cg.strokePath()
+
+                // Delicate light-catching ridge right beside each groove
+                cg.setStrokeColor(UIColor(red: 1.0, green: 0.99, blue: 0.96, alpha: isTrackBand ? 0.14 : 0.075).cgColor)
+                cg.setLineWidth(max(0.45, diameter * 0.0011))
+                cg.addArc(center: center, radius: radius * rRatio + max(0.6, diameter * 0.0014), startAngle: 0, endAngle: .pi * 2, clockwise: false)
+                cg.strokePath()
+            }
+
+            // 3. Soft broad anisotropic diagonal sheen across the grooves
             cg.saveGState()
             cg.translateBy(x: center.x, y: center.y)
-            cg.rotate(by: -.pi / 4.2)
+            cg.rotate(by: .pi / 4.3)
             let sheenColors = [
                 UIColor.clear.cgColor,
-                UIColor(white: 1.0, alpha: 0.085).cgColor,
+                UIColor(red: 1.0, green: 0.99, blue: 0.96, alpha: 0.11).cgColor,
                 UIColor.clear.cgColor,
-                UIColor(white: 1.0, alpha: 0.055).cgColor,
+                UIColor(red: 1.0, green: 0.99, blue: 0.96, alpha: 0.09).cgColor,
                 UIColor.clear.cgColor
             ] as CFArray
-            let sheenLocs: [CGFloat] = [0.0, 0.24, 0.50, 0.76, 1.0]
+            let sheenLocs: [CGFloat] = [0.0, 0.22, 0.50, 0.78, 1.0]
             if let linear = CGGradient(colorsSpace: colorSpace, colors: sheenColors, locations: sheenLocs) {
                 cg.drawLinearGradient(linear, start: CGPoint(x: -radius, y: 0), end: CGPoint(x: radius, y: 0), options: [])
             }
             cg.restoreGState()
 
-            // 3. Audiophile micro-grooves with realistic track bands
-            let grooveRatios: [CGFloat] = [
-                0.96, 0.92, 0.88, 0.84, 0.80,
-                0.74, 0.70, 0.66, 0.62, 0.58,
-                0.52, 0.48, 0.44, 0.40
-            ]
-            for (idx, rRatio) in grooveRatios.enumerated() {
-                let isTrackBand = idx == 4 || idx == 9
-                cg.setStrokeColor(UIColor(white: 1.0, alpha: isTrackBand ? 0.11 : 0.055).cgColor)
-                cg.setLineWidth(isTrackBand ? max(1.0, diameter * 0.0028) : max(0.6, diameter * 0.0016))
-                cg.addArc(center: center, radius: radius * rRatio, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-                cg.strokePath()
-            }
+            // 4. Two soft diagonal specular highlights (clearly visible gliding around grooves while spinning)
+            drawDiagonalSpecularHighlight(
+                in: cg,
+                center: center,
+                radius: radius,
+                angleCenter: 0.74, // lower-right diagonal highlight matching reference image
+                arcSpan: 0.42,
+                peakAlpha: 0.27,
+                diameter: diameter
+            )
+            drawDiagonalSpecularHighlight(
+                in: cg,
+                center: center,
+                radius: radius,
+                angleCenter: 0.74 + .pi, // opposing upper-left diagonal highlight
+                arcSpan: 0.36,
+                peakAlpha: 0.19,
+                diameter: diameter
+            )
 
-            // Crisp outer chamfer rim
-            cg.setStrokeColor(UIColor(white: 1.0, alpha: 0.14).cgColor)
-            cg.setLineWidth(max(1.0, diameter * 0.003))
-            cg.addArc(center: center, radius: radius - 0.5, startAngle: 0, endAngle: .pi * 2, clockwise: false)
+            // 5. Crisp translucent outer chamfer rim
+            cg.setStrokeColor(UIColor(red: 1.0, green: 0.99, blue: 0.96, alpha: 0.22).cgColor)
+            cg.setLineWidth(max(1.0, diameter * 0.0032))
+            cg.addArc(center: center, radius: radius - 0.6, startAngle: 0, endAngle: .pi * 2, clockwise: false)
             cg.strokePath()
 
-            // 4. Warm archival paper center record label with terracotta ring
-            let labelR = radius * 0.32
-            cg.setFillColor(UIColor(red: 0.935, green: 0.910, blue: 0.865, alpha: 1).cgColor)
+            // 6. Center archival off-white paper label (#F2ECE0) with SIDE A / 33 RPM typography
+            let labelR = radius * 0.33
+            cg.setFillColor(UIColor(red: 0.949, green: 0.925, blue: 0.878, alpha: 1.0).cgColor)
             cg.addArc(center: center, radius: labelR, startAngle: 0, endAngle: .pi * 2, clockwise: false)
             cg.fillPath()
 
-            cg.setStrokeColor(UIColor(red: 0.788, green: 0.392, blue: 0.259, alpha: 0.72).cgColor)
-            cg.setLineWidth(max(1.2, diameter * 0.004))
-            cg.addArc(center: center, radius: labelR * 0.76, startAngle: 0, endAngle: .pi * 2, clockwise: false)
+            // Subtle sepia pressed-label outer hairline
+            cg.setStrokeColor(UIColor(red: 0.302, green: 0.271, blue: 0.243, alpha: 0.24).cgColor)
+            cg.setLineWidth(max(0.8, diameter * 0.0022))
+            cg.addArc(center: center, radius: labelR * 0.86, startAngle: 0, endAngle: .pi * 2, clockwise: false)
             cg.strokePath()
 
-            // Tiny asymmetric alignment mark (nod to Teenage Engineering TP-7 motorized reel)
-            cg.setFillColor(UIColor(red: 0.788, green: 0.392, blue: 0.259, alpha: 0.90).cgColor)
-            let dotR = max(2.0, diameter * 0.011)
-            cg.addArc(center: CGPoint(x: center.x + labelR * 0.48, y: center.y), radius: dotR, startAngle: 0, endAngle: .pi * 2, clockwise: false)
+            // Tiny vermilion (#C0583A) indexing mark on label
+            cg.setFillColor(UIColor(red: 0.753, green: 0.345, blue: 0.227, alpha: 0.88).cgColor)
+            let dotR = max(1.6, diameter * 0.0085)
+            cg.addArc(
+                center: CGPoint(x: center.x + labelR * 0.58, y: center.y),
+                radius: dotR,
+                startAngle: 0,
+                endAngle: .pi * 2,
+                clockwise: false
+            )
             cg.fillPath()
 
-            // Spindle hole
-            let holeR = radius * 0.052
-            cg.setFillColor(UIColor(red: 0.11, green: 0.10, blue: 0.09, alpha: 1).cgColor)
+            // Crisp micro-typography: "SIDE A" (top) & "33 RPM" (bottom)
+            let labelFontSize = max(5.5, diameter * 0.024)
+            let sideAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: labelFontSize, weight: .semibold),
+                .foregroundColor: UIColor(red: 0.302, green: 0.271, blue: 0.243, alpha: 0.82),
+                .kern: labelFontSize * 0.16
+            ]
+            let rpmAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: labelFontSize * 0.86, weight: .medium),
+                .foregroundColor: UIColor(red: 0.490, green: 0.455, blue: 0.416, alpha: 0.78),
+                .kern: labelFontSize * 0.12
+            ]
+            drawCenteredLabelText("SIDE A", attrs: sideAttrs, at: CGPoint(x: center.x, y: center.y - labelR * 0.44))
+            drawCenteredLabelText("33 RPM", attrs: rpmAttrs, at: CGPoint(x: center.x, y: center.y + labelR * 0.46))
+
+            // Center spindle hole
+            let holeR = radius * 0.056
+            cg.setFillColor(UIColor(red: 0.141, green: 0.125, blue: 0.110, alpha: 1.0).cgColor)
             cg.addArc(center: center, radius: holeR, startAngle: 0, endAngle: .pi * 2, clockwise: false)
             cg.fillPath()
 
             cg.restoreGState()
         }
     }
+
+    private func drawDiagonalSpecularHighlight(
+        in cg: CGContext,
+        center: CGPoint,
+        radius: CGFloat,
+        angleCenter: CGFloat,
+        arcSpan: CGFloat,
+        peakAlpha: CGFloat,
+        diameter: CGFloat
+    ) {
+        let bandRadius = radius * 0.72
+        let layers: [(spanScale: CGFloat, widthRatio: CGFloat, alphaScale: CGFloat)] = [
+            (1.18, 0.088, 0.28),
+            (0.92, 0.052, 0.52),
+            (0.66, 0.026, 1.00)
+        ]
+        cg.saveGState()
+        cg.setLineCap(.round)
+        for layer in layers {
+            let halfArc = arcSpan * 0.5 * layer.spanScale
+            cg.setStrokeColor(UIColor(red: 1.0, green: 0.99, blue: 0.96, alpha: peakAlpha * layer.alphaScale).cgColor)
+            cg.setLineWidth(max(2.0, diameter * layer.widthRatio))
+            cg.addArc(
+                center: center,
+                radius: bandRadius,
+                startAngle: angleCenter - halfArc,
+                endAngle: angleCenter + halfArc,
+                clockwise: false
+            )
+            cg.strokePath()
+        }
+        cg.restoreGState()
+    }
+
+    private func drawCenteredLabelText(_ text: String, attrs: [NSAttributedString.Key: Any], at point: CGPoint) {
+        let ns = text as NSString
+        let size = ns.size(withAttributes: attrs)
+        let rect = CGRect(
+            x: point.x - size.width * 0.5,
+            y: point.y - size.height * 0.5,
+            width: size.width,
+            height: size.height
+        )
+        ns.draw(in: rect, withAttributes: attrs)
+    }
 }
 
-/// CoreAnimation Render-Server GPU spinning vinyl platter (0% SwiftUI main-thread diffing, zero angle jump on pause/resume).
+/// CoreAnimation Render-Server GPU spinning vinyl overlay (14s/rev clockwise, 0% SwiftUI main-thread diffing, zero angle jump on pause/resume).
 private struct HardwareSpinningVinylView: UIViewRepresentable {
     let diameter: CGFloat
     let isSpinning: Bool
@@ -542,14 +735,14 @@ private struct HardwareSpinningVinylView: UIViewRepresentable {
             let bucket = px <= 260 ? 240 : (px <= 520 ? 480 : 720)
             if bucket != currentBucket {
                 currentBucket = bucket
-                imageView.image = VinylPlatterTextureCache.shared.platterImage(pixelDiameter: px)
+                imageView.image = VinylPlatterTextureCache.shared.platterOverlayImage(pixelDiameter: px)
             }
 
             if !hasAnimation {
                 let anim = CABasicAnimation(keyPath: "transform.rotation.z")
                 anim.fromValue = 0.0
                 anim.toValue = Double.pi * 2.0
-                anim.duration = 20.0
+                anim.duration = 14.0
                 anim.repeatCount = .infinity
                 anim.isRemovedOnCompletion = false
                 imageView.layer.add(anim, forKey: "vinylSpin")
@@ -580,70 +773,122 @@ private struct HardwareSpinningVinylView: UIViewRepresentable {
 }
 #endif
 
-// MARK: - Museum-Grade Archival Album Sleeve + GPU-Spun LP Disc + Tangential Stylus Cue
-// Inspiration: Naoto Fukasawa MUJI CD Player ("the disc IS the interface") × Jacob Jensen B&O Beogram 4000 tangential cue.
+// MARK: - Museum-Grade Archival Album Sleeve + Translucent Smoky Colored Vinyl + Curved Minimalist Tonearm
 
 struct PhysicalVinylSleeveView: View {
     let artworkURL: String?
     let sleeveSize: CGFloat
     let isPlaying: Bool
     let palette: MusicCanvasPalette
-    var discPeekingRatio: CGFloat = 0.28
+    var discPeekingRatio: CGFloat = 0.31
     var showHandDrawnHeartOverlay: Bool = false
     var showTangentialStylus: Bool = false
     var allowDiscSpin: Bool = true
 
+    @State private var vinylTint: SmokyVinylTint = .warmCharcoalFallback
+
+    private var normalizedArtworkURL: String {
+        MusicArtworkURLNormalizer.upgradeToHD(artworkURL) ?? ""
+    }
+
+    /// Synchronized play/pause choreography easing: cubic-bezier(0.22, 1, 0.36, 1) over 0.70s.
+    private static let mechanicalAnimation = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.70)
+
     var body: some View {
-        let discDiameter = sleeveSize * 0.88
-        let peekOffset = sleeveSize * (isPlaying ? discPeekingRatio : discPeekingRatio * 0.56)
-        let totalWidth = sleeveSize + sleeveSize * discPeekingRatio * 0.72
+        let isHeroScale = sleeveSize >= 160
+        let outerRadius: CGFloat = isHeroScale ? 6 : 4
+        let borderPadding: CGFloat = isHeroScale ? 8.5 : max(4.5, sleeveSize * 0.052)
+        let innerArtworkSide = max(12, sleeveSize - borderPadding * 2)
+        let innerRadius: CGFloat = isHeroScale ? 2.5 : 2.0
+
+        // Translucent smoky colored vinyl diameter ~90% of sleeve
+        let discDiameter = sleeveSize * 0.90
+        let playingDiscLeadX = sleeveSize + sleeveSize * discPeekingRatio - discDiameter
+        // On pause, vinyl slides left into the sleeve by 26pt (within 24–28pt) on hero sleeve
+        let pauseRetractShift: CGFloat = isPlaying ? 0 : -min(26, sleeveSize * 0.14)
+        let discOffsetX = playingDiscLeadX + pauseRetractShift
+
+        let totalWidth = showTangentialStylus
+            ? (sleeveSize * 1.40)
+            : (sleeveSize + sleeveSize * discPeekingRatio * 0.72)
 
         ZStack(alignment: .leading) {
-            // 1. Pre-rendered grooved 180g LP platter peeking gracefully from right side of jacket
-            Group {
+            // 1. Translucent smoky colored LP disc (90% of sleeve) with fine grooves, 2 diagonal highlights & #F2ECE0 center label
+            ZStack {
+                // Solid Animatable Color base guarantees buttery SwiftUI RGB interpolation on every track switch
+                Circle()
+                    .fill(vinylTint.midColor)
+                    .overlay(
+                        RadialGradient(
+                            stops: [
+                                .init(color: Color.white.opacity(0.10), location: 0.0),
+                                .init(color: Color.clear, location: 0.56),
+                                .init(color: Color.black.opacity(0.28), location: 1.0)
+                            ],
+                            center: .center,
+                            startRadius: discDiameter * 0.14,
+                            endRadius: discDiameter * 0.50
+                        )
+                    )
+                    .opacity(palette.isDark ? 0.93 : 0.88)
+
                 #if canImport(UIKit)
                 if allowDiscSpin {
                     HardwareSpinningVinylView(diameter: discDiameter, isSpinning: isPlaying)
                 } else {
-                    Image(uiImage: VinylPlatterTextureCache.shared.platterImage(pixelDiameter: Int(discDiameter * 2)))
+                    Image(uiImage: VinylPlatterTextureCache.shared.platterOverlayImage(pixelDiameter: Int(discDiameter * 2)))
                         .resizable()
                         .scaledToFit()
                 }
-                #else
-                Circle().fill(Color(white: 0.1))
                 #endif
             }
             .frame(width: discDiameter, height: discDiameter)
-            .offset(x: (sleeveSize - discDiameter) * 0.5 + peekOffset)
-            .animation(.spring(response: 0.58, dampingFraction: 0.80), value: isPlaying)
+            .clipShape(Circle())
+            .shadow(
+                color: palette.isDark ? Color.black.opacity(0.36) : Color(hex: 0x24201C, opacity: 0.13),
+                radius: isHeroScale ? 10 : 6,
+                x: 3,
+                y: 5
+            )
+            .offset(x: discOffsetX)
+            .animation(Self.mechanicalAnimation, value: isPlaying)
+            .animation(.easeInOut(duration: 0.55), value: vinylTint)
 
-            // 2. B&O Beogram 4000 inspired razor-thin tangential stylus cue (only on hero player sleeve)
+            // 2. Minimalist curved thin tonearm anchored at top-right circular pivot with vermilion #C0583A stylus
             if showTangentialStylus {
-                TangentialStylusCue(isEngaged: isPlaying, palette: palette)
-                    .frame(width: 28, height: sleeveSize * 0.56)
-                    .offset(x: sleeveSize + peekOffset * 0.68 - 10, y: -sleeveSize * 0.06)
-                    .animation(.spring(response: 0.52, dampingFraction: 0.82), value: isPlaying)
+                CurvedTonearmView(
+                    isEngaged: isPlaying,
+                    sleeveSize: sleeveSize,
+                    palette: palette
+                )
+                .frame(width: totalWidth, height: sleeveSize)
+                .animation(Self.mechanicalAnimation, value: isPlaying)
             }
 
-            // 3. Archival matte warm-paper physical album jacket
+            // 3. Archival matte warm-paper physical album jacket (narrow 8.5pt white border, 6pt corner radius, left spine micro-shadow)
             ZStack {
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
                     .fill(palette.paperSleeve)
                     .overlay(
-                        // Subtle left paper book-spine crease
+                        // Soft left paper-spine micro-shadow simulating physical cardboard jacket thickness
                         HStack(spacing: 0) {
-                            Rectangle()
-                                .fill(Color(hex: 0x3A2E22, opacity: palette.isDark ? 0.28 : 0.07))
-                                .frame(width: 1.5)
-                            Rectangle()
-                                .fill(Color.white.opacity(palette.isDark ? 0.06 : 0.55))
-                                .frame(width: 1)
-                            Spacer()
+                            LinearGradient(
+                                stops: [
+                                    .init(color: Color(hex: 0x24201C, opacity: palette.isDark ? 0.42 : 0.095), location: 0.0),
+                                    .init(color: Color(hex: 0x24201C, opacity: palette.isDark ? 0.18 : 0.035), location: 0.38),
+                                    .init(color: Color.white.opacity(palette.isDark ? 0.06 : 0.55), location: 0.62),
+                                    .init(color: Color.clear, location: 1.0)
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                            .frame(width: isHeroScale ? 11 : 6)
+                            Spacer(minLength: 0)
                         }
-                        .padding(.leading, max(4, sleeveSize * 0.025))
+                        .clipShape(RoundedRectangle(cornerRadius: outerRadius, style: .continuous))
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
                             .stroke(palette.paperInnerBorder, lineWidth: 0.6)
                     )
 
@@ -658,56 +903,126 @@ struct PhysicalVinylSleeveView: View {
                 } else {
                     MusicArtworkImage(
                         urlString: artworkURL,
-                        maxPixelSize: 640,
+                        maxPixelSize: isHeroScale ? 960 : 480,
                         isDarkCanvas: palette.isDark
                     )
-                    .frame(width: sleeveSize * 0.91, height: sleeveSize * 0.91)
-                    .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+                    .frame(width: innerArtworkSide, height: innerArtworkSide)
+                    .clipShape(RoundedRectangle(cornerRadius: innerRadius, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 2, style: .continuous)
-                            .stroke(Color.black.opacity(palette.isDark ? 0.22 : 0.07), lineWidth: 0.5)
+                        RoundedRectangle(cornerRadius: innerRadius, style: .continuous)
+                            .stroke(Color.black.opacity(palette.isDark ? 0.22 : 0.06), lineWidth: 0.5)
                     )
                 }
             }
             .frame(width: sleeveSize, height: sleeveSize)
             .shadow(
                 color: palette.warmShadow,
-                radius: palette.isDark ? 16 : 14,
+                radius: palette.isDark ? 16 : 15,
                 x: 0,
                 y: 9
             )
         }
         .frame(width: totalWidth, height: sleeveSize, alignment: .leading)
+        .onAppear {
+            if let cached = MusicVinylTintExtractor.shared.cachedTint(for: normalizedArtworkURL) {
+                vinylTint = cached
+            }
+        }
+        .task(id: normalizedArtworkURL) {
+            let key = normalizedArtworkURL
+            guard !key.isEmpty else {
+                withAnimation(.easeInOut(duration: 0.55)) {
+                    vinylTint = .warmCharcoalFallback
+                }
+                return
+            }
+            if let cached = MusicVinylTintExtractor.shared.cachedTint(for: key) {
+                withAnimation(.easeInOut(duration: 0.55)) {
+                    vinylTint = cached
+                }
+                return
+            }
+            #if canImport(UIKit)
+            let pixelSize = isHeroScale ? 960 : 480
+            let image = await MusicArtworkImageLoader.load(for: key, maxPixelSize: pixelSize)
+            guard !Task.isCancelled else { return }
+            if let image {
+                let extracted = await MusicVinylTintExtractor.shared.extractTint(for: key, image: image)
+                if !Task.isCancelled {
+                    withAnimation(.easeInOut(duration: 0.55)) {
+                        vinylTint = extracted
+                    }
+                }
+            } else {
+                withAnimation(.easeInOut(duration: 0.55)) {
+                    vinylTint = .warmCharcoalFallback
+                }
+            }
+            #endif
+        }
     }
 }
 
-/// Minimalist geometric linear-tracking stylus cue honoring Jacob Jensen's Beogram 4000.
-private struct TangentialStylusCue: View {
+/// Minimalist curved thin tonearm anchored at a top-right circular pivot base (#4D453E, 1.5pt)
+/// with a vermilion (#C0583A) cartridge/stylus resting naturally on the spinning grooves.
+/// Playing: 0° dropped onto grooves; Paused: lifts counterclockwise by 17° (-17°) off the record.
+private struct CurvedTonearmView: View {
     let isEngaged: Bool
+    let sleeveSize: CGFloat
     let palette: MusicCanvasPalette
 
     var body: some View {
         GeometryReader { geo in
-            let x = geo.size.width * 0.5
-            ZStack(alignment: .top) {
-                // Pivot anchor dot
-                Circle()
-                    .stroke(palette.textTertiary, lineWidth: 1.0)
-                    .frame(width: 7, height: 7)
-                    .position(x: x, y: 4)
+            let w = geo.size.width
+            let h = geo.size.height
 
-                // Hairline linear tonearm rail
-                Path { p in
-                    p.move(to: CGPoint(x: x, y: 8))
-                    p.addLine(to: CGPoint(x: x, y: geo.size.height - 8))
+            let pivot = CGPoint(x: sleeveSize * 1.33, y: sleeveSize * 0.155)
+            let pivotAnchor = UnitPoint(x: pivot.x / max(1, w), y: pivot.y / max(1, h))
+
+            let tip = CGPoint(x: pivot.x - sleeveSize * 0.105, y: sleeveSize * 0.675)
+            let ctrl1 = CGPoint(x: pivot.x + sleeveSize * 0.008, y: sleeveSize * 0.37)
+            let ctrl2 = CGPoint(x: pivot.x - sleeveSize * 0.025, y: sleeveSize * 0.55)
+
+            let pivotOuterDiameter = max(18, min(24, sleeveSize * 0.088))
+            let pivotPinDiameter = max(5.0, min(6.5, sleeveSize * 0.025))
+            let stylusWidth = max(5.0, min(6.2, sleeveSize * 0.023))
+            let stylusHeight = max(10.0, min(13.0, sleeveSize * 0.048))
+
+            ZStack {
+                // Rotating curved tonearm shaft + vermilion stylus cartridge around the top-right pivot
+                ZStack {
+                    Path { p in
+                        p.move(to: pivot)
+                        p.addCurve(to: tip, control1: ctrl1, control2: ctrl2)
+                    }
+                    .stroke(
+                        palette.tonearmInk,
+                        style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
+                    )
+
+                    // Vermilion (#C0583A) small cartridge / stylus naturally tangent to the vinyl grooves
+                    RoundedRectangle(cornerRadius: 1.4, style: .continuous)
+                        .fill(palette.vermilion)
+                        .frame(width: stylusWidth, height: stylusHeight)
+                        .rotationEffect(.degrees(27))
+                        .position(tip)
                 }
-                .stroke(palette.textTertiary.opacity(0.85), style: StrokeStyle(lineWidth: 1.0, lineCap: .round))
+                .rotationEffect(.degrees(isEngaged ? 0 : -17), anchor: pivotAnchor)
 
-                // Terracotta precision stylus tip sliding smoothly along the track
-                RoundedRectangle(cornerRadius: 1.2, style: .continuous)
-                    .fill(isEngaged ? palette.vermilion : palette.textTertiary)
-                    .frame(width: 3.5, height: 10)
-                    .position(x: x, y: isEngaged ? geo.size.height * 0.68 : geo.size.height * 0.26)
+                // Stationary top-right circular pivot base housing
+                ZStack {
+                    Circle()
+                        .fill(palette.tonearmPivotFill)
+                        .frame(width: pivotOuterDiameter, height: pivotOuterDiameter)
+                        .overlay(
+                            Circle()
+                                .stroke(palette.tonearmPivotRing, lineWidth: 0.9)
+                        )
+                    Circle()
+                        .fill(palette.tonearmInk)
+                        .frame(width: pivotPinDiameter, height: pivotPinDiameter)
+                }
+                .position(pivot)
             }
         }
         .allowsHitTesting(false)
@@ -979,10 +1294,12 @@ struct VernierProgressBarView: View {
                             }
                             isDragging = true
                             dragProgress = min(max(value.location.x / width, 0), 1)
+                            clock.scrubbingTime = clock.duration > 0 ? clock.duration * dragProgress : nil
                         }
                         .onEnded { value in
                             let ratio = min(max(value.location.x / width, 0), 1)
                             isDragging = false
+                            clock.scrubbingTime = nil
                             if clock.duration > 0 {
                                 onSeek(clock.duration * ratio)
                             }
@@ -993,7 +1310,7 @@ struct VernierProgressBarView: View {
 
             // ECM stillness: timestamps stay hidden at rest, appear softly in Swiss monospaced type only while scrubbing
             HStack {
-                Text(Self.formatTime(isDragging ? clock.duration * dragProgress : clock.currentTime))
+                Text(Self.formatTime(isDragging ? clock.duration * dragProgress : clock.effectiveTime))
                 Spacer()
                 Text(Self.formatTime(clock.duration))
             }
@@ -1003,6 +1320,12 @@ struct VernierProgressBarView: View {
             .frame(height: 13)
         }
         .animation(.easeOut(duration: 0.16), value: isDragging)
+        .onDisappear {
+            if isDragging {
+                isDragging = false
+                clock.scrubbingTime = nil
+            }
+        }
     }
 
     private static func formatTime(_ sec: TimeInterval) -> String {
