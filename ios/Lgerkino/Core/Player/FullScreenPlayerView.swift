@@ -19,7 +19,6 @@ public struct FullScreenPlayerView: View {
 
     @State private var isHUDVisible: Bool = true
     @State private var isScreenLocked: Bool = false
-    @State private var showTelemetryOverlay: Bool = false
     @State private var isTransientControlOpen: Bool = false
     @State private var autoHideTask: Task<Void, Never>?
     @State private var danmuMatchTask: Task<Void, Never>?
@@ -102,16 +101,13 @@ public struct FullScreenPlayerView: View {
             .ignoresSafeArea()
 
             // 4. Safe-Area-Aware Ultra-Slim Obsidian + Warm Amber Glass HUD
-            #if canImport(UIKit)
             PlayerHUDView(
                 coordinator: coordinator,
                 danmuEngine: danmuEngine,
                 castManager: castManager,
                 liveDanmuService: container.liveDanmuService,
-                videoEnhancer: coordinator.videoEnhancer,
                 isHUDVisible: $isHUDVisible,
                 isScreenLocked: $isScreenLocked,
-                showTelemetryOverlay: $showTelemetryOverlay,
                 isTransientControlOpen: $isTransientControlOpen,
                 onClose: {
                     closePlayer()
@@ -119,22 +115,6 @@ public struct FullScreenPlayerView: View {
                 onInteraction: { scheduleAutoHide() }
             )
             .zIndex(10)
-            #else
-            PlayerHUDView(
-                coordinator: coordinator,
-                danmuEngine: danmuEngine,
-                castManager: castManager,
-                liveDanmuService: container.liveDanmuService,
-                isHUDVisible: $isHUDVisible,
-                isScreenLocked: $isScreenLocked,
-                showTelemetryOverlay: $showTelemetryOverlay,
-                isTransientControlOpen: $isTransientControlOpen,
-                onClose: {
-                    closePlayer()
-                },
-                onInteraction: { scheduleAutoHide() }
-            )
-            #endif
         }
         .statusBarHidden(!isHUDVisible)
         .persistentSystemOverlays(isHUDVisible ? .automatic : .hidden)
@@ -143,19 +123,12 @@ public struct FullScreenPlayerView: View {
             configureCoordinatorBindings()
             danmuEngine.settings = container.store.danmuSettings
             coordinator.load(request: request)
-            coordinator.isTelemetryActive = isHUDVisible || showTelemetryOverlay
+            coordinator.isTelemetryActive = false
             triggerDanmuForRequest(request)
             scheduleAutoHide()
         }
         .onChange(of: container.videoEnhancementConfig) { updatedConfig in
             coordinator.applyEnhancementConfig(updatedConfig)
-        }
-        .onChange(of: showTelemetryOverlay) { active in
-            coordinator.isTelemetryActive = active || isHUDVisible
-            danmuEngine.shouldPublishRenderStats = active
-        }
-        .onChange(of: isHUDVisible) { visible in
-            coordinator.isTelemetryActive = visible || showTelemetryOverlay
         }
         .onChange(of: danmuEngine.settings) { updatedSettings in
             if updatedSettings != container.store.danmuSettings {

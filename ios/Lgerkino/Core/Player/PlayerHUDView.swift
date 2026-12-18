@@ -14,15 +14,10 @@ struct PlayerHUDView: View {
     @ObservedObject var castManager: CastManager
     @ObservedObject var liveDanmuService: LiveDanmuService
     @ObservedObject var orientation = OrientationManager.shared
-    @ObservedObject var proMotion = ProMotionDisplayPacer.shared
     @ObservedObject var subtitleManager = ExternalSubtitleManager.shared
-    #if canImport(UIKit)
-    @ObservedObject var videoEnhancer: VideoEnhancementController
-    #endif
 
     @Binding var isHUDVisible: Bool
     @Binding var isScreenLocked: Bool
-    @Binding var showTelemetryOverlay: Bool
     @Binding var isTransientControlOpen: Bool
     let onClose: () -> Void
     let onInteraction: () -> Void
@@ -91,25 +86,6 @@ struct PlayerHUDView: View {
                     .transition(.opacity)
                 }
 
-                // Live parameter telemetry card (top-left under top bar)
-                if isHUDVisible && !isScreenLocked && (showTelemetryOverlay || isLandscape) {
-                    VStack {
-                        HStack {
-                            telemetryFloatingCard
-                                .frame(
-                                    maxWidth: isLandscape ? max(230, viewportWidth * 0.24) : viewportWidth - 32,
-                                    alignment: .leading
-                                )
-                            Spacer()
-                        }
-                        .padding(.top, 62)
-                        .padding(.leading, isLandscape ? 20 : 16)
-                        Spacer()
-                    }
-                    .allowsHitTesting(false)
-                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topLeading)))
-                }
-
                 // Persistent tappable pill when 2x hold speed is locked via swipe-down
                 if coordinator.isHoldSpeedLocked && !isScreenLocked {
                     VStack {
@@ -124,9 +100,6 @@ struct PlayerHUDView: View {
                                 Text(String(format: "%.1fx", coordinator.activeHoldSpeed))
                                     .font(.system(size: 12.5, weight: .bold).monospacedDigit())
                                     .foregroundStyle(KinoTheme.Palette.textPrimary)
-                                Text("· 点击恢复")
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundStyle(KinoTheme.Palette.textSecondary)
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 7.5)
@@ -198,23 +171,11 @@ struct PlayerHUDView: View {
                     .playerChromeGlass(in: RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous), interactive: false)
                     .transition(.scale(scale: 0.94).combined(with: .opacity))
                 } else if coordinator.isBuffering && !isHUDVisible {
-                    HStack(spacing: 9) {
-                        KinoOrbitSpinner(size: 16, lineWidth: 2.0)
-                        if let speed = coordinator.bufferingSpeedText {
-                            Text(speed)
-                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(KinoTheme.Palette.amberBright)
-                        } else {
-                            Text("缓冲中")
-                                .font(KinoTheme.Typography.metaMedium)
-                                .foregroundStyle(KinoTheme.Palette.textPrimary)
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .playerChromeGlass(in: Capsule(style: .continuous), interactive: false)
-                    .allowsHitTesting(false)
-                    .transition(.scale(scale: 0.90).combined(with: .opacity))
+                    KinoOrbitSpinner(size: 20, lineWidth: 2.2)
+                        .padding(11)
+                        .playerChromeGlass(in: Circle(), interactive: false)
+                        .allowsHitTesting(false)
+                        .transition(.scale(scale: 0.90).combined(with: .opacity))
                 }
 
                 // Screen-lock minimal unlock button OR full slim HUD bars
@@ -269,21 +230,7 @@ struct PlayerHUDView: View {
                             topBar(viewportWidth: viewportWidth, isLandscape: isLandscape)
                             Spacer(minLength: 0)
 
-                            // The buffering caption hangs below the cluster as an overlay: it must never change the
-                            // cluster's layout height (that used to push the play/pause button up and down).
                             centerTransportCluster(isLandscape: isLandscape || viewportWidth >= 700)
-                                .overlay(alignment: .bottom) {
-                                    if coordinator.isBuffering {
-                                        Text(coordinator.bufferingSpeedText ?? "缓冲中")
-                                            .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
-                                            .foregroundStyle(.white.opacity(0.88))
-                                            .shadow(color: .black.opacity(0.7), radius: 2, y: 1)
-                                            .fixedSize()
-                                            .offset(y: 16)
-                                            .allowsHitTesting(false)
-                                            .transition(.opacity)
-                                    }
-                                }
 
                             Spacer(minLength: 0)
 
@@ -346,7 +293,7 @@ struct PlayerHUDView: View {
             }
         }
         .onChange(of: activeDrawer) { drawer in
-            danmuEngine.shouldPublishRenderStats = (drawer == .danmu) || showTelemetryOverlay
+            danmuEngine.shouldPublishRenderStats = false
             isTransientControlOpen = drawer != nil || showSpeedPicker
         }
         .onChange(of: showSpeedPicker) { _ in
@@ -495,7 +442,7 @@ struct PlayerHUDView: View {
                 orientation.toggleOrientation(currentlyLandscape: isLandscape)
             }
 
-            playerChromeIcon("gearshape.fill", active: showTelemetryOverlay) {
+            playerChromeIcon("gearshape.fill", active: activeDrawer == .settings) {
                 activeDrawer = .settings
             }
         }
@@ -605,17 +552,6 @@ struct PlayerHUDView: View {
         let horizontalPadding: CGFloat = isLandscape ? 22 : 16
 
         return VStack(spacing: 8) {
-            if (isLandscape || viewportWidth >= 700) && !isLive && !coordinator.metrics.technicalSpecificationTags.isEmpty {
-                HStack {
-                    Spacer(minLength: 0)
-                    Text(coordinator.metrics.technicalSpecificationTags.joined(separator: "   "))
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.92))
-                        .lineLimit(1)
-                        .shadow(color: .black.opacity(0.72), radius: 3, y: 1)
-                }
-            }
-
             KinoGlassGroup(spacing: isLandscape ? 10 : 6) {
                 HStack(spacing: isLandscape ? 10 : 6) {
                     PlayerTimePillView(
@@ -857,93 +793,6 @@ struct PlayerHUDView: View {
         .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
     }
 
-    // MARK: - Live Telemetry Floating Panel
-
-    private var telemetryFloatingCard: some View {
-        let m = coordinator.metrics
-        let video = [
-            m.videoCodec == "—" ? "" : m.videoCodec.uppercased(),
-            m.resolution == "—" ? "" : m.resolution,
-            m.sourceFPS > 0.5 ? String(format: "%.2f fps", m.sourceFPS) : ""
-        ]
-        .filter { !$0.isEmpty }
-        .joined(separator: " · ")
-
-        let audio = m.audioDescription.isEmpty
-            ? (coordinator.audioTracks.first(where: \.isSelected)?.title ?? "")
-            : m.audioDescription
-
-        var rateParts: [String] = []
-        if !m.bitrateMbpsText.isEmpty { rateParts.append("码率 \(m.bitrateMbpsText)") }
-        if !m.downloadSpeedText.isEmpty { rateParts.append("下载 \(m.downloadSpeedText)") }
-        let rate = rateParts.joined(separator: " · ")
-
-        let storage = !m.fileSizeText.isEmpty
-            ? "文件大小 \(m.fileSizeText)"
-            : String(format: "缓冲 %.1fs · %@", m.bufferDuration, m.hwDecodeLabel)
-
-        return VStack(alignment: .leading, spacing: 5.5) {
-            telemetryLine("film", video.isEmpty ? m.engineName : video)
-            if !audio.isEmpty {
-                telemetryLine("waveform", audio)
-            }
-            if !rate.isEmpty {
-                telemetryLine("gauge.with.dots.needle.33percent", rate)
-            }
-            telemetryLine("doc", storage)
-            #if canImport(UIKit)
-            if let enhancement = enhancementTelemetryText {
-                telemetryLine("sparkles", enhancement, lines: 2)
-            }
-            #endif
-            if !m.stallSummary.isEmpty {
-                telemetryLine("exclamationmark.triangle", m.stallSummary, lines: 2)
-            }
-        }
-        .foregroundStyle(.white.opacity(0.94))
-        .padding(.top, 2)
-        .shadow(color: .black.opacity(0.78), radius: 3, y: 1)
-    }
-
-    #if canImport(UIKit)
-    /// Interpolation / enhancement state: engine, active stages, real output fps, processing cost, late frames,
-    /// and how many source pairs were shown without synthesized frames.
-    private var enhancementTelemetryText: String? {
-        let config = container.videoEnhancementConfig
-        guard config.anyFrameProcessingEnabled else { return nil }
-        let engine = coordinator.activeEngineLabel == "AVPlayer" ? "AV" : "FF"
-        let st = videoEnhancer.status
-        guard st.active else {
-            if !videoEnhancer.isAttachedToAVPlayer { return "\(engine) · 增强未接入" }
-            if !st.engineNote.isEmpty { return "\(engine) · 补帧未生效：\(st.engineNote)" }
-            return "\(engine) · 增强待机（等待画面 / HDR片源 / 低电量）"
-        }
-        var parts = [engine]
-        if !st.backendTag.isEmpty { parts.append(st.backendTag) }
-        if st.isSmoothing {
-            parts.append(String(format: "输出%.0ffps", st.outputFPS))
-            parts.append("保持\(st.heldPercent)%")
-        }
-        if !st.isSmoothing && !st.engineNote.isEmpty { parts.append("补帧：\(st.engineNote)") }
-        parts.append("耗时\(st.processMs)ms")
-        parts.append("迟到\(st.lateFramesPerSec)/s")
-        return parts.joined(separator: " · ")
-    }
-    #endif
-
-    private func telemetryLine(_ icon: String, _ value: String, lines: Int = 1) -> some View {
-        HStack(alignment: .top, spacing: 7) {
-            Image(systemName: icon)
-                .font(.system(size: 11.5, weight: .medium))
-                .frame(width: 14)
-            Text(value)
-                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                .lineLimit(lines)
-                .truncationMode(.tail)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
     private func hudIconButton(icon: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button {
             KinoHaptics.shared.tap()
@@ -997,7 +846,7 @@ struct PlayerHUDView: View {
         let isLive = coordinator.currentRequest?.isLive == true
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
-                KinoSectionHeader("弹幕", badge: danmuEngine.activeBulletCount > 0 ? "\(danmuEngine.activeBulletCount)" : nil)
+                KinoSectionHeader("弹幕")
                 Button {
                     KinoHaptics.shared.selection()
                     let servers = danmuEngine.settings.servers
@@ -1236,7 +1085,7 @@ struct PlayerHUDView: View {
                     .offset(y: bandOffsetY)
 
                 VStack(alignment: .leading, spacing: max(2, s.lineSpacing * 0.45)) {
-                    Text("实时预览 · 120Hz")
+                    Text("实时预览")
                         .font(previewFont)
                         .foregroundStyle(Color.white)
                     Text("前方高能 666666")
@@ -1244,7 +1093,7 @@ struct PlayerHUDView: View {
                         .foregroundStyle(s.allowColorful ? KinoTheme.Palette.amberBright : Color.white)
                         .padding(.leading, 48)
                     if activeFraction >= 0.45 {
-                        Text("4K HDR 丝滑起飞")
+                        Text("影院画质真不错")
                             .font(previewFont)
                             .foregroundStyle(s.allowColorful ? Color(hex: 0x7CE3B4) : Color.white)
                             .padding(.leading, 18)
@@ -1385,7 +1234,7 @@ struct PlayerHUDView: View {
 
     private var tracksSheet: some View {
         VStack(alignment: .leading, spacing: 14) {
-            KinoSectionHeader("音轨", badge: "\(coordinator.audioTracks.count)")
+            KinoSectionHeader("音轨")
             if coordinator.audioTracks.isEmpty {
                 Text("暂无可选音轨")
                     .font(KinoTheme.Typography.meta)
@@ -1396,7 +1245,7 @@ struct PlayerHUDView: View {
                 }
             }
 
-            KinoSectionHeader("字幕", badge: "\(coordinator.subtitleTracks.count)", actionTitle: "关闭") {
+            KinoSectionHeader("字幕", actionTitle: "关闭") {
                 coordinator.disableSubtitles()
             }
             if coordinator.subtitleTracks.isEmpty {
@@ -1432,9 +1281,6 @@ struct PlayerHUDView: View {
                     .font(KinoTheme.Typography.cardTitle)
                     .foregroundStyle(track.isSelected ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary)
                 Spacer()
-                if let lang = track.language {
-                    KinoTelemetryBadge(lang.uppercased(), tone: .neutral)
-                }
                 if track.isSelected {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(KinoTheme.Palette.amber)
@@ -1463,7 +1309,7 @@ struct PlayerHUDView: View {
             .padding(14)
             .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.72)
 
-            KinoSectionHeader("DLNA", badge: castManager.isScanning ? "扫描中" : "\(castManager.discoveredDevices.count)", actionTitle: "刷新") {
+            KinoSectionHeader("DLNA", actionTitle: "刷新") {
                 castManager.startDiscovery()
             }
 
@@ -1548,46 +1394,19 @@ struct PlayerHUDView: View {
                 }
             }
 
-            KinoSectionHeader("画质增强与补帧", badge: enhancementStatusBadge)
-            VStack(spacing: 10) {
-                Toggle(isOn: $container.smartFrameInterpolation60FPS) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("智能补帧")
-                            .font(KinoTheme.Typography.cardTitle)
-                            .foregroundStyle(KinoTheme.Palette.textPrimary)
-                        Text("24/25fps 片源补到 30fps；设备够快时自动升到 60fps 均匀节拍，发热或跟不上时自动降级")
-                            .font(KinoTheme.Typography.micro)
-                            .foregroundStyle(KinoTheme.Palette.textTertiary)
-                    }
-                }
-                .tint(KinoTheme.Palette.amber)
-
-                Divider().overlay(KinoTheme.Palette.hairlineSubtle)
-
-                Toggle(isOn: $container.nativeQualityEnhancement) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("原生画质增强")
-                            .font(KinoTheme.Typography.cardTitle)
-                            .foregroundStyle(KinoTheme.Palette.textPrimary)
-                        Text("Apple 视频超分辨率 / Metal 自适应锐化增强细节清晰度")
-                            .font(KinoTheme.Typography.micro)
-                            .foregroundStyle(KinoTheme.Palette.textTertiary)
-                    }
-                }
-                .tint(KinoTheme.Palette.amber)
+            KinoSectionHeader("画质")
+            VStack(spacing: 12) {
+                Toggle("影院画质增强", isOn: $container.nativeQualityEnhancement)
+                    .font(KinoTheme.Typography.cardTitle)
+                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    .tint(KinoTheme.Palette.amber)
 
                 Divider().overlay(KinoTheme.Palette.hairlineSubtle)
 
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("SDR 转 HLG HDR")
-                            .font(KinoTheme.Typography.cardTitle)
-                            .foregroundStyle(KinoTheme.Palette.textPrimary)
-                        Spacer()
-                        Text(container.sdrToHDREnabled ? "强度：\(container.hdrEnhancementStrength.title) (~\(container.hdrEnhancementStrength.peakNits) nit)" : "已关闭")
-                            .font(KinoTheme.Typography.micro)
-                            .foregroundStyle(container.sdrToHDREnabled ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textTertiary)
-                    }
+                    Text("SDR 转 HDR")
+                        .font(KinoTheme.Typography.cardTitle)
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
                     HStack(spacing: 6) {
                         hdrPresetChip(title: "关闭", active: !container.sdrToHDREnabled) {
                             container.sdrToHDREnabled = false
@@ -1603,39 +1422,11 @@ struct PlayerHUDView: View {
                         }
                     }
                 }
-
-                Divider().overlay(KinoTheme.Palette.hairlineSubtle)
-
-                Toggle(isOn: $container.proMotion120HzEnabled) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("120Hz ProMotion 高刷同步")
-                            .font(KinoTheme.Typography.cardTitle)
-                            .foregroundStyle(KinoTheme.Palette.textPrimary)
-                        Text(String(format: "硬件上限 %dHz · 当前实测 %.0fHz", proMotion.hardwareMaxHz, proMotion.measuredHz))
-                            .font(KinoTheme.Typography.micro)
-                            .foregroundStyle(KinoTheme.Palette.textTertiary)
-                    }
-                }
-                .tint(KinoTheme.Palette.amber)
-
-                #if canImport(UIKit)
-                if container.videoEnhancementConfig.anyFrameProcessingEnabled && !videoEnhancer.isAttachedToAVPlayer {
-                    HStack(spacing: 6) {
-                        Image(systemName: "info.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(KinoTheme.Palette.amberBright)
-                        Text("播放器尚未就绪，补帧与画质增强会在画面开始播放后自动接入")
-                            .font(KinoTheme.Typography.micro)
-                            .foregroundStyle(KinoTheme.Palette.textSecondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                #endif
             }
             .padding(13)
             .kinoGlassCard(cornerRadius: 12, tintOpacity: 0.72)
 
-            KinoSectionHeader("内核", badge: coordinator.enginePreference == .auto ? "自动 · \(coordinator.activeEngineLabel)" : coordinator.activeEngineLabel)
+            KinoSectionHeader("内核")
             HStack(spacing: 8) {
                 ForEach(PlayerEnginePreference.allCases) { engine in
                     let active = coordinator.enginePreference == engine
@@ -1653,27 +1444,7 @@ struct PlayerHUDView: View {
                     .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
                 }
             }
-
-            Toggle("实时参数浮窗", isOn: $showTelemetryOverlay)
-                .font(KinoTheme.Typography.cardTitle)
-                .foregroundStyle(KinoTheme.Palette.textPrimary)
-                .tint(KinoTheme.Palette.amber)
-                .padding(13)
-                .kinoGlassCard(cornerRadius: 12, tintOpacity: 0.68)
         }
-    }
-
-    private var enhancementStatusBadge: String {
-        #if canImport(UIKit)
-        let st = videoEnhancer.status
-        if st.active {
-            if st.isSmoothing && st.outputFPS > 1 {
-                return String(format: "运行中 · %.0f FPS", st.outputFPS)
-            }
-            return st.backendTag.isEmpty ? "运行中" : st.backendTag
-        }
-        #endif
-        return VideoEnhancementCapabilities.engineCapabilityBadge
     }
 
     private func hdrPresetChip(title: String, active: Bool, action: @escaping () -> Void) -> some View {
@@ -1700,7 +1471,7 @@ struct PlayerHUDView: View {
         VStack(alignment: .leading, spacing: 12) {
             let episodes = coordinator.currentRequest?.episodes ?? []
             let activeIdx = coordinator.currentRequest?.currentEpisodeIndex ?? 0
-            KinoSectionHeader("选集", badge: "\(episodes.count)")
+            KinoSectionHeader("选集")
 
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
                 ForEach(Array(episodes.enumerated()), id: \.element.id) { idx, ep in
@@ -1738,7 +1509,7 @@ struct PlayerHUDView: View {
             switch liveCtx {
             case .iptv(_, _, _, let channelName, _, let lines, let activeIdx, _):
                 VStack(alignment: .leading, spacing: 12) {
-                    KinoSectionHeader(channelName, badge: "\(lines.count)")
+                    KinoSectionHeader(channelName)
                     ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
                         let isCurrent = idx == activeIdx
                         let title = (line.label?.isEmpty == false) ? line.label! : "线路 \(idx + 1)"
@@ -1766,7 +1537,7 @@ struct PlayerHUDView: View {
 
             case .angelLive(_, _, let platformName, _, _, _, let routes, let activeRIdx, let activeQIdx):
                 VStack(alignment: .leading, spacing: 16) {
-                    KinoSectionHeader(platformName, badge: "\(routes.count)")
+                    KinoSectionHeader(platformName)
 
                     ForEach(Array(routes.enumerated()), id: \.offset) { rIdx, route in
                         VStack(alignment: .leading, spacing: 8) {
@@ -1836,21 +1607,14 @@ struct PlayerHUDView: View {
                                     coordinator.selectBilibiliQuality(qn: opt.qn, audioId: biliCtx.activeAudioId)
                                     activeDrawer = nil
                                 } label: {
-                                    VStack(spacing: 2) {
-                                        Text(compactQualityLabel(opt.description))
-                                            .font(KinoTheme.Typography.metaMedium)
-                                            .foregroundStyle(isCurrent ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary)
-                                            .lineLimit(1)
-                                        if !opt.codecLabel.isEmpty {
-                                            Text(opt.codecLabel)
-                                                .font(.system(size: 9.5, weight: .semibold))
-                                                .foregroundStyle(opt.isHDR ? KinoTheme.Palette.amber : KinoTheme.Palette.textTertiary)
-                                        }
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 10)
-                                    .padding(.horizontal, 6)
-                                    .kinoGlassCard(cornerRadius: 10, tintOpacity: 0.72, highlighted: isCurrent)
+                                    Text(compactQualityLabel(opt.description))
+                                        .font(KinoTheme.Typography.metaMedium)
+                                        .foregroundStyle(isCurrent ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary)
+                                        .lineLimit(1)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 10)
+                                        .padding(.horizontal, 6)
+                                        .kinoGlassCard(cornerRadius: 10, tintOpacity: 0.72, highlighted: isCurrent)
                                 }
                                 .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
                             }

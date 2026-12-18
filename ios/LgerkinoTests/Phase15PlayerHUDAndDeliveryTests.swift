@@ -70,4 +70,10 @@ final class Phase15PlayerHUDAndDeliveryTests: XCTestCase {
         XCTAssertFalse(PlayerCoordinator.hasNextEpisode(in: live))
         XCTAssertFalse(PlayerCoordinator.hasNextEpisode(in: nil))
     }
+
+    func testEnhancementCapabilityBadgeNeverAdvertisesUnwantedInterpolation() {
+        let badge = VideoEnhancementCapabilities.engineCapabilityBadge
+        XCTAssertFalse(badge.contains("补帧"))
+        XCTAssertFalse(badge.isEmpty)
+    }
 }
