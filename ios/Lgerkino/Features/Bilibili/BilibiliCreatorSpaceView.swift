@@ -109,6 +109,7 @@ struct BilibiliCreatorSpaceView: View {
         }
         .navigationTitle(creatorCard?.name ?? initialName)
         .navigationBarTitleDisplayMode(.inline)
+        .kinoRestoreNavigationPop()
         .task(id: mid) {
             await loadCreatorAndVideos()
         }

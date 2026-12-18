@@ -34,10 +34,19 @@ public final class MusicPlayerCoordinator: ObservableObject {
     @Published public private(set) var activeSourceLabel: String = ""
     @Published public private(set) var statusBanner: String?
     @Published public private(set) var lyrics: MusicLyricDocument = .empty
+    @Published public private(set) var lyricTimeOffset: TimeInterval = 0
     @Published public private(set) var sleepTimerRemainingMinutes: Int?
     @Published public private(set) var isDownloadingCurrent: Bool = false
+    @Published public private(set) var isNextTrackPreloaded: Bool = false
 
-    /// Isolated 4Hz time publisher so playback ticks only redraw progress bar & lyrics — never the vinyl carousel.
+    // Persistent Discover Feed state (0ms instant reopen + progressive background SWR)
+    @Published public private(set) var discoverDailyTracks: [MusicTrack] = []
+    @Published public private(set) var discoverAppleTopSongs: [MusicTrack] = []
+    @Published public private(set) var discoverAppleNewAlbums: [AppleMusicAlbumCard] = []
+    @Published public private(set) var discoverNeteaseCharts: [MusicTrack] = []
+    @Published public private(set) var isLoadingDiscoverFeed: Bool = false
+
+    /// Isolated 16Hz time publisher so playback ticks only redraw progress bar & lyrics — never the vinyl carousel.
     public let clock = MusicPlaybackClock()
 
     public var currentTime: TimeInterval {
@@ -56,7 +65,25 @@ public final class MusicPlayerCoordinator: ObservableObject {
     public let pluginRuntime: MusicPluginRuntime
     public let router: MusicSourceRouter
 
+    private struct PreloadedNextSlot {
+        let track: MusicTrack
+        let resolution: MusicStreamResolution
+        let player: AVPlayer
+        let item: AVPlayerItem
+        var lyrics: MusicLyricDocument
+    }
+
     private var player: AVPlayer?
+    private var fadingOutPlayer: AVPlayer?
+    private var preloadedNextSlot: PreloadedNextSlot?
+    private var preloadNextTask: Task<Void, Never>?
+    private var preloadedForTrackID: String?
+    private var crossfadeTask: Task<Void, Never>?
+    private var isCrossfading: Bool = false
+    private var failedStreamURLsForCurrentTrack: Set<String> = []
+    private var failoverAttemptsForCurrentTrack: Int = 0
+    private var fmPrefetchTask: Task<Void, Never>?
+
     private var timeObserverToken: Any?
     private var endObserver: NSObjectProtocol?
     private var itemStatusObserver: NSKeyValueObservation?
@@ -67,6 +94,15 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private var prewarmTask: Task<Void, Never>?
     private var sleepTimerTask: Task<Void, Never>?
     private var bannerTask: Task<Void, Never>?
+
+    // Deterministic preview indices (single source of truth shared by iPad/iPhone Carousel, Pre-Cache, and Next/Prev)
+    private var preselectedShuffleNextIndex: Int?
+    private var shuffleHistoryIndices: [Int] = []
+
+    // In-memory playlist track cache & Discover SWR timestamp
+    private var playlistTracksMemoryCache: [String: (savedAt: Date, tracks: [MusicTrack])] = [:]
+    private var lastDiscoverRefreshAt: Date?
+    private var lastDiscoverStorefront: String = ""
 
     private var cachedArtworkTrackID: String?
     private var cachedArtworkURL: String?
@@ -85,16 +121,80 @@ public final class MusicPlayerCoordinator: ObservableObject {
         return queue[currentIndex]
     }
 
-    public var previousPreviewTrack: MusicTrack? {
+    /// Exact index that `previousTrack()` will jump to (matches carousel left sleeve 100%).
+    public var upcomingPreviousIndex: Int? {
         guard queue.count > 1 else { return nil }
-        let idx = (currentIndex - 1 + queue.count) % queue.count
+        if playbackMode == .shuffle,
+           let lastIdx = shuffleHistoryIndices.last,
+           queue.indices.contains(lastIdx),
+           lastIdx != currentIndex {
+            return lastIdx
+        }
+        return (currentIndex - 1 + queue.count) % queue.count
+    }
+
+    /// Exact index that `nextTrack()` & crossfade will jump to (matches carousel right sleeve 100%).
+    public var upcomingNextIndex: Int? {
+        guard queue.count > 1 else { return nil }
+        if isPrivateFM {
+            if currentIndex + 1 < queue.count {
+                return currentIndex + 1
+            }
+            return nil
+        }
+        if playbackMode == .shuffle {
+            if let pre = preselectedShuffleNextIndex,
+               queue.indices.contains(pre),
+               pre != currentIndex {
+                return pre
+            }
+            return (currentIndex + 1) % queue.count
+        }
+        if currentIndex + 1 < queue.count {
+            return currentIndex + 1
+        }
+        return playbackMode == .sequential ? nil : 0
+    }
+
+    public var previousPreviewTrack: MusicTrack? {
+        guard let idx = upcomingPreviousIndex, queue.indices.contains(idx) else { return nil }
         return queue[idx]
     }
 
     public var nextPreviewTrack: MusicTrack? {
-        guard queue.count > 1 else { return nil }
-        let idx = (currentIndex + 1) % queue.count
+        guard let idx = upcomingNextIndex, queue.indices.contains(idx) else { return nil }
         return queue[idx]
+    }
+
+    private func syncUpcomingIndices(resetShuffleHistory: Bool = false) {
+        if resetShuffleHistory {
+            shuffleHistoryIndices.removeAll()
+        }
+        guard queue.count > 1 else {
+            preselectedShuffleNextIndex = nil
+            return
+        }
+        if playbackMode == .shuffle {
+            if preselectedShuffleNextIndex == nil
+                || preselectedShuffleNextIndex == currentIndex
+                || !(queue.indices.contains(preselectedShuffleNextIndex ?? -1)) {
+                var candidate = currentIndex
+                for _ in 0..<8 where candidate == currentIndex {
+                    candidate = Int.random(in: 0..<queue.count)
+                }
+                if candidate == currentIndex {
+                    candidate = (currentIndex + 1) % queue.count
+                }
+                preselectedShuffleNextIndex = candidate
+            }
+        } else {
+            preselectedShuffleNextIndex = nil
+        }
+
+        // Proactively append next FM batch before reaching the tail so FM carousel & pre-cache always have the exact next track
+        if isPrivateFM && currentIndex >= queue.count - 2 {
+            prefetchPrivateFMBatchIfNeeded()
+        }
     }
 
     public var progress: Double {
@@ -124,7 +224,25 @@ public final class MusicPlayerCoordinator: ObservableObject {
         )
 
         restoreSavedSnapshot()
+        hydratePersistentCaches()
+        netease.onPlaylistsUpdated = { [weak store] lists in
+            store?.saveCachedNeteasePlaylists(lists)
+        }
         configureRemoteCommands()
+    }
+
+    private func hydratePersistentCaches() {
+        if let cachedPlaylists = store.loadCachedNeteasePlaylists(), !cachedPlaylists.isEmpty {
+            netease.hydrateCachedPlaylists(cachedPlaylists)
+        }
+        if let snap = store.loadDiscoverSnapshot() {
+            self.discoverDailyTracks = snap.dailyTracks
+            self.discoverAppleTopSongs = snap.appleTopSongs
+            self.discoverAppleNewAlbums = snap.appleNewAlbums
+            self.discoverNeteaseCharts = snap.neteaseChartTracks
+            self.lastDiscoverRefreshAt = snap.savedAt
+            self.lastDiscoverStorefront = snap.storefront
+        }
     }
 
     private func restoreSavedSnapshot() {
@@ -135,7 +253,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
             self.currentTime = doc.lastPlaybackPosition
             self.duration = currentTrack?.duration ?? 0
             self.isPrivateFM = doc.lastWasPrivateFM
+            syncUpcomingIndices(resetShuffleHistory: true)
             if let track = currentTrack {
+                self.lyricTimeOffset = store.lyricOffset(for: track.id)
                 refreshNowPlayingArtwork(for: track)
                 prewarmAdjacentArtwork()
             }
@@ -144,7 +264,25 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
     /// Loads initial Apple Music / NetEase starter queue on first entry if queue is empty so the player is immediately alive.
     public func ensureStarterQueueIfEmpty() async {
+        // Silently warm Music Discover feed in background so swiping left into Discover is 0ms instant
+        Task { [weak self] in
+            await self?.loadDiscoverFeedIfNeeded(force: false)
+        }
         guard queue.isEmpty else {
+            syncUpcomingIndices()
+            prewarmAdjacentArtwork()
+            return
+        }
+        if !discoverAppleTopSongs.isEmpty {
+            self.queue = Array(discoverAppleTopSongs.prefix(20))
+            self.currentIndex = 0
+            self.duration = queue.first?.duration ?? 0
+            syncUpcomingIndices(resetShuffleHistory: true)
+            if let first = queue.first {
+                self.lyricTimeOffset = store.lyricOffset(for: first.id)
+                loadLyrics(for: first, matchedNeteaseID: nil)
+                refreshNowPlayingArtwork(for: first)
+            }
             prewarmAdjacentArtwork()
             return
         }
@@ -152,7 +290,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
             self.queue = top
             self.currentIndex = 0
             self.duration = top.first?.duration ?? 0
+            syncUpcomingIndices(resetShuffleHistory: true)
             if let first = top.first {
+                self.lyricTimeOffset = store.lyricOffset(for: first.id)
                 loadLyrics(for: first, matchedNeteaseID: nil)
                 refreshNowPlayingArtwork(for: first)
             }
@@ -163,11 +303,147 @@ public final class MusicPlayerCoordinator: ObservableObject {
             self.queue = ncm
             self.currentIndex = 0
             self.duration = ncm.first?.duration ?? 0
+            syncUpcomingIndices(resetShuffleHistory: true)
             if let first = ncm.first {
+                self.lyricTimeOffset = store.lyricOffset(for: first.id)
                 refreshNowPlayingArtwork(for: first)
             }
             prewarmAdjacentArtwork()
         }
+    }
+
+    // MARK: - Instant SWR Music Discover Feed & Playlist Track Cache
+
+    public func loadDiscoverFeedIfNeeded(force: Bool = false) async {
+        let sf = store.config.appleStorefront
+        let isFresh: Bool = {
+            guard !force,
+                  lastDiscoverStorefront == sf,
+                  let refreshed = lastDiscoverRefreshAt,
+                  Date().timeIntervalSince(refreshed) < 900,
+                  !discoverAppleTopSongs.isEmpty || !discoverNeteaseCharts.isEmpty else {
+                return false
+            }
+            return true
+        }()
+        if isFresh { return }
+
+        let hadAnyContent = !discoverAppleTopSongs.isEmpty || !discoverNeteaseCharts.isEmpty || !discoverDailyTracks.isEmpty
+        if !hadAnyContent {
+            isLoadingDiscoverFeed = true
+        }
+
+        // Stream each feed section as soon as it arrives instead of waiting for the slowest API
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { [weak self] in
+                guard let self else { return }
+                if let s = try? await self.appleCatalog.fetchTopSongs(storefront: sf, limit: 25), !s.isEmpty {
+                    await MainActor.run {
+                        self.discoverAppleTopSongs = s
+                        self.isLoadingDiscoverFeed = false
+                    }
+                }
+            }
+            group.addTask { [weak self] in
+                guard let self else { return }
+                if let a = try? await self.appleCatalog.fetchNewAlbums(storefront: sf, limit: 18), !a.isEmpty {
+                    await MainActor.run {
+                        self.discoverAppleNewAlbums = a
+                    }
+                }
+            }
+            group.addTask { [weak self] in
+                guard let self else { return }
+                if let c = try? await self.netease.fetchOfficialChartTracks(limit: 20), !c.isEmpty {
+                    await MainActor.run {
+                        self.discoverNeteaseCharts = c
+                        self.isLoadingDiscoverFeed = false
+                    }
+                }
+            }
+            if netease.isAuthenticated {
+                group.addTask { [weak self] in
+                    guard let self else { return }
+                    if let d = try? await self.netease.fetchDailyRecommendations(), !d.isEmpty {
+                        await MainActor.run {
+                            self.discoverDailyTracks = d
+                            self.isLoadingDiscoverFeed = false
+                        }
+                    }
+                }
+            }
+        }
+
+        isLoadingDiscoverFeed = false
+        lastDiscoverRefreshAt = Date()
+        lastDiscoverStorefront = sf
+
+        let snapshot = MusicDiscoverFeedSnapshot(
+            storefront: sf,
+            savedAt: Date(),
+            dailyTracks: discoverDailyTracks,
+            appleTopSongs: discoverAppleTopSongs,
+            appleNewAlbums: discoverAppleNewAlbums,
+            neteaseChartTracks: discoverNeteaseCharts
+        )
+        store.saveDiscoverSnapshot(snapshot)
+    }
+
+    /// Synchronous 0ms cache lookup for playlist tracks (memory -> disk).
+    public func cachedPlaylistTracks(playlistID: String) -> [MusicTrack]? {
+        if let mem = playlistTracksMemoryCache[playlistID] {
+            return mem.tracks
+        }
+        if let disk = store.loadCachedPlaylistTracks(playlistID: playlistID), !disk.tracks.isEmpty {
+            playlistTracksMemoryCache[playlistID] = (disk.savedAt, disk.tracks)
+            return disk.tracks
+        }
+        return nil
+    }
+
+    /// Loads playlist tracks with SWR: skips network when cache < 10 minutes old unless forced.
+    public func fetchPlaylistTracksSWR(playlistID: String, forceRefresh: Bool = false) async -> [MusicTrack]? {
+        if !forceRefresh,
+           let mem = playlistTracksMemoryCache[playlistID],
+           Date().timeIntervalSince(mem.savedAt) < 600 {
+            return mem.tracks
+        }
+        if let fetched = try? await netease.fetchPlaylistDetail(playlistID: playlistID), !fetched.tracks.isEmpty {
+            playlistTracksMemoryCache[playlistID] = (Date(), fetched.tracks)
+            store.saveCachedPlaylistTracks(playlistID: playlistID, tracks: fetched.tracks)
+            return fetched.tracks
+        }
+        return cachedPlaylistTracks(playlistID: playlistID)
+    }
+
+    public func prewarmTopUserPlaylists() {
+        let topIDs = netease.userPlaylists.prefix(3).compactMap(\.remoteID)
+        guard !topIDs.isEmpty else { return }
+        Task(priority: .utility) { [weak self] in
+            guard let self else { return }
+            for rid in topIDs {
+                if self.cachedPlaylistTracks(playlistID: rid) == nil {
+                    _ = await self.fetchPlaylistTracksSWR(playlistID: rid, forceRefresh: false)
+                }
+            }
+        }
+    }
+
+    // MARK: - Per-Track Lyric Sync Fine-Tuning
+
+    public func adjustLyricOffset(by delta: TimeInterval) {
+        guard let track = currentTrack else { return }
+        let next = max(-10.0, min(10.0, ((lyricTimeOffset + delta) * 100).rounded() / 100))
+        lyricTimeOffset = next
+        store.setLyricOffset(next, for: track.id)
+        KinoHaptics.shared.selection()
+    }
+
+    public func resetLyricOffset() {
+        guard let track = currentTrack else { return }
+        lyricTimeOffset = 0
+        store.setLyricOffset(0, for: track.id)
+        KinoHaptics.shared.selection()
     }
 
     // MARK: - Playback Controls
@@ -177,14 +453,18 @@ public final class MusicPlayerCoordinator: ObservableObject {
         if exitFM && isPrivateFM {
             isPrivateFM = false
         }
+        invalidatePreloadedNext()
         queue = tracks
         currentIndex = max(0, min(index, tracks.count - 1))
+        syncUpcomingIndices(resetShuffleHistory: true)
         startCurrentTrack(autoplay: true)
     }
 
     public func playSingle(_ track: MusicTrack) {
+        invalidatePreloadedNext()
         if let idx = queue.firstIndex(where: { $0.id == track.id }) {
             currentIndex = idx
+            syncUpcomingIndices()
             startCurrentTrack(autoplay: true)
         } else {
             if queue.isEmpty {
@@ -195,6 +475,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 queue.insert(track, at: insertIdx)
                 currentIndex = insertIdx
             }
+            syncUpcomingIndices()
             startCurrentTrack(autoplay: true)
         }
     }
@@ -206,6 +487,12 @@ public final class MusicPlayerCoordinator: ObservableObject {
         }
         let insertIdx = min(currentIndex + 1, queue.count)
         queue.insert(track, at: insertIdx)
+        if playbackMode == .shuffle {
+            preselectedShuffleNextIndex = insertIdx
+        }
+        invalidatePreloadedNext()
+        syncUpcomingIndices()
+        prewarmAdjacentArtwork()
         showBanner("已添加到下一首播放")
     }
 
@@ -235,6 +522,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     }
 
     public func pause() {
+        cancelActiveCrossfade()
         player?.pause()
         isPlaying = false
         persistSnapshot()
@@ -253,8 +541,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
         if isPrivateFM {
             if currentIndex + 1 < queue.count {
-                currentIndex += 1
-                startCurrentTrack(autoplay: true)
+                let targetIdx = currentIndex + 1
+                advanceToIndex(targetIdx, microCrossfade: userInitiated)
             } else {
                 Task { await fetchAndAdvanceFM() }
             }
@@ -268,22 +556,17 @@ public final class MusicPlayerCoordinator: ObservableObject {
             return
         }
 
-        if playbackMode == .shuffle && queue.count > 1 {
-            var randomIdx = currentIndex
-            while randomIdx == currentIndex {
-                randomIdx = Int.random(in: 0..<queue.count)
+        if let targetIdx = upcomingNextIndex, queue.indices.contains(targetIdx) {
+            if playbackMode == .shuffle {
+                shuffleHistoryIndices.append(currentIndex)
+                if shuffleHistoryIndices.count > 40 {
+                    shuffleHistoryIndices.removeFirst()
+                }
+                preselectedShuffleNextIndex = nil
             }
-            currentIndex = randomIdx
-            startCurrentTrack(autoplay: true)
-            return
-        }
-
-        if currentIndex + 1 < queue.count {
-            currentIndex += 1
-            startCurrentTrack(autoplay: true)
-        } else if playbackMode == .listLoop || userInitiated {
-            currentIndex = 0
-            startCurrentTrack(autoplay: true)
+            advanceToIndex(targetIdx, microCrossfade: userInitiated)
+        } else if userInitiated {
+            advanceToIndex(0, microCrossfade: true)
         } else {
             pause()
         }
@@ -296,11 +579,35 @@ public final class MusicPlayerCoordinator: ObservableObject {
             seek(to: 0)
             return
         }
-        currentIndex = (currentIndex - 1 + queue.count) % queue.count
+        if playbackMode == .shuffle, let prevIdx = shuffleHistoryIndices.popLast(), queue.indices.contains(prevIdx) {
+            preselectedShuffleNextIndex = currentIndex
+            advanceToIndex(prevIdx, microCrossfade: true)
+            return
+        }
+        let prevIdx = (currentIndex - 1 + queue.count) % queue.count
+        advanceToIndex(prevIdx, microCrossfade: true)
+    }
+
+    /// Jumps to `targetIdx`, promoting the pre-buffered standby AVPlayer at 0ms latency whenever it matches!
+    private func advanceToIndex(_ targetIdx: Int, microCrossfade: Bool) {
+        guard queue.indices.contains(targetIdx) else { return }
+        let targetTrack = queue[targetIdx]
+        currentIndex = targetIdx
+        syncUpcomingIndices()
+
+        if let slot = preloadedNextSlot, slot.track.id == targetTrack.id {
+            preloadedNextSlot = nil
+            preloadedForTrackID = nil
+            isNextTrackPreloaded = false
+            promotePreloadedSlot(slot, crossfadeDuration: microCrossfade ? 0.22 : 0.0)
+            return
+        }
+        invalidatePreloadedNext()
         startCurrentTrack(autoplay: true)
     }
 
     public func seek(to seconds: TimeInterval) {
+        cancelActiveCrossfade()
         let clamped = max(0, min(seconds, max(duration, 0)))
         currentTime = clamped
         let cm = CMTime(seconds: clamped, preferredTimescale: 600)
@@ -319,8 +626,18 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
     public func cyclePlaybackMode() {
         playbackMode = playbackMode.next
+        invalidatePreloadedNext()
+        syncUpcomingIndices()
+        prewarmAdjacentArtwork()
         KinoHaptics.shared.selection()
         showBanner(playbackMode.displayName)
+    }
+
+    public func setCrossfadeSeconds(_ seconds: Double) {
+        let clamped = max(0, min(seconds, 10))
+        store.updateConfig { $0.crossfadeSeconds = clamped }
+        KinoHaptics.shared.selection()
+        showBanner(clamped > 0 ? String(format: "无缝过渡 %.0f 秒", clamped) : "已关闭无缝过渡")
     }
 
     public func setQuality(_ quality: MusicAudioQuality) {
@@ -344,11 +661,13 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
     public func togglePrivateFM() {
         KinoHaptics.shared.selection()
+        invalidatePreloadedNext()
         if isPrivateFM {
             isPrivateFM = false
             if !savedStandardQueue.isEmpty {
                 queue = savedStandardQueue
                 currentIndex = max(0, min(savedStandardIndex, queue.count - 1))
+                syncUpcomingIndices(resetShuffleHistory: true)
                 startCurrentTrack(autoplay: true)
             }
             showBanner("已切回标准播放")
@@ -403,10 +722,28 @@ public final class MusicPlayerCoordinator: ObservableObject {
             let startIdx = queue.count
             queue.append(contentsOf: more)
             currentIndex = startIdx
+            syncUpcomingIndices()
             startCurrentTrack(autoplay: true)
         } else {
             currentIndex = 0
+            syncUpcomingIndices()
             startCurrentTrack(autoplay: true)
+        }
+    }
+
+    private func prefetchPrivateFMBatchIfNeeded() {
+        guard isPrivateFM, fmPrefetchTask == nil else { return }
+        fmPrefetchTask = Task { [weak self] in
+            defer { self?.fmPrefetchTask = nil }
+            guard let self else { return }
+            if let more = try? await self.netease.fetchPersonalFM(), !more.isEmpty {
+                let existing = Set(self.queue.map(\.id))
+                let fresh = more.filter { !existing.contains($0.id) }
+                if !fresh.isEmpty {
+                    self.queue.append(contentsOf: fresh)
+                    self.prewarmAdjacentArtwork()
+                }
+            }
         }
     }
 
@@ -435,7 +772,12 @@ public final class MusicPlayerCoordinator: ObservableObject {
             lyrics = .empty
         } else if removedCurrent {
             currentIndex = min(currentIndex, queue.count - 1)
+            invalidatePreloadedNext()
+            syncUpcomingIndices()
             startCurrentTrack(autoplay: isPlaying)
+        } else {
+            invalidatePreloadedNext()
+            syncUpcomingIndices()
         }
         persistSnapshot()
     }
@@ -446,12 +788,16 @@ public final class MusicPlayerCoordinator: ObservableObject {
         if let cid = currentID, let newIdx = queue.firstIndex(where: { $0.id == cid }) {
             currentIndex = newIdx
         }
+        invalidatePreloadedNext()
+        syncUpcomingIndices()
         persistSnapshot()
     }
 
     public func selectQueueIndex(_ idx: Int) {
         guard queue.indices.contains(idx) else { return }
+        invalidatePreloadedNext()
         currentIndex = idx
+        syncUpcomingIndices()
         startCurrentTrack(autoplay: true)
     }
 
@@ -506,23 +852,30 @@ public final class MusicPlayerCoordinator: ObservableObject {
         }
     }
 
-    // MARK: - Internal Playback Resolution Pipeline
+    // MARK: - Internal Playback Resolution, Pre-Caching & Apple Music Crossfade Engine
 
     private func startCurrentTrack(autoplay: Bool, resumeAt: TimeInterval = 0) {
         guard let track = currentTrack else { return }
+        cancelActiveCrossfade()
         resolveTask?.cancel()
         lyricTask?.cancel()
         cacheTask?.cancel()
+        invalidatePreloadedNext()
+
+        failedStreamURLsForCurrentTrack.removeAll()
+        failoverAttemptsForCurrentTrack = 0
 
         isBuffering = true
         currentTime = resumeAt
         duration = track.duration
         lastReportedNowPlayingDuration = track.duration
         lyrics = .empty
+        lyricTimeOffset = store.lyricOffset(for: track.id)
         activeSourceLabel = track.sourceLabel
         activeQualityLabel = track.qualityTag ?? store.config.preferredQuality.shortBadge
 
         // Immediately publish metadata + kick off Lock Screen / Dynamic Island cover fetch, lyrics & neighbor prewarm in parallel.
+        syncUpcomingIndices()
         refreshNowPlayingArtwork(for: track)
         updateNowPlayingInfo()
         prewarmAdjacentArtwork()
@@ -531,18 +884,25 @@ public final class MusicPlayerCoordinator: ObservableObject {
         store.recordHistory(track)
         persistSnapshot()
 
+        resolveAndMountTrack(track, autoplay: autoplay, resumeAt: resumeAt)
+    }
+
+    private func resolveAndMountTrack(_ track: MusicTrack, autoplay: Bool, resumeAt: TimeInterval) {
+        resolveTask?.cancel()
+        let excluded = failedStreamURLsForCurrentTrack
         resolveTask = Task { [weak self] in
             guard let self else { return }
             let resolved = await self.router.resolvePlayableStream(
                 for: track,
-                quality: self.store.config.preferredQuality
+                quality: self.store.config.preferredQuality,
+                excludingURLs: excluded
             )
             if Task.isCancelled { return }
 
             guard let resolved else {
                 self.isBuffering = false
                 self.isPlaying = false
-                self.showBanner("未找到可用音源，长按封面可手动换源")
+                self.showBanner("未找到可用音源，下滑抽屉可手动换源")
                 return
             }
 
@@ -568,22 +928,20 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
             self.mountAVPlayer(url: resolved.url, headers: resolved.headers, autoplay: autoplay, resumeAt: resumeAt)
 
-            // Defer background auto-cache so it never competes with AVPlayer's initial playback buffering
-            if !resolved.isTrial && !resolved.url.isFileURL {
-                self.cacheTask?.cancel()
-                self.cacheTask = Task { [weak self] in
-                    try? await Task.sleep(nanoseconds: 8_000_000_000)
-                    guard !Task.isCancelled, let self else { return }
+            // Defer background auto-cache + early next-track pre-buffering so initial playback starts instantaneously
+            self.cacheTask?.cancel()
+            self.cacheTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard !Task.isCancelled, let self else { return }
+                if !resolved.isTrial && !resolved.url.isFileURL {
                     self.store.cacheStreamInBackground(track: track, url: resolved.url, headers: resolved.headers)
                 }
+                self.prepareNextTrackIfNeeded()
             }
         }
     }
 
-    private func mountAVPlayer(url: URL, headers: [String: String], autoplay: Bool, resumeAt: TimeInterval) {
-        teardownObservers()
-        activateAudioSession()
-
+    private func makePlayerItem(url: URL, headers: [String: String], bufferDuration: TimeInterval) -> AVPlayerItem {
         let item: AVPlayerItem
         if !url.isFileURL && !headers.isEmpty {
             let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
@@ -591,14 +949,24 @@ public final class MusicPlayerCoordinator: ObservableObject {
         } else {
             item = AVPlayerItem(url: url)
         }
-        // Keep startup buffer compact (2s) so high-bitrate / FLAC streams start producing sound immediately
-        item.preferredForwardBufferDuration = 2.0
+        item.preferredForwardBufferDuration = bufferDuration
+        return item
+    }
+
+    private func mountAVPlayer(url: URL, headers: [String: String], autoplay: Bool, resumeAt: TimeInterval) {
+        teardownObservers()
+        activateAudioSession()
+
+        let item = makePlayerItem(url: url, headers: headers, bufferDuration: 2.0)
 
         if let existing = player {
+            existing.volume = 1.0
             existing.replaceCurrentItem(with: item)
         } else {
-            player = AVPlayer(playerItem: item)
-            player?.automaticallyWaitsToMinimizeStalling = true
+            let p = AVPlayer(playerItem: item)
+            p.automaticallyWaitsToMinimizeStalling = true
+            p.volume = 1.0
+            player = p
         }
 
         if resumeAt > 0.5 {
@@ -618,11 +986,228 @@ public final class MusicPlayerCoordinator: ObservableObject {
         updateNowPlayingInfo()
     }
 
+    // MARK: - Next-Track Pre-Cache & Standby Pre-Buffer
+
+    private func invalidatePreloadedNext() {
+        preloadNextTask?.cancel()
+        preloadNextTask = nil
+        preloadedForTrackID = nil
+        if let slot = preloadedNextSlot {
+            slot.player.pause()
+            slot.player.replaceCurrentItem(with: nil)
+            preloadedNextSlot = nil
+        }
+        isNextTrackPreloaded = false
+    }
+
+    private func prepareNextTrackIfNeeded() {
+        guard playbackMode != .singleLoop,
+              let nextTrack = nextPreviewTrack,
+              nextTrack.id != currentTrack?.id else { return }
+
+        if preloadedNextSlot?.track.id == nextTrack.id {
+            isNextTrackPreloaded = true
+            return
+        }
+        if preloadedForTrackID == nextTrack.id {
+            return
+        }
+
+        preloadNextTask?.cancel()
+        preloadedForTrackID = nextTrack.id
+        isNextTrackPreloaded = false
+
+        let targetTrack = nextTrack
+        let quality = store.config.preferredQuality
+
+        preloadNextTask = Task { [weak self] in
+            guard let self else { return }
+            async let streamTask = self.router.resolvePlayableStream(for: targetTrack, quality: quality)
+            async let lyricsTask = self.fetchBestLyricsDocument(for: targetTrack, matchedNeteaseID: nil, matchedTrack: nil)
+
+            guard let resolved = await streamTask, !Task.isCancelled else {
+                if self.preloadedForTrackID == targetTrack.id {
+                    self.preloadedForTrackID = nil
+                }
+                return
+            }
+
+            // Cache next song's audio bytes to disk in background so repeat / swipe plays offline
+            if !resolved.isTrial && !resolved.url.isFileURL {
+                self.store.cacheStreamInBackground(track: targetTrack, url: resolved.url, headers: resolved.headers)
+            }
+
+            let fetchedLyrics = await lyricsTask
+            guard !Task.isCancelled, self.nextPreviewTrack?.id == targetTrack.id else { return }
+
+            let item = self.makePlayerItem(url: resolved.url, headers: resolved.headers, bufferDuration: 5.0)
+            let standby = AVPlayer(playerItem: item)
+            standby.automaticallyWaitsToMinimizeStalling = false
+            standby.volume = 0.0
+            standby.pause()
+
+            self.preloadedNextSlot = PreloadedNextSlot(
+                track: targetTrack,
+                resolution: resolved,
+                player: standby,
+                item: item,
+                lyrics: fetchedLyrics
+            )
+            self.isNextTrackPreloaded = true
+        }
+    }
+
+    // MARK: - Apple Music Equal-Power Crossfade Transition
+
+    private func triggerAutoCrossfadeIfReady(remaining: TimeInterval) {
+        let fadeSec = store.config.effectiveCrossfadeSeconds
+        guard fadeSec >= 1.0,
+              playbackMode != .singleLoop,
+              !isCrossfading,
+              isPlaying,
+              duration > fadeSec + 8.0,
+              remaining <= fadeSec,
+              remaining > 0.15,
+              let targetIdx = upcomingNextIndex,
+              queue.indices.contains(targetIdx),
+              let slot = preloadedNextSlot,
+              slot.track.id == queue[targetIdx].id else {
+            return
+        }
+
+        if playbackMode == .shuffle {
+            shuffleHistoryIndices.append(currentIndex)
+            if shuffleHistoryIndices.count > 40 {
+                shuffleHistoryIndices.removeFirst()
+            }
+            preselectedShuffleNextIndex = nil
+        }
+
+        currentIndex = targetIdx
+        syncUpcomingIndices()
+        preloadedNextSlot = nil
+        preloadedForTrackID = nil
+        isNextTrackPreloaded = false
+
+        promotePreloadedSlot(slot, crossfadeDuration: min(fadeSec, remaining))
+    }
+
+    private func promotePreloadedSlot(_ slot: PreloadedNextSlot, crossfadeDuration: TimeInterval) {
+        cancelActiveCrossfade()
+        resolveTask?.cancel()
+        lyricTask?.cancel()
+        cacheTask?.cancel()
+
+        let outgoingPlayer = self.player
+        teardownObservers()
+        activateAudioSession()
+
+        let incomingPlayer = slot.player
+        incomingPlayer.automaticallyWaitsToMinimizeStalling = true
+        self.player = incomingPlayer
+
+        failedStreamURLsForCurrentTrack.removeAll()
+        failoverAttemptsForCurrentTrack = 0
+        currentResolution = slot.resolution
+        activeQualityLabel = slot.resolution.qualityLabel
+        activeSourceLabel = slot.resolution.sourceLabel
+
+        let track = slot.track
+        currentTime = 0
+        let itemDur = CMTimeGetSeconds(slot.item.duration)
+        duration = (itemDur.isFinite && itemDur > 0) ? itemDur : track.duration
+        lastReportedNowPlayingDuration = duration
+        lyricTimeOffset = store.lyricOffset(for: track.id)
+
+        if slot.lyrics.isSubstantial || !slot.lyrics.lines.isEmpty {
+            lyrics = slot.lyrics
+        } else {
+            lyrics = .empty
+            loadLyrics(for: track, matchedNeteaseID: nil, matchedTrack: slot.resolution.matchedTrack)
+        }
+
+        if (track.artworkURL ?? "").isEmpty,
+           let matchedArt = slot.resolution.matchedTrack?.artworkURL,
+           !matchedArt.isEmpty,
+           queue.indices.contains(currentIndex),
+           queue[currentIndex].id == track.id {
+            queue[currentIndex].artworkURL = matchedArt
+        }
+
+        refreshNowPlayingArtwork(for: queue.indices.contains(currentIndex) ? queue[currentIndex] : track)
+        prewarmAdjacentArtwork()
+        store.recordHistory(track)
+        persistSnapshot()
+
+        attachObservers(to: slot.item)
+
+        if let outgoingPlayer, crossfadeDuration >= 0.15 {
+            isCrossfading = true
+            fadingOutPlayer = outgoingPlayer
+            incomingPlayer.volume = 0.0
+            incomingPlayer.playImmediately(atRate: playbackRate)
+            isPlaying = true
+            isBuffering = false
+            updateNowPlayingInfo()
+
+            let steps = max(8, Int((crossfadeDuration * 30.0).rounded()))
+            let stepNs = UInt64((crossfadeDuration / Double(steps)) * 1_000_000_000)
+
+            crossfadeTask = Task { [weak self, weak outgoingPlayer, weak incomingPlayer] in
+                for step in 1...steps {
+                    try? await Task.sleep(nanoseconds: stepNs)
+                    if Task.isCancelled { return }
+                    let progress = Double(step) / Double(steps)
+                    // Equal-power cosine/sine curve preserves perceived loudness cleanly like Apple Music
+                    let outGain = Float(cos(progress * .pi * 0.5))
+                    let inGain = Float(sin(progress * .pi * 0.5))
+                    outgoingPlayer?.volume = outGain
+                    incomingPlayer?.volume = inGain
+                }
+                outgoingPlayer?.pause()
+                outgoingPlayer?.replaceCurrentItem(with: nil)
+                incomingPlayer?.volume = 1.0
+                if let self, !Task.isCancelled {
+                    self.fadingOutPlayer = nil
+                    self.isCrossfading = false
+                }
+            }
+        } else {
+            outgoingPlayer?.pause()
+            outgoingPlayer?.replaceCurrentItem(with: nil)
+            incomingPlayer.volume = 1.0
+            incomingPlayer.playImmediately(atRate: playbackRate)
+            isPlaying = true
+            isBuffering = false
+            updateNowPlayingInfo()
+        }
+
+        // Schedule next pre-cache cleanly after transition settles
+        cacheTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.prepareNextTrackIfNeeded()
+        }
+    }
+
+    private func cancelActiveCrossfade() {
+        crossfadeTask?.cancel()
+        crossfadeTask = nil
+        if let fading = fadingOutPlayer {
+            fading.pause()
+            fading.replaceCurrentItem(with: nil)
+            fadingOutPlayer = nil
+        }
+        player?.volume = 1.0
+        isCrossfading = false
+    }
+
     private func attachObservers(to item: AVPlayerItem) {
         guard let player else { return }
-        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+        // Precision 16Hz clock directly on main queue (zero Task hop lag -> razor-sharp mobile lyric sync)
+        let interval = CMTime(seconds: 0.06, preferredTimescale: 600)
         timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 guard let self else { return }
                 let sec = CMTimeGetSeconds(time)
                 if sec.isFinite && sec >= 0 {
@@ -643,6 +1228,17 @@ public final class MusicPlayerCoordinator: ObservableObject {
                     self.isPlaying = nowPlaying
                     self.updateNowPlayingInfo()
                 }
+
+                // Trigger pre-cache & Apple Music-style crossfade as song approaches its finale
+                if self.duration > 15, sec.isFinite {
+                    let remaining = self.duration - sec
+                    if remaining <= 28 && remaining > 0 && !self.isNextTrackPreloaded {
+                        self.prepareNextTrackIfNeeded()
+                    }
+                    if remaining <= self.store.config.effectiveCrossfadeSeconds {
+                        self.triggerAutoCrossfadeIfReady(remaining: remaining)
+                    }
+                }
             }
         }
 
@@ -652,7 +1248,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.nextTrack(userInitiated: false)
+                guard let self, !self.isCrossfading else { return }
+                self.nextTrack(userInitiated: false)
             }
         }
 
@@ -660,11 +1257,26 @@ public final class MusicPlayerCoordinator: ObservableObject {
             if observedItem.status == .failed {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    self.isBuffering = false
-                    self.isPlaying = false
-                    self.showBanner("当前音源无法播放，长按封面可手动换源")
+                    self.handleCurrentItemFailure()
                 }
             }
+        }
+    }
+
+    /// Automatically fails over to the next working music source when a CDN URL returns 403/404 or decode failure.
+    private func handleCurrentItemFailure() {
+        guard let track = currentTrack else { return }
+        if let deadURL = currentResolution?.url.absoluteString {
+            failedStreamURLsForCurrentTrack.insert(deadURL)
+        }
+        if failoverAttemptsForCurrentTrack < 2 {
+            failoverAttemptsForCurrentTrack += 1
+            isBuffering = true
+            resolveAndMountTrack(track, autoplay: true, resumeAt: currentTime)
+        } else {
+            isBuffering = false
+            isPlaying = false
+            showBanner("当前音源暂不可播，下滑抽屉可手动换源")
         }
     }
 
@@ -685,70 +1297,79 @@ public final class MusicPlayerCoordinator: ObservableObject {
         lyricTask?.cancel()
         lyricTask = Task { [weak self] in
             guard let self else { return }
-            var fallbackPartial: MusicLyricDocument?
+            let doc = await self.fetchBestLyricsDocument(
+                for: track,
+                matchedNeteaseID: matchedNeteaseID,
+                matchedTrack: matchedTrack
+            )
+            if !Task.isCancelled && !doc.lines.isEmpty {
+                self.lyrics = doc
+            }
+        }
+    }
 
-            // 1. If track is NetEase (or matched a genuine NetEase song), try NetEase YRC/LRC first for word-by-word timing
-            let neteaseSongID = matchedNeteaseID ?? (track.sourceKind == .netease ? track.sourceID : nil)
-            if let songID = neteaseSongID, !Task.isCancelled,
-               let doc = try? await self.netease.fetchLyrics(songID: songID),
+    private func fetchBestLyricsDocument(
+        for track: MusicTrack,
+        matchedNeteaseID: String?,
+        matchedTrack: MusicTrack?
+    ) async -> MusicLyricDocument {
+        var fallbackPartial: MusicLyricDocument?
+
+        // 1. If track is NetEase (or matched a genuine NetEase song), try NetEase YRC/LRC first for word-by-word timing
+        let neteaseSongID = matchedNeteaseID ?? (track.sourceKind == .netease ? track.sourceID : nil)
+        if let songID = neteaseSongID, !Task.isCancelled,
+           let doc = try? await self.netease.fetchLyrics(songID: songID),
+           !Task.isCancelled {
+            if doc.isSubstantial {
+                return doc
+            }
+            if !doc.lines.isEmpty {
+                fallbackPartial = doc
+            }
+        }
+
+        // 2. Fast zero-rate-limit QQ Music direct LRC (complete Simplified Chinese lyrics + translations for Jay Chou & all sources)
+        if !Task.isCancelled,
+           let qqDoc = await self.pluginRuntime.fetchQQDirectLyrics(for: track),
+           !Task.isCancelled {
+            if qqDoc.isSubstantial {
+                return qqDoc
+            }
+            if fallbackPartial == nil && !qqDoc.lines.isEmpty {
+                fallbackPartial = qqDoc
+            }
+        }
+
+        // 3. Fallback to NetEase cross-search (for songs only indexed on NetEase)
+        if neteaseSongID == nil && !Task.isCancelled {
+            let query = "\(track.title) \(track.artists.first ?? "")"
+            if let matches = try? await self.netease.searchTracks(keyword: query, limit: 4),
+               let best = MusicSourceRouter.pickBestMatch(for: track, in: matches),
+               !Task.isCancelled,
+               let doc = try? await self.netease.fetchLyrics(songID: best.sourceID),
                !Task.isCancelled {
                 if doc.isSubstantial {
-                    self.lyrics = doc
-                    return
+                    return doc
                 }
-                if !doc.lines.isEmpty {
+                if fallbackPartial == nil && !doc.lines.isEmpty {
                     fallbackPartial = doc
                 }
             }
+        }
 
-            // 2. Fast zero-rate-limit QQ Music direct LRC (complete Simplified Chinese lyrics + translations for Jay Chou & all sources)
-            if !Task.isCancelled,
-               let qqDoc = await self.pluginRuntime.fetchQQDirectLyrics(for: track),
-               !Task.isCancelled {
-                if qqDoc.isSubstantial {
-                    self.lyrics = qqDoc
-                    return
-                }
-                if fallbackPartial == nil && !qqDoc.lines.isEmpty {
-                    fallbackPartial = qqDoc
-                }
-            }
-
-            // 3. Fallback to NetEase cross-search (for songs only indexed on NetEase)
-            if neteaseSongID == nil && !Task.isCancelled {
-                let query = "\(track.title) \(track.artists.first ?? "")"
-                if let matches = try? await self.netease.searchTracks(keyword: query, limit: 4),
-                   let best = MusicSourceRouter.pickBestMatch(for: track, in: matches),
-                   !Task.isCancelled,
-                   let doc = try? await self.netease.fetchLyrics(songID: best.sourceID),
-                   !Task.isCancelled {
-                    if doc.isSubstantial {
-                        self.lyrics = doc
-                        return
-                    }
-                    if fallbackPartial == nil && !doc.lines.isEmpty {
-                        fallbackPartial = doc
-                    }
-                }
-            }
-
-            // 4. Fallback to built-in JOOX / GD Studio lyric endpoint
-            guard !Task.isCancelled else { return }
-            let builtinCandidate = (matchedTrack?.sourceKind == .plugin ? matchedTrack : nil)
-                ?? (track.sourceKind == .plugin ? track : nil)
-            if let builtinCandidate,
-               let doc = await self.pluginRuntime.fetchBuiltinLyrics(for: builtinCandidate),
-               !Task.isCancelled {
-                if doc.isSubstantial || fallbackPartial == nil {
-                    self.lyrics = doc
-                    return
-                }
-            }
-
-            if let fallbackPartial, !Task.isCancelled {
-                self.lyrics = fallbackPartial
+        // 4. Fallback to built-in JOOX / GD Studio lyric endpoint
+        guard !Task.isCancelled else { return fallbackPartial ?? .empty }
+        let builtinCandidate = (matchedTrack?.sourceKind == .plugin ? matchedTrack : nil)
+            ?? (track.sourceKind == .plugin ? track : nil)
+        if let builtinCandidate,
+           let doc = await self.pluginRuntime.fetchBuiltinLyrics(for: builtinCandidate),
+           !Task.isCancelled {
+            if doc.isSubstantial || fallbackPartial == nil {
+                return doc
             }
         }
+
+        return fallbackPartial ?? .empty
     }
 
     // MARK: - Audio Session, Lock Screen & Native Dynamic Island

@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - Apple Music Public Catalog & iTunes Search Client (Zero Paid Entitlement Required)
 
-public struct AppleMusicAlbumCard: Identifiable, Hashable, Sendable {
+public struct AppleMusicAlbumCard: Identifiable, Codable, Hashable, Sendable {
     public let id: String
     public let title: String
     public let artist: String

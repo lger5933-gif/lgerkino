@@ -149,6 +149,7 @@ struct CloudFilesBrowserView: View {
         }
         .navigationTitle("网盘文件")
         .navigationBarTitleDisplayMode(.inline)
+        .kinoRestoreNavigationPop()
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {

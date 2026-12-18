@@ -398,7 +398,7 @@ public struct MusicLyricDocument: Equatable, Codable, Sendable {
         var answer: Int?
         while low <= high {
             let mid = (low + high) / 2
-            if lines[mid].startTime <= time + 0.08 {
+            if lines[mid].startTime <= time + 0.05 {
                 answer = mid
                 low = mid + 1
             } else {
@@ -406,6 +406,22 @@ public struct MusicLyricDocument: Equatable, Codable, Sendable {
             }
         }
         return answer
+    }
+
+    /// Continuous 0...1 reading progress across `lines[index]` for smooth ink-reveal animations (both YRC and LRC).
+    public func lineProgress(at index: Int, time: TimeInterval) -> Double {
+        guard lines.indices.contains(index) else { return 0 }
+        let line = lines[index]
+        let inferredDuration: TimeInterval
+        if line.duration > 0.15 {
+            inferredDuration = line.duration
+        } else if index + 1 < lines.count {
+            inferredDuration = max(0.8, min(12.0, lines[index + 1].startTime - line.startTime))
+        } else {
+            inferredDuration = 4.5
+        }
+        let ratio = (time - line.startTime) / inferredDuration
+        return min(max(ratio, 0), 1)
     }
 
     public static func parse(yrc: String?, lrc: String?, tlyric: String?) -> MusicLyricDocument {
@@ -469,9 +485,17 @@ public struct MusicLyricDocument: Equatable, Codable, Sendable {
 
     private static func parseLRC(_ raw: String, translations: [(TimeInterval, String)]) -> [MusicLyricLine] {
         let entries = parseLRCMap(raw)
-        return entries.map { time, text in
-            MusicLyricLine(
+        return entries.enumerated().map { idx, pair in
+            let (time, text) = pair
+            let dur: TimeInterval
+            if idx + 1 < entries.count {
+                dur = max(0.5, min(14.0, entries[idx + 1].0 - time))
+            } else {
+                dur = 4.5
+            }
+            return MusicLyricLine(
                 startTime: time,
+                duration: dur,
                 text: text,
                 translation: nearestTranslation(for: time, in: translations)
             )
@@ -669,6 +693,7 @@ public struct MusicDrawerToolConfig: Identifiable, Codable, Equatable, Sendable 
 
 public enum BuiltinMusicSourceKind: String, Codable, CaseIterable, Sendable {
     case gdJoox = "gd_joox"
+    case miguDirect = "migu_direct"
     case gdNetease = "gd_netease"
     case bilibiliAudio = "bilibili_audio"
 
@@ -676,17 +701,19 @@ public enum BuiltinMusicSourceKind: String, Codable, CaseIterable, Sendable {
 
     public var defaultName: String {
         switch self {
-        case .gdJoox: return "JOOX 无损曲库（周杰伦/全网）"
+        case .gdJoox: return "全网无损曲库（JOOX / 酷我 / 酷狗）"
+        case .miguDirect: return "咪咕直连（周杰伦 / 华语原版）"
         case .gdNetease: return "网易云 VIP 解锁（无损/320k）"
-        case .bilibiliAudio: return "哔哩哔哩原声（全网兜底）"
+        case .bilibiliAudio: return "哔哩哔哩原声（WBI 直连兜底）"
         }
     }
 
     public var formatSubtitle: String {
         switch self {
-        case .gdJoox: return "内置免费源 · 支持周杰伦/港台/无损 FLAC"
+        case .gdJoox: return "内置多线路源 · 自动切换 JOOX/酷我/酷狗无损"
+        case .miguDirect: return "内置直连源 · 官方周杰伦全曲库，独立无拥堵"
         case .gdNetease: return "内置免费源 · 解锁网易云 VIP 完整版"
-        case .bilibiliAudio: return "内置免费源 · 直连 B 站原声无频率限制"
+        case .bilibiliAudio: return "内置直连源 · WBI 签名防风控 + 高码率原声"
         }
     }
 
@@ -750,6 +777,12 @@ public struct MusicCustomizationConfig: Codable, Equatable, Sendable {
     public var discoverSections: [MusicDiscoverSectionConfig]
     public var drawerTools: [MusicDrawerToolConfig]
     public var appleStorefront: String
+    /// Apple Music-style crossfade duration in seconds (0 = disabled, default 4.0s).
+    public var crossfadeSeconds: Double?
+
+    public var effectiveCrossfadeSeconds: TimeInterval {
+        max(0, min(crossfadeSeconds ?? 4.0, 10.0))
+    }
 
     public static let `default` = MusicCustomizationConfig(
         appearanceMode: .followApp,
@@ -774,6 +807,7 @@ public struct MusicCustomizationConfig: Codable, Equatable, Sendable {
             MusicDrawerToolConfig(kind: .shareCard),
             MusicDrawerToolConfig(kind: .fmDislike)
         ],
-        appleStorefront: "cn"
+        appleStorefront: "cn",
+        crossfadeSeconds: 4.0
     )
 }

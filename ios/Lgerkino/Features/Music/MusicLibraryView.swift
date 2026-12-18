@@ -70,14 +70,24 @@ struct MusicLibraryView: View {
     var body: some View {
         NavigationStack(path: $navPath) {
             ZStack {
-                palette.canvas.ignoresSafeArea()
+                PaperListeningCanvasBackground(palette: palette)
 
                 VStack(spacing: 0) {
-                    // Top minimal editorial navigation (NO "本地与网盘"!)
+                    // Top minimal editorial navigation (NO "本地与网盘"!; pull down to return to player)
                     topEditorialBar
                         .padding(.horizontal, 24)
                         .padding(.top, 14)
                         .padding(.bottom, 16)
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 16)
+                                .onEnded { val in
+                                    if val.translation.height > 44 && abs(val.translation.height) > abs(val.translation.width) {
+                                        KinoHaptics.shared.selection()
+                                        onDismissToPlayer()
+                                    }
+                                }
+                        )
 
                     ScrollView(showsIndicators: false) {
                         switch segment {
@@ -128,7 +138,11 @@ struct MusicLibraryView: View {
                 }
                 Button("取消", role: .cancel) { newPlaylistTitle = "" }
             }
+            .onAppear {
+                coordinator.prewarmTopUserPlaylists()
+            }
         }
+        .musicSwipeRightToReturn(isEnabled: navPath.isEmpty, edgeOnly: true, onDismiss: onDismissToPlayer)
     }
 
     // MARK: - Top Minimal Hand-Drawn Header
@@ -529,6 +543,15 @@ struct MusicPlaylistDetailView: View {
         self._store = ObservedObject(wrappedValue: coordinator.store)
         self.palette = palette
         self.onPlayAndReturn = onPlayAndReturn
+        let initialTracks: [MusicTrack]
+        if !playlist.tracks.isEmpty {
+            initialTracks = playlist.tracks
+        } else if let rid = playlist.remoteID, let cached = coordinator.cachedPlaylistTracks(playlistID: rid) {
+            initialTracks = cached
+        } else {
+            initialTracks = []
+        }
+        self._remoteTracks = State(initialValue: initialTracks)
     }
 
     private var isUnifiedFavorites: Bool {
@@ -545,7 +568,7 @@ struct MusicPlaylistDetailView: View {
     var body: some View {
         let tracks = displayedTracks
         ZStack {
-            palette.canvas.ignoresSafeArea()
+            PaperListeningCanvasBackground(palette: palette)
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 22) {
@@ -664,6 +687,7 @@ struct MusicPlaylistDetailView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
+        .kinoRestoreNavigationPop()
         .task {
             guard !isUnifiedFavorites else { return }
             if !playlist.tracks.isEmpty {
@@ -671,9 +695,13 @@ struct MusicPlaylistDetailView: View {
                 return
             }
             guard let rid = playlist.remoteID else { return }
-            isLoading = true
-            if let fetched = try? await coordinator.netease.fetchPlaylistDetail(playlistID: rid) {
-                remoteTracks = fetched.tracks
+            if remoteTracks.isEmpty, let cached = coordinator.cachedPlaylistTracks(playlistID: rid) {
+                remoteTracks = cached
+            }
+            isLoading = remoteTracks.isEmpty
+            if let fetched = await coordinator.fetchPlaylistTracksSWR(playlistID: rid, forceRefresh: false),
+               !fetched.isEmpty {
+                remoteTracks = fetched
             }
             isLoading = false
         }

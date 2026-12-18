@@ -17,6 +17,7 @@ public struct MusicStoreDocument: Codable, Sendable {
     public var lastPlaybackPosition: TimeInterval
     public var lastWasPrivateFM: Bool
     public var dismissedBuiltinPluginIDs: Set<String>?
+    public var lyricOffsets: [String: Double]?
 
     public static let empty = MusicStoreDocument(
         playlists: [],
@@ -30,8 +31,23 @@ public struct MusicStoreDocument: Codable, Sendable {
         lastTrackIndex: 0,
         lastPlaybackPosition: 0,
         lastWasPrivateFM: false,
-        dismissedBuiltinPluginIDs: []
+        dismissedBuiltinPluginIDs: [],
+        lyricOffsets: [:]
     )
+}
+
+public struct MusicDiscoverFeedSnapshot: Codable, Sendable {
+    public var storefront: String
+    public var savedAt: Date
+    public var dailyTracks: [MusicTrack]
+    public var appleTopSongs: [MusicTrack]
+    public var appleNewAlbums: [AppleMusicAlbumCard]
+    public var neteaseChartTracks: [MusicTrack]
+}
+
+public struct CachedPlaylistTracksEnvelope: Codable, Sendable {
+    public var savedAt: Date
+    public var tracks: [MusicTrack]
 }
 
 @MainActor
@@ -51,6 +67,7 @@ public final class MusicStore: ObservableObject {
     private let downloadsDirectory: URL
     private let localImportsDirectory: URL
     private let autoCacheDirectory: URL
+    private let feedCacheDirectory: URL
     private let fm = FileManager.default
     private let persistQueue = DispatchQueue(label: "com.lgerkino.music.store.io", qos: .utility)
     private var persistWorkItem: DispatchWorkItem?
@@ -76,11 +93,13 @@ public final class MusicStore: ObservableObject {
         self.downloadsDirectory = root.appendingPathComponent("MusicDownloads", isDirectory: true)
         self.localImportsDirectory = root.appendingPathComponent("LocalImports", isDirectory: true)
         self.autoCacheDirectory = caches.appendingPathComponent("MusicAutoCache", isDirectory: true)
+        self.feedCacheDirectory = caches.appendingPathComponent("MusicFeedCache", isDirectory: true)
 
         try? fm.createDirectory(at: root, withIntermediateDirectories: true)
         try? fm.createDirectory(at: downloadsDirectory, withIntermediateDirectories: true)
         try? fm.createDirectory(at: localImportsDirectory, withIntermediateDirectories: true)
         try? fm.createDirectory(at: autoCacheDirectory, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: feedCacheDirectory, withIntermediateDirectories: true)
 
         if let data = try? Data(contentsOf: documentURL),
            let decoded = try? JSONDecoder().decode(MusicStoreDocument.self, from: data) {
@@ -124,6 +143,72 @@ public final class MusicStore: ObservableObject {
     public func updateConfig(_ mutate: (inout MusicCustomizationConfig) -> Void) {
         mutate(&document.config)
         persist()
+    }
+
+    // MARK: - Per-Track Lyric Sync Offset
+
+    public func lyricOffset(for trackID: String) -> TimeInterval {
+        document.lyricOffsets?[trackID] ?? 0
+    }
+
+    public func setLyricOffset(_ offset: TimeInterval, for trackID: String) {
+        var map = document.lyricOffsets ?? [:]
+        if abs(offset) < 0.01 {
+            map.removeValue(forKey: trackID)
+        } else {
+            map[trackID] = max(-10.0, min(10.0, offset))
+        }
+        document.lyricOffsets = map
+        persist()
+    }
+
+    // MARK: - Fast Disk Snapshot Caches (Music Discover & Playlists)
+
+    public func loadDiscoverSnapshot() -> MusicDiscoverFeedSnapshot? {
+        let url = feedCacheDirectory.appendingPathComponent("discover_snapshot_v1.json")
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(MusicDiscoverFeedSnapshot.self, from: data)
+    }
+
+    public func saveDiscoverSnapshot(_ snapshot: MusicDiscoverFeedSnapshot) {
+        let url = feedCacheDirectory.appendingPathComponent("discover_snapshot_v1.json")
+        persistQueue.async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    public func loadCachedNeteasePlaylists() -> [MusicPlaylist]? {
+        let url = feedCacheDirectory.appendingPathComponent("netease_playlists_v1.json")
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode([MusicPlaylist].self, from: data)
+    }
+
+    public func saveCachedNeteasePlaylists(_ playlists: [MusicPlaylist]) {
+        let url = feedCacheDirectory.appendingPathComponent("netease_playlists_v1.json")
+        persistQueue.async {
+            if let data = try? JSONEncoder().encode(playlists) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    public func loadCachedPlaylistTracks(playlistID: String) -> CachedPlaylistTracksEnvelope? {
+        let url = feedCacheDirectory.appendingPathComponent("pl_\(Self.stableHash(playlistID)).json")
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(CachedPlaylistTracksEnvelope.self, from: data)
+    }
+
+    public func saveCachedPlaylistTracks(playlistID: String, tracks: [MusicTrack]) {
+        guard !tracks.isEmpty else { return }
+        let url = feedCacheDirectory.appendingPathComponent("pl_\(Self.stableHash(playlistID)).json")
+        let env = CachedPlaylistTracksEnvelope(savedAt: Date(), tracks: tracks)
+        persistQueue.async {
+            if let data = try? JSONEncoder().encode(env) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
     }
 
     // MARK: - Playback Session Snapshot

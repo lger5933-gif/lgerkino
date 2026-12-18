@@ -868,6 +868,7 @@ private struct DiscoverShelfSeeAllView: View {
         }
         .navigationTitle(shelf.title)
         .navigationBarTitleDisplayMode(.inline)
+        .kinoRestoreNavigationPop()
         .task(id: items.first?.posterURL ?? "") {
             if let url = items.first?.posterURL, !url.isEmpty {
                 heroPaint = await KinoCoverPainter.shared.paint(for: url)

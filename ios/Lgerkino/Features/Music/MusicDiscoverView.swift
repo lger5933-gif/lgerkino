@@ -11,13 +11,13 @@ struct MusicDiscoverView: View {
     @State private var isSearching: Bool = false
     @State private var searchResults: [MusicTrack] = []
     @State private var searchScope: SearchScope = .all
-
-    @State private var dailyTracks: [MusicTrack] = []
-    @State private var appleTopSongs: [MusicTrack] = []
-    @State private var appleNewAlbums: [AppleMusicAlbumCard] = []
-    @State private var neteaseChartTracks: [MusicTrack] = []
-    @State private var isLoadingFeed: Bool = false
     @State private var showingLayoutEditor: Bool = false
+
+    private var dailyTracks: [MusicTrack] { coordinator.discoverDailyTracks }
+    private var appleTopSongs: [MusicTrack] { coordinator.discoverAppleTopSongs }
+    private var appleNewAlbums: [AppleMusicAlbumCard] { coordinator.discoverAppleNewAlbums }
+    private var neteaseChartTracks: [MusicTrack] { coordinator.discoverNeteaseCharts }
+    private var isLoadingFeed: Bool { coordinator.isLoadingDiscoverFeed }
 
     private enum SearchScope: String, CaseIterable, Identifiable {
         case all = "全部"
@@ -38,7 +38,7 @@ struct MusicDiscoverView: View {
 
     var body: some View {
         ZStack {
-            palette.canvas.ignoresSafeArea()
+            PaperListeningCanvasBackground(palette: palette)
 
             VStack(spacing: 0) {
                 // Top persistent cross-source search bar + layout editor button
@@ -103,8 +103,9 @@ struct MusicDiscoverView: View {
                 }
             }
         }
+        .musicSwipeRightToReturn(isEnabled: true, edgeOnly: true, onDismiss: onDismissToPlayer)
         .task {
-            await loadFeedIfNeeded()
+            await coordinator.loadDiscoverFeedIfNeeded(force: false)
         }
         .sheet(isPresented: $showingLayoutEditor) {
             discoverLayoutEditorSheet
@@ -206,7 +207,9 @@ struct MusicDiscoverView: View {
             .padding(.top, 8)
         }
         .refreshable {
-            await loadFeedIfNeeded(force: true)
+            await Task { @MainActor in
+                await coordinator.loadDiscoverFeedIfNeeded(force: true)
+            }.value
         }
     }
 
@@ -418,25 +421,6 @@ struct MusicDiscoverView: View {
     }
 
     // MARK: - Data Actions
-
-    private func loadFeedIfNeeded(force: Bool = false) async {
-        if !force && !appleTopSongs.isEmpty { return }
-        isLoadingFeed = true
-        let sf = coordinator.store.config.appleStorefront
-
-        async let appleSongsTask = try? coordinator.appleCatalog.fetchTopSongs(storefront: sf, limit: 25)
-        async let appleAlbumsTask = try? coordinator.appleCatalog.fetchNewAlbums(storefront: sf, limit: 18)
-        async let ncmChartsTask = try? coordinator.netease.fetchOfficialChartTracks(limit: 20)
-        async let dailyTask: [MusicTrack]? = coordinator.netease.isAuthenticated
-            ? (try? await coordinator.netease.fetchDailyRecommendations())
-            : nil
-
-        if let s = await appleSongsTask { appleTopSongs = s }
-        if let a = await appleAlbumsTask { appleNewAlbums = a }
-        if let c = await ncmChartsTask { neteaseChartTracks = c }
-        if let d = await dailyTask { dailyTracks = d }
-        isLoadingFeed = false
-    }
 
     private func performSearch() {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)

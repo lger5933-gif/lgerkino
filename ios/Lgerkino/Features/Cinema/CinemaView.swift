@@ -256,7 +256,7 @@ struct CinemaView: View {
             }.value
         }
         .background(ObsidianBackdrop())
-        .toolbar(.hidden, for: .navigationBar)
+        .kinoRestoreNavigationPop(showNavigationBar: false)
     }
 
     private func pushVodDetail(_ route: VodDetailRoute) {

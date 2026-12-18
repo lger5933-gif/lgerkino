@@ -109,8 +109,8 @@ struct MusicSettingsSheet: View {
                     }
                 }
 
-                // Quality & Auto Cache
-                Section("音质与缓存") {
+                // Quality, Crossfade & Auto Cache
+                Section("音质、无缝过渡与缓存") {
                     Picker("默认优先音质", selection: Binding(
                         get: { coordinator.store.config.preferredQuality },
                         set: { q in coordinator.setQuality(q) }
@@ -118,6 +118,17 @@ struct MusicSettingsSheet: View {
                         ForEach(MusicAudioQuality.allCases) { q in
                             Text(q.displayName).tag(q)
                         }
+                    }
+
+                    Picker("切歌淡入淡出过渡", selection: Binding(
+                        get: { Int(coordinator.store.config.effectiveCrossfadeSeconds.rounded()) },
+                        set: { sec in coordinator.setCrossfadeSeconds(Double(sec)) }
+                    )) {
+                        Text("关闭").tag(0)
+                        Text("2 秒（轻快）").tag(2)
+                        Text("4 秒（推荐 · Apple Music）").tag(4)
+                        Text("6 秒（舒缓）").tag(6)
+                        Text("8 秒（沉浸）").tag(8)
                     }
 
                     Picker("最近播放自动缓存上限", selection: Binding(
@@ -912,6 +923,7 @@ struct LocalAndCloudMusicView: View {
         }
         .navigationTitle("本地与网盘音乐")
         .navigationBarTitleDisplayMode(.inline)
+        .kinoRestoreNavigationPop()
         .fileImporter(
             isPresented: $showingFileImporter,
             allowedContentTypes: [.audio],

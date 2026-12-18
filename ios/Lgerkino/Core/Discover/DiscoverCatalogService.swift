@@ -35,12 +35,19 @@ public final class DiscoverCatalogService: ObservableObject {
     private var lastCompletedLoadAt: Date?
     private var heroEnrichTask: Task<Void, Never>?
 
+    private struct FastSnapshotEnvelope: Codable, Sendable {
+        let savedAt: Date
+        let tokenFingerprint: String
+        let bangumiWeek: BangumiCalendarWeek?
+        let shelfItems: [String: [DiscoverItem]]
+    }
+
     public init(session: URLSession? = nil, cacheDirectory: URL? = nil) {
         if let session {
             self.session = session
         } else {
             let cfg = URLSessionConfiguration.default
-            cfg.timeoutIntervalForRequest = 14
+            cfg.timeoutIntervalForRequest = 8
             cfg.httpMaximumConnectionsPerHost = 6
             self.session = URLSession(configuration: cfg)
         }
@@ -53,6 +60,76 @@ public final class DiscoverCatalogService: ObservableObject {
             self.cacheDirectory = caches.appendingPathComponent("LgerkinoDiscover", isDirectory: true)
         }
         try? FileManager.default.createDirectory(at: self.cacheDirectory, withIntermediateDirectories: true)
+
+        // Instant synchronous single-file snapshot hydration (< 5ms) so Discover opens with zero loading delay
+        hydrateFastSnapshotOnInit()
+    }
+
+    private func hydrateFastSnapshotOnInit() {
+        let snapURL = cacheDirectory.appendingPathComponent("discover_snapshot_v2.json")
+        guard let data = try? Data(contentsOf: snapURL),
+              let snap = try? JSONDecoder().decode(FastSnapshotEnvelope.self, from: data) else {
+            return
+        }
+        // Keep stale-while-revalidate up to 48 hours for instant first paint
+        guard Date().timeIntervalSince(snap.savedAt) <= 48 * 3600 else { return }
+
+        if let week = snap.bangumiWeek {
+            self.bangumiWeek = week
+        }
+        var mapped: [DiscoverShelfKind: [DiscoverItem]] = [:]
+        for (raw, items) in snap.shelfItems where !items.isEmpty {
+            if let kind = DiscoverShelfKind(rawValue: raw) {
+                mapped[kind] = items
+            }
+        }
+        if !mapped.isEmpty {
+            if (mapped[.todaySeries] ?? []).isEmpty, let hotSeries = mapped[.doubanHotSeries] {
+                mapped[.todaySeries] = hotSeries
+            }
+            self.shelfItems = mapped
+            self.activeTokenFingerprint = snap.tokenFingerprint
+            if Date().timeIntervalSince(snap.savedAt) < freshSkipWindow {
+                self.lastCompletedLoadAt = snap.savedAt
+            }
+            self.rebuildHeroItems()
+            self.prewarmHeroPosters()
+        }
+    }
+
+    private func persistFastSnapshot(tokenFingerprint: String) {
+        guard !shelfItems.isEmpty || bangumiWeek != nil else { return }
+        var rawDict: [String: [DiscoverItem]] = [:]
+        for (kind, items) in shelfItems where !items.isEmpty {
+            rawDict[kind.rawValue] = items
+        }
+        let env = FastSnapshotEnvelope(
+            savedAt: Date(),
+            tokenFingerprint: tokenFingerprint,
+            bangumiWeek: bangumiWeek,
+            shelfItems: rawDict
+        )
+        let url = cacheDirectory.appendingPathComponent("discover_snapshot_v2.json")
+        Task.detached(priority: .utility) {
+            if let data = try? JSONEncoder().encode(env) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    private func prewarmHeroPosters() {
+        #if canImport(UIKit)
+        let urls = heroItems.prefix(4).compactMap { item -> String? in
+            let url = item.backdropURL?.isEmpty == false ? item.backdropURL : item.posterURL
+            return (url?.isEmpty == false) ? url : nil
+        }
+        guard !urls.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            for u in urls {
+                _ = await KinoImageCache.shared.loadImage(from: u, maxPixelSize: 640)
+            }
+        }
+        #endif
     }
 
     // MARK: - Full Catalog Load (SWR Cache + Two-Wave Batched Fetch)
@@ -96,8 +173,9 @@ public final class DiscoverCatalogService: ObservableObject {
         let effectiveBase = baseURL.isEmpty ? nil : baseURL
         let effectiveImageBase = imageBaseURL.isEmpty ? nil : imageBaseURL
 
-        // Wave 1: Primary above-the-fold shelves (batched into a SINGLE MainActor commit to eliminate UI re-render storms)
-        let wave1 = await fetchWave1(
+        // Wave 1: Progressive streaming commits (as each shelf arrives, commit immediately instead of stalling on the slowest endpoint!)
+        await streamWave1(
+            generation: generation,
             session: urlSession,
             cleanToken: cleanToken,
             tokenFingerprint: tokenFingerprint,
@@ -105,8 +183,9 @@ public final class DiscoverCatalogService: ObservableObject {
             imageBaseURL: effectiveImageBase
         )
         guard loadGeneration == generation else { return }
-        applyBatch(week: wave1.week, shelves: wave1.shelves)
         isLoading = false
+        persistFastSnapshot(tokenFingerprint: tokenFingerprint)
+        prewarmHeroPosters()
 
         // Wave 2: Extended Douban & TMDB streaming/chart shelves (bounded concurrency, batched commit)
         let wave2Shelves = await fetchWave2(
@@ -119,6 +198,7 @@ public final class DiscoverCatalogService: ObservableObject {
         guard loadGeneration == generation else { return }
         applyBatch(week: nil, shelves: wave2Shelves)
         lastCompletedLoadAt = Date()
+        persistFastSnapshot(tokenFingerprint: tokenFingerprint)
 
         if shelfItems.isEmpty && bangumiWeek == nil {
             lastError = "元数据暂时不可达，请下拉重试或检查网络"
@@ -189,13 +269,14 @@ public final class DiscoverCatalogService: ObservableObject {
         }
     }
 
-    private nonisolated func fetchWave1(
+    private func streamWave1(
+        generation: Int,
         session urlSession: URLSession,
         cleanToken: String,
         tokenFingerprint: String,
         baseURL: String?,
         imageBaseURL: String?
-    ) async -> (week: BangumiCalendarWeek?, shelves: [DiscoverShelfKind: [DiscoverItem]]) {
+    ) async {
         enum Wave1Outcome: Sendable {
             case bangumi(BangumiCalendarWeek)
             case shelf(DiscoverShelfKind, [DiscoverItem])
@@ -208,7 +289,7 @@ public final class DiscoverCatalogService: ObservableObject {
             (.globalBest, .doubanGlobalBest)
         ]
 
-        return await withTaskGroup(of: Wave1Outcome?.self) { group in
+        await withTaskGroup(of: Wave1Outcome?.self) { group in
             group.addTask { [self] in
                 guard let week = try? await Self.fetchBangumiCalendar(session: urlSession) else { return nil }
                 self.saveDiskCache(week, key: "bgm_calendar")
@@ -248,22 +329,23 @@ public final class DiscoverCatalogService: ObservableObject {
                 }
             }
 
-            var loadedWeek: BangumiCalendarWeek?
-            var loadedShelves: [DiscoverShelfKind: [DiscoverItem]] = [:]
             for await outcome in group {
+                guard self.loadGeneration == generation else { break }
                 switch outcome {
                 case .bangumi(let week):
-                    loadedWeek = week
+                    var shelves: [DiscoverShelfKind: [DiscoverItem]] = [:]
                     if let today = week.today() {
-                        loadedShelves[.todayAnime] = today.items
+                        shelves[.todayAnime] = today.items
                     }
+                    self.applyBatch(week: week, shelves: shelves)
+                    self.isLoading = false
                 case .shelf(let shelf, let items):
-                    loadedShelves[shelf] = items
+                    self.applyBatch(week: nil, shelves: [shelf: items])
+                    self.isLoading = false
                 case nil:
                     break
                 }
             }
-            return (loadedWeek, loadedShelves)
         }
     }
 
@@ -607,7 +689,7 @@ public final class DiscoverCatalogService: ObservableObject {
         guard let url = URL(string: "https://api.bgm.tv/calendar") else {
             throw URLError(.badURL)
         }
-        var request = URLRequest(url: url, timeoutInterval: 15)
+        var request = URLRequest(url: url, timeoutInterval: 8)
         request.setValue("Lgerkino/2.1 (iOS; tvbox-client)", forHTTPHeaderField: "User-Agent")
         let (data, resp) = try await session.data(for: request)
         guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
@@ -807,7 +889,7 @@ public final class DiscoverCatalogService: ObservableObject {
             URLQueryItem(name: "count", value: String(count))
         ]
         guard let url = comps.url else { throw URLError(.badURL) }
-        var request = URLRequest(url: url, timeoutInterval: 15)
+        var request = URLRequest(url: url, timeoutInterval: 8)
         request.setValue("https://m.douban.com/movie/", forHTTPHeaderField: "Referer")
         request.setValue(TVBoxClient.defaultUserAgent, forHTTPHeaderField: "User-Agent")
 

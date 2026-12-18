@@ -49,16 +49,16 @@ struct MusicModeRootView: View {
                 }
             )
             .overlay(alignment: .trailing) {
-                // Invisible right-edge strip to swipe left cleanly into Discover without colliding with center album swipe
+                // Generous right-edge strip to swipe left cleanly into Discover without colliding with center album swipe
                 Color.clear
-                    .frame(width: 24)
+                    .frame(width: 34)
                     .contentShape(Rectangle())
                     .gesture(
-                        DragGesture(minimumDistance: 20)
+                        DragGesture(minimumDistance: 16)
                             .onEnded { val in
-                                if val.translation.width < -36 && abs(val.translation.height) < 80 {
+                                if val.translation.width < -32 && abs(val.translation.height) < 90 {
                                     KinoHaptics.shared.selection()
-                                    withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                                    withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
                                         activeSpace = .discover
                                     }
                                 }

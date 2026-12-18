@@ -137,7 +137,7 @@ struct BilibiliView: View {
             }.value
         }
         .background(ObsidianBackdrop(accentIntensity: 0.7))
-        .toolbar(.hidden, for: .navigationBar)
+        .kinoRestoreNavigationPop(showNavigationBar: false)
     }
 
     private func pushBiliDetail(_ target: BiliDetailTarget) {

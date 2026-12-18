@@ -592,29 +592,33 @@ public extension View {
         modifier(KinoViewportWidthReader(width: width))
     }
 
-    /// Ensures a pushed NavigationStack destination always restores a visible navigation bar
-    /// and a working UIKit interactive edge-swipe pop gesture (even when pushed from a root tab
-    /// that hides its navigation bar or after dismissing a landscape fullScreenCover player).
-    func kinoRestoreNavigationPop() -> some View {
+    /// Ensures a pushed NavigationStack destination always has a working UIKit interactive
+    /// left-edge swipe-back pop gesture (even when pushed from a root tab that hides its nav bar,
+    /// after dismissing a landscape fullScreenCover player, or over horizontal scroll shelves).
+    func kinoRestoreNavigationPop(showNavigationBar: Bool = true) -> some View {
         self
-            .toolbar(.visible, for: .navigationBar)
+            .toolbar(showNavigationBar ? .visible : .hidden, for: .navigationBar)
             #if canImport(UIKit)
-            .background(KinoInteractivePopRestorer())
+            .background(KinoInteractivePopRestorer(showNavigationBar: showNavigationBar))
             #endif
     }
 }
 
 #if canImport(UIKit)
 private struct KinoInteractivePopRestorer: UIViewControllerRepresentable {
+    let showNavigationBar: Bool
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIViewController(context: Context) -> HostViewController {
         let vc = HostViewController()
+        vc.showNavigationBar = showNavigationBar
         vc.coordinator = context.coordinator
         return vc
     }
 
     func updateUIViewController(_ uiViewController: HostViewController, context: Context) {
+        uiViewController.showNavigationBar = showNavigationBar
         uiViewController.coordinator = context.coordinator
         uiViewController.restoreInteractivePopIfNeeded()
     }
@@ -633,10 +637,19 @@ private struct KinoInteractivePopRestorer: UIViewControllerRepresentable {
         ) -> Bool {
             false
         }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            // Left-edge swipe-back takes precedence over inner horizontal carousels & scroll views
+            true
+        }
     }
 
     final class HostViewController: UIViewController {
         weak var coordinator: Coordinator?
+        var showNavigationBar: Bool = true
 
         override func didMove(toParent parent: UIViewController?) {
             super.didMove(toParent: parent)
@@ -655,7 +668,7 @@ private struct KinoInteractivePopRestorer: UIViewControllerRepresentable {
 
         func restoreInteractivePopIfNeeded() {
             guard let nav = navigationController else { return }
-            if nav.isNavigationBarHidden {
+            if showNavigationBar && nav.isNavigationBarHidden {
                 nav.setNavigationBarHidden(false, animated: false)
             }
             if let pop = nav.interactivePopGestureRecognizer {

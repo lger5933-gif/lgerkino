@@ -9,11 +9,29 @@ public actor MusicPluginRuntime {
     private var searchCache: [String: (expiresAt: Date, tracks: [MusicTrack])] = [:]
     private var urlCache: [String: (expiresAt: Date, resolution: MusicStreamResolution)] = [:]
     private var lyricCache: [String: (expiresAt: Date, doc: MusicLyricDocument)] = [:]
+    private var sourceCooldownUntil: [String: Date] = [:]
     private var cachedBiliCookie: String?
+    private var cachedBiliWbiKeys: (imgKey: String, subKey: String, fetchedAt: Date)?
 
     private static let gdStudioEndpoint = "https://music-api.gdstudio.xyz/api.php"
     private static let mobileUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
     private static let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15"
+
+    private func isCoolingDown(_ sourceKey: String) -> Bool {
+        if let until = sourceCooldownUntil[sourceKey], until > Date() {
+            return true
+        }
+        return false
+    }
+
+    private func markCooldown(_ sourceKey: String, seconds: TimeInterval = 45) {
+        sourceCooldownUntil[sourceKey] = Date().addingTimeInterval(seconds)
+    }
+
+    public func invalidateCachedURL(for track: MusicTrack, pluginID: String) {
+        let prefix = "\(pluginID)|\(track.sourceID)|"
+        urlCache = urlCache.filter { !$0.key.hasPrefix(prefix) }
+    }
 
     public init(session: URLSession? = nil) {
         if let session {
@@ -183,7 +201,9 @@ public actor MusicPluginRuntime {
         if let builtin = plugin.builtinKind {
             switch builtin {
             case .gdJoox:
-                tracks = await searchGDStudio(keyword: trimmed, source: "joox", plugin: plugin, count: 12)
+                tracks = await searchGDStudioMultiBackend(keyword: trimmed, plugin: plugin)
+            case .miguDirect:
+                tracks = await searchMiguDirect(keyword: trimmed, plugin: plugin)
             case .gdNetease:
                 tracks = await searchGDStudio(keyword: trimmed, source: "netease", plugin: plugin, count: 10)
             case .bilibiliAudio:
@@ -221,7 +241,10 @@ public actor MusicPluginRuntime {
         if let builtin = plugin.builtinKind {
             switch builtin {
             case .gdJoox:
-                resolved = await resolveGDStudioStream(source: "joox", songID: track.sourceID, quality: quality, sourceLabel: plugin.name, matchedTrack: track)
+                let gdSubSource = Self.extractGDSubSource(from: track.pluginExtraJSON) ?? "joox"
+                resolved = await resolveGDStudioStream(source: gdSubSource, songID: track.sourceID, quality: quality, sourceLabel: plugin.name, matchedTrack: track)
+            case .miguDirect:
+                resolved = await resolveMiguDirectStream(track: track, quality: quality, sourceLabel: plugin.name)
             case .gdNetease:
                 resolved = await resolveGDStudioStream(source: "netease", songID: track.sourceID, quality: quality, sourceLabel: plugin.name, matchedTrack: track)
             case .bilibiliAudio:
@@ -347,11 +370,11 @@ public actor MusicPluginRuntime {
         return nil
     }
 
-    /// Fetches synced LRC lyrics for tracks matched via built-in GD Studio sources (e.g. JOOX Jay Chou tracks).
+    /// Fetches synced LRC lyrics for tracks matched via built-in GD Studio sources (e.g. JOOX / Kuwo / Kugou Jay Chou tracks).
     public func fetchBuiltinLyrics(for track: MusicTrack) async -> MusicLyricDocument? {
         let source: String
         if track.pluginID == BuiltinMusicSourceKind.gdJoox.pluginID {
-            source = "joox"
+            source = Self.extractGDSubSource(from: track.pluginExtraJSON) ?? "joox"
         } else if track.pluginID == BuiltinMusicSourceKind.gdNetease.pluginID {
             source = "netease"
         } else {
@@ -385,9 +408,51 @@ public actor MusicPluginRuntime {
         return nil
     }
 
-    // MARK: - Built-in Source 1 & 2: GD Studio (JOOX Lossless / NetEase Unlock)
+    // MARK: - Built-in Source 1 & 2: GD Studio Multi-Backend (JOOX / Kuwo / Kugou / Migu / NetEase)
+
+    private static func extractGDSubSource(from extraJSON: String?) -> String? {
+        guard let extraJSON, !extraJSON.isEmpty,
+              let data = extraJSON.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let src = dict["gd_source"] as? String, !src.isEmpty else {
+            return nil
+        }
+        return src
+    }
+
+    private func searchGDStudioMultiBackend(keyword: String, plugin: MusicPluginRecord) async -> [MusicTrack] {
+        // Query JOOX + Kuwo concurrently for fast Jay Chou / Mandopop studio hits; fall back to Kugou + Migu if empty.
+        let primaryBackends = ["joox", "kuwo"].filter { !isCoolingDown("gd_\($0)") }
+        var combined: [MusicTrack] = []
+        if !primaryBackends.isEmpty {
+            combined = await withTaskGroup(of: (Int, [MusicTrack]).self) { group in
+                for (idx, src) in primaryBackends.enumerated() {
+                    group.addTask {
+                        let list = await self.searchGDStudio(keyword: keyword, source: src, plugin: plugin, count: 10)
+                        return (idx, list)
+                    }
+                }
+                var buckets: [(Int, [MusicTrack])] = []
+                for await pair in group { buckets.append(pair) }
+                return buckets.sorted { $0.0 < $1.0 }.flatMap(\.1)
+            }
+        }
+
+        if combined.isEmpty {
+            let secondaryBackends = ["kugou", "migu"].filter { !isCoolingDown("gd_\($0)") }
+            for src in secondaryBackends {
+                let list = await searchGDStudio(keyword: keyword, source: src, plugin: plugin, count: 10)
+                if !list.isEmpty {
+                    combined.append(contentsOf: list)
+                    break
+                }
+            }
+        }
+        return combined
+    }
 
     private func searchGDStudio(keyword: String, source: String, plugin: MusicPluginRecord, count: Int) async -> [MusicTrack] {
+        guard !isCoolingDown("gd_\(source)") else { return [] }
         var comps = URLComponents(string: Self.gdStudioEndpoint)
         comps?.queryItems = [
             URLQueryItem(name: "types", value: "search"),
@@ -397,13 +462,31 @@ public actor MusicPluginRuntime {
             URLQueryItem(name: "pages", value: "1")
         ]
         guard let url = comps?.url else { return [] }
-        var req = URLRequest(url: url, timeoutInterval: 7)
+        var req = URLRequest(url: url, timeoutInterval: 5.5)
         req.setValue(Self.mobileUserAgent, forHTTPHeaderField: "User-Agent")
 
-        guard let (data, resp) = try? await session.data(for: req),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
-              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+        guard let (data, resp) = try? await session.data(for: req) else {
             return []
+        }
+        if let code = (resp as? HTTPURLResponse)?.statusCode {
+            if code == 429 || code >= 500 {
+                markCooldown("gd_\(source)", seconds: code == 429 ? 45 : 30)
+                return []
+            }
+            guard code == 200 else { return [] }
+        }
+        guard let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return []
+        }
+
+        let extraTag = "{\"gd_source\":\"\(source)\"}"
+        let sourceTagLabel: String
+        switch source {
+        case "kuwo": sourceTagLabel = "酷我"
+        case "kugou": sourceTagLabel = "酷狗"
+        case "migu": sourceTagLabel = "咪咕"
+        case "netease": sourceTagLabel = "网易云解锁"
+        default: sourceTagLabel = "JOOX"
         }
 
         return arr.compactMap { item -> MusicTrack? in
@@ -428,15 +511,17 @@ public actor MusicPluginRuntime {
             }
 
             return MusicTrack(
+                id: "plugin:\(plugin.id):\(source):\(urlID)",
                 sourceKind: .plugin,
                 sourceID: urlID,
                 pluginID: plugin.id,
-                pluginName: plugin.name,
+                pluginName: "\(sourceTagLabel) 无损",
+                pluginExtraJSON: extraTag,
                 title: title,
                 artists: artists,
                 album: album,
                 artworkURL: artwork,
-                qualityTag: source == "joox" ? "无损" : "320K"
+                qualityTag: source == "netease" ? "320K" : "无损"
             )
         }
     }
@@ -448,12 +533,13 @@ public actor MusicPluginRuntime {
         sourceLabel: String,
         matchedTrack: MusicTrack?
     ) async -> MusicStreamResolution? {
+        guard !isCoolingDown("gd_\(source)") else { return nil }
         let bitrateLadder: [Int]
         switch quality {
         case .hires, .lossless:
-            bitrateLadder = [999, 320]
+            bitrateLadder = [999, 320, 192, 128]
         case .exhigh:
-            bitrateLadder = [320, 192]
+            bitrateLadder = [320, 192, 128]
         case .higher:
             bitrateLadder = [192, 128]
         case .standard:
@@ -469,12 +555,20 @@ public actor MusicPluginRuntime {
                 URLQueryItem(name: "br", value: "\(br)")
             ]
             guard let reqURL = comps?.url else { continue }
-            var req = URLRequest(url: reqURL, timeoutInterval: 7)
+            var req = URLRequest(url: reqURL, timeoutInterval: 5.5)
             req.setValue(Self.mobileUserAgent, forHTTPHeaderField: "User-Agent")
 
-            guard let (data, resp) = try? await session.data(for: req),
-                  (resp as? HTTPURLResponse)?.statusCode == 200,
-                  let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            guard let (data, resp) = try? await session.data(for: req) else {
+                continue
+            }
+            if let code = (resp as? HTTPURLResponse)?.statusCode {
+                if code == 429 || code >= 500 {
+                    markCooldown("gd_\(source)", seconds: code == 429 ? 45 : 30)
+                    return nil
+                }
+                guard code == 200 else { continue }
+            }
+            guard let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let rawStream = dict["url"] as? String else {
                 continue
             }
@@ -512,7 +606,7 @@ public actor MusicPluginRuntime {
                 url: finalURL,
                 headers: headers,
                 qualityLabel: badge,
-                sourceLabel: sourceLabel,
+                sourceLabel: matchedTrack?.pluginName ?? sourceLabel,
                 isTrial: false,
                 matchedTrack: matchedTrack
             )
@@ -520,19 +614,230 @@ public actor MusicPluginRuntime {
         return nil
     }
 
-    // MARK: - Built-in Source 3: Bilibili Direct Audio (Zero Third-Party Rate Limits)
+    // MARK: - Built-in Source 2b: Direct Migu Music (Official Licensed Jay Chou & Mandopop Catalog)
+
+    private func searchMiguDirect(keyword: String, plugin: MusicPluginRecord) async -> [MusicTrack] {
+        guard !isCoolingDown("migu_direct") else { return [] }
+        // Endpoint 1: Migu Mobile 3.0 search_all (returns copyrightId + direct rateFormats/androidUrl)
+        var comps = URLComponents(string: "https://pd.musicapp.migu.cn/MIGUM3.0/v1.0/content/search_all.do")
+        comps?.queryItems = [
+            URLQueryItem(name: "text", value: keyword),
+            URLQueryItem(name: "pageNo", value: "1"),
+            URLQueryItem(name: "pageSize", value: "12"),
+            URLQueryItem(name: "searchSwitch", value: "{\"song\":1}")
+        ]
+        if let url = comps?.url {
+            var req = URLRequest(url: url, timeoutInterval: 5.5)
+            req.setValue(Self.mobileUserAgent, forHTTPHeaderField: "User-Agent")
+            req.setValue("https://m.music.migu.cn/", forHTTPHeaderField: "Referer")
+            if let (data, resp) = try? await session.data(for: req),
+               (resp as? HTTPURLResponse)?.statusCode == 200,
+               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let songResult = root["songResultData"] as? [String: Any],
+               let items = songResult["result"] as? [[String: Any]], !items.isEmpty {
+                let parsed = items.compactMap { item -> MusicTrack? in
+                    let cid = Self.stringValue(item["copyrightId"]) ?? Self.stringValue(item["id"]) ?? ""
+                    guard !cid.isEmpty,
+                          let title = item["name"] as? String, !title.isEmpty else { return nil }
+                    let singers = (item["singers"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
+                    let albums = (item["albums"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
+                    let imgItems = (item["imgItems"] as? [[String: Any]]) ?? []
+                    let rawArt = (imgItems.first?["img"] as? String) ?? ""
+                    let art = rawArt.hasPrefix("http://") ? "https://" + rawArt.dropFirst("http://".count) : (rawArt.isEmpty ? nil : rawArt)
+
+                    // Extract direct playable stream URL from newRateFormats / rateFormats
+                    let bestStream = Self.extractMiguBestStreamURL(from: item)
+                    var extraDict: [String: Any] = ["copyrightId": cid]
+                    if let contentID = Self.stringValue(item["contentId"]) {
+                        extraDict["contentId"] = contentID
+                    }
+                    if let bestStream {
+                        extraDict["directURL"] = bestStream.url
+                        extraDict["qualityBadge"] = bestStream.badge
+                    }
+                    let extraJSON = (try? JSONSerialization.data(withJSONObject: extraDict))
+                        .flatMap { String(data: $0, encoding: .utf8) }
+
+                    return MusicTrack(
+                        sourceKind: .plugin,
+                        sourceID: cid,
+                        pluginID: plugin.id,
+                        pluginName: "咪咕直连",
+                        pluginExtraJSON: extraJSON,
+                        title: title,
+                        artists: singers,
+                        album: albums.first ?? "",
+                        artworkURL: art,
+                        streamURL: bestStream?.url,
+                        qualityTag: bestStream?.badge ?? "HQ"
+                    )
+                }
+                if !parsed.isEmpty { return parsed }
+            }
+        }
+
+        // Endpoint 2: Migu H5 fallback search (`scr_search_tag`)
+        var h5Comps = URLComponents(string: "https://m.music.migu.cn/migu/remoting/scr_search_tag")
+        h5Comps?.queryItems = [
+            URLQueryItem(name: "rows", value: "10"),
+            URLQueryItem(name: "type", value: "2"),
+            URLQueryItem(name: "keyword", value: keyword),
+            URLQueryItem(name: "pgc", value: "1")
+        ]
+        guard let h5URL = h5Comps?.url else { return [] }
+        var h5Req = URLRequest(url: h5URL, timeoutInterval: 5.5)
+        h5Req.setValue(Self.mobileUserAgent, forHTTPHeaderField: "User-Agent")
+        h5Req.setValue("https://m.music.migu.cn/", forHTTPHeaderField: "Referer")
+        guard let (data, resp) = try? await session.data(for: h5Req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let musics = root["musics"] as? [[String: Any]] else {
+            return []
+        }
+
+        return musics.compactMap { item -> MusicTrack? in
+            let cid = Self.stringValue(item["copyrightId"]) ?? Self.stringValue(item["id"]) ?? ""
+            guard !cid.isEmpty,
+                  let title = item["songName"] as? String, !title.isEmpty else { return nil }
+            let singer = (item["singerName"] as? String) ?? ""
+            let album = (item["albumName"] as? String) ?? ""
+            let cover = (item["cover"] as? String).map { $0.hasPrefix("http://") ? "https://" + $0.dropFirst("http://".count) : $0 }
+            let mp3 = (item["mp3"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalizedMP3 = mp3.flatMap { Self.normalizeMiguAudioURL($0) }
+            return MusicTrack(
+                sourceKind: .plugin,
+                sourceID: cid,
+                pluginID: plugin.id,
+                pluginName: "咪咕直连",
+                title: title,
+                artists: singer.isEmpty ? [] : [singer],
+                album: album,
+                artworkURL: cover,
+                streamURL: normalizedMP3,
+                qualityTag: "HQ"
+            )
+        }
+    }
+
+    private func resolveMiguDirectStream(
+        track: MusicTrack,
+        quality: MusicAudioQuality,
+        sourceLabel: String
+    ) async -> MusicStreamResolution? {
+        // 1. Direct stream URL already extracted during search
+        if let direct = track.streamURL, !direct.isEmpty, let url = URL(string: direct) {
+            return MusicStreamResolution(
+                url: url,
+                headers: [
+                    "Referer": "https://m.music.migu.cn/",
+                    "User-Agent": Self.mobileUserAgent
+                ],
+                qualityLabel: track.qualityTag ?? "HQ",
+                sourceLabel: "咪咕直连",
+                isTrial: false,
+                matchedTrack: track
+            )
+        }
+
+        // 2. Query Migu resourceinfo endpoint by copyrightId
+        var comps = URLComponents(string: "https://c.musicapp.migu.cn/MIGUM2.0/v1.0/content/resourceinfo.do")
+        comps?.queryItems = [
+            URLQueryItem(name: "copyrightId", value: track.sourceID),
+            URLQueryItem(name: "resourceType", value: "2")
+        ]
+        guard let reqURL = comps?.url else { return nil }
+        var req = URLRequest(url: reqURL, timeoutInterval: 5.5)
+        req.setValue(Self.mobileUserAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("https://m.music.migu.cn/", forHTTPHeaderField: "Referer")
+
+        guard let (data, resp) = try? await session.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let resources = root["resource"] as? [[String: Any]],
+              let first = resources.first,
+              let best = Self.extractMiguBestStreamURL(from: first),
+              let finalURL = URL(string: best.url) else {
+            return nil
+        }
+
+        return MusicStreamResolution(
+            url: finalURL,
+            headers: [
+                "Referer": "https://m.music.migu.cn/",
+                "User-Agent": Self.mobileUserAgent
+            ],
+            qualityLabel: best.badge,
+            sourceLabel: "咪咕直连",
+            isTrial: false,
+            matchedTrack: track
+        )
+    }
+
+    private static func extractMiguBestStreamURL(from item: [String: Any]) -> (url: String, badge: String)? {
+        let lists = [
+            item["newRateFormats"] as? [[String: Any]],
+            item["rateFormats"] as? [[String: Any]]
+        ].compactMap { $0 }
+
+        // Prefer HQ MP3 (320k) / SQ FLAC / PQ MP3 (128k) with valid playable CDN paths
+        let preferredTypes: [(String, String)] = [
+            ("SQ", "FLAC"),
+            ("HQ", "320K"),
+            ("PQ", "128K")
+        ]
+
+        for formats in lists {
+            for (fmtType, badge) in preferredTypes {
+                if let hit = formats.first(where: { ($0["formatType"] as? String)?.uppercased() == fmtType }) {
+                    let raw = (hit["androidUrl"] as? String) ?? (hit["url"] as? String) ?? ""
+                    if let normalized = normalizeMiguAudioURL(raw) {
+                        return (normalized, badge)
+                    }
+                }
+            }
+            for hit in formats {
+                let raw = (hit["androidUrl"] as? String) ?? (hit["url"] as? String) ?? ""
+                if let normalized = normalizeMiguAudioURL(raw) {
+                    return (normalized, "HQ")
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func normalizeMiguAudioURL(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("https://") {
+            return trimmed
+        }
+        if trimmed.hasPrefix("http://") {
+            return "https://" + trimmed.dropFirst("http://".count)
+        }
+        if trimmed.hasPrefix("ftp://") {
+            // Convert `ftp://218.200.160.122:21/public/...` -> `https://freetyst.nf.migu.cn/public/...`
+            if let publicRange = trimmed.range(of: "/public/") {
+                let path = String(trimmed[publicRange.lowerBound...])
+                return "https://freetyst.nf.migu.cn\(path)"
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Built-in Source 3: Bilibili Direct Audio (WBI Signed + Anti-412 + High-Bitrate Fallback)
 
     private func ensureBilibiliCookie() async -> String {
         if let cachedBiliCookie { return cachedBiliCookie }
         if let url = URL(string: "https://api.bilibili.com/x/frontend/finger/spi") {
-            var req = URLRequest(url: url, timeoutInterval: 6)
+            var req = URLRequest(url: url, timeoutInterval: 5)
             req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
             req.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
             if let (data, _) = try? await session.data(for: req),
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let d = json["data"] as? [String: Any],
                let b3 = d["b_3"] as? String, !b3.isEmpty {
-                let cookie = "buvid3=\(b3);"
+                let b4 = (d["b_4"] as? String) ?? ""
+                let cookie = b4.isEmpty ? "buvid3=\(b3);" : "buvid3=\(b3); buvid4=\(b4);"
                 cachedBiliCookie = cookie
                 return cookie
             }
@@ -540,63 +845,112 @@ public actor MusicPluginRuntime {
         return "buvid3=infoc;"
     }
 
-    private func searchBilibiliAudio(keyword: String, plugin: MusicPluginRecord) async -> [MusicTrack] {
-        var comps = URLComponents(string: "https://api.bilibili.com/x/web-interface/search/type")
-        comps?.queryItems = [
-            URLQueryItem(name: "search_type", value: "video"),
-            URLQueryItem(name: "keyword", value: keyword),
-            URLQueryItem(name: "page", value: "1"),
-            URLQueryItem(name: "page_size", value: "12")
-        ]
-        guard let url = comps?.url else { return [] }
+    private func ensureBilibiliWbiKeys() async -> (imgKey: String, subKey: String)? {
+        if let cached = cachedBiliWbiKeys, Date().timeIntervalSince(cached.fetchedAt) < 1800 {
+            return (cached.imgKey, cached.subKey)
+        }
+        guard let url = URL(string: "https://api.bilibili.com/x/web-interface/nav") else { return nil }
         let cookie = await ensureBilibiliCookie()
-        var req = URLRequest(url: url, timeoutInterval: 10)
+        var req = URLRequest(url: url, timeoutInterval: 5)
         req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
         req.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
         req.setValue(cookie, forHTTPHeaderField: "Cookie")
 
-        guard let (data, resp) = try? await session.data(for: req),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
+        guard let (data, _) = try? await session.data(for: req),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let dataObj = json["data"] as? [String: Any],
-              let items = dataObj["result"] as? [[String: Any]] else {
-            return []
+              let wbiImg = dataObj["wbi_img"] as? [String: Any],
+              let imgURL = wbiImg["img_url"] as? String,
+              let subURL = wbiImg["sub_url"] as? String else {
+            return nil
+        }
+        let imgKey = BiliWbiSigner.extractKey(from: imgURL)
+        let subKey = BiliWbiSigner.extractKey(from: subURL)
+        guard !imgKey.isEmpty, !subKey.isEmpty else { return nil }
+        cachedBiliWbiKeys = (imgKey, subKey, Date())
+        return (imgKey, subKey)
+    }
+
+    private func searchBilibiliAudio(keyword: String, plugin: MusicPluginRecord) async -> [MusicTrack] {
+        let primary = await executeBilibiliVideoSearch(keyword: keyword, plugin: plugin)
+        if !primary.isEmpty { return primary }
+        // Secondary lossless-tag search catches clean studio audio uploads when bare title hits risk/noise
+        return await executeBilibiliVideoSearch(keyword: "\(keyword) 无损", plugin: plugin)
+    }
+
+    private func executeBilibiliVideoSearch(keyword: String, plugin: MusicPluginRecord) async -> [MusicTrack] {
+        let cookie = await ensureBilibiliCookie()
+        let params: [String: String] = [
+            "search_type": "video",
+            "keyword": keyword,
+            "page": "1",
+            "page_size": "14"
+        ]
+
+        var candidateURLs: [URL] = []
+        if let keys = await ensureBilibiliWbiKeys() {
+            let signed = BiliWbiSigner.sign(params: params, imgKey: keys.imgKey, subKey: keys.subKey)
+            if let wbiURL = URL(string: "https://api.bilibili.com/x/web-interface/wbi/search/type?\(signed.queryString)") {
+                candidateURLs.append(wbiURL)
+            }
+        }
+        var legacyComps = URLComponents(string: "https://api.bilibili.com/x/web-interface/search/type")
+        legacyComps?.queryItems = params.map { URLQueryItem(name: $0.key, value: $0.value) }
+        if let legacyURL = legacyComps?.url {
+            candidateURLs.append(legacyURL)
         }
 
-        return items.compactMap { item -> MusicTrack? in
-            guard let bvid = item["bvid"] as? String, !bvid.isEmpty,
-                  let rawTitle = item["title"] as? String else { return nil }
+        for url in candidateURLs {
+            var req = URLRequest(url: url, timeoutInterval: 6.5)
+            req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+            req.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+            req.setValue(cookie, forHTTPHeaderField: "Cookie")
 
-            let cleanTitle = Self.stripHTMLTagsAndEntities(rawTitle)
-            guard !cleanTitle.isEmpty else { return nil }
-
-            let durationSec = Self.parseColonDuration(item["duration"] as? String ?? "")
-            // Filter out tiny clips (< 45s) and long medleys/compilations (> 11 min)
-            if durationSec > 0 && (durationSec < 45 || durationSec > 660) {
-                return nil
+            guard let (data, resp) = try? await session.data(for: req),
+                  (resp as? HTTPURLResponse)?.statusCode == 200,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let dataObj = json["data"] as? [String: Any],
+                  let items = dataObj["result"] as? [[String: Any]], !items.isEmpty else {
+                continue
             }
 
-            let author = (item["author"] as? String) ?? ""
-            var pic = (item["pic"] as? String) ?? ""
-            if pic.hasPrefix("//") {
-                pic = "https:" + pic
-            } else if pic.hasPrefix("http://") {
-                pic = "https://" + pic.dropFirst("http://".count)
-            }
+            let tracks = items.compactMap { item -> MusicTrack? in
+                guard let bvid = item["bvid"] as? String, !bvid.isEmpty,
+                      let rawTitle = item["title"] as? String else { return nil }
 
-            return MusicTrack(
-                sourceKind: .plugin,
-                sourceID: bvid,
-                pluginID: plugin.id,
-                pluginName: plugin.name,
-                title: cleanTitle,
-                artists: author.isEmpty ? [] : [author],
-                album: "哔哩哔哩",
-                duration: durationSec,
-                artworkURL: pic.isEmpty ? nil : pic,
-                qualityTag: "原声"
-            )
+                let cleanTitle = Self.stripHTMLTagsAndEntities(rawTitle)
+                guard !cleanTitle.isEmpty else { return nil }
+
+                let durationSec = Self.parseColonDuration(item["duration"] as? String ?? "")
+                // Filter out tiny clips (< 45s) and long medleys/compilations (> 11 min)
+                if durationSec > 0 && (durationSec < 45 || durationSec > 660) {
+                    return nil
+                }
+
+                let author = (item["author"] as? String) ?? ""
+                var pic = (item["pic"] as? String) ?? ""
+                if pic.hasPrefix("//") {
+                    pic = "https:" + pic
+                } else if pic.hasPrefix("http://") {
+                    pic = "https://" + pic.dropFirst("http://".count)
+                }
+
+                return MusicTrack(
+                    sourceKind: .plugin,
+                    sourceID: bvid,
+                    pluginID: plugin.id,
+                    pluginName: plugin.name,
+                    title: cleanTitle,
+                    artists: author.isEmpty ? [] : [author],
+                    album: "哔哩哔哩",
+                    duration: durationSec,
+                    artworkURL: pic.isEmpty ? nil : pic,
+                    qualityTag: "原声"
+                )
+            }
+            if !tracks.isEmpty { return tracks }
         }
+        return []
     }
 
     private func resolveBilibiliAudioStream(bvid: String, sourceLabel: String, matchedTrack: MusicTrack?) async -> MusicStreamResolution? {
@@ -605,7 +959,7 @@ public actor MusicPluginRuntime {
             return nil
         }
         let cookie = await ensureBilibiliCookie()
-        var viewReq = URLRequest(url: viewURL, timeoutInterval: 10)
+        var viewReq = URLRequest(url: viewURL, timeoutInterval: 6.5)
         viewReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
         viewReq.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
         viewReq.setValue(cookie, forHTTPHeaderField: "Cookie")
@@ -617,35 +971,38 @@ public actor MusicPluginRuntime {
             return nil
         }
 
-        // Request HTML5 MP4 progressive stream so iOS AVPlayer plays audio natively with seeking & background playback
-        guard let playURL = URL(string: "https://api.bilibili.com/x/player/playurl?bvid=\(bvid)&cid=\(cid)&qn=16&fnval=1&platform=html5&high_quality=1") else {
-            return nil
-        }
-        var playReq = URLRequest(url: playURL, timeoutInterval: 10)
-        playReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
-        playReq.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
-        playReq.setValue(cookie, forHTTPHeaderField: "Cookie")
+        // Progressive HTML5 MP4 stream (100% AVPlayer-native seeking, crossfade & background playback)
+        let playQueries = [
+            "https://api.bilibili.com/x/player/playurl?bvid=\(bvid)&cid=\(cid)&qn=64&fnval=1&platform=html5&high_quality=1",
+            "https://api.bilibili.com/x/player/playurl?bvid=\(bvid)&cid=\(cid)&qn=16&fnval=1&platform=html5&high_quality=1"
+        ]
+        for queryStr in playQueries {
+            guard let playURL = URL(string: queryStr) else { continue }
+            var playReq = URLRequest(url: playURL, timeoutInterval: 6.5)
+            playReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+            playReq.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+            playReq.setValue(cookie, forHTTPHeaderField: "Cookie")
 
-        guard let (playData, _) = try? await session.data(for: playReq),
-              let playJSON = try? JSONSerialization.jsonObject(with: playData) as? [String: Any],
-              let pData = playJSON["data"] as? [String: Any],
-              let durl = pData["durl"] as? [[String: Any]],
-              let rawStream = durl.first?["url"] as? String,
-              let streamURL = URL(string: rawStream) else {
-            return nil
+            if let (playData, _) = try? await session.data(for: playReq),
+               let playJSON = try? JSONSerialization.jsonObject(with: playData) as? [String: Any],
+               let pData = playJSON["data"] as? [String: Any],
+               let durl = pData["durl"] as? [[String: Any]],
+               let rawStream = durl.first?["url"] as? String,
+               let streamURL = URL(string: rawStream) {
+                return MusicStreamResolution(
+                    url: streamURL,
+                    headers: [
+                        "Referer": "https://www.bilibili.com/",
+                        "User-Agent": Self.desktopUserAgent
+                    ],
+                    qualityLabel: "原声",
+                    sourceLabel: sourceLabel,
+                    isTrial: false,
+                    matchedTrack: matchedTrack
+                )
+            }
         }
-
-        return MusicStreamResolution(
-            url: streamURL,
-            headers: [
-                "Referer": "https://www.bilibili.com/",
-                "User-Agent": Self.desktopUserAgent
-            ],
-            qualityLabel: "原声",
-            sourceLabel: sourceLabel,
-            isTrial: false,
-            matchedTrack: matchedTrack
-        )
+        return nil
     }
 
     // MARK: - JavaScriptCore Sandbox (MusicFree & LX Music Protocol)
@@ -1238,19 +1595,24 @@ public final class MusicSourceRouter {
         self.store = store
     }
 
-    /// Resolves the best playable full-length URL for any track:
-    /// 1. Offline downloaded / local imported / auto-cached file
+    /// Resolves the best playable full-length URL for any track with parallel multi-source racing & automatic failover:
+    /// 1. Offline downloaded / local imported / auto-cached file (instant 0ms)
     /// 2. Direct stream URL (CloudDrive / WebDAV)
     /// 3. Native NetEase stream (auto-unlocks via GD NetEase / LX plugins if VIP/grey/30s trial)
     /// 4. Direct Plugin / Built-in source track
-    /// 5. Smart cross-source match (rejecting piano/cover/karaoke/DJ/remix): NetEase -> Built-in & Enabled Plugins (JOOX, GD NetEase, Bilibili, User Scripts)
+    /// 5. Parallel priority race across Migu Direct, GD Multi-Backend (JOOX/Kuwo/Kugou), User Scripts & Bilibili WBI Audio
     /// 6. Last-resort preview fallback (30s NetEase / Apple preview)
     public func resolvePlayableStream(
         for track: MusicTrack,
-        quality: MusicAudioQuality
+        quality: MusicAudioQuality,
+        excludingURLs: Set<String> = []
     ) async -> MusicStreamResolution? {
+        func isAllowed(_ res: MusicStreamResolution) -> Bool {
+            !excludingURLs.contains(res.url.absoluteString)
+        }
+
         // 1. Offline downloaded or local imported file
-        if let localURL = store.localPlayableURL(for: track) {
+        if excludingURLs.isEmpty, let localURL = store.localPlayableURL(for: track) {
             return MusicStreamResolution(
                 url: localURL,
                 qualityLabel: "离线",
@@ -1259,7 +1621,8 @@ public final class MusicSourceRouter {
         }
 
         // 2. Direct stream (e.g. WebDAV / Alist / CloudDrive)
-        if track.sourceKind == .cloudDrive, let raw = track.streamURL, let url = URL(string: raw) {
+        if track.sourceKind == .cloudDrive, let raw = track.streamURL, let url = URL(string: raw),
+           !excludingURLs.contains(url.absoluteString) {
             return MusicStreamResolution(
                 url: url,
                 headers: track.streamHeaders ?? [:],
@@ -1270,20 +1633,22 @@ public final class MusicSourceRouter {
 
         var trialFallback: MusicStreamResolution?
 
-        // 3. Direct NetEase track -> try native first; only use GD NetEase unlock if NetEase has copyright (VIP trial), skipping wasted round-trip on copyright-missing/grey tracks like Jay Chou
+        // 3. Direct NetEase track -> try native first; unlock VIP via GD NetEase / LX if trial
         if track.sourceKind == .netease {
-            if let res = try? await netease.resolveStreamURL(songID: track.sourceID, quality: quality) {
+            if let res = try? await netease.resolveStreamURL(songID: track.sourceID, quality: quality), isAllowed(res) {
                 if !res.isTrial {
                     return res
                 }
                 trialFallback = res
                 if let gdNetease = store.plugins.first(where: { $0.isEnabled && $0.builtinKind == .gdNetease }),
-                   let unlocked = await pluginRuntime.unlockNeteaseDirect(songID: track.sourceID, quality: quality, plugin: gdNetease) {
+                   let unlocked = await pluginRuntime.unlockNeteaseDirect(songID: track.sourceID, quality: quality, plugin: gdNetease),
+                   isAllowed(unlocked) {
                     return unlocked
                 }
             }
             for lxPlugin in store.plugins where lxPlugin.isEnabled && lxPlugin.isLXFormat {
-                if let res = await pluginRuntime.resolveMediaURL(track: track, quality: quality, plugin: lxPlugin) {
+                if let res = await pluginRuntime.resolveMediaURL(track: track, quality: quality, plugin: lxPlugin),
+                   isAllowed(res) {
                     return res
                 }
             }
@@ -1291,91 +1656,146 @@ public final class MusicSourceRouter {
 
         // 4. Direct Plugin / Built-in source track (match by stable id OR legacy name)
         if track.sourceKind == .plugin,
-           let plugin = store.plugins.first(where: { $0.isEnabled && ($0.id == track.pluginID || $0.name == track.pluginID) }),
-           let res = await pluginRuntime.resolveMediaURL(track: track, quality: quality, plugin: plugin) {
-            return res
+           let plugin = store.plugins.first(where: { $0.isEnabled && ($0.id == track.pluginID || $0.name == track.pluginID) }) {
+            if !excludingURLs.isEmpty {
+                await pluginRuntime.invalidateCachedURL(for: track, pluginID: plugin.id)
+            }
+            if let res = await pluginRuntime.resolveMediaURL(track: track, quality: quality, plugin: plugin),
+               isAllowed(res) {
+                return res
+            }
         }
 
-        // 5. Smart cross-source match (parallel NetEase + JOOX search cuts latency in half for Apple Music & Jay Chou!)
+        // 5. Smart cross-source parallel race (NetEase + Migu Direct + GD Multi-Backend + User Scripts + Bilibili WBI)
         let query = "\(track.title) \(track.artists.first ?? "")".trimmingCharacters(in: .whitespacesAndNewlines)
-        let jooxPlugin = store.plugins.first(where: { $0.isEnabled && $0.builtinKind == .gdJoox })
+        let runtime = self.pluginRuntime
+        let ncmClient = self.netease
+        let enabledPlugins = store.plugins.filter { $0.isEnabled && !$0.isLXFormat && $0.builtinKind != .gdNetease }
+        let gdNeteasePlugin = store.plugins.first(where: { $0.isEnabled && $0.builtinKind == .gdNetease })
+        let shouldRaceNetease = (track.sourceKind != .netease)
 
-        var prefetchedJooxResults: [MusicTrack]?
+        enum RaceOutcome: Sendable {
+            case studio(MusicStreamResolution)
+            case bilibili(MusicStreamResolution)
+            case trial(MusicStreamResolution)
+            case miss(isStudio: Bool)
+        }
 
-        if track.sourceKind != .netease {
-            async let ncmSearchTask: [MusicTrack]? = try? netease.searchTracks(keyword: query, limit: 8)
-            async let jooxSearchTask: [MusicTrack]? = Self.searchOptionalPlugin(jooxPlugin, keyword: query, runtime: pluginRuntime)
+        let raceWinner: (best: MusicStreamResolution?, trial: MusicStreamResolution?) = await withTaskGroup(of: RaceOutcome.self) { group in
+            var studioTasksRemaining = 0
 
-            let ncmCandidates = await ncmSearchTask
-            if let candidates = ncmCandidates,
-               let best = Self.pickBestMatch(for: track, in: candidates) {
-                if let res = try? await netease.resolveStreamURL(songID: best.sourceID, quality: quality) {
-                    if !res.isTrial {
-                        return MusicStreamResolution(
+            if shouldRaceNetease {
+                studioTasksRemaining += 1
+                group.addTask {
+                    guard let candidates = try? await ncmClient.searchTracks(keyword: query, limit: 8),
+                          let best = Self.pickBestMatch(for: track, in: candidates),
+                          let res = try? await ncmClient.resolveStreamURL(songID: best.sourceID, quality: quality) else {
+                        return .miss(isStudio: true)
+                    }
+                    if !res.isTrial && !excludingURLs.contains(res.url.absoluteString) {
+                        return .studio(MusicStreamResolution(
                             url: res.url,
                             headers: res.headers,
                             qualityLabel: res.qualityLabel,
                             sourceLabel: "网易云匹配",
                             isTrial: false,
                             matchedTrack: best
-                        )
+                        ))
                     }
-                    trialFallback = trialFallback ?? MusicStreamResolution(
-                        url: res.url,
-                        headers: res.headers,
-                        qualityLabel: "网易云试听",
-                        sourceLabel: "网易云",
-                        isTrial: true,
-                        matchedTrack: best
-                    )
-                    // NetEase has VIP copyright -> try fast GD NetEase direct unlock before falling back to JOOX
-                    if let gdNetease = store.plugins.first(where: { $0.isEnabled && $0.builtinKind == .gdNetease }),
-                       let unlocked = await pluginRuntime.unlockNeteaseDirect(songID: best.sourceID, quality: quality, plugin: gdNetease) {
-                        return MusicStreamResolution(
+                    if res.isTrial, let gdNeteasePlugin,
+                       let unlocked = await runtime.unlockNeteaseDirect(songID: best.sourceID, quality: quality, plugin: gdNeteasePlugin),
+                       !excludingURLs.contains(unlocked.url.absoluteString) {
+                        return .studio(MusicStreamResolution(
                             url: unlocked.url,
                             headers: unlocked.headers,
                             qualityLabel: unlocked.qualityLabel,
                             sourceLabel: unlocked.sourceLabel,
                             isTrial: false,
                             matchedTrack: best
-                        )
+                        ))
+                    }
+                    if !excludingURLs.contains(res.url.absoluteString) {
+                        return .trial(MusicStreamResolution(
+                            url: res.url,
+                            headers: res.headers,
+                            qualityLabel: "网易云试听",
+                            sourceLabel: "网易云",
+                            isTrial: true,
+                            matchedTrack: best
+                        ))
+                    }
+                    return .miss(isStudio: true)
+                }
+            }
+
+            for plugin in enabledPlugins {
+                let isBili = (plugin.builtinKind == .bilibiliAudio)
+                if !isBili { studioTasksRemaining += 1 }
+                group.addTask {
+                    let candidates = await runtime.search(keyword: query, plugin: plugin)
+                    let ranked = Self.filterAndRankCandidates(for: track, in: candidates)
+                    for cand in ranked.prefix(2) {
+                        if let res = await runtime.resolveMediaURL(track: cand, quality: quality, plugin: plugin),
+                           !excludingURLs.contains(res.url.absoluteString) {
+                            return isBili ? .bilibili(res) : .studio(res)
+                        }
+                    }
+                    return .miss(isStudio: !isBili)
+                }
+            }
+
+            var fallbackBili: MusicStreamResolution?
+            var fallbackTrial: MusicStreamResolution?
+
+            for await outcome in group {
+                switch outcome {
+                case .studio(let res):
+                    group.cancelAll()
+                    return (res, fallbackTrial)
+                case .bilibili(let res):
+                    if studioTasksRemaining <= 0 {
+                        group.cancelAll()
+                        return (res, fallbackTrial)
+                    }
+                    fallbackBili = res
+                case .trial(let res):
+                    studioTasksRemaining -= 1
+                    fallbackTrial = fallbackTrial ?? res
+                    if studioTasksRemaining <= 0, let bili = fallbackBili {
+                        group.cancelAll()
+                        return (bili, fallbackTrial)
+                    }
+                case .miss(let isStudio):
+                    if isStudio {
+                        studioTasksRemaining -= 1
+                        if studioTasksRemaining <= 0, let bili = fallbackBili {
+                            group.cancelAll()
+                            return (bili, fallbackTrial)
+                        }
                     }
                 }
             }
-            prefetchedJooxResults = await jooxSearchTask
+            return (fallbackBili, fallbackTrial)
         }
 
-        // 5b. Try enabled built-in & custom community plugins in priority order (reusing prefetched JOOX results!)
-        for plugin in store.plugins where plugin.isEnabled {
-            if plugin.isLXFormat {
-                continue
-            }
-            // Skip redundant GD NetEase search when native NetEase already had no copyright match
-            if plugin.builtinKind == .gdNetease {
-                continue
-            }
-            let results: [MusicTrack]
-            if plugin.builtinKind == .gdJoox, let prefetched = prefetchedJooxResults {
-                results = prefetched
-            } else {
-                results = await pluginRuntime.search(keyword: query, plugin: plugin)
-            }
-            if let best = Self.pickBestMatch(for: track, in: results),
-               let res = await pluginRuntime.resolveMediaURL(track: best, quality: quality, plugin: plugin) {
-                return res
-            }
+        if let best = raceWinner.best {
+            return best
+        }
+        if let t = raceWinner.trial {
+            trialFallback = trialFallback ?? t
         }
 
         // 6. Last-resort preview fallback so playback fails gracefully only if literally every source has nothing
-        if let trialFallback {
+        if let trialFallback, isAllowed(trialFallback) {
             return trialFallback
         }
-        if let preview = track.previewURL, let url = URL(string: preview) {
+        if let preview = track.previewURL, let url = URL(string: preview), !excludingURLs.contains(url.absoluteString) {
             return MusicStreamResolution(url: url, qualityLabel: "试听", sourceLabel: "Apple 试听", isTrial: true)
         }
         if let itunesMatches = try? await appleCatalog.searchTracks(keyword: query, country: store.config.appleStorefront, limit: 5),
            let best = Self.pickBestMatch(for: track, in: itunesMatches),
-           let preview = best.previewURL, let url = URL(string: preview) {
+           let preview = best.previewURL, let url = URL(string: preview),
+           !excludingURLs.contains(url.absoluteString) {
             return MusicStreamResolution(url: url, qualityLabel: "试听", sourceLabel: "Apple 试听", isTrial: true)
         }
         return nil
@@ -1425,7 +1845,7 @@ public final class MusicSourceRouter {
         "大提琴", "cello", "萨克斯", "sax", "尤克里里", "ukulele", "口琴",
         "独奏", "协奏", "伴奏", "消音", "和声伴奏", "instrumental", "karaoke",
         "ktv", "卡拉ok", "off vocal", "bgm", "铃声", "ringtone",
-        "翻唱", "cover", "原唱", "女声版", "男声版", "烟嗓",
+        "翻唱", "cover", "(原唱", "（原唱", "原唱:", "原唱：", "女声版", "男声版", "烟嗓",
         "dj版", "dj舞曲", "dj ", " dj", "remix", "电音", "变速", "加快",
         "降调", "升调", "sped up", "slowed", "nightcore", "8d", "3d环绕",
         "串烧", "合集", "精选", "联唱", "教程", "教学", "简谱", "琴谱", "弹唱",
@@ -1538,8 +1958,12 @@ public final class MusicSourceRouter {
                 score += 35
             }
 
-            if cFullSimplified.contains("无损") || cFullSimplified.contains("hi-res") || cFullSimplified.contains("flac") || cFullSimplified.contains("官方") || cFullSimplified.contains("原版") {
-                score += 10
+            if cFullSimplified.contains("无损") || cFullSimplified.contains("hi-res") || cFullSimplified.contains("flac") || cFullSimplified.contains("官方") || cFullSimplified.contains("原版") || cFullSimplified.contains("纯享") || cFullSimplified.contains("cd") {
+                score += 12
+            }
+            // Prefer studio audio over MVs because MVs often have non-musical video intros that shift lyric sync
+            if cFullSimplified.contains("mv") && !MusicTrack.toSimplifiedChinese(target.title).lowercased().contains("mv") {
+                score -= 8
             }
         } else {
             // Standard music platform matching (NetEase, JOOX, Apple, MusicFree plugins)
@@ -1623,10 +2047,14 @@ public final class MusicSourceRouter {
         }
         scored.sort { lhs, rhs in
             if lhs.1 != rhs.1 { return lhs.1 > rhs.1 }
-            // Prefer JOOX / built-in playable sources when scores tie
-            let lPriority = lhs.0.pluginID == BuiltinMusicSourceKind.gdJoox.pluginID ? 2 : (lhs.0.sourceKind == .plugin ? 1 : 0)
-            let rPriority = rhs.0.pluginID == BuiltinMusicSourceKind.gdJoox.pluginID ? 2 : (rhs.0.sourceKind == .plugin ? 1 : 0)
-            return lPriority > rPriority
+            // Prefer Migu / JOOX / Kuwo studio sources when scores tie
+            func sourceTier(_ t: MusicTrack) -> Int {
+                if t.pluginID == BuiltinMusicSourceKind.miguDirect.pluginID { return 3 }
+                if t.pluginID == BuiltinMusicSourceKind.gdJoox.pluginID { return 2 }
+                if t.sourceKind == .plugin { return 1 }
+                return 0
+            }
+            return sourceTier(lhs.0) > sourceTier(rhs.0)
         }
         return scored.map(\.0)
     }

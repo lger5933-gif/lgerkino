@@ -99,6 +99,7 @@ struct DiscoverCalendarView: View {
         }
         .navigationTitle(mode == .anime ? "番剧放送表" : "今日剧集")
         .navigationBarTitleDisplayMode(.inline)
+        .kinoRestoreNavigationPop()
         .navigationDestination(isPresented: Binding(
             get: { selectedDetailItem != nil },
             set: { if !$0 { selectedDetailItem = nil } }

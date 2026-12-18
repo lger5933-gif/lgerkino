@@ -138,6 +138,14 @@ public final class NeteaseMusicClient: ObservableObject {
         try keychain.setString(clean, for: KeychainKey.neteaseMusicCookie.rawValue)
     }
 
+    public var onPlaylistsUpdated: (([MusicPlaylist]) -> Void)?
+
+    public func hydrateCachedPlaylists(_ cached: [MusicPlaylist]) {
+        if userPlaylists.isEmpty && !cached.isEmpty {
+            userPlaylists = cached
+        }
+    }
+
     public func refreshSessionData() async {
         guard !musicUCookie.isEmpty else { return }
         do {
@@ -151,6 +159,7 @@ public final class NeteaseMusicClient: ObservableObject {
             }
             if let lists = try? await playlistsTask {
                 self.userPlaylists = lists
+                onPlaylistsUpdated?(lists)
             }
         } catch {
             // Preserve stored credential on transient network errors

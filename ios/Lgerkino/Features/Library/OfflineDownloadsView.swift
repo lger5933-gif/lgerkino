@@ -47,6 +47,7 @@ struct OfflineDownloadsView: View {
         }
         .navigationTitle("离线缓存")
         .navigationBarTitleDisplayMode(.inline)
+        .kinoRestoreNavigationPop()
         #if canImport(UIKit)
         .sheet(isPresented: $showingExportSheet) {
             if let exportFileURL {

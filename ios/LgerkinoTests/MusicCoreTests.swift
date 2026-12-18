@@ -208,4 +208,48 @@ final class MusicCoreTests: XCTestCase {
         XCTAssertFalse(store.isFavorite(jooxTrack))
         XCTAssertTrue(store.isFavorite(appleTrack))
     }
+
+    func testLRCLineProgressAndBilibiliOriginalSingerAllowance() {
+        let lrc = """
+        [00:10.00]第一句歌词
+        [00:14.00]第二句歌词
+        [00:20.00]第三句歌词
+        """
+        let doc = MusicLyricDocument.parse(yrc: nil, lrc: lrc, tlyric: nil)
+        XCTAssertEqual(doc.lines.count, 3)
+        XCTAssertEqual(doc.lines[0].duration, 4.0, accuracy: 0.01)
+        XCTAssertEqual(doc.lineProgress(at: 0, time: 12.0), 0.5, accuracy: 0.01)
+        XCTAssertEqual(doc.lineProgress(at: 0, time: 10.0), 0.0, accuracy: 0.01)
+
+        let target = MusicTrack(sourceKind: .appleMusic, sourceID: "jay1", title: "晴天", artists: ["周杰伦"], duration: 269)
+        let biliID = BuiltinMusicSourceKind.bilibiliAudio.pluginID
+        let officialUpload = MusicTrack(sourceKind: .plugin, sourceID: "BV_ORIG", pluginID: biliID, title: "【周杰伦原唱】晴天 无损音质", artists: ["无损音乐馆"], duration: 269)
+        let picked = MusicSourceRouter.pickBestMatch(for: target, in: [officialUpload])
+        XCTAssertEqual(picked?.sourceID, "BV_ORIG")
+
+        XCTAssertEqual(MusicCustomizationConfig.default.effectiveCrossfadeSeconds, 4.0, accuracy: 0.01)
+        XCTAssertTrue(BuiltinMusicSourceKind.allCases.contains(.miguDirect))
+    }
+
+    @MainActor
+    func testShuffleNextPreviewMatchesUpcomingNextIndex() {
+        let coordinator = MusicPlayerCoordinator(keychain: KeychainStore(service: "com.lgerkino.test.\(UUID().uuidString)"))
+        let tracks = (1...6).map { i in
+            MusicTrack(sourceKind: .appleMusic, sourceID: "s\(i)", title: "Track \(i)", artists: ["周杰伦"])
+        }
+        coordinator.play(tracks: tracks, startingAt: 0)
+        // Cycle into shuffle mode
+        while coordinator.playbackMode != .shuffle {
+            coordinator.cyclePlaybackMode()
+        }
+        let previewID = coordinator.nextPreviewTrack?.id
+        let upcomingIdx = coordinator.upcomingNextIndex
+        XCTAssertNotNil(previewID)
+        XCTAssertNotNil(upcomingIdx)
+        if let idx = upcomingIdx {
+            XCTAssertEqual(tracks[idx].id, previewID)
+            XCTAssertNotEqual(idx, coordinator.currentIndex)
+        }
+        coordinator.pause()
+    }
 }

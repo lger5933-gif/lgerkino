@@ -97,7 +97,84 @@ struct MusicCanvasPalette: Equatable {
     }
 }
 
-// MARK: - Subtle Warm-Paper Canvas Backdrop (Zero Noise, Architectural Depth)
+// MARK: - GPU-Cached Aged Newsprint Paper Grain (Rendered Once, 0% Per-Frame Draw Cost)
+
+#if canImport(UIKit)
+private final class NewsprintGrainTextureCache: @unchecked Sendable {
+    static let shared = NewsprintGrainTextureCache()
+    private let lock = NSLock()
+    private var lightTile: UIImage?
+    private var darkTile: UIImage?
+
+    func grainTile(isDark: Bool) -> UIImage {
+        lock.lock()
+        if let existing = isDark ? darkTile : lightTile {
+            lock.unlock()
+            return existing
+        }
+        lock.unlock()
+
+        let rendered = renderGrainTile(isDark: isDark)
+        lock.lock()
+        if isDark {
+            darkTile = rendered
+        } else {
+            lightTile = rendered
+        }
+        lock.unlock()
+        return rendered
+    }
+
+    private func renderGrainTile(isDark: Bool) -> UIImage {
+        let side: CGFloat = 192
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format)
+        return renderer.image { ctx in
+            let cg = ctx.cgContext
+            // Deterministic LCG PRNG so paper fiber grain looks organic and consistent every launch
+            var seed: UInt64 = isDark ? 0x9E3779B97F4A7C15 : 0x517CC1B727220A95
+            func nextUnit() -> CGFloat {
+                seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                return CGFloat((seed >> 33) & 0xFFFF) / 65535.0
+            }
+
+            // Fine cotton-rag paper speckles
+            for _ in 0..<780 {
+                let x = nextUnit() * side
+                let y = nextUnit() * side
+                let r = 0.45 + nextUnit() * 0.95
+                let alpha = (isDark ? 0.045 : 0.055) * (0.35 + nextUnit() * 0.65)
+                let color = isDark
+                    ? UIColor(red: 0.95, green: 0.91, blue: 0.84, alpha: alpha)
+                    : UIColor(red: 0.32, green: 0.25, blue: 0.17, alpha: alpha)
+                cg.setFillColor(color.cgColor)
+                cg.fill(CGRect(x: x, y: y, width: r, height: r))
+            }
+
+            // Delicate horizontal archival newsprint pulp fibers
+            cg.setLineWidth(0.55)
+            for _ in 0..<42 {
+                let x = nextUnit() * side
+                let y = nextUnit() * side
+                let len = 4.0 + nextUnit() * 14.0
+                let dy = (nextUnit() - 0.5) * 1.4
+                let alpha = (isDark ? 0.032 : 0.042) * (0.4 + nextUnit() * 0.6)
+                let color = isDark
+                    ? UIColor(red: 0.90, green: 0.85, blue: 0.78, alpha: alpha)
+                    : UIColor(red: 0.36, green: 0.28, blue: 0.19, alpha: alpha)
+                cg.setStrokeColor(color.cgColor)
+                cg.move(to: CGPoint(x: x, y: y))
+                cg.addLine(to: CGPoint(x: x + len, y: y + dy))
+                cg.strokePath()
+            }
+        }
+    }
+}
+#endif
+
+// MARK: - Unified Vintage Broadsheet Newsprint Backdrop (Warm Paper #F5F1E8 / Warm Charcoal #131210)
 
 struct PaperListeningCanvasBackground: View {
     let palette: MusicCanvasPalette
@@ -105,20 +182,126 @@ struct PaperListeningCanvasBackground: View {
     var body: some View {
         ZStack {
             palette.canvas
-            // Ultra-restrained top gallery skylight wash inspired by sunlit exhibition walls
+
+            // Warm top-down archival skylight & gentle vintage paper edge patina
             RadialGradient(
                 colors: [
                     palette.isDark
-                        ? Color(hex: 0xDF8C5E, opacity: 0.05)
-                        : Color(hex: 0xFFFDF8, opacity: 0.72),
+                        ? Color(hex: 0xDF8C5E, opacity: 0.055)
+                        : Color(hex: 0xFFFDF8, opacity: 0.76),
                     Color.clear
                 ],
-                center: UnitPoint(x: 0.5, y: 0.18),
+                center: UnitPoint(x: 0.5, y: 0.16),
                 startRadius: 20,
-                endRadius: 420
+                endRadius: 460
             )
+
+            // Soft aged paper edge warmth (very restrained, never darkens center)
+            LinearGradient(
+                stops: [
+                    .init(color: palette.isDark ? Color.black.opacity(0.18) : Color(hex: 0xC4B49A, opacity: 0.10), location: 0.0),
+                    .init(color: Color.clear, location: 0.12),
+                    .init(color: Color.clear, location: 0.88),
+                    .init(color: palette.isDark ? Color.black.opacity(0.22) : Color(hex: 0xB8A68B, opacity: 0.13), location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+
+            #if canImport(UIKit)
+            Image(uiImage: NewsprintGrainTextureCache.shared.grainTile(isDark: palette.isDark))
+                .resizable(resizingMode: .tile)
+                .opacity(palette.isDark ? 0.65 : 0.85)
+                .allowsHitTesting(false)
+            #endif
         }
         .ignoresSafeArea()
+    }
+}
+
+/// Classic broadsheet double-hairline editorial rule (thick ink rule + fine secondary hairline).
+struct BroadsheetDoubleRule: View {
+    let palette: MusicCanvasPalette
+    var heavyFirst: Bool = true
+
+    var body: some View {
+        VStack(spacing: 2.5) {
+            Rectangle()
+                .fill(palette.hairline.opacity(heavyFirst ? 1.55 : 0.85))
+                .frame(height: heavyFirst ? 1.25 : 0.55)
+            Rectangle()
+                .fill(palette.hairline.opacity(heavyFirst ? 0.85 : 1.55))
+                .frame(height: heavyFirst ? 0.55 : 1.25)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// Interactive right-swipe back wrapper for custom full-screen Music spaces (Discover / Library / Lyrics).
+struct MusicInteractiveSwipeBackModifier: ViewModifier {
+    let isEnabled: Bool
+    let edgeOnly: Bool
+    let onDismiss: () -> Void
+
+    @State private var dragX: CGFloat = 0
+    @State private var isTracking: Bool = false
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: max(0, dragX))
+            .overlay(alignment: .leading) {
+                if isEnabled && edgeOnly {
+                    Color.clear
+                        .frame(width: 34)
+                        .contentShape(Rectangle())
+                        .gesture(swipeBackGesture(requireLeftEdge: false))
+                }
+            }
+            .simultaneousGesture(
+                swipeBackGesture(requireLeftEdge: false),
+                including: (isEnabled && !edgeOnly) ? .all : .none
+            )
+    }
+
+    private func swipeBackGesture(requireLeftEdge: Bool) -> some Gesture {
+        DragGesture(minimumDistance: 14, coordinateSpace: .global)
+            .onChanged { value in
+                if requireLeftEdge && value.startLocation.x > 52 { return }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                if !isTracking {
+                    guard dx > 12 && abs(dx) > abs(dy) * 1.35 else { return }
+                    isTracking = true
+                }
+                dragX = max(0, dx)
+            }
+            .onEnded { value in
+                defer { isTracking = false }
+                guard isTracking || dragX > 0 else { return }
+                let dx = value.translation.width
+                let predicted = value.predictedEndTranslation.width
+                if dx > 76 || predicted > 180 {
+                    KinoHaptics.shared.selection()
+                    withAnimation(.easeOut(duration: 0.20)) {
+                        dragX = 0
+                    }
+                    onDismiss()
+                } else {
+                    withAnimation(.interactiveSpring(response: 0.30, dampingFraction: 0.84)) {
+                        dragX = 0
+                    }
+                }
+            }
+    }
+}
+
+extension View {
+    func musicSwipeRightToReturn(
+        isEnabled: Bool = true,
+        edgeOnly: Bool = true,
+        onDismiss: @escaping () -> Void
+    ) -> some View {
+        modifier(MusicInteractiveSwipeBackModifier(isEnabled: isEnabled, edgeOnly: edgeOnly, onDismiss: onDismiss))
     }
 }
 

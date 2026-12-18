@@ -63,6 +63,21 @@ struct MusicToolDrawerView: View {
 
                 Button {
                     KinoHaptics.shared.selection()
+                    coordinator.togglePrivateFM()
+                } label: {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(coordinator.isPrivateFM ? palette.vermilion : palette.textTertiary.opacity(0.45))
+                            .frame(width: 5.5, height: 5.5)
+                        Text("FM")
+                            .font(.system(size: 13, weight: .medium))
+                    }
+                    .foregroundStyle(coordinator.isPrivateFM ? palette.vermilion : palette.textSecondary)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    KinoHaptics.shared.selection()
                     onDismiss()
                     onOpenDiscover()
                 } label: {
