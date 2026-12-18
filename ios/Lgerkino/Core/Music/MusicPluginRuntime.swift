@@ -10,12 +10,15 @@ public actor MusicPluginRuntime {
     private var urlCache: [String: (expiresAt: Date, resolution: MusicStreamResolution)] = [:]
     private var lyricCache: [String: (expiresAt: Date, doc: MusicLyricDocument)] = [:]
     private var sourceCooldownUntil: [String: Date] = [:]
+    private var gdStudioGlobalCooldownUntil: Date?
+    private var lastGDStudioRequestAt: Date?
     private var cachedBiliCookie: String?
     private var cachedBiliWbiKeys: (imgKey: String, subKey: String, fetchedAt: Date)?
 
     private static let gdStudioEndpoint = "https://music-api.gdstudio.xyz/api.php"
     private static let mobileUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
     private static let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15"
+    private static let kuwoUserAgent = "okhttp/3.10.0"
 
     private func isCoolingDown(_ sourceKey: String) -> Bool {
         if let until = sourceCooldownUntil[sourceKey], until > Date() {
@@ -24,13 +27,131 @@ public actor MusicPluginRuntime {
         return false
     }
 
-    private func markCooldown(_ sourceKey: String, seconds: TimeInterval = 45) {
+    private func markCooldown(_ sourceKey: String, seconds: TimeInterval = 30) {
         sourceCooldownUntil[sourceKey] = Date().addingTimeInterval(seconds)
+    }
+
+    private func isGDStudioCoolingDown() -> Bool {
+        if let until = gdStudioGlobalCooldownUntil, until > Date() {
+            return true
+        }
+        return false
+    }
+
+    private func markGDStudioCooldown(seconds: TimeInterval) {
+        gdStudioGlobalCooldownUntil = Date().addingTimeInterval(seconds)
+    }
+
+    /// Global request pacing gate for GDStudio to prevent burst-triggered HTTP 429 bans.
+    private func fetchGDStudioData(url: URL, timeout: TimeInterval = 5.0) async -> (data: Data, statusCode: Int)? {
+        guard !isGDStudioCoolingDown() else { return nil }
+        if let last = lastGDStudioRequestAt {
+            let elapsed = Date().timeIntervalSince(last)
+            let minGap: TimeInterval = 0.38
+            if elapsed < minGap {
+                try? await Task.sleep(nanoseconds: UInt64((minGap - elapsed) * 1_000_000_000))
+                if Task.isCancelled || isGDStudioCoolingDown() { return nil }
+            }
+        }
+        lastGDStudioRequestAt = Date()
+
+        for attempt in 0..<2 {
+            var req = URLRequest(url: url, timeoutInterval: timeout)
+            req.setValue(Self.mobileUserAgent, forHTTPHeaderField: "User-Agent")
+            do {
+                let (data, resp) = try await session.data(for: req)
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 429 {
+                    markGDStudioCooldown(seconds: 25)
+                    return nil
+                }
+                if code >= 500 {
+                    markGDStudioCooldown(seconds: 15)
+                    return nil
+                }
+                return (data, code)
+            } catch {
+                if Task.isCancelled { return nil }
+                if attempt == 0 {
+                    // Single calm retry on transient TLS/network drop.
+                    try? await Task.sleep(nanoseconds: 450_000_000)
+                    if Task.isCancelled || isGDStudioCoolingDown() { return nil }
+                    lastGDStudioRequestAt = Date()
+                    continue
+                }
+                return nil
+            }
+        }
+        return nil
+    }
+
+    /// Fast 2.5s byte-range pre-flight probe confirming HTTP 200/206, real audio/media MIME, non-HTML payload, and full-track length.
+    public func verifyPlayableStream(
+        url: URL,
+        headers: [String: String],
+        allowTrial: Bool = false
+    ) async -> Bool {
+        guard !url.isFileURL else { return true }
+        var req = URLRequest(url: url, timeoutInterval: 2.8)
+        req.httpMethod = "GET"
+        req.setValue("bytes=0-63", forHTTPHeaderField: "Range")
+        if headers["User-Agent"] == nil {
+            req.setValue(Self.mobileUserAgent, forHTTPHeaderField: "User-Agent")
+        }
+        headers.forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
+
+        guard let (data, resp) = try? await session.data(for: req),
+              let http = resp as? HTTPURLResponse,
+              (http.statusCode == 200 || http.statusCode == 206),
+              !data.isEmpty else {
+            return false
+        }
+
+        let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+        if ct.hasPrefix("text/") || ct.contains("html") || ct.contains("json") || ct.contains("xml") {
+            return false
+        }
+
+        // Guard against HTML/JSON error pages returned with octet-stream content type.
+        if let headStr = String(data: data.prefix(24), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           (headStr.hasPrefix("<!doctype") || headStr.hasPrefix("<html") || headStr.hasPrefix("{\"code\"") || headStr.hasPrefix("{\"error\"")) {
+            return false
+        }
+
+        if !allowTrial {
+            if let totalBytes = Self.parseTotalSizeBytes(from: http), totalBytes > 0 && totalBytes < 250_000 {
+                return false
+            }
+        }
+        return true
+    }
+
+    nonisolated public static func parseTotalSizeBytes(from http: HTTPURLResponse) -> Int64? {
+        if let contentRange = http.value(forHTTPHeaderField: "Content-Range"),
+           let slashIdx = contentRange.lastIndex(of: "/") {
+            let totalStr = String(contentRange[contentRange.index(after: slashIdx)...]).trimmingCharacters(in: .whitespaces)
+            if let total = Int64(totalStr), total > 0 {
+                return total
+            }
+        }
+        if let contentLen = http.value(forHTTPHeaderField: "Content-Length"),
+           let len = Int64(contentLen.trimmingCharacters(in: .whitespaces)),
+           len > 0 {
+            // Only treat Content-Length as total file size for full 200 responses (not 64-byte 206 slices).
+            if http.statusCode == 200 {
+                return len
+            }
+        }
+        return nil
     }
 
     public func invalidateCachedURL(for track: MusicTrack, pluginID: String) {
         let prefix = "\(pluginID)|\(track.sourceID)|"
         urlCache = urlCache.filter { !$0.key.hasPrefix(prefix) }
+    }
+
+    public func invalidateAllCachedURLs(forURL urlString: String) {
+        urlCache = urlCache.filter { $0.value.resolution.url.absoluteString != urlString }
     }
 
     public init(session: URLSession? = nil) {
@@ -390,11 +511,9 @@ public actor MusicPluginRuntime {
             URLQueryItem(name: "source", value: source),
             URLQueryItem(name: "id", value: track.sourceID)
         ]
-        guard let url = comps?.url else { return nil }
-        var req = URLRequest(url: url, timeoutInterval: 7)
-        req.setValue(Self.mobileUserAgent, forHTTPHeaderField: "User-Agent")
-        guard let (data, resp) = try? await session.data(for: req),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
+        guard !isGDStudioCoolingDown(), let url = comps?.url,
+              let (data, code) = await fetchGDStudioData(url: url, timeout: 6.0),
+              code == 200,
               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
@@ -408,7 +527,7 @@ public actor MusicPluginRuntime {
         return nil
     }
 
-    // MARK: - Built-in Source 1 & 2: GD Studio Multi-Backend (JOOX / Kuwo / Kugou / Migu / NetEase)
+    // MARK: - Built-in Source 1: GD Studio JOOX Lossless (Rate-Limit Gated + Pre-Flight Verified)
 
     private static func extractGDSubSource(from extraJSON: String?) -> String? {
         guard let extraJSON, !extraJSON.isEmpty,
@@ -421,38 +540,12 @@ public actor MusicPluginRuntime {
     }
 
     private func searchGDStudioMultiBackend(keyword: String, plugin: MusicPluginRecord) async -> [MusicTrack] {
-        // Query JOOX + Kuwo concurrently for fast Jay Chou / Mandopop studio hits; fall back to Kugou + Migu if empty.
-        let primaryBackends = ["joox", "kuwo"].filter { !isCoolingDown("gd_\($0)") }
-        var combined: [MusicTrack] = []
-        if !primaryBackends.isEmpty {
-            combined = await withTaskGroup(of: (Int, [MusicTrack]).self) { group in
-                for (idx, src) in primaryBackends.enumerated() {
-                    group.addTask {
-                        let list = await self.searchGDStudio(keyword: keyword, source: src, plugin: plugin, count: 10)
-                        return (idx, list)
-                    }
-                }
-                var buckets: [(Int, [MusicTrack])] = []
-                for await pair in group { buckets.append(pair) }
-                return buckets.sorted { $0.0 < $1.0 }.flatMap(\.1)
-            }
-        }
-
-        if combined.isEmpty {
-            let secondaryBackends = ["kugou", "migu"].filter { !isCoolingDown("gd_\($0)") }
-            for src in secondaryBackends {
-                let list = await searchGDStudio(keyword: keyword, source: src, plugin: plugin, count: 10)
-                if !list.isEmpty {
-                    combined.append(contentsOf: list)
-                    break
-                }
-            }
-        }
-        return combined
+        // Only query GDStudio's live JOOX backend (kuwo/kugou/migu return HTTP 400 and burn IP quota).
+        await searchGDStudio(keyword: keyword, source: "joox", plugin: plugin, count: 10)
     }
 
     private func searchGDStudio(keyword: String, source: String, plugin: MusicPluginRecord, count: Int) async -> [MusicTrack] {
-        guard !isCoolingDown("gd_\(source)") else { return [] }
+        guard !isGDStudioCoolingDown() else { return [] }
         var comps = URLComponents(string: Self.gdStudioEndpoint)
         comps?.queryItems = [
             URLQueryItem(name: "types", value: "search"),
@@ -461,33 +554,15 @@ public actor MusicPluginRuntime {
             URLQueryItem(name: "count", value: "\(count)"),
             URLQueryItem(name: "pages", value: "1")
         ]
-        guard let url = comps?.url else { return [] }
-        var req = URLRequest(url: url, timeoutInterval: 5.5)
-        req.setValue(Self.mobileUserAgent, forHTTPHeaderField: "User-Agent")
-
-        guard let (data, resp) = try? await session.data(for: req) else {
-            return []
-        }
-        if let code = (resp as? HTTPURLResponse)?.statusCode {
-            if code == 429 || code >= 500 {
-                markCooldown("gd_\(source)", seconds: code == 429 ? 45 : 30)
-                return []
-            }
-            guard code == 200 else { return [] }
-        }
-        guard let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+        guard let url = comps?.url,
+              let (data, code) = await fetchGDStudioData(url: url, timeout: 5.0),
+              code == 200,
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
             return []
         }
 
         let extraTag = "{\"gd_source\":\"\(source)\"}"
-        let sourceTagLabel: String
-        switch source {
-        case "kuwo": sourceTagLabel = "酷我"
-        case "kugou": sourceTagLabel = "酷狗"
-        case "migu": sourceTagLabel = "咪咕"
-        case "netease": sourceTagLabel = "网易云解锁"
-        default: sourceTagLabel = "JOOX"
-        }
+        let sourceTagLabel = (source == "netease") ? "网易云解锁" : "JOOX"
 
         return arr.compactMap { item -> MusicTrack? in
             let urlID = Self.stringValue(item["url_id"]) ?? Self.stringValue(item["id"]) ?? ""
@@ -533,20 +608,20 @@ public actor MusicPluginRuntime {
         sourceLabel: String,
         matchedTrack: MusicTrack?
     ) async -> MusicStreamResolution? {
-        guard !isCoolingDown("gd_\(source)") else { return nil }
+        guard !isGDStudioCoolingDown() else { return nil }
+        // At most 2 bitrate attempts (never burn 4 requests per track against GDStudio's rate limit).
         let bitrateLadder: [Int]
         switch quality {
         case .hires, .lossless:
-            bitrateLadder = [999, 320, 192, 128]
-        case .exhigh:
-            bitrateLadder = [320, 192, 128]
-        case .higher:
-            bitrateLadder = [192, 128]
+            bitrateLadder = [999, 320]
+        case .exhigh, .higher:
+            bitrateLadder = [320, 128]
         case .standard:
             bitrateLadder = [128]
         }
 
         for br in bitrateLadder {
+            guard !isGDStudioCoolingDown() else { return nil }
             var comps = URLComponents(string: Self.gdStudioEndpoint)
             comps?.queryItems = [
                 URLQueryItem(name: "types", value: "url"),
@@ -554,21 +629,12 @@ public actor MusicPluginRuntime {
                 URLQueryItem(name: "id", value: songID),
                 URLQueryItem(name: "br", value: "\(br)")
             ]
-            guard let reqURL = comps?.url else { continue }
-            var req = URLRequest(url: reqURL, timeoutInterval: 5.5)
-            req.setValue(Self.mobileUserAgent, forHTTPHeaderField: "User-Agent")
-
-            guard let (data, resp) = try? await session.data(for: req) else {
-                continue
+            guard let reqURL = comps?.url,
+                  let (data, code) = await fetchGDStudioData(url: reqURL, timeout: 5.0) else {
+                return nil
             }
-            if let code = (resp as? HTTPURLResponse)?.statusCode {
-                if code == 429 || code >= 500 {
-                    markCooldown("gd_\(source)", seconds: code == 429 ? 45 : 30)
-                    return nil
-                }
-                guard code == 200 else { continue }
-            }
-            guard let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            guard code == 200,
+                  let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let rawStream = dict["url"] as? String else {
                 continue
             }
@@ -581,10 +647,18 @@ public actor MusicPluginRuntime {
             guard let finalURL = URL(string: httpsStream) else { continue }
 
             let sizeBytes = (dict["size"] as? NSNumber)?.intValue ?? 0
-            // Reject tiny stub/trial audio files (< 250 KB) when size is reported
             if sizeBytes > 0 && sizeBytes < 250_000 {
                 continue
             }
+
+            var headers: [String: String] = ["User-Agent": Self.mobileUserAgent]
+            if source == "netease" {
+                headers["Referer"] = "https://music.163.com/"
+            }
+
+            // Pre-flight confirm the CDN actually serves playable full-length audio (reject 403/404/HTML).
+            let verified = await verifyPlayableStream(url: finalURL, headers: headers, allowTrial: false)
+            guard verified else { continue }
 
             let actualBR = (dict["br"] as? NSNumber)?.intValue ?? br
             let badge: String
@@ -598,10 +672,6 @@ public actor MusicPluginRuntime {
                 badge = "128K"
             }
 
-            var headers: [String: String] = ["User-Agent": Self.mobileUserAgent]
-            if source == "netease" {
-                headers["Referer"] = "https://music.163.com/"
-            }
             return MusicStreamResolution(
                 url: finalURL,
                 headers: headers,
@@ -614,107 +684,95 @@ public actor MusicPluginRuntime {
         return nil
     }
 
-    // MARK: - Built-in Source 2b: Direct Migu Music (Official Licensed Jay Chou & Mandopop Catalog)
+    // MARK: - Built-in Source 2: Kuwo Official Direct Full-Track Engine (Independent, Zero GDStudio Contention)
 
     private func searchMiguDirect(keyword: String, plugin: MusicPluginRecord) async -> [MusicTrack] {
-        guard !isCoolingDown("migu_direct") else { return [] }
-        // Endpoint 1: Migu Mobile 3.0 search_all (returns copyrightId + direct rateFormats/androidUrl)
-        var comps = URLComponents(string: "https://pd.musicapp.migu.cn/MIGUM3.0/v1.0/content/search_all.do")
+        guard !isCoolingDown("kuwo_direct") else { return [] }
+        var comps = URLComponents(string: "https://search.kuwo.cn/r.s")
         comps?.queryItems = [
-            URLQueryItem(name: "text", value: keyword),
-            URLQueryItem(name: "pageNo", value: "1"),
-            URLQueryItem(name: "pageSize", value: "12"),
-            URLQueryItem(name: "searchSwitch", value: "{\"song\":1}")
+            URLQueryItem(name: "client", value: "kt"),
+            URLQueryItem(name: "all", value: keyword),
+            URLQueryItem(name: "pn", value: "0"),
+            URLQueryItem(name: "rn", value: "16"),
+            URLQueryItem(name: "uid", value: "794762570"),
+            URLQueryItem(name: "ver", value: "kwplayer_ar_9.2.2.1"),
+            URLQueryItem(name: "vipver", value: "1"),
+            URLQueryItem(name: "show_copyright_off", value: "1"),
+            URLQueryItem(name: "newver", value: "1"),
+            URLQueryItem(name: "ft", value: "music"),
+            URLQueryItem(name: "cluster", value: "0"),
+            URLQueryItem(name: "strategy", value: "2012"),
+            URLQueryItem(name: "encoding", value: "utf8"),
+            URLQueryItem(name: "rformat", value: "json"),
+            URLQueryItem(name: "vermerge", value: "1"),
+            URLQueryItem(name: "mobi", value: "1"),
+            URLQueryItem(name: "issubtitle", value: "1")
         ]
-        if let url = comps?.url {
-            var req = URLRequest(url: url, timeoutInterval: 5.5)
-            req.setValue(Self.mobileUserAgent, forHTTPHeaderField: "User-Agent")
-            req.setValue("https://m.music.migu.cn/", forHTTPHeaderField: "Referer")
-            if let (data, resp) = try? await session.data(for: req),
-               (resp as? HTTPURLResponse)?.statusCode == 200,
-               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let songResult = root["songResultData"] as? [String: Any],
-               let items = songResult["result"] as? [[String: Any]], !items.isEmpty {
-                let parsed = items.compactMap { item -> MusicTrack? in
-                    let cid = Self.stringValue(item["copyrightId"]) ?? Self.stringValue(item["id"]) ?? ""
-                    guard !cid.isEmpty,
-                          let title = item["name"] as? String, !title.isEmpty else { return nil }
-                    let singers = (item["singers"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
-                    let albums = (item["albums"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
-                    let imgItems = (item["imgItems"] as? [[String: Any]]) ?? []
-                    let rawArt = (imgItems.first?["img"] as? String) ?? ""
-                    let art = rawArt.hasPrefix("http://") ? "https://" + rawArt.dropFirst("http://".count) : (rawArt.isEmpty ? nil : rawArt)
+        guard let url = comps?.url else { return [] }
+        var req = URLRequest(url: url, timeoutInterval: 5.0)
+        req.setValue(Self.kuwoUserAgent, forHTTPHeaderField: "User-Agent")
 
-                    // Extract direct playable stream URL from newRateFormats / rateFormats
-                    let bestStream = Self.extractMiguBestStreamURL(from: item)
-                    var extraDict: [String: Any] = ["copyrightId": cid]
-                    if let contentID = Self.stringValue(item["contentId"]) {
-                        extraDict["contentId"] = contentID
-                    }
-                    if let bestStream {
-                        extraDict["directURL"] = bestStream.url
-                        extraDict["qualityBadge"] = bestStream.badge
-                    }
-                    let extraJSON = (try? JSONSerialization.data(withJSONObject: extraDict))
-                        .flatMap { String(data: $0, encoding: .utf8) }
-
-                    return MusicTrack(
-                        sourceKind: .plugin,
-                        sourceID: cid,
-                        pluginID: plugin.id,
-                        pluginName: "咪咕直连",
-                        pluginExtraJSON: extraJSON,
-                        title: title,
-                        artists: singers,
-                        album: albums.first ?? "",
-                        artworkURL: art,
-                        streamURL: bestStream?.url,
-                        qualityTag: bestStream?.badge ?? "HQ"
-                    )
-                }
-                if !parsed.isEmpty { return parsed }
-            }
-        }
-
-        // Endpoint 2: Migu H5 fallback search (`scr_search_tag`)
-        var h5Comps = URLComponents(string: "https://m.music.migu.cn/migu/remoting/scr_search_tag")
-        h5Comps?.queryItems = [
-            URLQueryItem(name: "rows", value: "10"),
-            URLQueryItem(name: "type", value: "2"),
-            URLQueryItem(name: "keyword", value: keyword),
-            URLQueryItem(name: "pgc", value: "1")
-        ]
-        guard let h5URL = h5Comps?.url else { return [] }
-        var h5Req = URLRequest(url: h5URL, timeoutInterval: 5.5)
-        h5Req.setValue(Self.mobileUserAgent, forHTTPHeaderField: "User-Agent")
-        h5Req.setValue("https://m.music.migu.cn/", forHTTPHeaderField: "Referer")
-        guard let (data, resp) = try? await session.data(for: h5Req),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let musics = root["musics"] as? [[String: Any]] else {
+        guard let (data, resp) = try? await session.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else {
             return []
         }
 
-        return musics.compactMap { item -> MusicTrack? in
-            let cid = Self.stringValue(item["copyrightId"]) ?? Self.stringValue(item["id"]) ?? ""
-            guard !cid.isEmpty,
-                  let title = item["songName"] as? String, !title.isEmpty else { return nil }
-            let singer = (item["singerName"] as? String) ?? ""
-            let album = (item["albumName"] as? String) ?? ""
-            let cover = (item["cover"] as? String).map { $0.hasPrefix("http://") ? "https://" + $0.dropFirst("http://".count) : $0 }
-            let mp3 = (item["mp3"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let normalizedMP3 = mp3.flatMap { Self.normalizeMiguAudioURL($0) }
+        let parsedRoot: [String: Any]?
+        if let direct = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            parsedRoot = direct
+        } else if let rawStr = String(data: data, encoding: .utf8),
+                  let fixedData = rawStr.replacingOccurrences(of: "'", with: "\"").data(using: .utf8),
+                  let repaired = try? JSONSerialization.jsonObject(with: fixedData) as? [String: Any] {
+            parsedRoot = repaired
+        } else {
+            parsedRoot = nil
+        }
+
+        guard let abslist = parsedRoot?["abslist"] as? [[String: Any]], !abslist.isEmpty else {
+            return []
+        }
+
+        return abslist.compactMap { item -> MusicTrack? in
+            let rawRID = (item["MUSICRID"] as? String) ?? ""
+            let rid = rawRID.replacingOccurrences(of: "MUSIC_", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rid.isEmpty,
+                  let rawName = item["SONGNAME"] as? String else { return nil }
+            let title = Self.stripHTMLTagsAndEntities(rawName)
+            guard !title.isEmpty else { return nil }
+
+            let durationSec = Double((item["DURATION"] as? String) ?? "") ?? ((item["DURATION"] as? NSNumber)?.doubleValue ?? 0)
+            if durationSec > 0 && (durationSec < 45 || durationSec > 660) {
+                return nil
+            }
+
+            let rawArtist = Self.stripHTMLTagsAndEntities((item["ARTIST"] as? String) ?? "")
+                .replacingOccurrences(of: "\\u0026", with: "&")
+            let artists = rawArtist
+                .split(separator: "&")
+                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let album = Self.stripHTMLTagsAndEntities((item["ALBUM"] as? String) ?? "")
+
+            var artwork: String?
+            if let mvPic = item["hts_MVPIC"] as? String, !mvPic.isEmpty {
+                artwork = mvPic.hasPrefix("http://") ? "https://" + mvPic.dropFirst("http://".count) : mvPic
+            } else if let shortPic = item["web_albumpic_short"] as? String, !shortPic.isEmpty {
+                let path = shortPic.hasPrefix("/") ? String(shortPic.dropFirst()) : shortPic
+                artwork = "https://img4.kuwo.cn/star/albumcover/\(path)"
+            }
+
             return MusicTrack(
+                id: "plugin:\(plugin.id):kuwo:\(rid)",
                 sourceKind: .plugin,
-                sourceID: cid,
+                sourceID: rid,
                 pluginID: plugin.id,
-                pluginName: "咪咕直连",
+                pluginName: "酷我直连",
                 title: title,
-                artists: singer.isEmpty ? [] : [singer],
+                artists: artists,
                 album: album,
-                artworkURL: cover,
-                streamURL: normalizedMP3,
-                qualityTag: "HQ"
+                duration: durationSec,
+                artworkURL: artwork,
+                qualityTag: "320K"
             )
         }
     }
@@ -724,120 +782,89 @@ public actor MusicPluginRuntime {
         quality: MusicAudioQuality,
         sourceLabel: String
     ) async -> MusicStreamResolution? {
-        // 1. Direct stream URL already extracted during search
-        if let direct = track.streamURL, !direct.isEmpty, let url = URL(string: direct) {
-            return MusicStreamResolution(
-                url: url,
-                headers: [
-                    "Referer": "https://m.music.migu.cn/",
-                    "User-Agent": Self.mobileUserAgent
-                ],
-                qualityLabel: track.qualityTag ?? "HQ",
-                sourceLabel: "咪咕直连",
-                isTrial: false,
-                matchedTrack: track
-            )
-        }
+        guard !isCoolingDown("kuwo_direct"), !track.sourceID.isEmpty else { return nil }
+        let bitrateLadder: [String] = (quality == .standard) ? ["128kmp3"] : ["320kmp3", "128kmp3"]
+        let hosts = ["https://mobi.kuwo.cn/mobi.s", "https://nmobi.kuwo.cn/mobi.s"]
+        let avNativeFormats: Set<String> = ["mp3", "aac", "m4a", "flac", "mp4"]
 
-        // 2. Query Migu resourceinfo endpoint by copyrightId
-        var comps = URLComponents(string: "https://c.musicapp.migu.cn/MIGUM2.0/v1.0/content/resourceinfo.do")
-        comps?.queryItems = [
-            URLQueryItem(name: "copyrightId", value: track.sourceID),
-            URLQueryItem(name: "resourceType", value: "2")
-        ]
-        guard let reqURL = comps?.url else { return nil }
-        var req = URLRequest(url: reqURL, timeoutInterval: 5.5)
-        req.setValue(Self.mobileUserAgent, forHTTPHeaderField: "User-Agent")
-        req.setValue("https://m.music.migu.cn/", forHTTPHeaderField: "Referer")
+        for br in bitrateLadder {
+            for host in hosts {
+                var comps = URLComponents(string: host)
+                comps?.queryItems = [
+                    URLQueryItem(name: "f", value: "web"),
+                    URLQueryItem(name: "source", value: "kwplayercar_ar_6.0.0.9_B_jiakong_vh.apk"),
+                    URLQueryItem(name: "from", value: "pc"),
+                    URLQueryItem(name: "type", value: "convert_url_with_sign"),
+                    URLQueryItem(name: "br", value: br),
+                    URLQueryItem(name: "rid", value: track.sourceID)
+                ]
+                guard let reqURL = comps?.url else { continue }
+                var req = URLRequest(url: reqURL, timeoutInterval: 4.5)
+                req.setValue(Self.kuwoUserAgent, forHTTPHeaderField: "User-Agent")
 
-        guard let (data, resp) = try? await session.data(for: req),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let resources = root["resource"] as? [[String: Any]],
-              let first = resources.first,
-              let best = Self.extractMiguBestStreamURL(from: first),
-              let finalURL = URL(string: best.url) else {
-            return nil
-        }
+                guard let (data, resp) = try? await session.data(for: req),
+                      (resp as? HTTPURLResponse)?.statusCode == 200,
+                      let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let d = root["data"] as? [String: Any],
+                      let rawURL = (d["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !rawURL.isEmpty else {
+                    continue
+                }
 
-        return MusicStreamResolution(
-            url: finalURL,
-            headers: [
-                "Referer": "https://m.music.migu.cn/",
-                "User-Agent": Self.mobileUserAgent
-            ],
-            qualityLabel: best.badge,
-            sourceLabel: "咪咕直连",
-            isTrial: false,
-            matchedTrack: track
-        )
-    }
+                // Reject 11s/30s VIP voice prompts (`dur=11`, `br=1`) and encrypted formats (`mflac`/`mgg`/`kwm`).
+                let dur = (d["duration"] as? NSNumber)?.doubleValue ?? 0
+                let actualBR = (d["bitrate"] as? NSNumber)?.intValue ?? 0
+                let fmt = ((d["format"] as? String) ?? "mp3").lowercased()
+                if (dur > 0 && dur < 60) || (actualBR > 0 && actualBR < 64) || !avNativeFormats.contains(fmt) {
+                    continue
+                }
 
-    private static func extractMiguBestStreamURL(from item: [String: Any]) -> (url: String, badge: String)? {
-        let lists = [
-            item["newRateFormats"] as? [[String: Any]],
-            item["rateFormats"] as? [[String: Any]]
-        ].compactMap { $0 }
+                // Prefer HTTPS on Kuwo CDN, with HTTP fallback if TLS fails.
+                var candidates: [URL] = []
+                if rawURL.hasPrefix("http://"), let httpsURL = URL(string: "https://" + rawURL.dropFirst("http://".count)) {
+                    candidates.append(httpsURL)
+                }
+                if let origURL = URL(string: rawURL) {
+                    candidates.append(origURL)
+                }
 
-        // Prefer HQ MP3 (320k) / SQ FLAC / PQ MP3 (128k) with valid playable CDN paths
-        let preferredTypes: [(String, String)] = [
-            ("SQ", "FLAC"),
-            ("HQ", "320K"),
-            ("PQ", "128K")
-        ]
+                let headers = ["User-Agent": Self.mobileUserAgent]
+                for candidateURL in candidates {
+                    if await verifyPlayableStream(url: candidateURL, headers: headers, allowTrial: false) {
+                        let badge: String
+                        if fmt == "flac" || actualBR >= 700 { badge = "FLAC" }
+                        else if actualBR >= 300 { badge = "320K" }
+                        else if actualBR >= 190 { badge = "192K" }
+                        else { badge = "128K" }
 
-        for formats in lists {
-            for (fmtType, badge) in preferredTypes {
-                if let hit = formats.first(where: { ($0["formatType"] as? String)?.uppercased() == fmtType }) {
-                    let raw = (hit["androidUrl"] as? String) ?? (hit["url"] as? String) ?? ""
-                    if let normalized = normalizeMiguAudioURL(raw) {
-                        return (normalized, badge)
+                        return MusicStreamResolution(
+                            url: candidateURL,
+                            headers: headers,
+                            qualityLabel: badge,
+                            sourceLabel: "酷我直连",
+                            isTrial: false,
+                            matchedTrack: track
+                        )
                     }
                 }
             }
-            for hit in formats {
-                let raw = (hit["androidUrl"] as? String) ?? (hit["url"] as? String) ?? ""
-                if let normalized = normalizeMiguAudioURL(raw) {
-                    return (normalized, "HQ")
-                }
-            }
         }
         return nil
     }
 
-    private static func normalizeMiguAudioURL(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if trimmed.hasPrefix("https://") {
-            return trimmed
-        }
-        if trimmed.hasPrefix("http://") {
-            return "https://" + trimmed.dropFirst("http://".count)
-        }
-        if trimmed.hasPrefix("ftp://") {
-            // Convert `ftp://218.200.160.122:21/public/...` -> `https://freetyst.nf.migu.cn/public/...`
-            if let publicRange = trimmed.range(of: "/public/") {
-                let path = String(trimmed[publicRange.lowerBound...])
-                return "https://freetyst.nf.migu.cn\(path)"
-            }
-        }
-        return nil
-    }
-
-    // MARK: - Built-in Source 3: Bilibili Direct Audio (WBI Signed + Anti-412 + High-Bitrate Fallback)
+    // MARK: - Built-in Source 3: Bilibili Direct Audio (all/v2 Search + Cookie-Free PlayURL + Multi-CDN Failover)
 
     private func ensureBilibiliCookie() async -> String {
         if let cachedBiliCookie { return cachedBiliCookie }
         if let url = URL(string: "https://api.bilibili.com/x/frontend/finger/spi") {
-            var req = URLRequest(url: url, timeoutInterval: 5)
+            var req = URLRequest(url: url, timeoutInterval: 4.5)
             req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
             req.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
             if let (data, _) = try? await session.data(for: req),
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let d = json["data"] as? [String: Any],
                let b3 = d["b_3"] as? String, !b3.isEmpty {
-                let b4 = (d["b_4"] as? String) ?? ""
-                let cookie = b4.isEmpty ? "buvid3=\(b3);" : "buvid3=\(b3); buvid4=\(b4);"
+                let cookie = "buvid3=\(b3);"
                 cachedBiliCookie = cookie
                 return cookie
             }
@@ -851,7 +878,7 @@ public actor MusicPluginRuntime {
         }
         guard let url = URL(string: "https://api.bilibili.com/x/web-interface/nav") else { return nil }
         let cookie = await ensureBilibiliCookie()
-        var req = URLRequest(url: url, timeoutInterval: 5)
+        var req = URLRequest(url: url, timeoutInterval: 4.5)
         req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
         req.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
         req.setValue(cookie, forHTTPHeaderField: "Cookie")
@@ -872,13 +899,41 @@ public actor MusicPluginRuntime {
     }
 
     private func searchBilibiliAudio(keyword: String, plugin: MusicPluginRecord) async -> [MusicTrack] {
-        let primary = await executeBilibiliVideoSearch(keyword: keyword, plugin: plugin)
+        let primary = await executeBilibiliAllV2Search(keyword: keyword, plugin: plugin)
         if !primary.isEmpty { return primary }
-        // Secondary lossless-tag search catches clean studio audio uploads when bare title hits risk/noise
-        return await executeBilibiliVideoSearch(keyword: "\(keyword) 无损", plugin: plugin)
+        let lossless = await executeBilibiliAllV2Search(keyword: "\(keyword) 无损", plugin: plugin)
+        if !lossless.isEmpty { return lossless }
+        return await executeBilibiliWbiSearch(keyword: keyword, plugin: plugin)
     }
 
-    private func executeBilibiliVideoSearch(keyword: String, plugin: MusicPluginRecord) async -> [MusicTrack] {
+    /// Uses Bilibili's reliable `search/all/v2` endpoint (avoids empty results from `wbi/search/type`).
+    private func executeBilibiliAllV2Search(keyword: String, plugin: MusicPluginRecord) async -> [MusicTrack] {
+        let cookie = await ensureBilibiliCookie()
+        var comps = URLComponents(string: "https://api.bilibili.com/x/web-interface/search/all/v2")
+        comps?.queryItems = [
+            URLQueryItem(name: "keyword", value: keyword),
+            URLQueryItem(name: "page", value: "1")
+        ]
+        guard let url = comps?.url else { return [] }
+        var req = URLRequest(url: url, timeoutInterval: 5.5)
+        req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+
+        guard let (data, resp) = try? await session.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let dataObj = json["data"] as? [String: Any],
+              let sections = dataObj["result"] as? [[String: Any]] else {
+            return []
+        }
+
+        let videoItems = sections
+            .first(where: { ($0["result_type"] as? String) == "video" })?["data"] as? [[String: Any]] ?? []
+        return Self.parseBilibiliVideoItems(videoItems, plugin: plugin)
+    }
+
+    private func executeBilibiliWbiSearch(keyword: String, plugin: MusicPluginRecord) async -> [MusicTrack] {
         let cookie = await ensureBilibiliCookie()
         let params: [String: String] = [
             "search_type": "video",
@@ -886,71 +941,60 @@ public actor MusicPluginRuntime {
             "page": "1",
             "page_size": "14"
         ]
-
-        var candidateURLs: [URL] = []
-        if let keys = await ensureBilibiliWbiKeys() {
-            let signed = BiliWbiSigner.sign(params: params, imgKey: keys.imgKey, subKey: keys.subKey)
-            if let wbiURL = URL(string: "https://api.bilibili.com/x/web-interface/wbi/search/type?\(signed.queryString)") {
-                candidateURLs.append(wbiURL)
-            }
+        guard let keys = await ensureBilibiliWbiKeys() else { return [] }
+        let signed = BiliWbiSigner.sign(params: params, imgKey: keys.imgKey, subKey: keys.subKey)
+        guard let wbiURL = URL(string: "https://api.bilibili.com/x/web-interface/wbi/search/type?\(signed.queryString)") else {
+            return []
         }
-        var legacyComps = URLComponents(string: "https://api.bilibili.com/x/web-interface/search/type")
-        legacyComps?.queryItems = params.map { URLQueryItem(name: $0.key, value: $0.value) }
-        if let legacyURL = legacyComps?.url {
-            candidateURLs.append(legacyURL)
+        var req = URLRequest(url: wbiURL, timeoutInterval: 5.5)
+        req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+
+        guard let (data, resp) = try? await session.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let dataObj = json["data"] as? [String: Any],
+              let items = dataObj["result"] as? [[String: Any]], !items.isEmpty else {
+            return []
         }
+        return Self.parseBilibiliVideoItems(items, plugin: plugin)
+    }
 
-        for url in candidateURLs {
-            var req = URLRequest(url: url, timeoutInterval: 6.5)
-            req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
-            req.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
-            req.setValue(cookie, forHTTPHeaderField: "Cookie")
+    private static func parseBilibiliVideoItems(_ items: [[String: Any]], plugin: MusicPluginRecord) -> [MusicTrack] {
+        items.compactMap { item -> MusicTrack? in
+            guard let bvid = item["bvid"] as? String, !bvid.isEmpty,
+                  let rawTitle = item["title"] as? String else { return nil }
 
-            guard let (data, resp) = try? await session.data(for: req),
-                  (resp as? HTTPURLResponse)?.statusCode == 200,
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let dataObj = json["data"] as? [String: Any],
-                  let items = dataObj["result"] as? [[String: Any]], !items.isEmpty else {
-                continue
+            let cleanTitle = Self.stripHTMLTagsAndEntities(rawTitle)
+            guard !cleanTitle.isEmpty else { return nil }
+
+            let durationSec = Self.parseColonDuration(item["duration"] as? String ?? "")
+            if durationSec > 0 && (durationSec < 45 || durationSec > 660) {
+                return nil
             }
 
-            let tracks = items.compactMap { item -> MusicTrack? in
-                guard let bvid = item["bvid"] as? String, !bvid.isEmpty,
-                      let rawTitle = item["title"] as? String else { return nil }
-
-                let cleanTitle = Self.stripHTMLTagsAndEntities(rawTitle)
-                guard !cleanTitle.isEmpty else { return nil }
-
-                let durationSec = Self.parseColonDuration(item["duration"] as? String ?? "")
-                // Filter out tiny clips (< 45s) and long medleys/compilations (> 11 min)
-                if durationSec > 0 && (durationSec < 45 || durationSec > 660) {
-                    return nil
-                }
-
-                let author = (item["author"] as? String) ?? ""
-                var pic = (item["pic"] as? String) ?? ""
-                if pic.hasPrefix("//") {
-                    pic = "https:" + pic
-                } else if pic.hasPrefix("http://") {
-                    pic = "https://" + pic.dropFirst("http://".count)
-                }
-
-                return MusicTrack(
-                    sourceKind: .plugin,
-                    sourceID: bvid,
-                    pluginID: plugin.id,
-                    pluginName: plugin.name,
-                    title: cleanTitle,
-                    artists: author.isEmpty ? [] : [author],
-                    album: "哔哩哔哩",
-                    duration: durationSec,
-                    artworkURL: pic.isEmpty ? nil : pic,
-                    qualityTag: "原声"
-                )
+            let author = (item["author"] as? String) ?? ""
+            var pic = (item["pic"] as? String) ?? ""
+            if pic.hasPrefix("//") {
+                pic = "https:" + pic
+            } else if pic.hasPrefix("http://") {
+                pic = "https://" + pic.dropFirst("http://".count)
             }
-            if !tracks.isEmpty { return tracks }
+
+            return MusicTrack(
+                sourceKind: .plugin,
+                sourceID: bvid,
+                pluginID: plugin.id,
+                pluginName: plugin.name,
+                title: cleanTitle,
+                artists: author.isEmpty ? [] : [author],
+                album: "哔哩哔哩",
+                duration: durationSec,
+                artworkURL: pic.isEmpty ? nil : pic,
+                qualityTag: "原声"
+            )
         }
-        return []
     }
 
     private func resolveBilibiliAudioStream(bvid: String, sourceLabel: String, matchedTrack: MusicTrack?) async -> MusicStreamResolution? {
@@ -958,11 +1002,10 @@ public actor MusicPluginRuntime {
               let viewURL = URL(string: "https://api.bilibili.com/x/web-interface/view?bvid=\(bvid)") else {
             return nil
         }
-        let cookie = await ensureBilibiliCookie()
-        var viewReq = URLRequest(url: viewURL, timeoutInterval: 6.5)
+        // IMPORTANT: Omit synthetic buvid cookies on `view` & `playurl` to avoid Bilibili HTTP 412 risk-control blocks.
+        var viewReq = URLRequest(url: viewURL, timeoutInterval: 5.5)
         viewReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
         viewReq.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
-        viewReq.setValue(cookie, forHTTPHeaderField: "Cookie")
 
         guard let (viewData, _) = try? await session.data(for: viewReq),
               let viewJSON = try? JSONSerialization.jsonObject(with: viewData) as? [String: Any],
@@ -971,35 +1014,56 @@ public actor MusicPluginRuntime {
             return nil
         }
 
-        // Progressive HTML5 MP4 stream (100% AVPlayer-native seeking, crossfade & background playback)
+        // Progressive HTML5 MP4 stream (100% AVPlayer-native seeking, AirPlay, crossfade & background playback)
         let playQueries = [
             "https://api.bilibili.com/x/player/playurl?bvid=\(bvid)&cid=\(cid)&qn=64&fnval=1&platform=html5&high_quality=1",
             "https://api.bilibili.com/x/player/playurl?bvid=\(bvid)&cid=\(cid)&qn=16&fnval=1&platform=html5&high_quality=1"
         ]
+        let streamHeaders = [
+            "Referer": "https://www.bilibili.com/",
+            "User-Agent": Self.desktopUserAgent
+        ]
+
         for queryStr in playQueries {
             guard let playURL = URL(string: queryStr) else { continue }
-            var playReq = URLRequest(url: playURL, timeoutInterval: 6.5)
+            var playReq = URLRequest(url: playURL, timeoutInterval: 5.5)
             playReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
             playReq.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
-            playReq.setValue(cookie, forHTTPHeaderField: "Cookie")
 
-            if let (playData, _) = try? await session.data(for: playReq),
-               let playJSON = try? JSONSerialization.jsonObject(with: playData) as? [String: Any],
-               let pData = playJSON["data"] as? [String: Any],
-               let durl = pData["durl"] as? [[String: Any]],
-               let rawStream = durl.first?["url"] as? String,
-               let streamURL = URL(string: rawStream) {
-                return MusicStreamResolution(
-                    url: streamURL,
-                    headers: [
-                        "Referer": "https://www.bilibili.com/",
-                        "User-Agent": Self.desktopUserAgent
-                    ],
-                    qualityLabel: "原声",
-                    sourceLabel: sourceLabel,
-                    isTrial: false,
-                    matchedTrack: matchedTrack
-                )
+            guard let (playData, resp) = try? await session.data(for: playReq),
+                  (resp as? HTTPURLResponse)?.statusCode == 200,
+                  let playJSON = try? JSONSerialization.jsonObject(with: playData) as? [String: Any],
+                  let pData = playJSON["data"] as? [String: Any],
+                  let durl = pData["durl"] as? [[String: Any]],
+                  let firstDurl = durl.first else {
+                continue
+            }
+
+            var candidateURLs: [URL] = []
+            if let primaryStr = firstDurl["url"] as? String, let u = URL(string: primaryStr) {
+                candidateURLs.append(u)
+            }
+            if let backups = firstDurl["backup_url"] as? [String] {
+                for b in backups {
+                    if let u = URL(string: b), !candidateURLs.contains(u) {
+                        candidateURLs.append(u)
+                    }
+                }
+            }
+
+            for (idx, candidateURL) in candidateURLs.enumerated() {
+                if await verifyPlayableStream(url: candidateURL, headers: streamHeaders, allowTrial: false) {
+                    let remainingBackups = candidateURLs.enumerated().compactMap { $0.offset == idx ? nil : $0.element }
+                    return MusicStreamResolution(
+                        url: candidateURL,
+                        headers: streamHeaders,
+                        qualityLabel: "原声",
+                        sourceLabel: sourceLabel,
+                        isTrial: false,
+                        matchedTrack: matchedTrack,
+                        backupURLs: remainingBackups
+                    )
+                }
             }
         }
         return nil
@@ -1666,8 +1730,9 @@ public final class MusicSourceRouter {
             }
         }
 
-        // 5. Smart cross-source parallel race (NetEase + Migu Direct + GD Multi-Backend + User Scripts + Bilibili WBI)
+        // 5. Smart cross-source parallel race (NetEase + JOOX + Kuwo Direct + User Scripts + Bilibili Direct Audio)
         let query = "\(track.title) \(track.artists.first ?? "")".trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetNormalizedTitle = MusicTrack.normalizeToken(track.title)
         let runtime = self.pluginRuntime
         let ncmClient = self.netease
         let enabledPlugins = store.plugins.filter { $0.isEnabled && !$0.isLXFormat && $0.builtinKind != .gdNetease }
@@ -1679,6 +1744,7 @@ public final class MusicSourceRouter {
             case bilibili(MusicStreamResolution)
             case trial(MusicStreamResolution)
             case miss(isStudio: Bool)
+            case biliGraceExpired
         }
 
         let raceWinner: (best: MusicStreamResolution?, trial: MusicStreamResolution?) = await withTaskGroup(of: RaceOutcome.self) { group in
@@ -1693,14 +1759,16 @@ public final class MusicSourceRouter {
                         return .miss(isStudio: true)
                     }
                     if !res.isTrial && !excludingURLs.contains(res.url.absoluteString) {
-                        return .studio(MusicStreamResolution(
-                            url: res.url,
-                            headers: res.headers,
-                            qualityLabel: res.qualityLabel,
-                            sourceLabel: "网易云匹配",
-                            isTrial: false,
-                            matchedTrack: best
-                        ))
+                        if await runtime.verifyPlayableStream(url: res.url, headers: res.headers, allowTrial: false) {
+                            return .studio(MusicStreamResolution(
+                                url: res.url,
+                                headers: res.headers,
+                                qualityLabel: res.qualityLabel,
+                                sourceLabel: "网易云匹配",
+                                isTrial: false,
+                                matchedTrack: best
+                            ))
+                        }
                     }
                     if res.isTrial, let gdNeteasePlugin,
                        let unlocked = await runtime.unlockNeteaseDirect(songID: best.sourceID, quality: quality, plugin: gdNeteasePlugin),
@@ -1732,12 +1800,46 @@ public final class MusicSourceRouter {
                 let isBili = (plugin.builtinKind == .bilibiliAudio)
                 if !isBili { studioTasksRemaining += 1 }
                 group.addTask {
-                    let candidates = await runtime.search(keyword: query, plugin: plugin)
-                    let ranked = Self.filterAndRankCandidates(for: track, in: candidates)
-                    for cand in ranked.prefix(2) {
-                        if let res = await runtime.resolveMediaURL(track: cand, quality: quality, plugin: plugin),
-                           !excludingURLs.contains(res.url.absoluteString) {
-                            return isBili ? .bilibili(res) : .studio(res)
+                    var candidates = await runtime.search(keyword: query, plugin: plugin)
+                    var ranked = Self.filterAndRankCandidates(for: track, in: candidates)
+
+                    // For Bilibili, retry with lossless tag or bare distinctive title when primary query misses
+                    if isBili && ranked.isEmpty {
+                        let extraQueries: [String] = targetNormalizedTitle.count >= 6
+                            ? ["\(query) 无损", track.title]
+                            : ["\(query) 无损"]
+                        for extraQ in extraQueries where !Task.isCancelled {
+                            let more = await runtime.search(keyword: extraQ, plugin: plugin)
+                            candidates.append(contentsOf: more)
+                            ranked = Self.filterAndRankCandidates(for: track, in: candidates)
+                            if !ranked.isEmpty { break }
+                        }
+                    }
+
+                    for cand in ranked.prefix(3) {
+                        if Task.isCancelled { return .miss(isStudio: !isBili) }
+                        if !excludingURLs.isEmpty {
+                            await runtime.invalidateCachedURL(for: cand, pluginID: plugin.id)
+                        }
+                        if let res = await runtime.resolveMediaURL(track: cand, quality: quality, plugin: plugin) {
+                            if !excludingURLs.contains(res.url.absoluteString) {
+                                return isBili ? .bilibili(res) : .studio(res)
+                            }
+                            // If primary URL was excluded, try any verified backup mirror from the same resolution
+                            for mirror in res.backupURLs where !excludingURLs.contains(mirror.absoluteString) {
+                                if await runtime.verifyPlayableStream(url: mirror, headers: res.headers, allowTrial: res.isTrial) {
+                                    let promoted = MusicStreamResolution(
+                                        url: mirror,
+                                        headers: res.headers,
+                                        qualityLabel: res.qualityLabel,
+                                        sourceLabel: res.sourceLabel,
+                                        isTrial: res.isTrial,
+                                        matchedTrack: res.matchedTrack,
+                                        backupURLs: res.backupURLs.filter { $0 != mirror }
+                                    )
+                                    return isBili ? .bilibili(promoted) : .studio(promoted)
+                                }
+                            }
                         }
                     }
                     return .miss(isStudio: !isBili)
@@ -1746,6 +1848,7 @@ public final class MusicSourceRouter {
 
             var fallbackBili: MusicStreamResolution?
             var fallbackTrial: MusicStreamResolution?
+            var biliGraceStarted = false
 
             for await outcome in group {
                 switch outcome {
@@ -1758,6 +1861,19 @@ public final class MusicSourceRouter {
                         return (res, fallbackTrial)
                     }
                     fallbackBili = res
+                    // Give studio sources a crisp 2.2s grace window to beat Bilibili; never stall playback waiting on slow APIs.
+                    if !biliGraceStarted {
+                        biliGraceStarted = true
+                        group.addTask {
+                            try? await Task.sleep(nanoseconds: 2_200_000_000)
+                            return .biliGraceExpired
+                        }
+                    }
+                case .biliGraceExpired:
+                    if let bili = fallbackBili {
+                        group.cancelAll()
+                        return (bili, fallbackTrial)
+                    }
                 case .trial(let res):
                     studioTasksRemaining -= 1
                     fallbackTrial = fallbackTrial ?? res
@@ -1954,8 +2070,15 @@ public final class MusicSourceRouter {
                 let artistHit = targetArtists.contains { ta in
                     biliSearchable.contains(ta) || cArtists.contains(where: { $0.contains(ta) || ta.contains($0) })
                 }
-                guard artistHit else { return Int.min }
-                score += 35
+                if artistHit {
+                    score += 35
+                } else if targetTitle.count >= 6 {
+                    // Long distinctive titles (e.g. Western/Japanese tracks where Bilibili uploaders omit artist name)
+                    // remain eligible with a lower base score so artist-matched studio uploads always rank first.
+                    score += 6
+                } else {
+                    return Int.min
+                }
             }
 
             if cFullSimplified.contains("无损") || cFullSimplified.contains("hi-res") || cFullSimplified.contains("flac") || cFullSimplified.contains("官方") || cFullSimplified.contains("原版") || cFullSimplified.contains("纯享") || cFullSimplified.contains("cd") {

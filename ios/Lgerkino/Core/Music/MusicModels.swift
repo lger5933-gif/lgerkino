@@ -309,6 +309,7 @@ public struct MusicStreamResolution: Sendable {
     public let sourceLabel: String
     public let isTrial: Bool
     public let matchedTrack: MusicTrack?
+    public let backupURLs: [URL]
 
     public init(
         url: URL,
@@ -316,7 +317,8 @@ public struct MusicStreamResolution: Sendable {
         qualityLabel: String,
         sourceLabel: String,
         isTrial: Bool = false,
-        matchedTrack: MusicTrack? = nil
+        matchedTrack: MusicTrack? = nil,
+        backupURLs: [URL] = []
     ) {
         self.url = url
         self.headers = headers
@@ -324,6 +326,7 @@ public struct MusicStreamResolution: Sendable {
         self.sourceLabel = sourceLabel
         self.isTrial = isTrial
         self.matchedTrack = matchedTrack
+        self.backupURLs = backupURLs
     }
 }
 
@@ -701,19 +704,19 @@ public enum BuiltinMusicSourceKind: String, Codable, CaseIterable, Sendable {
 
     public var defaultName: String {
         switch self {
-        case .gdJoox: return "全网无损曲库（JOOX / 酷我 / 酷狗）"
-        case .miguDirect: return "咪咕直连（周杰伦 / 华语原版）"
+        case .gdJoox: return "JOOX 无损曲库（智能防限流）"
+        case .miguDirect: return "酷我直连（免限流完整版）"
         case .gdNetease: return "网易云 VIP 解锁（无损/320k）"
-        case .bilibiliAudio: return "哔哩哔哩原声（WBI 直连兜底）"
+        case .bilibiliAudio: return "哔哩哔哩原声（全网直连兜底）"
         }
     }
 
     public var formatSubtitle: String {
         switch self {
-        case .gdJoox: return "内置多线路源 · 自动切换 JOOX/酷我/酷狗无损"
-        case .miguDirect: return "内置直连源 · 官方周杰伦全曲库，独立无拥堵"
-        case .gdNetease: return "内置免费源 · 解锁网易云 VIP 完整版"
-        case .bilibiliAudio: return "内置直连源 · WBI 签名防风控 + 高码率原声"
+        case .gdJoox: return "内置无损源 · JOOX 原版 FLAC/320K，智能节流防 429"
+        case .miguDirect: return "内置直连源 · 酷我官方曲库完整版，独立通道零拥堵"
+        case .gdNetease: return "内置解锁源 · 网易云曲目直连解锁完整版"
+        case .bilibiliAudio: return "内置高稳源 · 全站直搜 + 免 412 直链 + 多节点容灾"
         }
     }
 

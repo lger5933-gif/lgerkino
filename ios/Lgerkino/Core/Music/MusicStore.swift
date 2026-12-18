@@ -114,6 +114,7 @@ public final class MusicStore: ObservableObject {
     private func seedMissingBuiltinPluginsIfNeeded() {
         let dismissed = document.dismissedBuiltinPluginIDs ?? []
         let existingIDs = Set(document.plugins.map(\.id))
+        var changed = false
         var toInsert: [MusicPluginRecord] = []
         for kind in BuiltinMusicSourceKind.allCases {
             if !existingIDs.contains(kind.pluginID) && !dismissed.contains(kind.pluginID) {
@@ -122,6 +123,23 @@ public final class MusicStore: ObservableObject {
         }
         if !toInsert.isEmpty {
             document.plugins.insert(contentsOf: toInsert, at: 0)
+            changed = true
+        }
+        // Silently refresh legacy default names of built-in plugins (never overwriting user-renamed entries).
+        let legacyDefaults: [BuiltinMusicSourceKind: Set<String>] = [
+            .gdJoox: ["全网无损曲库（JOOX / 酷我 / 酷狗）", "JOOX 无损曲库（内置）"],
+            .miguDirect: ["咪咕直连（周杰伦 / 华语原版）"],
+            .bilibiliAudio: ["哔哩哔哩原声（WBI 直连兜底）", "哔哩哔哩原声（内置兜底）"]
+        ]
+        for idx in document.plugins.indices {
+            if let kind = document.plugins[idx].builtinKind,
+               let oldNames = legacyDefaults[kind],
+               oldNames.contains(document.plugins[idx].name) {
+                document.plugins[idx].name = kind.defaultName
+                changed = true
+            }
+        }
+        if changed {
             persist()
         }
     }
@@ -426,11 +444,50 @@ public final class MusicStore: ObservableObject {
                 return candidate
             }
         }
-        let cacheURL = autoCacheFileURL(for: track)
-        if fm.fileExists(atPath: cacheURL.path) {
-            return cacheURL
+        if let cachedURL = existingValidAutoCacheURL(for: track) {
+            return cachedURL
         }
         return nil
+    }
+
+    public func removeAutoCache(for track: MusicTrack) {
+        let stem = Self.stableHash(track.id)
+        for ext in Self.autoCacheExtensions {
+            let candidate = autoCacheDirectory.appendingPathComponent("\(stem).\(ext)")
+            if fm.fileExists(atPath: candidate.path) {
+                try? fm.removeItem(at: candidate)
+            }
+        }
+    }
+
+    private static let autoCacheExtensions: [String] = ["flac", "mp3", "m4a", "mp4", "aac", "audio"]
+
+    private func existingValidAutoCacheURL(for track: MusicTrack) -> URL? {
+        let stem = Self.stableHash(track.id)
+        for ext in Self.autoCacheExtensions {
+            let candidate = autoCacheDirectory.appendingPathComponent("\(stem).\(ext)")
+            guard fm.fileExists(atPath: candidate.path) else { continue }
+            let size = (try? candidate.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            if size >= 250_000 {
+                return candidate
+            }
+            // Automatically evict truncated or HTML-error poisoned cache entries.
+            try? fm.removeItem(at: candidate)
+        }
+        return nil
+    }
+
+    nonisolated private static func inferredAudioExtension(url: URL, contentType: String?) -> String {
+        let ext = url.pathExtension.lowercased()
+        if ["flac", "mp3", "m4a", "mp4", "aac"].contains(ext) {
+            return ext
+        }
+        let ct = (contentType ?? "").lowercased()
+        if ct.contains("flac") { return "flac" }
+        if ct.contains("mpeg") || ct.contains("mp3") { return "mp3" }
+        if ct.contains("video/mp4") { return "mp4" }
+        if ct.contains("audio/mp4") || ct.contains("aac") || ct.contains("m4a") { return "m4a" }
+        return "mp3"
     }
 
     public func saveDownloadedTrack(_ track: MusicTrack, from remoteURL: URL, headers: [String: String]) async throws -> MusicTrack {
@@ -465,15 +522,35 @@ public final class MusicStore: ObservableObject {
     public func cacheStreamInBackground(track: MusicTrack, url: URL, headers: [String: String]) {
         let limitMB = document.config.autoCacheLimitMB
         guard limitMB > 0, !url.isFileURL else { return }
-        let dest = autoCacheFileURL(for: track)
-        guard !fm.fileExists(atPath: dest.path) else { return }
+        guard existingValidAutoCacheURL(for: track) == nil else { return }
         let cacheDir = autoCacheDirectory
+        let stem = Self.stableHash(track.id)
 
         Task.detached(priority: .utility) {
             var req = URLRequest(url: url, timeoutInterval: 45)
             headers.forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
-            guard let (tmp, _) = try? await URLSession.shared.download(for: req) else { return }
+            guard let (tmp, resp) = try? await URLSession.shared.download(for: req) else { return }
             let localFM = FileManager.default
+            defer {
+                if localFM.fileExists(atPath: tmp.path) {
+                    try? localFM.removeItem(at: tmp)
+                }
+            }
+            if let http = resp as? HTTPURLResponse {
+                guard (200...299).contains(http.statusCode) else { return }
+                let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+                if ct.hasPrefix("text/") || ct.contains("html") || ct.contains("json") || ct.contains("xml") {
+                    return
+                }
+            }
+            let fileSize = (try? tmp.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            guard fileSize >= 250_000 else { return }
+
+            let ext = Self.inferredAudioExtension(
+                url: url,
+                contentType: (resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type")
+            )
+            let dest = cacheDir.appendingPathComponent("\(stem).\(ext)")
             try? localFM.removeItem(at: dest)
             try? localFM.moveItem(at: tmp, to: dest)
             Self.pruneAutoCacheDirectory(cacheDir, maxBytes: Int64(limitMB) * 1024 * 1024)
@@ -489,10 +566,6 @@ public final class MusicStore: ObservableObject {
         if let files = try? fm.contentsOfDirectory(at: autoCacheDirectory, includingPropertiesForKeys: nil) {
             for f in files { try? fm.removeItem(at: f) }
         }
-    }
-
-    private func autoCacheFileURL(for track: MusicTrack) -> URL {
-        autoCacheDirectory.appendingPathComponent("\(Self.stableHash(track.id)).audio")
     }
 
     private static func directorySize(at dir: URL) -> Int64 {

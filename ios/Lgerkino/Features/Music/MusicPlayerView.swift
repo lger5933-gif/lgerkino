@@ -30,7 +30,10 @@ struct MusicPlayerView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let isWideLandscape = geo.size.width > geo.size.height && geo.size.width >= 680
+            let isLandscape = geo.size.width > geo.size.height
+            let isWideLandscape = isLandscape && geo.size.width >= 680
+            let isCompactLandscape = isLandscape && !isWideLandscape
+            let isPadPortrait = !isLandscape && geo.size.width >= 600
 
             ZStack {
                 PaperListeningCanvasBackground(palette: palette)
@@ -48,7 +51,13 @@ struct MusicPlayerView: View {
                     )
                     .transition(.opacity)
                 } else if isWideLandscape {
-                    iPadGalleryStage(size: geo.size)
+                    iPadLandscapeGalleryStage(size: geo.size)
+                        .transition(.opacity)
+                } else if isCompactLandscape {
+                    compactLandscapeGalleryStage(size: geo.size)
+                        .transition(.opacity)
+                } else if isPadPortrait {
+                    iPadPortraitGalleryStage(size: geo.size)
                         .transition(.opacity)
                 } else {
                     iPhoneGalleryStage(size: geo.size)
@@ -77,17 +86,13 @@ struct MusicPlayerView: View {
         }
     }
 
-    // MARK: - Silent Broadsheet Top Rule (Zero "FM" or Small Cluttered Text; Swipe Down -> Tools, Swipe Left -> Discover)
+    // MARK: - Silent Top Gesture Zone (Clean Uncluttered Canvas; Swipe Down -> Tools, Swipe Left -> Discover)
 
-    private func broadsheetTopTrim(horizontalPad: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            BroadsheetDoubleRule(palette: palette, heavyFirst: true)
-                .padding(.horizontal, horizontalPad)
-        }
-        .padding(.top, 14)
-        .padding(.bottom, 12)
-        .contentShape(Rectangle())
-        .gesture(playerAreaNavigationGesture)
+    private func broadsheetTopTrim(height: CGFloat = 16) -> some View {
+        Color.clear
+            .frame(height: height)
+            .contentShape(Rectangle())
+            .gesture(playerAreaNavigationGesture)
     }
 
     /// Unified non-carousel navigation gesture: Swipe Down -> Drawer, Swipe Up -> Playlist, Swipe Left -> Discover.
@@ -111,16 +116,17 @@ struct MusicPlayerView: View {
             }
     }
 
-    // MARK: - iPhone Portrait Broadsheet Stage
+    // MARK: - iPhone Portrait Listening Room Stage
 
     private func iPhoneGalleryStage(size: CGSize) -> some View {
-        let sleeveSide = min(size.width * 0.64, size.height * 0.36, 282)
+        let sleeveSide = min(size.width * 0.64, size.height * 0.35, 276)
         let horizontalPad: CGFloat = 26
+        let lyricStageHeight = min(132, max(92, size.height * 0.165))
 
         return VStack(spacing: 0) {
-            broadsheetTopTrim(horizontalPad: horizontalPad)
+            broadsheetTopTrim(height: 14)
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
 
             // Isolated 120Hz silky physical vinyl carousel (deterministic track matching, zero clock re-renders)
             VinylAlbumCarousel(
@@ -157,13 +163,12 @@ struct MusicPlayerView: View {
                     onOpenDrawer()
                 }
             )
-            .frame(height: sleeveSide + 34)
+            .frame(height: sleeveSide + 32)
 
-            Spacer(minLength: 16)
+            Spacer(minLength: 10)
 
-            // Grounded Vintage Broadsheet Lower Control Console
+            // Grounded Editorial Lower Control Console (no horizontal dividers; expanded serene multi-line lyrics)
             VStack(spacing: 0) {
-                // Editorial serif headline + Hanko vermilion seal heart
                 HStack(alignment: .center, spacing: 12) {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(coordinator.currentTrack?.title ?? "轻点播放开始听歌")
@@ -186,12 +191,17 @@ struct MusicPlayerView: View {
                 }
                 .padding(.horizontal, horizontalPad)
 
-                // Whispered active lyric in editorial serif italic (isolated 16Hz clock observer)
+                // Expanded multi-line editorial serif lyrics stage (isolated 16Hz clock observer)
                 FloatingLyricWhisperView(
                     lyrics: coordinator.lyrics,
                     lyricOffset: coordinator.lyricTimeOffset,
                     clock: coordinator.clock,
-                    palette: palette
+                    palette: palette,
+                    alignment: .leading,
+                    maxLinesCount: 4,
+                    stageHeight: lyricStageHeight,
+                    activeFontSize: 15.5,
+                    secondaryFontSize: 13.5
                 ) {
                     KinoHaptics.shared.selection()
                     withAnimation(.easeInOut(duration: 0.24)) {
@@ -199,11 +209,7 @@ struct MusicPlayerView: View {
                     }
                 }
                 .padding(.horizontal, horizontalPad)
-                .padding(.top, 10)
-
-                BroadsheetDoubleRule(palette: palette, heavyFirst: false)
-                    .padding(.horizontal, horizontalPad)
-                    .padding(.top, 12)
+                .padding(.top, 12)
 
                 // Braun Vernier precision scrubber (isolated 16Hz clock observer)
                 VernierProgressBarView(
@@ -212,7 +218,7 @@ struct MusicPlayerView: View {
                     onSeek: { coordinator.seek(to: $0) }
                 )
                 .padding(.horizontal, horizontalPad)
-                .padding(.top, 10)
+                .padding(.top, 8)
 
                 // Primary Mechanical Play/Pause Anchor
                 BraunTactilePlayButton(
@@ -223,13 +229,13 @@ struct MusicPlayerView: View {
                 ) {
                     coordinator.togglePlayPause()
                 }
-                .padding(.top, 14)
+                .padding(.top, 12)
 
                 // Quiet vintage paper crease at bottom edge (zero clutter; swipe up -> Playlist)
                 Capsule()
                     .fill(palette.hairline.opacity(1.2))
                     .frame(width: 34, height: 2.5)
-                    .padding(.top, 18)
+                    .padding(.top, 16)
                     .padding(.bottom, 10)
             }
             .contentShape(Rectangle())
@@ -237,16 +243,18 @@ struct MusicPlayerView: View {
         }
     }
 
-    // MARK: - iPad Landscape Vintage Broadsheet Stage
+    // MARK: - iPad Portrait Listening Room Stage (Balanced Archival Proportions)
 
-    private func iPadGalleryStage(size: CGSize) -> some View {
-        let sleeveSide = min(size.height * 0.44, size.width * 0.27, 304)
-        let framePad = max(36, size.width * 0.05)
+    private func iPadPortraitGalleryStage(size: CGSize) -> some View {
+        let sleeveSide = min(size.width * 0.44, size.height * 0.33, 344)
+        let consoleWidth = min(size.width - 80, 520)
+        let lyricStageHeight = min(182, max(128, size.height * 0.16))
+        let customSpan = min(size.width * 0.62, sleeveSide * 1.62)
 
         return VStack(spacing: 0) {
-            broadsheetTopTrim(horizontalPad: framePad)
+            broadsheetTopTrim(height: 18)
 
-            Spacer(minLength: 12)
+            Spacer(minLength: 14)
 
             VinylAlbumCarousel(
                 prevTrack: coordinator.previousPreviewTrack,
@@ -256,7 +264,8 @@ struct MusicPlayerView: View {
                 sleeveSide: sleeveSide,
                 containerWidth: size.width,
                 palette: palette,
-                isWideLandscape: true,
+                isWideLandscape: false,
+                customPageSpan: customSpan,
                 onTapCover: {
                     KinoHaptics.shared.selection()
                     withAnimation(.easeInOut(duration: 0.24)) {
@@ -282,39 +291,24 @@ struct MusicPlayerView: View {
                     onOpenDrawer()
                 }
             )
-            .frame(height: sleeveSide + 34)
+            .frame(height: sleeveSide + 40)
 
-            Spacer(minLength: 14)
+            Spacer(minLength: 20)
 
-            // Grounded broadsheet console centered gracefully on wide iPad canvas
             VStack(spacing: 0) {
-                FloatingLyricWhisperView(
-                    lyrics: coordinator.lyrics,
-                    lyricOffset: coordinator.lyricTimeOffset,
-                    clock: coordinator.clock,
-                    palette: palette,
-                    alignment: .center
-                ) {
-                    KinoHaptics.shared.selection()
-                    withAnimation(.easeInOut(duration: 0.24)) {
-                        showingLyrics = true
-                    }
-                }
-                .padding(.bottom, 10)
-
                 HStack(alignment: .center, spacing: 14) {
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 6) {
                         Text(coordinator.currentTrack?.title ?? "轻点播放开始听歌")
-                            .font(.system(size: 24, weight: .bold, design: .serif))
+                            .font(.system(size: 27, weight: .bold, design: .serif))
                             .tracking(-0.2)
                             .foregroundStyle(palette.textPrimary)
                             .lineLimit(1)
-                        Text(coordinator.currentTrack?.artistDisplay ?? "")
+                        Text(artistSubtitle)
                             .font(.system(size: 14.5, weight: .regular, design: .serif))
                             .foregroundStyle(palette.textSecondary)
                             .lineLimit(1)
                     }
-                    Spacer(minLength: 14)
+                    Spacer(minLength: 12)
                     HandDrawnHeartButton(
                         isLiked: coordinator.currentTrack.map { store.isFavorite($0) } ?? false,
                         palette: palette
@@ -323,36 +317,307 @@ struct MusicPlayerView: View {
                     }
                 }
 
-                BroadsheetDoubleRule(palette: palette, heavyFirst: false)
-                    .padding(.top, 10)
+                FloatingLyricWhisperView(
+                    lyrics: coordinator.lyrics,
+                    lyricOffset: coordinator.lyricTimeOffset,
+                    clock: coordinator.clock,
+                    palette: palette,
+                    alignment: .leading,
+                    maxLinesCount: 5,
+                    stageHeight: lyricStageHeight,
+                    activeFontSize: 17,
+                    secondaryFontSize: 14.5
+                ) {
+                    KinoHaptics.shared.selection()
+                    withAnimation(.easeInOut(duration: 0.24)) {
+                        showingLyrics = true
+                    }
+                }
+                .padding(.top, 16)
 
                 VernierProgressBarView(
                     clock: coordinator.clock,
                     palette: palette,
                     onSeek: { coordinator.seek(to: $0) }
                 )
-                .padding(.top, 10)
+                .padding(.top, 12)
 
                 BraunTactilePlayButton(
                     isPlaying: coordinator.isPlaying,
                     isBuffering: coordinator.isBuffering,
                     palette: palette,
-                    size: 60
+                    size: 66
                 ) {
                     coordinator.togglePlayPause()
                 }
-                .padding(.top, 12)
+                .padding(.top, 16)
 
                 Capsule()
                     .fill(palette.hairline.opacity(1.2))
                     .frame(width: 38, height: 2.5)
-                    .padding(.top, 14)
-                    .padding(.bottom, 10)
+                    .padding(.top, 20)
+                    .padding(.bottom, 12)
             }
-            .frame(maxWidth: min(size.width * 0.50, 480))
+            .frame(maxWidth: consoleWidth)
             .contentShape(Rectangle())
             .gesture(playerAreaNavigationGesture)
         }
+    }
+
+    // MARK: - iPad Landscape Two-Column Concert Listening Room Stage
+
+    private func iPadLandscapeGalleryStage(size: CGSize) -> some View {
+        let spreadWidth = min(size.width - 56, 1140)
+        let colGap: CGFloat = spreadWidth >= 900 ? 36 : 22
+        let leftWidth = min(max(290, spreadWidth * 0.49), 560)
+        let rightWidth = min(max(270, spreadWidth - leftWidth - colGap), 460)
+        let sleeveSide = min(size.height * 0.47, leftWidth * 0.58, 336)
+        let lyricStageHeight = min(216, max(128, size.height * 0.27))
+
+        return VStack(spacing: 0) {
+            broadsheetTopTrim(height: 16)
+
+            Spacer(minLength: 8)
+
+            HStack(alignment: .center, spacing: colGap) {
+                // Left Archival Vinyl Gallery (clipped with soft horizontal mist fade so adjacent sleeves never cross into right console)
+                VinylAlbumCarousel(
+                    prevTrack: coordinator.previousPreviewTrack,
+                    currentTrack: coordinator.currentTrack,
+                    nextTrack: coordinator.nextPreviewTrack,
+                    isPlaying: coordinator.isPlaying,
+                    sleeveSide: sleeveSide,
+                    containerWidth: leftWidth,
+                    palette: palette,
+                    isWideLandscape: true,
+                    customPageSpan: sleeveSide * 1.40,
+                    onTapCover: {
+                        KinoHaptics.shared.selection()
+                        withAnimation(.easeInOut(duration: 0.24)) {
+                            showingLyrics = true
+                        }
+                    },
+                    onLongPressCover: {
+                        KinoHaptics.shared.tap()
+                        onOpenDrawer()
+                    },
+                    onNext: {
+                        coordinator.nextTrack(userInitiated: true)
+                    },
+                    onPrevious: {
+                        coordinator.previousTrack()
+                    },
+                    onSwipeUp: {
+                        KinoHaptics.shared.selection()
+                        onOpenPlaylist()
+                    },
+                    onSwipeDown: {
+                        KinoHaptics.shared.selection()
+                        onOpenDrawer()
+                    }
+                )
+                .frame(width: leftWidth, height: sleeveSide + 44)
+                .clipped()
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: .black, location: 0.08),
+                            .init(color: .black, location: 0.92),
+                            .init(color: .clear, location: 1.0)
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+
+                // Right Serene Editorial Console (Title + Expanded Multi-Line Lyrics + Scrubber + Play Anchor)
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .center, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(coordinator.currentTrack?.title ?? "轻点播放开始听歌")
+                                .font(.system(size: 27, weight: .bold, design: .serif))
+                                .tracking(-0.2)
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(2)
+                            Text(artistSubtitle)
+                                .font(.system(size: 14.5, weight: .regular, design: .serif))
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 10)
+                        HandDrawnHeartButton(
+                            isLiked: coordinator.currentTrack.map { store.isFavorite($0) } ?? false,
+                            palette: palette
+                        ) {
+                            coordinator.toggleLikeCurrentTrack()
+                        }
+                    }
+
+                    FloatingLyricWhisperView(
+                        lyrics: coordinator.lyrics,
+                        lyricOffset: coordinator.lyricTimeOffset,
+                        clock: coordinator.clock,
+                        palette: palette,
+                        alignment: .leading,
+                        maxLinesCount: 5,
+                        stageHeight: lyricStageHeight,
+                        activeFontSize: 17,
+                        secondaryFontSize: 14.5
+                    ) {
+                        KinoHaptics.shared.selection()
+                        withAnimation(.easeInOut(duration: 0.24)) {
+                            showingLyrics = true
+                        }
+                    }
+                    .padding(.top, 18)
+
+                    VernierProgressBarView(
+                        clock: coordinator.clock,
+                        palette: palette,
+                        onSeek: { coordinator.seek(to: $0) }
+                    )
+                    .padding(.top, 14)
+
+                    HStack {
+                        Spacer()
+                        BraunTactilePlayButton(
+                            isPlaying: coordinator.isPlaying,
+                            isBuffering: coordinator.isBuffering,
+                            palette: palette,
+                            size: 62
+                        ) {
+                            coordinator.togglePlayPause()
+                        }
+                        Spacer()
+                    }
+                    .padding(.top, 14)
+                }
+                .frame(width: rightWidth)
+                .contentShape(Rectangle())
+                .gesture(playerAreaNavigationGesture)
+            }
+            .frame(maxWidth: spreadWidth)
+
+            Spacer(minLength: 8)
+
+            Capsule()
+                .fill(palette.hairline.opacity(1.2))
+                .frame(width: 38, height: 2.5)
+                .padding(.bottom, 12)
+                .contentShape(Rectangle())
+                .gesture(playerAreaNavigationGesture)
+        }
+    }
+
+    // MARK: - Compact Landscape Stage (iPhone Landscape / Narrow iPad Split View)
+
+    private func compactLandscapeGalleryStage(size: CGSize) -> some View {
+        let leftWidth = size.width * 0.44
+        let sleeveSide = min(size.height * 0.56, leftWidth * 0.62, 196)
+        let lyricStageHeight = min(98, max(64, size.height * 0.25))
+
+        return HStack(alignment: .center, spacing: 18) {
+            VinylAlbumCarousel(
+                prevTrack: coordinator.previousPreviewTrack,
+                currentTrack: coordinator.currentTrack,
+                nextTrack: coordinator.nextPreviewTrack,
+                isPlaying: coordinator.isPlaying,
+                sleeveSide: sleeveSide,
+                containerWidth: leftWidth,
+                palette: palette,
+                isWideLandscape: true,
+                customPageSpan: sleeveSide * 1.38,
+                onTapCover: {
+                    KinoHaptics.shared.selection()
+                    withAnimation(.easeInOut(duration: 0.24)) {
+                        showingLyrics = true
+                    }
+                },
+                onLongPressCover: {
+                    KinoHaptics.shared.tap()
+                    onOpenDrawer()
+                },
+                onNext: { coordinator.nextTrack(userInitiated: true) },
+                onPrevious: { coordinator.previousTrack() },
+                onSwipeUp: {
+                    KinoHaptics.shared.selection()
+                    onOpenPlaylist()
+                },
+                onSwipeDown: {
+                    KinoHaptics.shared.selection()
+                    onOpenDrawer()
+                }
+            )
+            .frame(width: leftWidth, height: sleeveSide + 24)
+            .clipped()
+
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(coordinator.currentTrack?.title ?? "轻点播放开始听歌")
+                            .font(.system(size: 20, weight: .bold, design: .serif))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
+                        Text(artistSubtitle)
+                            .font(.system(size: 12.5, weight: .regular, design: .serif))
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                    HandDrawnHeartButton(
+                        isLiked: coordinator.currentTrack.map { store.isFavorite($0) } ?? false,
+                        palette: palette
+                    ) {
+                        coordinator.toggleLikeCurrentTrack()
+                    }
+                }
+
+                FloatingLyricWhisperView(
+                    lyrics: coordinator.lyrics,
+                    lyricOffset: coordinator.lyricTimeOffset,
+                    clock: coordinator.clock,
+                    palette: palette,
+                    alignment: .leading,
+                    maxLinesCount: 3,
+                    stageHeight: lyricStageHeight,
+                    activeFontSize: 14,
+                    secondaryFontSize: 12.5
+                ) {
+                    KinoHaptics.shared.selection()
+                    withAnimation(.easeInOut(duration: 0.24)) {
+                        showingLyrics = true
+                    }
+                }
+                .padding(.top, 8)
+
+                VernierProgressBarView(
+                    clock: coordinator.clock,
+                    palette: palette,
+                    onSeek: { coordinator.seek(to: $0) }
+                )
+                .padding(.top, 6)
+
+                HStack {
+                    Spacer()
+                    BraunTactilePlayButton(
+                        isPlaying: coordinator.isPlaying,
+                        isBuffering: coordinator.isBuffering,
+                        palette: palette,
+                        size: 52
+                    ) {
+                        coordinator.togglePlayPause()
+                    }
+                    Spacer()
+                }
+                .padding(.top, 6)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.trailing, 22)
+            .contentShape(Rectangle())
+            .gesture(playerAreaNavigationGesture)
+        }
+        .padding(.leading, 12)
     }
 
     private var artistSubtitle: String {
@@ -366,7 +631,7 @@ struct MusicPlayerView: View {
     }
 }
 
-// MARK: - Isolated 16Hz Whispered Active Lyric Row (Editorial Serif Italic)
+// MARK: - Isolated 16Hz Multi-Line Editorial Lyric Stage (Serif Italic + Soft Vertical Mist Fade)
 
 private struct FloatingLyricWhisperView: View {
     let lyrics: MusicLyricDocument
@@ -374,38 +639,114 @@ private struct FloatingLyricWhisperView: View {
     @ObservedObject var clock: MusicPlaybackClock
     let palette: MusicCanvasPalette
     var alignment: HorizontalAlignment = .leading
+    var maxLinesCount: Int = 4
+    var stageHeight: CGFloat = 112
+    var activeFontSize: CGFloat = 15.5
+    var secondaryFontSize: CGFloat = 13.5
     let onTap: () -> Void
 
-    private var activeLineText: String? {
-        let effectiveTime = clock.currentTime + lyricOffset
-        guard let idx = lyrics.activeLineIndex(at: effectiveTime),
-              lyrics.lines.indices.contains(idx) else {
-            return nil
+    private var activeIndex: Int? {
+        let effectiveTime = max(0, clock.currentTime + lyricOffset)
+        return lyrics.activeLineIndex(at: effectiveTime)
+    }
+
+    private var visibleIndices: [Int] {
+        let total = lyrics.lines.count
+        guard total > 0 else { return [] }
+        let count = max(1, min(maxLinesCount, total))
+        guard let active = activeIndex else {
+            return Array(0..<count)
         }
-        return lyrics.lines[idx].text
+        let idealStart = active > 0 ? active - 1 : 0
+        let maxStart = max(0, total - count)
+        let start = min(idealStart, maxStart)
+        let end = min(total, start + count)
+        return Array(start..<end)
     }
 
     var body: some View {
-        HStack {
-            if alignment == .center { Spacer(minLength: 0) }
-            if let text = activeLineText, !text.isEmpty {
-                Text(text)
-                    .font(.system(size: 13.5, weight: .regular, design: .serif).italic())
-                    .foregroundStyle(palette.textSecondary.opacity(0.86))
-                    .lineLimit(1)
-                    .id(text)
-                    .transition(.opacity.combined(with: .offset(y: 4)))
+        let indices = visibleIndices
+        let currentActive = activeIndex
+        let textAlignment: TextAlignment = (alignment == .center) ? .center : .leading
+        let frameAlignment: Alignment = (alignment == .center) ? .center : .leading
+
+        VStack(alignment: alignment, spacing: 7) {
+            if indices.isEmpty {
+                Color.clear
             } else {
-                Text(" ")
-                    .font(.system(size: 13.5, design: .serif))
-                    .opacity(0)
+                ForEach(indices, id: \.self) { lineIdx in
+                    let line = lyrics.lines[lineIdx]
+                    let isActive = (currentActive == lineIdx)
+                    let isIntroPreview = (currentActive == nil && lineIdx == 0)
+
+                    VStack(alignment: alignment, spacing: 2.5) {
+                        Text(line.text)
+                            .font(
+                                .system(
+                                    size: isActive ? activeFontSize : secondaryFontSize,
+                                    weight: isActive ? .medium : .regular,
+                                    design: .serif
+                                )
+                                .italic()
+                            )
+                            .foregroundStyle(rowColor(lineIdx: lineIdx, activeIdx: currentActive, isIntroPreview: isIntroPreview))
+                            .multilineTextAlignment(textAlignment)
+                            .lineLimit(isActive ? 2 : 1)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        if isActive, let trans = line.translation, !trans.isEmpty, maxLinesCount >= 4 {
+                            Text(trans)
+                                .font(.system(size: max(11.5, secondaryFontSize - 1.5), weight: .regular, design: .serif))
+                                .foregroundStyle(palette.textSecondary.opacity(0.68))
+                                .multilineTextAlignment(textAlignment)
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: frameAlignment)
+                    .transition(.opacity.combined(with: .offset(y: 4)))
+                }
             }
-            if alignment == .leading || alignment == .center { Spacer(minLength: 0) }
         }
-        .frame(height: 20)
+        .frame(maxWidth: .infinity, minHeight: stageHeight, maxHeight: stageHeight, alignment: .center)
+        .clipped()
+        .mask(
+            LinearGradient(
+                stops: [
+                    .init(color: .black.opacity(0.85), location: 0.0),
+                    .init(color: .black, location: 0.10),
+                    .init(color: .black, location: 0.82),
+                    .init(color: .clear, location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        )
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
-        .animation(.easeOut(duration: 0.24), value: activeLineText)
+        .animation(.easeInOut(duration: 0.30), value: currentActive)
+    }
+
+    private func rowColor(lineIdx: Int, activeIdx: Int?, isIntroPreview: Bool) -> Color {
+        if let active = activeIdx {
+            if lineIdx == active {
+                return palette.textPrimary.opacity(0.93)
+            }
+            if lineIdx < active {
+                return palette.textTertiary.opacity(0.52)
+            }
+            let ahead = lineIdx - active
+            if ahead == 1 {
+                return palette.textSecondary.opacity(0.62)
+            }
+            if ahead == 2 {
+                return palette.textTertiary.opacity(0.42)
+            }
+            return palette.textTertiary.opacity(0.26)
+        }
+        if isIntroPreview {
+            return palette.textSecondary.opacity(0.76)
+        }
+        return palette.textTertiary.opacity(lineIdx == 1 ? 0.48 : 0.30)
     }
 }
 
@@ -420,6 +761,7 @@ private struct VinylAlbumCarousel: View {
     let containerWidth: CGFloat
     let palette: MusicCanvasPalette
     let isWideLandscape: Bool
+    var customPageSpan: CGFloat? = nil
     let onTapCover: () -> Void
     let onLongPressCover: () -> Void
     let onNext: () -> Void
@@ -436,7 +778,10 @@ private struct VinylAlbumCarousel: View {
     @State private var isCommitting: Bool = false
 
     private var pageSpan: CGFloat {
-        isWideLandscape ? (sleeveSide * 1.44) : (containerWidth * 0.86)
+        if let customPageSpan, customPageSpan > 0 {
+            return customPageSpan
+        }
+        return isWideLandscape ? (sleeveSide * 1.44) : (containerWidth * 0.86)
     }
 
     var body: some View {
@@ -641,7 +986,7 @@ struct MusicLyricView: View {
         let activeIdx = coordinator.lyrics.activeLineIndex(at: effectiveTime)
 
         GeometryReader { geo in
-            let isTwoColumnSpread = geo.size.width >= 720
+            let isTwoColumnSpread = geo.size.width >= 880 || (geo.size.width >= 740 && geo.size.width > geo.size.height)
             let isCenteredWideSingle = geo.size.width >= 560 && !isTwoColumnSpread
 
             ZStack {

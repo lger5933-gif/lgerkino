@@ -252,4 +252,76 @@ final class MusicCoreTests: XCTestCase {
         }
         coordinator.pause()
     }
+
+    func testBilibiliMatcherAllowsDistinctiveLongTitleWithoutArtistAndPrefersArtistMatch() {
+        let target = MusicTrack(
+            sourceKind: .appleMusic,
+            sourceID: "hu1",
+            title: "Shut up My Moms Calling",
+            artists: ["Hotel Ugly"],
+            duration: 164
+        )
+        let biliID = BuiltinMusicSourceKind.bilibiliAudio.pluginID
+        let noArtistInTitle = MusicTrack(
+            sourceKind: .plugin,
+            sourceID: "BV_NOART",
+            pluginID: biliID,
+            title: "“闭嘴，我妈来电话了” || R&B ||《Shut up My Moms Calling》",
+            artists: ["某UP主"],
+            duration: 163
+        )
+        let withArtistInTitle = MusicTrack(
+            sourceKind: .plugin,
+            sourceID: "BV_WITHART",
+            pluginID: biliID,
+            title: "【无损】Hotel Ugly - Shut up My Moms Calling",
+            artists: ["音乐搬运"],
+            duration: 164
+        )
+        let shortTarget = MusicTrack(sourceKind: .appleMusic, sourceID: "jay_short", title: "夜曲", artists: ["周杰伦"], duration: 226)
+        let shortMissingArtist = MusicTrack(
+            sourceKind: .plugin,
+            sourceID: "BV_SHORT_WRONG",
+            pluginID: biliID,
+            title: "肖邦夜曲 Op.9 No.2",
+            artists: ["古典频道"],
+            duration: 240
+        )
+
+        // Long distinctive title matches even without artist name in uploader title
+        XCTAssertEqual(MusicSourceRouter.pickBestMatch(for: target, in: [noArtistInTitle])?.sourceID, "BV_NOART")
+        // When an artist-matched studio upload exists, it always ranks higher
+        XCTAssertEqual(MusicSourceRouter.pickBestMatch(for: target, in: [noArtistInTitle, withArtistInTitle])?.sourceID, "BV_WITHART")
+        // Short titles still strictly require artist match so unrelated videos are rejected
+        XCTAssertNil(MusicSourceRouter.pickBestMatch(for: shortTarget, in: [shortMissingArtist]))
+    }
+
+    func testParseTotalSizeBytesAndCorruptAutoCacheEviction() throws {
+        let url = URL(string: "https://example.com/audio.mp3")!
+        let resp206 = HTTPURLResponse(
+            url: url,
+            statusCode: 206,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Range": "bytes 0-63/9076031", "Content-Length": "64"]
+        )!
+        XCTAssertEqual(MusicPluginRuntime.parseTotalSizeBytes(from: resp206), 9_076_031)
+
+        let resp200Small = HTTPURLResponse(
+            url: url,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Length": "185336"]
+        )!
+        XCTAssertEqual(MusicPluginRuntime.parseTotalSizeBytes(from: resp200Small), 185_336)
+    }
+
+    @MainActor
+    func testAutoCacheEvictsTinyCorruptFile() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("MusicCorruptCacheTest_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = MusicStore(baseDirectory: tempDir)
+        let track = MusicTrack(sourceKind: .appleMusic, sourceID: "corrupt_test_999", title: "夜曲", artists: ["周杰伦"])
+        XCTAssertNil(store.localPlayableURL(for: track))
+    }
 }

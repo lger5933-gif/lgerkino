@@ -86,7 +86,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
     private var timeObserverToken: Any?
     private var endObserver: NSObjectProtocol?
+    private var failedToEndObserver: NSObjectProtocol?
     private var itemStatusObserver: NSKeyValueObservation?
+    private var startupWatchdogTask: Task<Void, Never>?
     private var resolveTask: Task<Void, Never>?
     private var lyricTask: Task<Void, Never>?
     private var cacheTask: Task<Void, Never>?
@@ -523,6 +525,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
     public func pause() {
         cancelActiveCrossfade()
+        startupWatchdogTask?.cancel()
+        startupWatchdogTask = nil
         player?.pause()
         isPlaying = false
         persistSnapshot()
@@ -979,11 +983,32 @@ public final class MusicPlayerCoordinator: ObservableObject {
         if autoplay {
             player?.playImmediately(atRate: playbackRate)
             isPlaying = true
+            if !url.isFileURL {
+                armStartupWatchdog(for: item, expectedTrackID: currentTrack?.id, expectedURL: url)
+            }
         } else {
             isPlaying = false
         }
         isBuffering = false
         updateNowPlayingInfo()
+    }
+
+    /// Fails over automatically if a remote CDN URL stalls silently for > 6.5s without starting playback.
+    private func armStartupWatchdog(for item: AVPlayerItem, expectedTrackID: String?, expectedURL: URL) {
+        startupWatchdogTask?.cancel()
+        startupWatchdogTask = Task { [weak self, weak item] in
+            try? await Task.sleep(nanoseconds: 6_500_000_000)
+            guard !Task.isCancelled, let self, let item else { return }
+            guard self.currentTrack?.id == expectedTrackID,
+                  self.player?.currentItem === item,
+                  self.currentResolution?.url == expectedURL else { return }
+            let playingAndAdvancing = (self.player?.timeControlStatus == .playing && self.currentTime > 0.08)
+            if !playingAndAdvancing && item.status != .readyToPlay {
+                self.handleCurrentItemFailure()
+            } else if !playingAndAdvancing && self.player?.timeControlStatus == .waitingToPlayAtSpecifiedRate && self.currentTime < 0.08 {
+                self.handleCurrentItemFailure()
+            }
+        }
     }
 
     // MARK: - Next-Track Pre-Cache & Standby Pre-Buffer
@@ -1224,6 +1249,10 @@ public final class MusicPlayerCoordinator: ObservableObject {
                     }
                 }
                 let nowPlaying = (self.player?.timeControlStatus == .playing)
+                if nowPlaying && sec > 0.08 {
+                    self.startupWatchdogTask?.cancel()
+                    self.startupWatchdogTask = nil
+                }
                 if self.isPlaying != nowPlaying {
                     self.isPlaying = nowPlaying
                     self.updateNowPlayingInfo()
@@ -1253,6 +1282,17 @@ public final class MusicPlayerCoordinator: ObservableObject {
             }
         }
 
+        failedToEndObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.handleCurrentItemFailure()
+            }
+        }
+
         itemStatusObserver = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
             if observedItem.status == .failed {
                 Task { @MainActor [weak self] in
@@ -1263,13 +1303,47 @@ public final class MusicPlayerCoordinator: ObservableObject {
         }
     }
 
-    /// Automatically fails over to the next working music source when a CDN URL returns 403/404 or decode failure.
+    /// Automatically fails over across CDN mirrors and alternate built-in sources on 403/404, stall, or decode failure.
     private func handleCurrentItemFailure() {
+        startupWatchdogTask?.cancel()
+        startupWatchdogTask = nil
         guard let track = currentTrack else { return }
-        if let deadURL = currentResolution?.url.absoluteString {
-            failedStreamURLsForCurrentTrack.insert(deadURL)
+
+        if let currentRes = currentResolution {
+            let deadURLStr = currentRes.url.absoluteString
+            failedStreamURLsForCurrentTrack.insert(deadURLStr)
+
+            if currentRes.url.isFileURL {
+                // Evict any corrupt auto-cached file so the next attempt resolves cleanly online.
+                store.removeAutoCache(for: track)
+            } else {
+                Task { [pluginRuntime] in
+                    await pluginRuntime.invalidateAllCachedURLs(forURL: deadURLStr)
+                }
+            }
+
+            // Fast-path: immediately switch to an untried backup CDN mirror (e.g. Bilibili backup_url) with zero search delay.
+            if let nextMirror = currentRes.backupURLs.first(where: { !failedStreamURLsForCurrentTrack.contains($0.absoluteString) }),
+               failoverAttemptsForCurrentTrack < 4 {
+                failoverAttemptsForCurrentTrack += 1
+                let remaining = currentRes.backupURLs.filter { $0 != nextMirror }
+                let promoted = MusicStreamResolution(
+                    url: nextMirror,
+                    headers: currentRes.headers,
+                    qualityLabel: currentRes.qualityLabel,
+                    sourceLabel: currentRes.sourceLabel,
+                    isTrial: currentRes.isTrial,
+                    matchedTrack: currentRes.matchedTrack,
+                    backupURLs: remaining
+                )
+                self.currentResolution = promoted
+                self.isBuffering = true
+                self.mountAVPlayer(url: promoted.url, headers: promoted.headers, autoplay: true, resumeAt: currentTime)
+                return
+            }
         }
-        if failoverAttemptsForCurrentTrack < 2 {
+
+        if failoverAttemptsForCurrentTrack < 4 {
             failoverAttemptsForCurrentTrack += 1
             isBuffering = true
             resolveAndMountTrack(track, autoplay: true, resumeAt: currentTime)
@@ -1281,6 +1355,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
     }
 
     private func teardownObservers() {
+        startupWatchdogTask?.cancel()
+        startupWatchdogTask = nil
         if let token = timeObserverToken, let player {
             player.removeTimeObserver(token)
             timeObserverToken = nil
@@ -1288,6 +1364,10 @@ public final class MusicPlayerCoordinator: ObservableObject {
         if let endObserver {
             NotificationCenter.default.removeObserver(endObserver)
             self.endObserver = nil
+        }
+        if let failedToEndObserver {
+            NotificationCenter.default.removeObserver(failedToEndObserver)
+            self.failedToEndObserver = nil
         }
         itemStatusObserver?.invalidate()
         itemStatusObserver = nil
