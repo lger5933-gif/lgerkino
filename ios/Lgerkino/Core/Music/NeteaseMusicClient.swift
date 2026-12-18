@@ -221,7 +221,7 @@ public final class NeteaseMusicClient: ObservableObject {
                 id: "netease_pl_\(idNum)",
                 title: isLiked ? "我喜欢的音乐" : name,
                 subtitle: isLiked ? "\(count) 首 · 网易云" : "\(count) 首",
-                coverURL: Self.httpsURL(item["coverImgUrl"] as? String),
+                coverURL: MusicArtworkURLNormalizer.upgradeToHD(item["coverImgUrl"] as? String),
                 sourceKind: .netease,
                 remoteID: String(idNum),
                 trackCount: count,
@@ -265,7 +265,7 @@ public final class NeteaseMusicClient: ObservableObject {
             throw NeteaseMusicError.invalidResponse
         }
         let name = (pl["name"] as? String) ?? "网易云歌单"
-        let cover = Self.httpsURL(pl["coverImgUrl"] as? String)
+        let cover = MusicArtworkURLNormalizer.upgradeToHD(pl["coverImgUrl"] as? String)
         let totalCount = Self.intValue(pl["trackCount"]) ?? 0
 
         var tracks: [MusicTrack] = []
@@ -551,9 +551,7 @@ public final class NeteaseMusicClient: ObservableObject {
         let artists = rawArtists.compactMap { $0["name"] as? String }
         let albumObj = (item["al"] as? [String: Any]) ?? (item["album"] as? [String: Any])
         let albumName = (albumObj?["name"] as? String) ?? ""
-        let artURL = httpsURL(albumObj?["picUrl"] as? String).map { url -> String in
-            url.contains("?") ? url : "\(url)?param=600y600"
-        }
+        let artURL = MusicArtworkURLNormalizer.upgradeToHD(albumObj?["picUrl"] as? String)
         let dtMs = (item["dt"] as? NSNumber)?.doubleValue ?? (item["duration"] as? NSNumber)?.doubleValue ?? 0
         return MusicTrack(
             sourceKind: .netease,

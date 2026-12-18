@@ -18,6 +18,7 @@ public struct MusicStoreDocument: Codable, Sendable {
     public var lastWasPrivateFM: Bool
     public var dismissedBuiltinPluginIDs: Set<String>?
     public var lyricOffsets: [String: Double]?
+    public var sourcePolicyVersion: Int?
 
     public static let empty = MusicStoreDocument(
         playlists: [],
@@ -32,7 +33,8 @@ public struct MusicStoreDocument: Codable, Sendable {
         lastPlaybackPosition: 0,
         lastWasPrivateFM: false,
         dismissedBuiltinPluginIDs: [],
-        lyricOffsets: [:]
+        lyricOffsets: [:],
+        sourcePolicyVersion: 2
     )
 }
 
@@ -102,7 +104,12 @@ public final class MusicStore: ObservableObject {
         try? fm.createDirectory(at: feedCacheDirectory, withIntermediateDirectories: true)
 
         if let data = try? Data(contentsOf: documentURL),
-           let decoded = try? JSONDecoder().decode(MusicStoreDocument.self, from: data) {
+           var decoded = try? JSONDecoder().decode(MusicStoreDocument.self, from: data) {
+            decoded.playlists = decoded.playlists.map { $0.upgradingArtworkToHD() }
+            decoded.favoriteTracks = decoded.favoriteTracks.map { $0.upgradingArtworkToHD() }
+            decoded.historyTracks = decoded.historyTracks.map { $0.upgradingArtworkToHD() }
+            decoded.downloadedTracks = decoded.downloadedTracks.map { $0.upgradingArtworkToHD() }
+            decoded.lastQueue = decoded.lastQueue.map { $0.upgradingArtworkToHD() }
             self.document = decoded
         } else {
             self.document = .empty
@@ -127,9 +134,10 @@ public final class MusicStore: ObservableObject {
         }
         // Silently refresh legacy default names of built-in plugins (never overwriting user-renamed entries).
         let legacyDefaults: [BuiltinMusicSourceKind: Set<String>] = [
-            .gdJoox: ["全网无损曲库（JOOX / 酷我 / 酷狗）", "JOOX 无损曲库（内置）"],
-            .miguDirect: ["咪咕直连（周杰伦 / 华语原版）"],
-            .bilibiliAudio: ["哔哩哔哩原声（WBI 直连兜底）", "哔哩哔哩原声（内置兜底）"]
+            .gdJoox: ["全网无损曲库（JOOX / 酷我 / 酷狗）", "JOOX 无损曲库（内置）", "JOOX 无损曲库（智能防限流）"],
+            .miguDirect: ["咪咕直连（周杰伦 / 华语原版）", "酷我直连（免限流完整版）"],
+            .gdNetease: ["网易云 VIP 解锁（无损/320k）"],
+            .bilibiliAudio: ["哔哩哔哩原声（WBI 直连兜底）", "哔哩哔哩原声（内置兜底）", "哔哩哔哩原声（全网直连兜底）"]
         ]
         for idx in document.plugins.indices {
             if let kind = document.plugins[idx].builtinKind,
@@ -138,6 +146,25 @@ public final class MusicStore: ObservableObject {
                 document.plugins[idx].name = kind.defaultName
                 changed = true
             }
+        }
+        // One-time migration to Lossless-First + 2-Fallback policy: disable noisy/useless sources by default.
+        if (document.sourcePolicyVersion ?? 0) < 2 {
+            for idx in document.plugins.indices {
+                if MusicSourceFilter.isUselessPlugin(document.plugins[idx]) && document.plugins[idx].isEnabled {
+                    document.plugins[idx].isEnabled = false
+                }
+            }
+            document.plugins.sort { lhs, rhs in
+                let lt = MusicSourceFilter.tier(for: lhs)
+                let rt = MusicSourceFilter.tier(for: rhs)
+                if lt != rt { return lt < rt }
+                let lp = lhs.builtinKind?.priorityRank ?? 50
+                let rp = rhs.builtinKind?.priorityRank ?? 50
+                if lp != rp { return lp < rp }
+                return lhs.addedAt < rhs.addedAt
+            }
+            document.sourcePolicyVersion = 2
+            changed = true
         }
         if changed {
             persist()
@@ -184,8 +211,13 @@ public final class MusicStore: ObservableObject {
 
     public func loadDiscoverSnapshot() -> MusicDiscoverFeedSnapshot? {
         let url = feedCacheDirectory.appendingPathComponent("discover_snapshot_v1.json")
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(MusicDiscoverFeedSnapshot.self, from: data)
+        guard let data = try? Data(contentsOf: url),
+              var snap = try? JSONDecoder().decode(MusicDiscoverFeedSnapshot.self, from: data) else { return nil }
+        snap.dailyTracks = snap.dailyTracks.map { $0.upgradingArtworkToHD() }
+        snap.appleTopSongs = snap.appleTopSongs.map { $0.upgradingArtworkToHD() }
+        snap.appleNewAlbums = snap.appleNewAlbums.map { $0.upgradingArtworkToHD() }
+        snap.neteaseChartTracks = snap.neteaseChartTracks.map { $0.upgradingArtworkToHD() }
+        return snap
     }
 
     public func saveDiscoverSnapshot(_ snapshot: MusicDiscoverFeedSnapshot) {
@@ -199,8 +231,9 @@ public final class MusicStore: ObservableObject {
 
     public func loadCachedNeteasePlaylists() -> [MusicPlaylist]? {
         let url = feedCacheDirectory.appendingPathComponent("netease_playlists_v1.json")
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode([MusicPlaylist].self, from: data)
+        guard let data = try? Data(contentsOf: url),
+              let lists = try? JSONDecoder().decode([MusicPlaylist].self, from: data) else { return nil }
+        return lists.map { $0.upgradingArtworkToHD() }
     }
 
     public func saveCachedNeteasePlaylists(_ playlists: [MusicPlaylist]) {
@@ -214,8 +247,10 @@ public final class MusicStore: ObservableObject {
 
     public func loadCachedPlaylistTracks(playlistID: String) -> CachedPlaylistTracksEnvelope? {
         let url = feedCacheDirectory.appendingPathComponent("pl_\(Self.stableHash(playlistID)).json")
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(CachedPlaylistTracksEnvelope.self, from: data)
+        guard let data = try? Data(contentsOf: url),
+              var env = try? JSONDecoder().decode(CachedPlaylistTracksEnvelope.self, from: data) else { return nil }
+        env.tracks = env.tracks.map { $0.upgradingArtworkToHD() }
+        return env
     }
 
     public func saveCachedPlaylistTracks(playlistID: String, tracks: [MusicTrack]) {
@@ -269,6 +304,33 @@ public final class MusicStore: ObservableObject {
     public func clearHistory() {
         document.historyTracks.removeAll()
         persist()
+    }
+
+    /// Backfills upgraded >= 600x600 HD cover artwork into persisted favorites/history/queue records.
+    public func updateTrackArtwork(trackID: String, artworkURL: String) {
+        guard let hdURL = MusicArtworkURLNormalizer.upgradeToHD(artworkURL), !hdURL.isEmpty else { return }
+        var changed = false
+        for idx in document.favoriteTracks.indices where document.favoriteTracks[idx].id == trackID {
+            if MusicArtworkURLNormalizer.shouldUpgrade(existing: document.favoriteTracks[idx].artworkURL, with: hdURL) {
+                document.favoriteTracks[idx].artworkURL = hdURL
+                changed = true
+            }
+        }
+        for idx in document.historyTracks.indices where document.historyTracks[idx].id == trackID {
+            if MusicArtworkURLNormalizer.shouldUpgrade(existing: document.historyTracks[idx].artworkURL, with: hdURL) {
+                document.historyTracks[idx].artworkURL = hdURL
+                changed = true
+            }
+        }
+        for idx in document.lastQueue.indices where document.lastQueue[idx].id == trackID {
+            if MusicArtworkURLNormalizer.shouldUpgrade(existing: document.lastQueue[idx].artworkURL, with: hdURL) {
+                document.lastQueue[idx].artworkURL = hdURL
+                changed = true
+            }
+        }
+        if changed {
+            persist()
+        }
     }
 
     // MARK: - Playlists

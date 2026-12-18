@@ -8,6 +8,18 @@ public struct AppleMusicAlbumCard: Identifiable, Codable, Hashable, Sendable {
     public let artist: String
     public let artworkURL: String
     public let releaseDate: String
+
+    public func upgradingArtworkToHD() -> AppleMusicAlbumCard {
+        let upgraded = MusicArtworkURLNormalizer.upgradeToHD(artworkURL) ?? artworkURL
+        guard upgraded != artworkURL else { return self }
+        return AppleMusicAlbumCard(
+            id: id,
+            title: title,
+            artist: artist,
+            artworkURL: upgraded,
+            releaseDate: releaseDate
+        )
+    }
 }
 
 public actor AppleMusicCatalogClient {
@@ -87,10 +99,7 @@ public actor AppleMusicCatalogClient {
     // MARK: - Parsers
 
     public static func upscaleArtwork(_ raw: String?) -> String? {
-        guard let raw, !raw.isEmpty else { return nil }
-        return raw
-            .replacingOccurrences(of: "100x100bb", with: "600x600bb")
-            .replacingOccurrences(of: "200x200bb", with: "600x600bb")
+        MusicArtworkURLNormalizer.upgradeToHD(raw)
     }
 
     public static func parseRSSTopSongs(data: Data) -> [MusicTrack] {

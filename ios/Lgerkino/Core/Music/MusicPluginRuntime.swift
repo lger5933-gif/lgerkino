@@ -10,6 +10,7 @@ public actor MusicPluginRuntime {
     private var urlCache: [String: (expiresAt: Date, resolution: MusicStreamResolution)] = [:]
     private var lyricCache: [String: (expiresAt: Date, doc: MusicLyricDocument)] = [:]
     private var sourceCooldownUntil: [String: Date] = [:]
+    private var pluginFailureStreak: [String: Int] = [:]
     private var gdStudioGlobalCooldownUntil: Date?
     private var lastGDStudioRequestAt: Date?
     private var cachedBiliCookie: String?
@@ -29,6 +30,19 @@ public actor MusicPluginRuntime {
 
     private func markCooldown(_ sourceKey: String, seconds: TimeInterval = 30) {
         sourceCooldownUntil[sourceKey] = Date().addingTimeInterval(seconds)
+    }
+
+    private func recordPluginOutcome(pluginID: String, succeeded: Bool) {
+        if succeeded {
+            pluginFailureStreak[pluginID] = 0
+            sourceCooldownUntil.removeValue(forKey: "plugin_cb|\(pluginID)")
+        } else {
+            let next = (pluginFailureStreak[pluginID] ?? 0) + 1
+            pluginFailureStreak[pluginID] = next
+            if next >= 2 {
+                markCooldown("plugin_cb|\(pluginID)", seconds: 120)
+            }
+        }
     }
 
     private func isGDStudioCoolingDown() -> Bool {
@@ -202,6 +216,9 @@ public actor MusicPluginRuntime {
                    rec.name == "自定义音源脚本" || rec.name == entryURL.deletingPathExtension().lastPathComponent {
                     rec.name = manifestName
                 }
+                if MusicSourceFilter.isUselessPlugin(rec) {
+                    rec.isEnabled = false
+                }
                 imported.append(rec)
             }
             if !imported.isEmpty {
@@ -254,13 +271,17 @@ public actor MusicPluginRuntime {
         let cleanPreferred = preferredName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let detectedName = (cleanPreferred?.isEmpty == false ? cleanPreferred! : nil)
             ?? extractPluginName(from: scriptBody, sourceURL: sourceURL)
-        return MusicPluginRecord(
+        var record = MusicPluginRecord(
             name: detectedName,
             sourceURL: sourceURL,
             scriptBody: scriptBody,
             isEnabled: true,
             isLXFormat: isLX
         )
+        if MusicSourceFilter.isUselessPlugin(record) {
+            record.isEnabled = false
+        }
+        return record
     }
 
     public static func extractPluginName(from body: String, sourceURL: String?) -> String {
@@ -310,6 +331,9 @@ public actor MusicPluginRuntime {
 
     public func search(keyword: String, plugin: MusicPluginRecord) async -> [MusicTrack] {
         guard plugin.isEnabled else { return [] }
+        if !plugin.isBuiltin && isCoolingDown("plugin_cb|\(plugin.id)") {
+            return []
+        }
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
 
@@ -342,16 +366,24 @@ public actor MusicPluginRuntime {
         }
 
         if !tracks.isEmpty {
+            if !plugin.isBuiltin {
+                recordPluginOutcome(pluginID: plugin.id, succeeded: true)
+            }
             searchCache[cacheKey] = (Date().addingTimeInterval(300), tracks)
             if searchCache.count > 80 {
                 searchCache.removeAll(keepingCapacity: true)
             }
+        } else if !plugin.isBuiltin && !plugin.isLXFormat {
+            recordPluginOutcome(pluginID: plugin.id, succeeded: false)
         }
         return tracks
     }
 
     public func resolveMediaURL(track: MusicTrack, quality: MusicAudioQuality, plugin: MusicPluginRecord) async -> MusicStreamResolution? {
         guard plugin.isEnabled else { return nil }
+        if !plugin.isBuiltin && isCoolingDown("plugin_cb|\(plugin.id)") {
+            return nil
+        }
 
         let cacheKey = "\(plugin.id)|\(track.sourceID)|\(quality.rawValue)"
         if let cached = urlCache[cacheKey], cached.expiresAt > Date() {
@@ -388,10 +420,15 @@ public actor MusicPluginRuntime {
         }
 
         if let resolved {
+            if !plugin.isBuiltin {
+                recordPluginOutcome(pluginID: plugin.id, succeeded: true)
+            }
             urlCache[cacheKey] = (Date().addingTimeInterval(480), resolved)
             if urlCache.count > 80 {
                 urlCache.removeAll(keepingCapacity: true)
             }
+        } else if !plugin.isBuiltin {
+            recordPluginOutcome(pluginID: plugin.id, succeeded: false)
         }
         return resolved
     }
@@ -577,12 +614,10 @@ public actor MusicPluginRuntime {
             let album = (item["album"] as? String) ?? ""
             let picID = Self.stringValue(item["pic_id"]) ?? ""
             var artwork: String?
-            if picID.hasPrefix("http://") {
-                artwork = "https://" + picID.dropFirst("http://".count)
-            } else if picID.hasPrefix("https://") {
-                artwork = picID
+            if picID.hasPrefix("http://") || picID.hasPrefix("https://") || picID.hasPrefix("//") {
+                artwork = MusicArtworkURLNormalizer.upgradeToHD(picID)
             } else if source == "joox" && !picID.isEmpty {
-                artwork = "https://image.joox.com/JOOXcover/0/\(picID)/500"
+                artwork = "https://image.joox.com/JOOXcover/0/\(picID)/1000"
             }
 
             return MusicTrack(
@@ -753,12 +788,14 @@ public actor MusicPluginRuntime {
                 .filter { !$0.isEmpty }
             let album = Self.stripHTMLTagsAndEntities((item["ALBUM"] as? String) ?? "")
 
+            // Prefer square album cover (`web_albumpic_short`, upgraded to 500px + async >=800px enrichment)
+            // over `hts_MVPIC` (blurry 16:9 MV screenshot).
             var artwork: String?
-            if let mvPic = item["hts_MVPIC"] as? String, !mvPic.isEmpty {
-                artwork = mvPic.hasPrefix("http://") ? "https://" + mvPic.dropFirst("http://".count) : mvPic
-            } else if let shortPic = item["web_albumpic_short"] as? String, !shortPic.isEmpty {
+            if let shortPic = item["web_albumpic_short"] as? String, !shortPic.isEmpty {
                 let path = shortPic.hasPrefix("/") ? String(shortPic.dropFirst()) : shortPic
-                artwork = "https://img4.kuwo.cn/star/albumcover/\(path)"
+                artwork = MusicArtworkURLNormalizer.upgradeToHD("https://img4.kuwo.cn/star/albumcover/\(path)")
+            } else if let mvPic = item["hts_MVPIC"] as? String, !mvPic.isEmpty {
+                artwork = MusicArtworkURLNormalizer.upgradeToHD(mvPic)
             }
 
             return MusicTrack(
@@ -766,13 +803,13 @@ public actor MusicPluginRuntime {
                 sourceKind: .plugin,
                 sourceID: rid,
                 pluginID: plugin.id,
-                pluginName: "酷我直连",
+                pluginName: "酷我无损直连",
                 title: title,
                 artists: artists,
                 album: album,
                 duration: durationSec,
                 artworkURL: artwork,
-                qualityTag: "320K"
+                qualityTag: "无损/320K"
             )
         }
     }
@@ -783,7 +820,15 @@ public actor MusicPluginRuntime {
         sourceLabel: String
     ) async -> MusicStreamResolution? {
         guard !isCoolingDown("kuwo_direct"), !track.sourceID.isEmpty else { return nil }
-        let bitrateLadder: [String] = (quality == .standard) ? ["128kmp3"] : ["320kmp3", "128kmp3"]
+        let bitrateLadder: [String]
+        switch quality {
+        case .hires, .lossless:
+            bitrateLadder = ["2000kflac", "320kmp3", "128kmp3"]
+        case .exhigh, .higher:
+            bitrateLadder = ["320kmp3", "128kmp3"]
+        case .standard:
+            bitrateLadder = ["128kmp3"]
+        }
         let hosts = ["https://mobi.kuwo.cn/mobi.s", "https://nmobi.kuwo.cn/mobi.s"]
         let avNativeFormats: Set<String> = ["mp3", "aac", "m4a", "flac", "mp4"]
 
@@ -975,12 +1020,7 @@ public actor MusicPluginRuntime {
             }
 
             let author = (item["author"] as? String) ?? ""
-            var pic = (item["pic"] as? String) ?? ""
-            if pic.hasPrefix("//") {
-                pic = "https:" + pic
-            } else if pic.hasPrefix("http://") {
-                pic = "https://" + pic.dropFirst("http://".count)
-            }
+            let pic = MusicArtworkURLNormalizer.upgradeToHD(item["pic"] as? String)
 
             return MusicTrack(
                 sourceKind: .plugin,
@@ -991,7 +1031,7 @@ public actor MusicPluginRuntime {
                 artists: author.isEmpty ? [] : [author],
                 album: "哔哩哔哩",
                 duration: durationSec,
-                artworkURL: pic.isEmpty ? nil : pic,
+                artworkURL: pic,
                 qualityTag: "原声"
             )
         }
@@ -1410,7 +1450,7 @@ public actor MusicPluginRuntime {
             guard !idVal.isEmpty, let title = item["title"] as? String, !title.isEmpty else { return nil }
             let artist = (item["artist"] as? String) ?? ""
             let album = (item["album"] as? String) ?? ""
-            let art = item["artwork"] as? String
+            let art = MusicArtworkURLNormalizer.upgradeToHD(item["artwork"] as? String)
             let urlStr = item["url"] as? String
             let dur = (item["duration"] as? NSNumber)?.doubleValue ?? 0
             let extraJSON: String? = (try? JSONSerialization.data(withJSONObject: item))
@@ -1638,7 +1678,165 @@ public actor MusicPluginRuntime {
     }
 }
 
-// MARK: - Smart Multi-Source Fallback Router & Anti-Cover Matcher
+// MARK: - Lossless-First Source Filtering & Tiering Policy
+
+public enum MusicSourceFilter {
+    /// Max lossless primary plugin sources queried in Stage 1 (alongside native NetEase FLAC).
+    public static let maxLosslessPrimaryPlugins = 2
+    /// Max reliable fallback sources queried in Stage 2 only when Stage 1 misses.
+    public static let maxFallbackPlugins = 2
+
+    public struct RoutingPlan: Sendable {
+        public let losslessPrimary: [MusicPluginRecord]
+        public let reliableFallbacks: [MusicPluginRecord]
+        public let neteaseVIPUnlock: MusicPluginRecord?
+        public let lxUnlockers: [MusicPluginRecord]
+        public let blocked: [MusicPluginRecord]
+
+        public var allActiveSearchPlugins: [MusicPluginRecord] {
+            losslessPrimary + reliableFallbacks
+        }
+    }
+
+    private static let uselessSourceKeywords: [String] = [
+        "喜马拉雅", "ximalaya", "听书", "有声", "播客", "podcast", "小宇宙", "xiaoyuzhou",
+        "电台", "广播", "radio", "铃声", "抖音", "douyin", "快手", "kuaishou", "tiktok",
+        "5sing", "唱吧", "全民k歌", "猫耳", "missevan", "漫播", "荔枝", "蜻蜓", "企鹅fm",
+        "youtube", "youtu.be", "soundcloud", "audiomack", "bandcamp",
+        "bilibili", "b站", "哔哩", "acfun", "a站", "短视频", "直播", "相声", "评书", "小说"
+    ]
+
+    private static let losslessSourceKeywords: [String] = [
+        "无损", "flac", "hi-res", "hires", "lossless", "sq",
+        "joox", "qq", "小秋", "网易", "netease", "小芸",
+        "酷我", "kuwo", "小蜗", "酷狗", "kugou", "小枸", "咪咕", "migu",
+        "apple", "tidal", "qobuz"
+    ]
+
+    /// True for noisy, video-based, non-music, audiobook, podcast, radio, or low-reliability sources
+    /// that should be blocked by default so playback/search never wastes requests on them.
+    public static func isUselessPlugin(_ plugin: MusicPluginRecord) -> Bool {
+        if let builtin = plugin.builtinKind {
+            return builtin == .bilibiliAudio
+        }
+        let haystack = "\(plugin.name) \(plugin.sourceURL ?? "")".lowercased()
+        return uselessSourceKeywords.contains { haystack.contains($0) }
+    }
+
+    /// True when the source is lossless-capable (FLAC / Hi-Res studio catalog).
+    public static func isLosslessCapable(_ plugin: MusicPluginRecord) -> Bool {
+        if let builtin = plugin.builtinKind {
+            return builtin.sourceTier == .losslessPrimary
+        }
+        if isUselessPlugin(plugin) { return false }
+        let haystack = "\(plugin.name) \(plugin.sourceURL ?? "")".lowercased()
+        if losslessSourceKeywords.contains(where: { haystack.contains($0) }) {
+            return true
+        }
+        let bodyLower = plugin.scriptBody.prefix(4000).lowercased()
+        return bodyLower.contains("flac") || bodyLower.contains("super") || bodyLower.contains("lossless")
+    }
+
+    public static func tier(for plugin: MusicPluginRecord) -> MusicSourceTier {
+        if let builtin = plugin.builtinKind {
+            return builtin.sourceTier
+        }
+        if isUselessPlugin(plugin) {
+            return .blocked
+        }
+        return isLosslessCapable(plugin) ? .losslessPrimary : .reliableFallback
+    }
+
+    public static func roleBadge(for plugin: MusicPluginRecord) -> String {
+        if let builtin = plugin.builtinKind {
+            return builtin.roleBadge
+        }
+        switch tier(for: plugin) {
+        case .losslessPrimary: return "无损优先"
+        case .reliableFallback: return "兜底源"
+        case .blocked: return "已屏蔽"
+        }
+    }
+
+    /// Selects a lean, lossless-first routing plan:
+    /// - Lossless primary sources first (up to `maxLosslessPrimaryPlugins`)
+    /// - 1–2 reliable fallbacks (`maxFallbackPlugins`)
+    /// - All useless, non-music, disabled, or excess sources blocked/skipped.
+    public static func selectRoutingPlan(from plugins: [MusicPluginRecord]) -> RoutingPlan {
+        var blocked: [MusicPluginRecord] = []
+        var neteaseVIP: MusicPluginRecord?
+        var lxCandidates: [MusicPluginRecord] = []
+        var searchableCandidates: [MusicPluginRecord] = []
+
+        for plugin in plugins {
+            guard plugin.isEnabled else {
+                blocked.append(plugin)
+                continue
+            }
+            if isUselessPlugin(plugin) {
+                blocked.append(plugin)
+                continue
+            }
+            if plugin.builtinKind == .gdNetease {
+                neteaseVIP = plugin
+                continue
+            }
+            if plugin.isLXFormat {
+                lxCandidates.append(plugin)
+                continue
+            }
+            searchableCandidates.append(plugin)
+        }
+
+        // Order lossless primary sources ahead of fallbacks, preserving built-in priority rank.
+        searchableCandidates.sort { lhs, rhs in
+            let lt = tier(for: lhs)
+            let rt = tier(for: rhs)
+            if lt != rt { return lt < rt }
+            let lp = lhs.builtinKind?.priorityRank ?? 50
+            let rp = rhs.builtinKind?.priorityRank ?? 50
+            if lp != rp { return lp < rp }
+            return lhs.addedAt < rhs.addedAt
+        }
+
+        var primary: [MusicPluginRecord] = []
+        var fallbacks: [MusicPluginRecord] = []
+
+        for plugin in searchableCandidates {
+            if tier(for: plugin) == .losslessPrimary && primary.count < maxLosslessPrimaryPlugins {
+                primary.append(plugin)
+            } else if fallbacks.count < maxFallbackPlugins {
+                fallbacks.append(plugin)
+            } else {
+                blocked.append(plugin)
+            }
+        }
+
+        let activeLX = Array(lxCandidates.prefix(maxFallbackPlugins))
+        if lxCandidates.count > maxFallbackPlugins {
+            blocked.append(contentsOf: lxCandidates.dropFirst(maxFallbackPlugins))
+        }
+
+        return RoutingPlan(
+            losslessPrimary: primary,
+            reliableFallbacks: fallbacks,
+            neteaseVIPUnlock: neteaseVIP,
+            lxUnlockers: activeLX,
+            blocked: blocked
+        )
+    }
+
+    public static func prioritizedSearchPlugins(from plugins: [MusicPluginRecord]) -> [MusicPluginRecord] {
+        selectRoutingPlan(from: plugins).allActiveSearchPlugins
+    }
+
+    public static func isLosslessQualityLabel(_ label: String) -> Bool {
+        let up = label.uppercased()
+        return up.contains("FLAC") || up.contains("HI-RES") || up.contains("HIRES") || up.contains("无损") || up.contains("ALAC")
+    }
+}
+
+// MARK: - Smart Lossless-First Fallback Router & Anti-Cover Matcher
 
 @MainActor
 public final class MusicSourceRouter {
@@ -1659,13 +1857,15 @@ public final class MusicSourceRouter {
         self.store = store
     }
 
-    /// Resolves the best playable full-length URL for any track with parallel multi-source racing & automatic failover:
+    /// Resolves the best playable full-length URL with strict lossless priority + 1–2 reliable fallbacks:
     /// 1. Offline downloaded / local imported / auto-cached file (instant 0ms)
     /// 2. Direct stream URL (CloudDrive / WebDAV)
-    /// 3. Native NetEase stream (auto-unlocks via GD NetEase / LX plugins if VIP/grey/30s trial)
+    /// 3. Direct NetEase native lossless stream (unlocks VIP via GD NetEase / LX if trial)
     /// 4. Direct Plugin / Built-in source track
-    /// 5. Parallel priority race across Migu Direct, GD Multi-Backend (JOOX/Kuwo/Kugou), User Scripts & Bilibili WBI Audio
-    /// 6. Last-resort preview fallback (30s NetEase / Apple preview)
+    /// 5. Stage 1 — Lossless Primary Race (Native NetEase FLAC + Lossless Primary plugins e.g. JOOX)
+    /// 6. Stage 2 — 1–2 Reliable Fallbacks ONLY if Stage 1 missed (e.g. Kuwo Direct FLAC/320K, GD NetEase VIP)
+    ///    Useless / noisy / excess sources are blocked and never queried.
+    /// 7. Last-resort preview fallback (30s NetEase / Apple preview)
     public func resolvePlayableStream(
         for track: MusicTrack,
         quality: MusicAudioQuality,
@@ -1695,22 +1895,23 @@ public final class MusicSourceRouter {
             )
         }
 
+        let plan = MusicSourceFilter.selectRoutingPlan(from: store.plugins)
         var trialFallback: MusicStreamResolution?
 
-        // 3. Direct NetEase track -> try native first; unlock VIP via GD NetEase / LX if trial
+        // 3. Direct NetEase track -> try native lossless first; unlock VIP via GD NetEase / LX if trial
         if track.sourceKind == .netease {
             if let res = try? await netease.resolveStreamURL(songID: track.sourceID, quality: quality), isAllowed(res) {
                 if !res.isTrial {
                     return res
                 }
                 trialFallback = res
-                if let gdNetease = store.plugins.first(where: { $0.isEnabled && $0.builtinKind == .gdNetease }),
+                if let gdNetease = plan.neteaseVIPUnlock,
                    let unlocked = await pluginRuntime.unlockNeteaseDirect(songID: track.sourceID, quality: quality, plugin: gdNetease),
                    isAllowed(unlocked) {
                     return unlocked
                 }
             }
-            for lxPlugin in store.plugins where lxPlugin.isEnabled && lxPlugin.isLXFormat {
+            for lxPlugin in plan.lxUnlockers {
                 if let res = await pluginRuntime.resolveMediaURL(track: track, quality: quality, plugin: lxPlugin),
                    isAllowed(res) {
                     return res
@@ -1718,7 +1919,7 @@ public final class MusicSourceRouter {
             }
         }
 
-        // 4. Direct Plugin / Built-in source track (match by stable id OR legacy name)
+        // 4. Direct Plugin / Built-in source track (match by stable id OR legacy name; respect enabled status)
         if track.sourceKind == .plugin,
            let plugin = store.plugins.first(where: { $0.isEnabled && ($0.id == track.pluginID || $0.name == track.pluginID) }) {
             if !excludingURLs.isEmpty {
@@ -1730,178 +1931,220 @@ public final class MusicSourceRouter {
             }
         }
 
-        // 5. Smart cross-source parallel race (NetEase + JOOX + Kuwo Direct + User Scripts + Bilibili Direct Audio)
         let query = "\(track.title) \(track.artists.first ?? "")".trimmingCharacters(in: .whitespacesAndNewlines)
-        let targetNormalizedTitle = MusicTrack.normalizeToken(track.title)
         let runtime = self.pluginRuntime
         let ncmClient = self.netease
-        let enabledPlugins = store.plugins.filter { $0.isEnabled && !$0.isLXFormat && $0.builtinKind != .gdNetease }
-        let gdNeteasePlugin = store.plugins.first(where: { $0.isEnabled && $0.builtinKind == .gdNetease })
         let shouldRaceNetease = (track.sourceKind != .netease)
+        let preferLossless = (quality == .lossless || quality == .hires)
 
-        enum RaceOutcome: Sendable {
-            case studio(MusicStreamResolution)
-            case bilibili(MusicStreamResolution)
-            case trial(MusicStreamResolution)
-            case miss(isStudio: Bool)
-            case biliGraceExpired
+        enum StageOutcome: Sendable {
+            case resolved(MusicStreamResolution, isLossless: Bool)
+            case trial(MusicStreamResolution, matchedNeteaseID: String?)
+            case miss
+            case losslessGraceExpired
         }
 
-        let raceWinner: (best: MusicStreamResolution?, trial: MusicStreamResolution?) = await withTaskGroup(of: RaceOutcome.self) { group in
-            var studioTasksRemaining = 0
+        // 5. Stage 1 — Lossless Primary Race (Native NetEase + Lossless Primary plugins, e.g. JOOX FLAC)
+        var matchedNeteaseTrialTrack: MusicTrack?
+        let stage1: (best: MusicStreamResolution?, trial: MusicStreamResolution?, trialTrack: MusicTrack?) = await withTaskGroup(of: StageOutcome.self) { group in
+            var pendingCount = 0
 
             if shouldRaceNetease {
-                studioTasksRemaining += 1
+                pendingCount += 1
                 group.addTask {
                     guard let candidates = try? await ncmClient.searchTracks(keyword: query, limit: 8),
                           let best = Self.pickBestMatch(for: track, in: candidates),
                           let res = try? await ncmClient.resolveStreamURL(songID: best.sourceID, quality: quality) else {
-                        return .miss(isStudio: true)
+                        return .miss
                     }
                     if !res.isTrial && !excludingURLs.contains(res.url.absoluteString) {
                         if await runtime.verifyPlayableStream(url: res.url, headers: res.headers, allowTrial: false) {
-                            return .studio(MusicStreamResolution(
+                            let resolved = MusicStreamResolution(
                                 url: res.url,
                                 headers: res.headers,
                                 qualityLabel: res.qualityLabel,
                                 sourceLabel: "网易云匹配",
                                 isTrial: false,
                                 matchedTrack: best
-                            ))
+                            )
+                            return .resolved(resolved, isLossless: MusicSourceFilter.isLosslessQualityLabel(res.qualityLabel))
                         }
                     }
-                    if res.isTrial, let gdNeteasePlugin,
-                       let unlocked = await runtime.unlockNeteaseDirect(songID: best.sourceID, quality: quality, plugin: gdNeteasePlugin),
-                       !excludingURLs.contains(unlocked.url.absoluteString) {
-                        return .studio(MusicStreamResolution(
-                            url: unlocked.url,
-                            headers: unlocked.headers,
-                            qualityLabel: unlocked.qualityLabel,
-                            sourceLabel: unlocked.sourceLabel,
-                            isTrial: false,
-                            matchedTrack: best
-                        ))
-                    }
                     if !excludingURLs.contains(res.url.absoluteString) {
-                        return .trial(MusicStreamResolution(
+                        let trialRes = MusicStreamResolution(
                             url: res.url,
                             headers: res.headers,
                             qualityLabel: "网易云试听",
                             sourceLabel: "网易云",
                             isTrial: true,
                             matchedTrack: best
-                        ))
+                        )
+                        return .trial(trialRes, matchedNeteaseID: best.sourceID)
                     }
-                    return .miss(isStudio: true)
+                    return .miss
                 }
             }
 
-            for plugin in enabledPlugins {
-                let isBili = (plugin.builtinKind == .bilibiliAudio)
-                if !isBili { studioTasksRemaining += 1 }
+            for plugin in plan.losslessPrimary {
+                pendingCount += 1
                 group.addTask {
-                    var candidates = await runtime.search(keyword: query, plugin: plugin)
-                    var ranked = Self.filterAndRankCandidates(for: track, in: candidates)
-
-                    // For Bilibili, retry with lossless tag or bare distinctive title when primary query misses
-                    if isBili && ranked.isEmpty {
-                        let extraQueries: [String] = targetNormalizedTitle.count >= 6
-                            ? ["\(query) 无损", track.title]
-                            : ["\(query) 无损"]
-                        for extraQ in extraQueries where !Task.isCancelled {
-                            let more = await runtime.search(keyword: extraQ, plugin: plugin)
-                            candidates.append(contentsOf: more)
-                            ranked = Self.filterAndRankCandidates(for: track, in: candidates)
-                            if !ranked.isEmpty { break }
-                        }
+                    let candidates = await runtime.search(keyword: query, plugin: plugin)
+                    let ranked = Self.filterAndRankCandidates(for: track, in: candidates)
+                    if let res = await Self.resolveFirstValidCandidate(
+                        ranked: ranked,
+                        plugin: plugin,
+                        quality: quality,
+                        excludingURLs: excludingURLs,
+                        runtime: runtime
+                    ) {
+                        return .resolved(res, isLossless: MusicSourceFilter.isLosslessQualityLabel(res.qualityLabel))
                     }
-
-                    for cand in ranked.prefix(3) {
-                        if Task.isCancelled { return .miss(isStudio: !isBili) }
-                        if !excludingURLs.isEmpty {
-                            await runtime.invalidateCachedURL(for: cand, pluginID: plugin.id)
-                        }
-                        if let res = await runtime.resolveMediaURL(track: cand, quality: quality, plugin: plugin) {
-                            if !excludingURLs.contains(res.url.absoluteString) {
-                                return isBili ? .bilibili(res) : .studio(res)
-                            }
-                            // If primary URL was excluded, try any verified backup mirror from the same resolution
-                            for mirror in res.backupURLs where !excludingURLs.contains(mirror.absoluteString) {
-                                if await runtime.verifyPlayableStream(url: mirror, headers: res.headers, allowTrial: res.isTrial) {
-                                    let promoted = MusicStreamResolution(
-                                        url: mirror,
-                                        headers: res.headers,
-                                        qualityLabel: res.qualityLabel,
-                                        sourceLabel: res.sourceLabel,
-                                        isTrial: res.isTrial,
-                                        matchedTrack: res.matchedTrack,
-                                        backupURLs: res.backupURLs.filter { $0 != mirror }
-                                    )
-                                    return isBili ? .bilibili(promoted) : .studio(promoted)
-                                }
-                            }
-                        }
-                    }
-                    return .miss(isStudio: !isBili)
+                    return .miss
                 }
             }
 
-            var fallbackBili: MusicStreamResolution?
-            var fallbackTrial: MusicStreamResolution?
-            var biliGraceStarted = false
+            guard pendingCount > 0 else { return (nil, nil, nil) }
+
+            var bestLossy: MusicStreamResolution?
+            var stageTrial: MusicStreamResolution?
+            var stageTrialTrack: MusicTrack?
+            var graceStarted = false
 
             for await outcome in group {
                 switch outcome {
-                case .studio(let res):
-                    group.cancelAll()
-                    return (res, fallbackTrial)
-                case .bilibili(let res):
-                    if studioTasksRemaining <= 0 {
+                case .resolved(let res, let isLossless):
+                    pendingCount -= 1
+                    if isLossless || !preferLossless || pendingCount <= 0 {
                         group.cancelAll()
-                        return (res, fallbackTrial)
+                        return (res, stageTrial, stageTrialTrack)
                     }
-                    fallbackBili = res
-                    // Give studio sources a crisp 2.2s grace window to beat Bilibili; never stall playback waiting on slow APIs.
-                    if !biliGraceStarted {
-                        biliGraceStarted = true
+                    bestLossy = bestLossy ?? res
+                    // Give sibling lossless primary sources a 1.2s grace window so FLAC beats 320K.
+                    if !graceStarted {
+                        graceStarted = true
                         group.addTask {
-                            try? await Task.sleep(nanoseconds: 2_200_000_000)
-                            return .biliGraceExpired
+                            try? await Task.sleep(nanoseconds: 1_200_000_000)
+                            return .losslessGraceExpired
                         }
                     }
-                case .biliGraceExpired:
-                    if let bili = fallbackBili {
+                case .losslessGraceExpired:
+                    if let lossy = bestLossy {
                         group.cancelAll()
-                        return (bili, fallbackTrial)
+                        return (lossy, stageTrial, stageTrialTrack)
                     }
-                case .trial(let res):
-                    studioTasksRemaining -= 1
-                    fallbackTrial = fallbackTrial ?? res
-                    if studioTasksRemaining <= 0, let bili = fallbackBili {
+                case .trial(let res, _):
+                    pendingCount -= 1
+                    stageTrial = stageTrial ?? res
+                    stageTrialTrack = stageTrialTrack ?? res.matchedTrack
+                    if pendingCount <= 0, let lossy = bestLossy {
                         group.cancelAll()
-                        return (bili, fallbackTrial)
+                        return (lossy, stageTrial, stageTrialTrack)
                     }
-                case .miss(let isStudio):
-                    if isStudio {
-                        studioTasksRemaining -= 1
-                        if studioTasksRemaining <= 0, let bili = fallbackBili {
-                            group.cancelAll()
-                            return (bili, fallbackTrial)
-                        }
+                case .miss:
+                    pendingCount -= 1
+                    if pendingCount <= 0, let lossy = bestLossy {
+                        group.cancelAll()
+                        return (lossy, stageTrial, stageTrialTrack)
                     }
                 }
             }
-            return (fallbackBili, fallbackTrial)
+            return (bestLossy, stageTrial, stageTrialTrack)
         }
 
-        if let best = raceWinner.best {
+        if let best = stage1.best {
             return best
         }
-        if let t = raceWinner.trial {
+        if let t = stage1.trial {
             trialFallback = trialFallback ?? t
         }
+        matchedNeteaseTrialTrack = stage1.trialTrack
 
-        // 6. Last-resort preview fallback so playback fails gracefully only if literally every source has nothing
+        // 6. Stage 2 — 1–2 Reliable Fallbacks ONLY when lossless primary sources missed (e.g. Kuwo Direct FLAC/320K + GD NetEase VIP)
+        let gdNeteasePlugin = plan.neteaseVIPUnlock
+        let neteaseUnlockSongID: String? = (track.sourceKind == .netease) ? track.sourceID : matchedNeteaseTrialTrack?.sourceID
+        let stage2Winner: MusicStreamResolution? = await withTaskGroup(of: StageOutcome.self) { group in
+            var pendingCount = 0
+
+            if let gdNeteasePlugin, let songID = neteaseUnlockSongID {
+                pendingCount += 1
+                let matched = matchedNeteaseTrialTrack
+                group.addTask {
+                    if let unlocked = await runtime.unlockNeteaseDirect(songID: songID, quality: quality, plugin: gdNeteasePlugin),
+                       !excludingURLs.contains(unlocked.url.absoluteString) {
+                        let resolved = MusicStreamResolution(
+                            url: unlocked.url,
+                            headers: unlocked.headers,
+                            qualityLabel: unlocked.qualityLabel,
+                            sourceLabel: unlocked.sourceLabel,
+                            isTrial: false,
+                            matchedTrack: matched ?? unlocked.matchedTrack
+                        )
+                        return .resolved(resolved, isLossless: MusicSourceFilter.isLosslessQualityLabel(resolved.qualityLabel))
+                    }
+                    return .miss
+                }
+            }
+
+            for plugin in plan.reliableFallbacks {
+                pendingCount += 1
+                group.addTask {
+                    let candidates = await runtime.search(keyword: query, plugin: plugin)
+                    let ranked = Self.filterAndRankCandidates(for: track, in: candidates)
+                    if let res = await Self.resolveFirstValidCandidate(
+                        ranked: ranked,
+                        plugin: plugin,
+                        quality: quality,
+                        excludingURLs: excludingURLs,
+                        runtime: runtime
+                    ) {
+                        return .resolved(res, isLossless: MusicSourceFilter.isLosslessQualityLabel(res.qualityLabel))
+                    }
+                    return .miss
+                }
+            }
+
+            guard pendingCount > 0 else { return nil }
+
+            var bestFallback: MusicStreamResolution?
+            var graceStarted = false
+
+            for await outcome in group {
+                switch outcome {
+                case .resolved(let res, let isLossless):
+                    pendingCount -= 1
+                    if isLossless || !preferLossless || pendingCount <= 0 {
+                        group.cancelAll()
+                        return res
+                    }
+                    bestFallback = bestFallback ?? res
+                    if !graceStarted {
+                        graceStarted = true
+                        group.addTask {
+                            try? await Task.sleep(nanoseconds: 1_000_000_000)
+                            return .losslessGraceExpired
+                        }
+                    }
+                case .losslessGraceExpired:
+                    if let fb = bestFallback {
+                        group.cancelAll()
+                        return fb
+                    }
+                case .trial, .miss:
+                    pendingCount -= 1
+                    if pendingCount <= 0, let fb = bestFallback {
+                        group.cancelAll()
+                        return fb
+                    }
+                }
+            }
+            return bestFallback
+        }
+
+        if let stage2Winner {
+            return stage2Winner
+        }
+
+        // 7. Last-resort preview fallback so playback fails gracefully only if literally every active source missed
         if let trialFallback, isAllowed(trialFallback) {
             return trialFallback
         }
@@ -1917,15 +2160,49 @@ public final class MusicSourceRouter {
         return nil
     }
 
-    /// Returns filtered, ranked candidate matches concurrently across built-in sources, NetEase, and user plugins.
+    nonisolated private static func resolveFirstValidCandidate(
+        ranked: [MusicTrack],
+        plugin: MusicPluginRecord,
+        quality: MusicAudioQuality,
+        excludingURLs: Set<String>,
+        runtime: MusicPluginRuntime
+    ) async -> MusicStreamResolution? {
+        for cand in ranked.prefix(3) {
+            if Task.isCancelled { return nil }
+            if !excludingURLs.isEmpty {
+                await runtime.invalidateCachedURL(for: cand, pluginID: plugin.id)
+            }
+            if let res = await runtime.resolveMediaURL(track: cand, quality: quality, plugin: plugin) {
+                if !excludingURLs.contains(res.url.absoluteString) {
+                    return res
+                }
+                for mirror in res.backupURLs where !excludingURLs.contains(mirror.absoluteString) {
+                    if await runtime.verifyPlayableStream(url: mirror, headers: res.headers, allowTrial: res.isTrial) {
+                        return MusicStreamResolution(
+                            url: mirror,
+                            headers: res.headers,
+                            qualityLabel: res.qualityLabel,
+                            sourceLabel: res.sourceLabel,
+                            isTrial: res.isTrial,
+                            matchedTrack: res.matchedTrack,
+                            backupURLs: res.backupURLs.filter { $0 != mirror }
+                        )
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Returns filtered, ranked candidate matches concurrently across lossless-primary + fallback sources (useless sources blocked).
     public func searchAlternateCandidates(for track: MusicTrack) async -> [MusicTrack] {
         let query = "\(track.title) \(track.artists.first ?? "")".trimmingCharacters(in: .whitespacesAndNewlines)
-        let enabledPlugins = store.plugins.filter { $0.isEnabled && !$0.isLXFormat && $0.builtinKind != .gdNetease }
+        let activePlugins = MusicSourceFilter.prioritizedSearchPlugins(from: store.plugins)
         let runtime = self.pluginRuntime
 
         async let ncmTask: [MusicTrack] = (try? await netease.searchTracks(keyword: query, limit: 10)) ?? []
         let pluginTracks: [MusicTrack] = await withTaskGroup(of: (Int, [MusicTrack]).self) { group in
-            for (idx, plugin) in enabledPlugins.enumerated() {
+            for (idx, plugin) in activePlugins.enumerated() {
                 group.addTask {
                     let res = await runtime.search(keyword: query, plugin: plugin)
                     return (idx, Array(res.prefix(8)))
@@ -1941,15 +2218,6 @@ public final class MusicSourceRouter {
         var rawCandidates = pluginTracks
         rawCandidates.append(contentsOf: await ncmTask)
         return Self.filterAndRankCandidates(for: track, in: rawCandidates)
-    }
-
-    nonisolated private static func searchOptionalPlugin(
-        _ plugin: MusicPluginRecord?,
-        keyword: String,
-        runtime: MusicPluginRuntime
-    ) async -> [MusicTrack]? {
-        guard let plugin else { return nil }
-        return await runtime.search(keyword: keyword, plugin: plugin)
     }
 
     // MARK: - Strict Original-Track Matcher (Anti-Piano / Anti-Cover / Anti-Remix)
@@ -2170,11 +2438,12 @@ public final class MusicSourceRouter {
         }
         scored.sort { lhs, rhs in
             if lhs.1 != rhs.1 { return lhs.1 > rhs.1 }
-            // Prefer Migu / JOOX / Kuwo studio sources when scores tie
+            // Prefer lossless primary sources (JOOX FLAC / NetEase) over fallbacks (Kuwo) when match scores tie
             func sourceTier(_ t: MusicTrack) -> Int {
-                if t.pluginID == BuiltinMusicSourceKind.miguDirect.pluginID { return 3 }
-                if t.pluginID == BuiltinMusicSourceKind.gdJoox.pluginID { return 2 }
-                if t.sourceKind == .plugin { return 1 }
+                if t.pluginID == BuiltinMusicSourceKind.gdJoox.pluginID { return 4 }
+                if t.sourceKind == .netease { return 3 }
+                if t.pluginID == BuiltinMusicSourceKind.miguDirect.pluginID { return 2 }
+                if t.sourceKind == .plugin && t.pluginID != BuiltinMusicSourceKind.bilibiliAudio.pluginID { return 1 }
                 return 0
             }
             return sourceTier(lhs.0) > sourceTier(rhs.0)

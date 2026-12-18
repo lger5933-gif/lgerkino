@@ -52,7 +52,7 @@ final class MusicCoreTests: XCTestCase {
         let songs = AppleMusicCatalogClient.parseRSSTopSongs(data: rssJSON)
         XCTAssertEqual(songs.count, 1)
         XCTAssertEqual(songs[0].title, "夜曲")
-        XCTAssertEqual(songs[0].artworkURL, "https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg")
+        XCTAssertEqual(songs[0].artworkURL, "https://is1-ssl.mzstatic.com/image/thumb/800x800bb.jpg")
 
         let target = MusicTrack(sourceKind: .appleMusic, sourceID: "1", title: "晴天", artists: ["周杰伦"], duration: 269)
         let candidates = [
@@ -323,5 +323,170 @@ final class MusicCoreTests: XCTestCase {
         let store = MusicStore(baseDirectory: tempDir)
         let track = MusicTrack(sourceKind: .appleMusic, sourceID: "corrupt_test_999", title: "夜曲", artists: ["周杰伦"])
         XCTAssertNil(store.localPlayableURL(for: track))
+    }
+
+    func testHDCoverURLNormalizerUpgradesAllMusicSourcesToAtLeast600px() {
+        // Apple Music / iTunes variants (including -60 low-quality suffix and sr/cc crop codes)
+        XCTAssertEqual(
+            MusicArtworkURLNormalizer.upgradeToHD("http://is1-ssl.mzstatic.com/image/thumb/Music/100x100bb-60.jpg"),
+            "https://is1-ssl.mzstatic.com/image/thumb/Music/800x800bb.jpg"
+        )
+        XCTAssertEqual(
+            MusicArtworkURLNormalizer.upgradeToHD("https://is1-ssl.mzstatic.com/image/thumb/Music/200x200sr.png"),
+            "https://is1-ssl.mzstatic.com/image/thumb/Music/800x800bb.png"
+        )
+        XCTAssertEqual(
+            MusicArtworkURLNormalizer.upgradeToHD("https://is1-ssl.mzstatic.com/image/thumb/Music/{w}x{h}bb.jpg"),
+            "https://is1-ssl.mzstatic.com/image/thumb/Music/800x800bb.jpg"
+        )
+
+        // NetEase Cloud Music
+        XCTAssertEqual(
+            MusicArtworkURLNormalizer.upgradeToHD("http://p1.music.126.net/abc/123.jpg?param=130y130"),
+            "https://p1.music.126.net/abc/123.jpg?param=800y800"
+        )
+        XCTAssertEqual(
+            MusicArtworkURLNormalizer.upgradeToHD("http://p2.music.126.net/abc/456.jpg"),
+            "https://p2.music.126.net/abc/456.jpg?param=800y800"
+        )
+
+        // QQ Music
+        XCTAssertEqual(
+            MusicArtworkURLNormalizer.upgradeToHD("http://y.gtimg.cn/music/photo_new/T002R150x150M000001abc.jpg"),
+            "https://y.gtimg.cn/music/photo_new/T002R800x800M000001abc.jpg"
+        )
+
+        // Kugou
+        XCTAssertEqual(
+            MusicArtworkURLNormalizer.upgradeToHD("http://imge.kugou.com/stdmusic/150/20200101/cover.jpg"),
+            "https://imge.kugou.com/stdmusic/20200101/cover.jpg"
+        )
+        XCTAssertEqual(
+            MusicArtworkURLNormalizer.upgradeToHD("https://imge.kugou.com/stdmusic/{size}/20200101/cover.jpg"),
+            "https://imge.kugou.com/stdmusic/20200101/cover.jpg"
+        )
+
+        // Kuwo + HD enrichment check
+        let kuwoUpgraded = MusicArtworkURLNormalizer.upgradeToHD("http://img4.kuwo.cn/star/albumcover/120/48/20/abc.jpg")
+        XCTAssertEqual(kuwoUpgraded, "https://img4.kuwo.cn/star/albumcover/500/48/20/abc.jpg")
+        XCTAssertTrue(MusicArtworkURLNormalizer.needsHDEnrichment(kuwoUpgraded))
+
+        // JOOX + safe 500 fallback
+        let jooxUpgraded = MusicArtworkURLNormalizer.upgradeToHD("https://image.joox.com/JOOXcover/0/xyz/300")
+        XCTAssertEqual(jooxUpgraded, "https://image.joox.com/JOOXcover/0/xyz/1000")
+        XCTAssertEqual(MusicArtworkURLNormalizer.jooxFallback500URL(for: jooxUpgraded ?? ""), "https://image.joox.com/JOOXcover/0/xyz/500")
+        XCTAssertFalse(MusicArtworkURLNormalizer.needsHDEnrichment(jooxUpgraded))
+
+        // Migu & Bilibili
+        XCTAssertEqual(
+            MusicArtworkURLNormalizer.upgradeToHD("http://d.musicapp.migu.cn/prod/cover_200x200.jpg"),
+            "https://d.musicapp.migu.cn/prod/cover_800x800.jpg"
+        )
+        let biliUpgraded = MusicArtworkURLNormalizer.upgradeToHD("//i0.hdslb.com/bfs/archive/abc.jpg@320w_200h_1c.webp")
+        XCTAssertEqual(biliUpgraded, "https://i0.hdslb.com/bfs/archive/abc.jpg")
+        XCTAssertTrue(MusicArtworkURLNormalizer.needsHDEnrichment(biliUpgraded))
+
+        // Upgrade decision: Kuwo/Bilibili/nil -> Apple 800x800 should upgrade, never downgrade existing HD
+        let appleHD = "https://is1-ssl.mzstatic.com/image/thumb/Music/800x800bb.jpg"
+        XCTAssertFalse(MusicArtworkURLNormalizer.needsHDEnrichment(appleHD))
+        XCTAssertTrue(MusicArtworkURLNormalizer.shouldUpgrade(existing: kuwoUpgraded, with: appleHD))
+        XCTAssertTrue(MusicArtworkURLNormalizer.shouldUpgrade(existing: biliUpgraded, with: appleHD))
+        XCTAssertFalse(MusicArtworkURLNormalizer.shouldUpgrade(existing: appleHD, with: kuwoUpgraded))
+    }
+
+    @MainActor
+    func testLyricSeekSyncParsingFractionalOffsetsUnsortedAndScrubbing() {
+        let lrc = """
+        [offset: -500]
+        [00:20.2500]第四句（毫秒四位）
+        [00:05.50][00:15.500]重复副歌<00:06.00>句子
+        [00:10.00]
+        [00:02.0]第一句（十分位）
+        """
+        let doc = MusicLyricDocument.parse(yrc: nil, lrc: lrc, tlyric: nil)
+        XCTAssertEqual(doc.lines.count, 4)
+        // With [offset: -500], timestamps shift +0.5s later
+        XCTAssertEqual(doc.lines[0].startTime, 2.5, accuracy: 0.01)
+        XCTAssertEqual(doc.lines[1].startTime, 6.0, accuracy: 0.01)
+        XCTAssertEqual(doc.lines[1].text, "重复副歌句子")
+        // Empty marker at 00:10.00 (+0.5 = 10.5s) bounds line 1 duration to 4.5s (not 10s!)
+        XCTAssertEqual(doc.lines[1].duration, 4.5, accuracy: 0.01)
+        XCTAssertEqual(doc.lines[2].startTime, 16.0, accuracy: 0.01)
+        XCTAssertEqual(doc.lines[3].startTime, 20.75, accuracy: 0.01)
+
+        // Scrubbing forward, backward, intro, exact timestamp, and EOF
+        XCTAssertNil(doc.activeLineIndex(at: 0.0))
+        XCTAssertNil(doc.activeLineIndex(at: 2.0))
+        XCTAssertEqual(doc.activeLineIndex(at: 2.5), 0)
+        XCTAssertEqual(doc.activeLineIndex(at: 16.0), 2)
+        XCTAssertEqual(doc.activeLineIndex(at: 25.0), 3)
+        // Scrub back to earlier verse
+        XCTAssertEqual(doc.activeLineIndex(at: 6.1), 1)
+        // Scrub back into intro
+        XCTAssertNil(doc.activeLineIndex(at: 1.0))
+
+        // Coordinator scrub preview -> seek commit syncs clock.effectiveTime & bumps seekRevision
+        let coordinator = MusicPlayerCoordinator(keychain: KeychainStore(service: "com.lgerkino.test.\(UUID().uuidString)"))
+        let track = MusicTrack(sourceKind: .appleMusic, sourceID: "seek1", title: "晴天", artists: ["周杰伦"], duration: 200)
+        coordinator.play(tracks: [track], startingAt: 0)
+        coordinator.pause()
+
+        let revBefore = coordinator.clock.seekRevision
+        coordinator.beginOrUpdateScrub(to: 16.0)
+        XCTAssertEqual(coordinator.clock.scrubbingTime ?? -1, 16.0, accuracy: 0.01)
+        XCTAssertEqual(coordinator.clock.effectiveTime, 16.0, accuracy: 0.01)
+        XCTAssertEqual(doc.activeLineIndex(at: coordinator.clock.effectiveTime), 2)
+
+        coordinator.seek(to: 16.0)
+        XCTAssertNil(coordinator.clock.scrubbingTime)
+        XCTAssertEqual(coordinator.clock.currentTime, 16.0, accuracy: 0.01)
+        XCTAssertGreaterThan(coordinator.clock.seekRevision, revBefore)
+    }
+
+    @MainActor
+    func testSourceFilteringPrioritizesLosslessAndBlocksUselessSources() {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("MusicSourceFilterTest_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = MusicStore(baseDirectory: tempDir)
+        let joox = store.plugins.first(where: { $0.builtinKind == .gdJoox })
+        let kuwo = store.plugins.first(where: { $0.builtinKind == .miguDirect })
+        let gdNetease = store.plugins.first(where: { $0.builtinKind == .gdNetease })
+        let bili = store.plugins.first(where: { $0.builtinKind == .bilibiliAudio })
+
+        // Default built-in policy: lossless primary + 2 fallbacks enabled; Bilibili blocked by default
+        XCTAssertEqual(joox?.isEnabled, true)
+        XCTAssertEqual(kuwo?.isEnabled, true)
+        XCTAssertEqual(gdNetease?.isEnabled, true)
+        XCTAssertEqual(bili?.isEnabled, false)
+
+        // Importing useless scripts (audiobook / podcast / short video / bilibili) auto-disables them
+        let ximalaya = MusicPluginRuntime.makeRecord(from: "module.exports = { platform: '喜马拉雅听书' };")
+        let douyin = MusicPluginRuntime.makeRecord(from: "module.exports = { platform: '抖音热歌' };")
+        let qqLossless = MusicPluginRuntime.makeRecord(from: "module.exports = { platform: '小秋QQ无损' };")
+        XCTAssertFalse(ximalaya.isEnabled)
+        XCTAssertFalse(douyin.isEnabled)
+        XCTAssertTrue(qqLossless.isEnabled)
+
+        // Even if noisy/excess sources are force-enabled, routing plan keeps <=2 lossless primary + <=2 fallbacks and blocks the rest
+        let extraLossless1 = MusicPluginRecord(name: "酷狗无损源", scriptBody: "flac", isEnabled: true)
+        let extraLossless2 = MusicPluginRecord(name: "咪咕无损源", scriptBody: "flac", isEnabled: true)
+        let extraFallback1 = MusicPluginRecord(name: "备用源A", scriptBody: "mp3", isEnabled: true)
+        let extraFallback2 = MusicPluginRecord(name: "备用源B", scriptBody: "mp3", isEnabled: true)
+        let forcedUseless = MusicPluginRecord(name: "小宇宙播客", scriptBody: "", isEnabled: true)
+        var forcedBili = BuiltinMusicSourceKind.bilibiliAudio.makeDefaultRecord()
+        forcedBili.isEnabled = true
+
+        let all = store.plugins + [qqLossless, extraLossless1, extraLossless2, extraFallback1, extraFallback2, forcedUseless, forcedBili]
+        let plan = MusicSourceFilter.selectRoutingPlan(from: all)
+
+        XCTAssertEqual(plan.losslessPrimary.count, MusicSourceFilter.maxLosslessPrimaryPlugins)
+        XCTAssertEqual(plan.losslessPrimary.first?.builtinKind, .gdJoox)
+        XCTAssertLessThanOrEqual(plan.reliableFallbacks.count, MusicSourceFilter.maxFallbackPlugins)
+        XCTAssertNotNil(plan.neteaseVIPUnlock)
+        XCTAssertFalse(plan.allActiveSearchPlugins.contains(where: { $0.builtinKind == .bilibiliAudio }))
+        XCTAssertFalse(plan.allActiveSearchPlugins.contains(where: { $0.name == "小宇宙播客" }))
+        XCTAssertTrue(plan.blocked.contains(where: { $0.name == "小宇宙播客" }))
+        XCTAssertTrue(plan.blocked.contains(where: { $0.builtinKind == .bilibiliAudio }))
     }
 }

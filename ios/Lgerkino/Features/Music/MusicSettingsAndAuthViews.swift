@@ -449,7 +449,7 @@ struct MusicPluginManagerSheet: View {
                 } header: {
                     Text("导入插件脚本（兼容 MusicFree / LX 格式）")
                 } footer: {
-                    Text("已内置 JOOX 无损曲库、网易云 VIP 解锁与 B 站原声，支持直接播放周杰伦等热门曲目；换源时自动剔除钢琴版与翻唱。")
+                    Text("默认采用无损源优先（网易云无损 + JOOX 无损），保留酷我直连与网易云 VIP 解锁作为兜底，自动屏蔽低效/非音乐/视频音源以加速解析。")
                 }
 
                 if let message {
@@ -540,20 +540,28 @@ struct MusicPluginManagerSheet: View {
     }
 
     private func pluginRow(_ plugin: MusicPluginRecord) -> some View {
-        HStack(spacing: 10) {
+        let tier = MusicSourceFilter.tier(for: plugin)
+        let roleText = MusicSourceFilter.roleBadge(for: plugin)
+        let badgeColor: Color = {
+            switch tier {
+            case .losslessPrimary: return Color(hex: 0xC96442)
+            case .reliableFallback: return Color(hex: 0x5E6B5A)
+            case .blocked: return Color.secondary.opacity(0.65)
+            }
+        }()
+
+        return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(plugin.name)
                         .font(.system(size: 15, weight: .medium))
                         .lineLimit(1)
-                    if plugin.isBuiltin {
-                        Text("内置")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(Color(hex: 0xC96442), in: Capsule())
-                    }
+                    Text(roleText)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 1.5)
+                        .background(badgeColor, in: Capsule())
                 }
                 Text(plugin.formatBadge)
                     .font(.caption)
@@ -617,9 +625,15 @@ struct MusicPluginManagerSheet: View {
                 urlInput = ""
                 customNameInput = ""
                 if records.count == 1, let first = records.first {
-                    message = "已成功导入：\(first.name)"
+                    message = first.isEnabled
+                        ? "已成功导入：\(first.name)"
+                        : "已导入并默认屏蔽低效源：\(first.name)"
                 } else {
-                    message = "已成功从订阅导入 \(records.count) 个音源脚本"
+                    let activeCount = records.filter(\.isEnabled).count
+                    let mutedCount = records.count - activeCount
+                    message = mutedCount > 0
+                        ? "已导入 \(records.count) 个音源（启用 \(activeCount) 个无损/有效源，自动屏蔽 \(mutedCount) 个低效源）"
+                        : "已成功从订阅导入 \(records.count) 个音源脚本"
                 }
             } catch {
                 message = "导入失败：\(error.localizedDescription)"
@@ -661,7 +675,7 @@ struct MusicLyricShareSheet: View {
     private var selectedLines: [MusicLyricLine] {
         let picked = coordinator.lyrics.lines.filter { selectedLineIDs.contains($0.id) }
         if !picked.isEmpty { return Array(picked.prefix(6)) }
-        if let active = coordinator.lyrics.activeLineIndex(at: coordinator.currentTime) {
+        if let active = coordinator.lyrics.activeLineIndex(at: max(0, coordinator.clock.effectiveTime + coordinator.lyricTimeOffset)) {
             let start = max(0, active - 1)
             let end = min(coordinator.lyrics.lines.count, start + 3)
             return Array(coordinator.lyrics.lines[start..<end])
@@ -770,7 +784,7 @@ struct MusicLyricShareSheet: View {
     private func shareCardPoster(palette: MusicCanvasPalette) -> some View {
         VStack(alignment: .leading, spacing: 26) {
             HStack(spacing: 14) {
-                MusicArtworkImage(urlString: coordinator.currentTrack?.artworkURL, maxPixelSize: 240, isDarkCanvas: palette.isDark)
+                MusicArtworkImage(urlString: MusicArtworkURLNormalizer.upgradeToHD(coordinator.currentTrack?.artworkURL), maxPixelSize: 640, isDarkCanvas: palette.isDark)
                     .frame(width: 52, height: 52)
                     .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                 VStack(alignment: .leading, spacing: 3) {
