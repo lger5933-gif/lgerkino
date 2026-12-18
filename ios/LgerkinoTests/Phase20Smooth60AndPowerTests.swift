@@ -266,4 +266,112 @@ final class Phase20Smooth60AndPowerTests: XCTestCase {
             )
         )
     }
+
+    // MARK: - Cinema Picture Enhancement Isolation & Tone/Color Curve
+
+    func testQualityEnhancementNeverActivatesFrameInterpolation() {
+        let pictureOnly = VideoEnhancementConfig(
+            smoothMotion60FPS: false,
+            nativeQualityEnhancement: true,
+            sdrToHDR: false
+        )
+        XCTAssertEqual(
+            VideoEnhancementPipelineMode.resolve(
+                config: pictureOnly,
+                supportsInterpolation: true,
+                supportsEnhancement: true,
+                supportsHDR: true,
+                sourceIsHDR: false
+            ),
+            .directCinema
+        )
+
+        let pictureAndHDR = VideoEnhancementConfig(
+            smoothMotion60FPS: false,
+            nativeQualityEnhancement: true,
+            sdrToHDR: true
+        )
+        XCTAssertEqual(
+            VideoEnhancementPipelineMode.resolve(
+                config: pictureAndHDR,
+                supportsInterpolation: true,
+                supportsEnhancement: true,
+                supportsHDR: true,
+                sourceIsHDR: false
+            ),
+            .directCinema
+        )
+
+        // Native HDR sources bypass SDR enhancement/conversion cleanly
+        XCTAssertEqual(
+            VideoEnhancementPipelineMode.resolve(
+                config: pictureAndHDR,
+                supportsInterpolation: true,
+                supportsEnhancement: true,
+                supportsHDR: true,
+                sourceIsHDR: true
+            ),
+            .off
+        )
+
+        // Off config stays strictly off
+        XCTAssertEqual(
+            VideoEnhancementPipelineMode.resolve(
+                config: VideoEnhancementConfig(),
+                supportsInterpolation: true,
+                supportsEnhancement: true,
+                supportsHDR: true,
+                sourceIsHDR: false
+            ),
+            .off
+        )
+    }
+
+    func testCinemaGradeFilmicCurveIsMonotonicAndProtectsHighlightsAndSkinTones() {
+        // Filmic tone endpoints and monotonicity
+        XCTAssertEqual(CinemaGradeEnhancementCurve.applyFilmicTone(0.0), 0.0, accuracy: 0.0001)
+        XCTAssertEqual(CinemaGradeEnhancementCurve.applyFilmicTone(0.5), 0.5, accuracy: 0.0001)
+        XCTAssertEqual(CinemaGradeEnhancementCurve.applyFilmicTone(1.0), 1.0, accuracy: 0.0001)
+        XCTAssertLessThan(CinemaGradeEnhancementCurve.applyFilmicTone(0.25), 0.25)
+        XCTAssertGreaterThan(CinemaGradeEnhancementCurve.applyFilmicTone(0.75), 0.75)
+
+        var prev: Float = -1
+        for step in 0...100 {
+            let y = Float(step) / 100.0
+            let out = CinemaGradeEnhancementCurve.applyFilmicTone(y)
+            XCTAssertGreaterThanOrEqual(out, prev)
+            XCTAssertLessThanOrEqual(out, 1.0)
+            prev = out
+        }
+
+        // Micro-clarity noise gate keeps flat grain untouched and prevents edge halos
+        let flat = CinemaGradeEnhancementCurve.applyMicroClarity(
+            center: 0.305, north: 0.300, south: 0.300, west: 0.300, east: 0.300
+        )
+        XCTAssertEqual(flat, 0.305, accuracy: 0.0005)
+
+        let edge = CinemaGradeEnhancementCurve.applyMicroClarity(
+            center: 0.65, north: 0.45, south: 0.45, west: 0.45, east: 0.45
+        )
+        XCTAssertGreaterThan(edge, 0.65)
+        XCTAssertLessThanOrEqual(edge, 0.65 + CinemaGradeEnhancementCurve.maxClarityOvershoot + 0.0001)
+
+        // Neutral gray stays neutral, muted colors gain gentle vibrance, skin tones & deep shadows stay protected
+        let gray = CinemaGradeEnhancementCurve.enhanceChroma(cb: 0, cr: 0, luma: 0.5)
+        XCTAssertEqual(gray.cb, 0, accuracy: 0.0001)
+        XCTAssertEqual(gray.cr, 0, accuracy: 0.0001)
+
+        let muted = CinemaGradeEnhancementCurve.enhanceChroma(cb: 0.08, cr: -0.04, luma: 0.5)
+        XCTAssertGreaterThan(hypot(muted.cb, muted.cr), hypot(0.08, -0.04) * 1.05)
+
+        let skin = CinemaGradeEnhancementCurve.enhanceChroma(cb: -0.09, cr: 0.11, luma: 0.5)
+        let skinGain = hypot(skin.cb, skin.cr) / hypot(-0.09, 0.11)
+        let nonSkin = CinemaGradeEnhancementCurve.enhanceChroma(cb: 0.09, cr: -0.11, luma: 0.5)
+        let nonSkinGain = hypot(nonSkin.cb, nonSkin.cr) / hypot(0.09, -0.11)
+        XCTAssertLessThan(skinGain, nonSkinGain)
+
+        let darkShadow = CinemaGradeEnhancementCurve.enhanceChroma(cb: 0.08, cr: -0.04, luma: 0.02)
+        XCTAssertEqual(darkShadow.cb, 0.08, accuracy: 0.0001)
+        XCTAssertEqual(darkShadow.cr, -0.04, accuracy: 0.0001)
+    }
 }

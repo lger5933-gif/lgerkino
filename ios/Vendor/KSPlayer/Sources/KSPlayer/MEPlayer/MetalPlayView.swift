@@ -108,10 +108,13 @@ public final class MetalPlayView: UIView, VideoOutput {
             switch contentMode {
             case .scaleToFill:
                 displayView.displayLayer.videoGravity = .resize
+                metalView.metalLayer.contentsGravity = .resize
             case .scaleAspectFit, .center:
                 displayView.displayLayer.videoGravity = .resizeAspect
+                metalView.metalLayer.contentsGravity = .resizeAspect
             case .scaleAspectFill:
                 displayView.displayLayer.videoGravity = .resizeAspectFill
+                metalView.metalLayer.contentsGravity = .resizeAspectFill
             default:
                 break
             }

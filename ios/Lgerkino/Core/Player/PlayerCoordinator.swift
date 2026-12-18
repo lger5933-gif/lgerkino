@@ -842,7 +842,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         ProMotionDisplayPacer.shared.setEnabled(config.proMotion120Hz)
         ProMotionDisplayPacer.shared.setPlaybackState(
             active: currentRequest != nil,
-            interpolating60FPS: config.smoothMotion60FPS
+            interpolating60FPS: config.smoothMotion60FPS && VideoEnhancementCapabilities.canSmooth60FPS
         )
         #if canImport(UIKit)
         videoEnhancer.updateConfig(config)
@@ -853,7 +853,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         ProMotionDisplayPacer.shared.setEnabled(enhancementConfig.proMotion120Hz)
         ProMotionDisplayPacer.shared.setPlaybackState(
             active: currentRequest != nil,
-            interpolating60FPS: enhancementConfig.smoothMotion60FPS
+            interpolating60FPS: enhancementConfig.smoothMotion60FPS && VideoEnhancementCapabilities.canSmooth60FPS
         )
         #if canImport(UIKit)
         #if canImport(KSPlayer)
@@ -1689,10 +1689,9 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         let rateChanged = lastBackendRate > 0 && abs(clamped - lastBackendRate) > 0.001
         lastBackendRate = clamped
         #if canImport(UIKit)
-        // Smoothly pause/resume frame interpolation without flushing AVSampleBufferDisplayLayer.
-        // Previously calling `notifyDiscontinuity()` on every hold-2x press/release flushed the screen and caused a ~0.5s hitch.
+        // Smoothly pause/resume explicit interpolation during high-speed playback without flushing the display layer.
         videoEnhancer.setTransientBypass(clamped >= 1.45)
-        if !isTransientHold && rateChanged && clamped < 1.45 {
+        if videoEnhancer.isInterpolationModeActive && !isTransientHold && rateChanged && clamped < 1.45 {
             videoEnhancer.notifyDiscontinuity()
         }
         #endif
@@ -2473,10 +2472,10 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         if next.sourceFPS < 0.5 && enh.sourceFPS > 0.5 {
             next.sourceFPS = enh.sourceFPS
         }
-        // Only interpolation changes the frame rate; HDR/sharpening at 1.2x just plays frames faster.
+        // Only interpolation changes the frame rate; pure cinema enhancement preserves native source FPS.
         next.outputFPS = (enh.isSmoothing && enh.outputFPS > 0.5) ? enh.outputFPS : next.sourceFPS
         if enh.isConvertingHDR {
-            next.hdrTag = "HLG HDR (增强)"
+            next.hdrTag = "HLG HDR"
         }
         #endif
 
@@ -2753,8 +2752,9 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
             rate: rate
         )
         videoHeartbeat.overlayOwnsFrames = presenting
-        // Async VT needs the pair earlier than the old 0.12s (research doc §3.5).
-        options.interpolationLead = presenting ? 0.25 : 0
+        // Only shift FFmpeg clock lead when frame interpolation is actively enabled.
+        // Pure cinema enhancement processes each frame in-place with zero A/V sync offset.
+        options.interpolationLead = (presenting && videoEnhancer.isInterpolationModeActive) ? 0.25 : 0
         return presenting
         #else
         return false

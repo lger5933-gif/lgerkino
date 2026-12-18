@@ -43,27 +43,17 @@ public struct PlayerLabSheet: View {
     }
 
     private var headerCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                KinoTelemetryBadge("PHASE 1 PLAYER LAB", tone: .amber, showDot: true)
-                Spacer()
-                KinoTelemetryBadge("\(container.telemetry.maxRefreshRate)Hz 自适应", tone: .online, showDot: true)
-            }
-            Text("全能双核播放器实测台")
-                .font(KinoTheme.Typography.sectionTitle)
-                .foregroundStyle(KinoTheme.Palette.textPrimary)
-            Text("直接验证 KSPlayer (AVPlayer/FFmpeg) 硬解、长按倍速、左亮度/右音量/横滑精拖、120Hz/60Hz 防重叠弹幕、画中画 PiP 与 AirPlay/DLNA 投屏。")
-                .font(KinoTheme.Typography.meta)
-                .foregroundStyle(KinoTheme.Palette.textSecondary)
-                .lineSpacing(3)
-        }
-        .padding(16)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.76, highlighted: true)
+        Text("播放器实验室")
+            .font(KinoTheme.Typography.sectionTitle)
+            .foregroundStyle(KinoTheme.Palette.textPrimary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.76, highlighted: true)
     }
 
     private var curatedSamplesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            KinoSectionHeader("精选测试流", badge: "一键起播")
+            KinoSectionHeader("精选测试流")
 
             ForEach(PlaybackMediaRequest.sampleStreams) { sample in
                 Button {
@@ -74,17 +64,10 @@ public struct PlayerLabSheet: View {
                             .font(.system(size: 26))
                             .foregroundStyle(KinoTheme.Palette.amber)
 
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(sample.title)
-                                .font(KinoTheme.Typography.cardTitle)
-                                .foregroundStyle(KinoTheme.Palette.textPrimary)
-                            if let sub = sample.subtitle {
-                                Text(sub)
-                                    .font(KinoTheme.Typography.meta)
-                                    .foregroundStyle(KinoTheme.Palette.textSecondary)
-                                    .lineLimit(1)
-                            }
-                        }
+                        Text(sample.title)
+                            .font(KinoTheme.Typography.cardTitle)
+                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                            .lineLimit(1)
 
                         Spacer()
                         Image(systemName: "chevron.right")
@@ -101,7 +84,7 @@ public struct PlayerLabSheet: View {
 
     private var customStreamSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            KinoSectionHeader("自定义流地址", badge: "HLS / MP4 / MKV / FLV")
+            KinoSectionHeader("自定义流地址")
 
             VStack(alignment: .leading, spacing: 12) {
                 styledInput("视频流 URL（必填）", placeholder: "https://... 或 http://局域网IP/...", text: $customURLText)
@@ -135,11 +118,11 @@ public struct PlayerLabSheet: View {
                     }
                 }
 
-                Toggle("直播流模式（低延迟无进度条）", isOn: $isLiveStream)
+                Toggle("直播流模式", isOn: $isLiveStream)
                     .tint(KinoTheme.Palette.amber)
                     .font(KinoTheme.Typography.metaMedium)
 
-                Toggle("自动注入压测弹幕（测试 120Hz/60Hz 流畅度）", isOn: $enableDemoDanmu)
+                Toggle("演示弹幕", isOn: $enableDemoDanmu)
                     .tint(KinoTheme.Palette.amber)
                     .font(KinoTheme.Typography.metaMedium)
 
