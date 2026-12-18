@@ -1556,6 +1556,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     private var metalInterpolator: MetalMotionInterpolator?
     private var metalEnhancer: MetalCinemaEnhancer?
     private var metalHDRConverter: MetalSDRToHDRConverter?
+    private var directChainFence: MTLFence?
     #endif
     private var hdrFailures: Int = 0
     private var hdrRuledOut: Bool = false
@@ -1680,14 +1681,40 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
 
             var keep: [CVMetalTexture] = []
             var workingBuffer: CVPixelBuffer = buffer
+            var didEnhance = false
             var didProcess = false
 
-            if let enhancer, let enhanced = enhancer.encode(from: workingBuffer, commandBuffer: cmd, keep: &keep) {
+            // Synchronize distinct MTLTexture wrappers backed by the same IOSurface across
+            // MetalCinemaEnhancer and MetalSDRToHDRConverter using an explicit GPU MTLFence.
+            let chainFence: MTLFence?
+            if enhancer != nil && hdrConverter != nil {
+                if self.directChainFence == nil {
+                    self.directChainFence = commandQueue.device.makeFence()
+                }
+                chainFence = self.directChainFence
+            } else {
+                chainFence = nil
+            }
+
+            if let enhancer,
+               let enhanced = enhancer.encode(
+                from: workingBuffer,
+                commandBuffer: cmd,
+                updateFence: chainFence,
+                keep: &keep
+               ) {
                 workingBuffer = enhanced
+                didEnhance = true
                 didProcess = true
             }
             if let hdrConverter,
-               let converted = hdrConverter.encode(from: workingBuffer, strength: options.hdrStrength, commandBuffer: cmd, keep: &keep) {
+               let converted = hdrConverter.encode(
+                from: workingBuffer,
+                strength: options.hdrStrength,
+                commandBuffer: cmd,
+                waitForFence: didEnhance ? chainFence : nil,
+                keep: &keep
+               ) {
                 workingBuffer = converted
                 didProcess = true
             }
@@ -1704,32 +1731,41 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
                 guard let self else { return }
                 self.directStateLock.lock()
                 self.directInFlightCount = max(0, self.directInFlightCount - 1)
-                let activeGen = (self.directGeneration == generation)
+                let stillActive = (self.directGeneration == generation)
                 self.directStateLock.unlock()
 
-                guard activeGen, finishedCmd.status == .completed else { return }
-                if self.sink.needsFlush {
-                    self.sink.flush(removingImage: false)
+                guard stillActive, finishedCmd.status == .completed else { return }
+                // Serialize all display-layer flush/enqueue calls on `processQueue` with `cancelDirectFrames`.
+                self.processQueue.async { [weak self] in
+                    guard let self else { return }
+                    self.directStateLock.lock()
+                    let activeOnQueue = (self.directGeneration == generation)
+                    self.directStateLock.unlock()
+                    guard activeOnQueue else { return }
+
+                    if self.sink.needsFlush {
+                        self.sink.flush(removingImage: false)
+                    }
+                    let nowSec = CMTimebaseGetTime(self.sink.timebase).seconds
+                    let immediate = displayImmediately
+                        || !pts.isValid
+                        || !nowSec.isFinite
+                        || pts.seconds <= nowSec + 0.004
+                    guard let sample = Self.makeScheduledSampleBuffer(
+                        buffer: outputBuffer,
+                        pts: pts.isValid ? pts : .zero,
+                        duration: .invalid,
+                        displayImmediately: immediate
+                    ) else {
+                        return
+                    }
+                    self.sink.enqueue(sample)
+                    self.callbackLock.lock()
+                    let heartbeat = self.presentedHandler
+                    self.callbackLock.unlock()
+                    heartbeat?()
+                    onPresented?()
                 }
-                let nowSec = CMTimebaseGetTime(self.sink.timebase).seconds
-                let immediate = displayImmediately
-                    || !pts.isValid
-                    || !nowSec.isFinite
-                    || pts.seconds <= nowSec + 0.004
-                guard let sample = Self.makeScheduledSampleBuffer(
-                    buffer: outputBuffer,
-                    pts: pts.isValid ? pts : .zero,
-                    duration: .invalid,
-                    displayImmediately: immediate
-                ) else {
-                    return
-                }
-                self.sink.enqueue(sample)
-                self.callbackLock.lock()
-                let heartbeat = self.presentedHandler
-                self.callbackLock.unlock()
-                heartbeat?()
-                onPresented?()
             }
             cmd.commit()
             #else
@@ -4422,6 +4458,7 @@ private final class MetalCinemaEnhancer: @unchecked Sendable {
     func encode(
         from buffer: CVPixelBuffer,
         commandBuffer: MTLCommandBuffer,
+        updateFence: MTLFence? = nil,
         keep: inout [CVMetalTexture]
     ) -> CVPixelBuffer? {
         let format = CVPixelBufferGetPixelFormatType(buffer)
@@ -4449,6 +4486,9 @@ private final class MetalCinemaEnhancer: @unchecked Sendable {
         enc.setTexture(outUV, index: 3)
         enc.setBytes(&uniforms, length: MemoryLayout<CinemaParams>.stride, index: 0)
         enc.dispatchUniformGrid(width: outUV.width, height: outUV.height)
+        if let updateFence {
+            enc.updateFence(updateFence)
+        }
         enc.endEncoding()
 
         CVBufferPropagateAttachments(buffer, out)
@@ -4665,6 +4705,7 @@ private final class MetalSDRToHDRConverter: @unchecked Sendable {
         from buffer: CVPixelBuffer,
         strength: VideoHDRStrength,
         commandBuffer: MTLCommandBuffer,
+        waitForFence: MTLFence? = nil,
         keep: inout [CVMetalTexture]
     ) -> CVPixelBuffer? {
         let format = CVPixelBufferGetPixelFormatType(buffer)
@@ -4688,6 +4729,9 @@ private final class MetalSDRToHDRConverter: @unchecked Sendable {
             fullRange: format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
             curve: strength.curve
         )
+        if let waitForFence {
+            enc.waitForFence(waitForFence)
+        }
         enc.setComputePipelineState(pipeline)
         enc.setTexture(lumaIn, index: 0)
         enc.setTexture(chromaIn, index: 1)

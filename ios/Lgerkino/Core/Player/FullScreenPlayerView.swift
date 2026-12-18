@@ -120,6 +120,9 @@ public struct FullScreenPlayerView: View {
         .persistentSystemOverlays(isHUDVisible ? .automatic : .hidden)
         .onAppear {
             OrientationManager.shared.enterPlayerOrientation()
+            if container.smartFrameInterpolation60FPS {
+                container.smartFrameInterpolation60FPS = false
+            }
             configureCoordinatorBindings()
             danmuEngine.settings = container.store.danmuSettings
             coordinator.load(request: request)
@@ -128,7 +131,9 @@ public struct FullScreenPlayerView: View {
             scheduleAutoHide()
         }
         .onChange(of: container.videoEnhancementConfig) { updatedConfig in
-            coordinator.applyEnhancementConfig(updatedConfig)
+            var sanitized = updatedConfig
+            sanitized.smoothMotion60FPS = false
+            coordinator.applyEnhancementConfig(sanitized)
         }
         .onChange(of: danmuEngine.settings) { updatedSettings in
             if updatedSettings != container.store.danmuSettings {
@@ -216,7 +221,9 @@ public struct FullScreenPlayerView: View {
         coordinator.autoEnterPiP = container.autoEnterPiP
         coordinator.preferredHoldSpeed = Float(container.preferredHoldSpeed)
         coordinator.autoPlayNextEpisode = container.autoPlayNextEpisode
-        coordinator.applyEnhancementConfig(container.videoEnhancementConfig)
+        var initialConfig = container.videoEnhancementConfig
+        initialConfig.smoothMotion60FPS = false
+        coordinator.applyEnhancementConfig(initialConfig)
         container.liveDanmuService.attach(danmuEngine: danmuEngine)
 
         // Angel Live on-demand re-signed quality switcher (Douyu / Bilibili `refreshOnSelect`)
