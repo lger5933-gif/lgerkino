@@ -112,6 +112,9 @@ struct MusicToolDrawerView: View {
             if let track = coordinator.currentTrack {
                 Button {
                     togglePanel(.sourceSwitch)
+                    if activePanel == .sourceSwitch {
+                        loadAlternateSources()
+                    }
                 } label: {
                     HStack(spacing: 6) {
                         Text("\(coordinator.activeQualityLabel.isEmpty ? "标准" : coordinator.activeQualityLabel) · \(coordinator.activeSourceLabel.isEmpty ? track.sourceLabel : coordinator.activeSourceLabel)")
@@ -443,10 +446,36 @@ struct MusicToolDrawerView: View {
     }
 
     private var sourceSwitchPanel: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("手动换源匹配")
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(palette.textPrimary)
+        let remembered = coordinator.currentTrack.flatMap { coordinator.store.rememberedSource(for: $0) }
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("手动换源匹配")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(palette.textPrimary)
+                Spacer()
+                if remembered != nil {
+                    Button {
+                        coordinator.rematchCurrentTrack()
+                        onDismiss()
+                    } label: {
+                        Text("清除记忆重配")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(palette.vermilion)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if let remembered {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.vermilion)
+                    Text("已记住音源：\(remembered.sourceLabel) · 下次直连免匹配")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                }
+            }
             if isLoadingAlternates {
                 ProgressView().tint(palette.textSecondary)
             } else if alternateCandidates.isEmpty {

@@ -1033,12 +1033,12 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         let attempt = angelLiveRecoveryLog.count
 
         let currentQuality = routes[activeRouteIndex].qualitys[activeQualityIndex]
-        // Attempts 1-2 re-sign the same route; later attempts walk through the other routes (CDNs).
+        // Rotate to the next CDN route immediately on attempt 1 so a dead/timed-out route doesn't stall for 24s+.
         let targetRouteIndex: Int
-        if attempt <= 2 || routes.count <= 1 {
+        if routes.count <= 1 {
             targetRouteIndex = activeRouteIndex
         } else {
-            targetRouteIndex = (activeRouteIndex + (attempt - 2)) % routes.count
+            targetRouteIndex = (activeRouteIndex + attempt) % routes.count
         }
         let targetRoute = routes[targetRouteIndex]
         let targetQuality = targetRoute.qualitys.first(where: { $0.qn == currentQuality.qn && currentQuality.qn != 0 })
@@ -1151,7 +1151,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         guard !request.isLive else { return }
         let generation = activeLoadGeneration
         vodStartupWatchdog = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 16_000_000_000)
+            try? await Task.sleep(nanoseconds: 11_000_000_000)
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self,
@@ -1198,7 +1198,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         guard didReachFirstFrame, currentRequest?.isLive == false, vodStallWatchdog == nil else { return }
         let generation = activeLoadGeneration
         vodStallWatchdog = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 22_000_000_000)
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self else { return }
@@ -1224,7 +1224,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
               angelLiveStallWatchdog == nil else { return }
         let generation = activeLoadGeneration
         angelLiveStallWatchdog = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self else { return }
@@ -1998,14 +1998,15 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         options.formatContextOptions["reconnect_streamed"] = 1
         options.formatContextOptions["reconnect_delay_max"] = 3
         options.formatContextOptions["reconnect_on_network_error"] = 1
-        options.formatContextOptions["rw_timeout"] = 12_000_000
+        options.formatContextOptions["reconnect_on_http_error"] = "4xx,5xx"
+        options.formatContextOptions["rw_timeout"] = 10_000_000
         if !request.isLive {
             options.formatContextOptions["seekable"] = 1
             options.formatContextOptions["probesize"] = isAcceleratedCloud ? 1_048_576 : 2_097_152
             options.formatContextOptions["analyzeduration"] = isAcceleratedCloud ? 1_000_000 : 1_500_000
         }
-        // Keep-alive socket reuse in FFmpeg http.c stalls frequently on cloud CDNs & loopback proxies
-        if !isCloudCDN && !isLocalLoopbackProxy {
+        // Keep-alive socket reuse in FFmpeg http.c stalls frequently on live streams, cloud CDNs & loopback proxies
+        if !request.isLive && !isCloudCDN && !isLocalLoopbackProxy {
             options.formatContextOptions["multiple_requests"] = 1
             options.formatContextOptions["http_persistent"] = 1
         }
@@ -2965,6 +2966,19 @@ extension PlayerCoordinator: AVPictureInPictureControllerDelegate {
             #endif
         }
     }
+
+    public nonisolated func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
+    ) {
+        Task { @MainActor in
+            self.isPiPActive = false
+            #if canImport(UIKit)
+            self.videoEnhancer.setSuspended(false)
+            #endif
+            completionHandler(true)
+        }
+    }
 }
 
 // MARK: - SwiftUI Surface Representable
@@ -2986,6 +3000,7 @@ public struct PlayerVideoSurfaceView: UIViewRepresentable {
         let host = UIView()
         host.backgroundColor = .black
         host.clipsToBounds = true
+        host.isUserInteractionEnabled = false
         mountVideo(in: host)
         context.coordinator.mountedRevision = coordinator.surfaceRevision
         return host
@@ -3009,6 +3024,7 @@ public struct PlayerVideoSurfaceView: UIViewRepresentable {
     private func mountVideo(in host: UIView) {
         host.subviews.forEach { $0.removeFromSuperview() }
         let videoView = coordinator.makeHostVideoView()
+        videoView.isUserInteractionEnabled = false
         videoView.translatesAutoresizingMaskIntoConstraints = false
         host.addSubview(videoView)
         NSLayoutConstraint.activate([

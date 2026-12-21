@@ -562,7 +562,15 @@ public final class AngelLiveManager: ObservableObject {
 
         let entryRel = inner.entry ?? "index.js"
         let entryURL = dir.appendingPathComponent(entryRel)
-        let entryCode = try String(contentsOf: entryURL, encoding: .utf8)
+        var entryCode = try String(contentsOf: entryURL, encoding: .utf8)
+        // Neutralize slow/timeout-prone Huya web-scraped HLS routes even on already-cached plugin zips,
+        // so playback jumps straight to the 3 direct FLV CDN routes (TX / HS / AL) without waiting for www.huya.com timeouts.
+        if meta.platform.lowercased() == "huya" {
+            entryCode = entryCode
+                .replacingOccurrences(of: "webRoute = await verifyWebRoute(await fetchWebTxHls(rid));", with: "webRoute = null;")
+                .replacingOccurrences(of: "extraRates = await fetchWebExtraRates(rid, rates);", with: "extraRates = [];")
+                .replacingOccurrences(of: "webGroup = await fetchWebTxHls(rid);", with: "webGroup = null;")
+        }
         try runtime.evaluateScript(entryCode, sourceName: "\(meta.pluginId)/\(entryRel)")
         try runtime.verifyPluginExport()
 
@@ -853,6 +861,15 @@ public final class AngelLiveManager: ObservableObject {
 
         guard !routes.isEmpty else {
             throw AngelLiveError.emptyPlaybackRoutes
+        }
+        // Strip slow/timeout-prone web-scraped HLS routes (e.g. Huya HLS-WEB / 网页端) whenever
+        // direct CDN API routes (FLV-TX / FLV-HS / FLV-AL) are available.
+        let nonWebRoutes = routes.filter { route in
+            let cdnUpper = route.cdn.uppercased()
+            return cdnUpper != "HLS-WEB" && !route.displayName.contains("网页端")
+        }
+        if !nonWebRoutes.isEmpty {
+            return nonWebRoutes
         }
         return routes
     }

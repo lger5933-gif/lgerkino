@@ -1,4 +1,7 @@
 import XCTest
+#if canImport(UIKit)
+import UIKit
+#endif
 @testable import Lgerkino
 
 final class MusicCoreTests: XCTestCase {
@@ -488,5 +491,57 @@ final class MusicCoreTests: XCTestCase {
         XCTAssertFalse(plan.allActiveSearchPlugins.contains(where: { $0.name == "小宇宙播客" }))
         XCTAssertTrue(plan.blocked.contains(where: { $0.name == "小宇宙播客" }))
         XCTAssertTrue(plan.blocked.contains(where: { $0.builtinKind == .bilibiliAudio }))
+    }
+
+    @MainActor
+    func testRememberedMusicSourceAndOriginalTrackAuditor() {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("MusicRememberedSourceTest_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = MusicStore(baseDirectory: tempDir)
+        let appleTrack = MusicTrack(sourceKind: .appleMusic, sourceID: "am_1", title: "晴天 (Remastered)", artists: ["周杰伦"], duration: 269)
+        let originalCandidate = MusicTrack(sourceKind: .plugin, sourceID: "kw_1", pluginID: BuiltinMusicSourceKind.miguDirect.pluginID, pluginName: "酷我直连", title: "晴天", artists: ["周杰伦"], duration: 269)
+        let coverCandidate = MusicTrack(sourceKind: .plugin, sourceID: "kw_2", pluginID: BuiltinMusicSourceKind.miguDirect.pluginID, pluginName: "酷我直连", title: "晴天 (阿卡贝拉翻唱)", artists: ["周杰伦"], duration: 269)
+        let wrongDurCandidate = MusicTrack(sourceKind: .plugin, sourceID: "kw_3", pluginID: BuiltinMusicSourceKind.miguDirect.pluginID, pluginName: "酷我直连", title: "晴天", artists: ["周杰伦"], duration: 90)
+
+        XCTAssertTrue(MusicSourceRouter.auditCandidate(originalCandidate, for: appleTrack).isApproved)
+        XCTAssertFalse(MusicSourceRouter.auditCandidate(coverCandidate, for: appleTrack).isApproved)
+        XCTAssertFalse(MusicSourceRouter.auditCandidate(wrongDurCandidate, for: appleTrack).isApproved)
+
+        // Auto-save remembered source -> instant lookup by normalized search key even from a different track ID
+        store.saveRememberedSource(for: appleTrack, matchedTrack: originalCandidate, qualityLabel: "FLAC", sourceLabel: "酷我直连", isManual: false)
+        let sameSongDifferentID = MusicTrack(sourceKind: .netease, sourceID: "ne_999", title: "晴天", artists: ["周杰伦"], duration: 269)
+        XCTAssertEqual(store.rememberedSource(for: sameSongDifferentID)?.matchedTrack.sourceID, "kw_1")
+
+        // Manual selection locks and is not overwritten by auto-save
+        let manualChoice = MusicTrack(sourceKind: .plugin, sourceID: "joox_88", pluginID: BuiltinMusicSourceKind.gdJoox.pluginID, pluginName: "JOOX", title: "晴天", artists: ["周杰伦"], duration: 269)
+        store.saveRememberedSource(for: appleTrack, matchedTrack: manualChoice, qualityLabel: "FLAC", sourceLabel: "JOOX", isManual: true)
+        store.saveRememberedSource(for: appleTrack, matchedTrack: originalCandidate, qualityLabel: "320K", sourceLabel: "酷我直连", isManual: false)
+        XCTAssertEqual(store.rememberedSource(for: appleTrack)?.matchedTrack.sourceID, "joox_88")
+        XCTAssertEqual(store.rememberedSource(for: appleTrack)?.isManualSelection, true)
+
+        // Consecutive failures self-heal by clearing the dead remembered entry
+        store.recordRememberedSourceFailure(for: appleTrack)
+        store.recordRememberedSourceFailure(for: appleTrack)
+        store.recordRememberedSourceFailure(for: appleTrack)
+        XCTAssertNil(store.rememberedSource(for: appleTrack))
+    }
+
+    func testCleanSearchQueriesStripNoiseAndLockScreenArtworkRendersSquareHD() {
+        let track = MusicTrack(sourceKind: .appleMusic, sourceID: "am_2", title: "夜曲 (2024 Remastered) - Single", artists: ["周杰伦"])
+        let queries = MusicSourceRouter.cleanSearchQueries(for: track)
+        XCTAssertEqual(queries.primary, "夜曲 周杰伦")
+        XCTAssertEqual(queries.titleOnly, "夜曲")
+
+        #if canImport(UIKit)
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 1200, height: 1200))
+        let img = renderer.image { ctx in
+            UIColor.systemIndigo.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 1200, height: 1200))
+        }
+        let artwork = MusicPlayerCoordinator.makeNowPlayingArtwork(from: img)
+        XCTAssertEqual(artwork.bounds.width, 1024, accuracy: 1)
+        XCTAssertEqual(artwork.bounds.height, 1024, accuracy: 1)
+        #endif
     }
 }

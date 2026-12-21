@@ -56,25 +56,26 @@ public struct ObsidianBackdrop: View {
                 endRadius: 460
             )
 
-            // Restrained warm cinema projector terracotta bloom (top-right)
+            // Restrained warm cinema projector bloom tied to active accent palette (top-right)
             RadialGradient(
                 colors: [
-                    Color(hex: 0xC96442, opacity: 0.12 * accentIntensity),
-                    Color(hex: 0x7A4224, opacity: 0.04 * accentIntensity),
+                    accentPalette.primary.opacity(0.16 * accentIntensity),
+                    Color(hex: 0xC96442, opacity: 0.09 * accentIntensity),
                     Color.clear
                 ],
-                center: UnitPoint(x: 0.88, y: 0.03),
-                startRadius: 10,
-                endRadius: 380
+                center: UnitPoint(x: 0.88, y: 0.04),
+                startRadius: 12,
+                endRadius: 420
             )
 
-            // Soft warm-umbra floor glow so floating dock subtly refracts depth
+            // Soft atmospheric counter-bloom (bottom-left) for lively tonal movement
             RadialGradient(
                 colors: [
-                    Color(hex: 0x2D261F, opacity: 0.24 * accentIntensity),
+                    accentPalette.bright.opacity(0.08 * accentIntensity),
+                    Color(hex: 0x2D261F, opacity: 0.22 * accentIntensity),
                     Color.clear
                 ],
-                center: UnitPoint(x: 0.5, y: 0.98),
+                center: UnitPoint(x: 0.20, y: 0.96),
                 startRadius: 20,
                 endRadius: 480
             )
@@ -272,19 +273,27 @@ public struct KinoGlassModifier: ViewModifier {
                         ? AnyShapeStyle(
                             LinearGradient(
                                 colors: [
-                                    KinoTheme.Palette.amberBright.opacity(isTranslucent ? 0.65 : 0.52),
-                                    KinoTheme.Palette.amber.opacity(0.22),
-                                    Color.white.opacity(isTranslucent ? 0.22 : 0.08)
+                                    KinoTheme.Palette.amberBright.opacity(isTranslucent ? 0.60 : 0.48),
+                                    KinoTheme.Palette.amber.opacity(0.18),
+                                    Color.white.opacity(isTranslucent ? 0.18 : 0.06)
                                 ],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
                         )
-                        : AnyShapeStyle(KinoTheme.Palette.glassRim(for: glassTheme)),
-                    lineWidth: highlighted ? 0.8 : (isTranslucent ? 0.7 : 0.6)
+                        : AnyShapeStyle(KinoTheme.Palette.glassRim(for: glassTheme).opacity(0.72)),
+                    lineWidth: highlighted ? 0.75 : (isTranslucent ? 0.55 : 0.45)
                 )
             }
             .clipShape(shape)
+            .shadow(
+                color: glassTheme == .daylight
+                    ? Color(hex: 0x2C2218).opacity(highlighted ? 0.08 : 0.045)
+                    : Color.black.opacity(highlighted ? 0.24 : 0.14),
+                radius: highlighted ? 12 : 7,
+                x: 0,
+                y: highlighted ? 5 : 3
+            )
     }
 }
 
@@ -836,16 +845,18 @@ public struct KinoSectionHeader: View {
     public var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(title)
                         .font(KinoTheme.Typography.sectionTitle)
                         .foregroundStyle(KinoTheme.Palette.textPrimary)
 
-                    if let badge {
-                        KinoTelemetryBadge(badge, tone: .neutral)
+                    if let badge, !badge.isEmpty {
+                        Text(badge)
+                            .font(.system(size: 11.5, weight: .medium, design: .rounded).monospacedDigit())
+                            .foregroundStyle(KinoTheme.Palette.textTertiary)
                     }
                 }
-                if let subtitle {
+                if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(KinoTheme.Typography.meta)
                         .foregroundStyle(KinoTheme.Palette.textSecondary)
@@ -971,9 +982,15 @@ public struct KinoAmbientGlowCard<Content: View>: View {
                 }
             }
             .overlay {
-                RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous)
-                    .strokeBorder(KinoTheme.Palette.glassRim(for: glassTheme), lineWidth: isTranslucent ? 0.8 : 0.65)
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(KinoTheme.Palette.glassRim(for: glassTheme).opacity(0.68), lineWidth: 0.5)
             }
-            .clipShape(RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .shadow(
+                color: glassTheme == .daylight ? Color(hex: 0x2C2218).opacity(0.06) : Color.black.opacity(0.20),
+                radius: 12,
+                x: 0,
+                y: 5
+            )
     }
 }

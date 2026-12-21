@@ -277,4 +277,82 @@ final class Phase3AngelLiveAndDanmuTests: XCTestCase {
         XCTAssertEqual(items[0].color, "#E5A95C")
         XCTAssertEqual(items[0].nickname, "观众A")
     }
+
+    func testBilibiliMultiPartPreservedEvenWhenVideoBelongsToSeason() {
+        let p1 = BiliVideoPart(index: 0, bvid: "BV1multi", aid: 100, cid: 1001, title: "上集", durationSeconds: 300)
+        let p2 = BiliVideoPart(index: 1, bvid: "BV1multi", aid: 100, cid: 1002, title: "下集", durationSeconds: 320)
+        let ep1 = BiliVideoPart(index: 0, bvid: "BV1multi", aid: 100, cid: 1001, title: "合集第一集", durationSeconds: 620)
+        let ep2 = BiliVideoPart(index: 1, bvid: "BV1other", aid: 101, cid: 2001, title: "合集第二集", durationSeconds: 500)
+
+        let detail = BiliVideoDetail(
+            aid: 100,
+            bvid: "BV1multi",
+            cid: 1001,
+            title: "一次上传两段视频",
+            desc: "",
+            cover: "",
+            durationSeconds: 620,
+            ownerName: "UP",
+            ownerMid: 1,
+            ownerFace: "",
+            viewCount: 1000,
+            danmuCount: 50,
+            likeCount: 100,
+            coinCount: 20,
+            favoriteCount: 30,
+            pubDate: 0,
+            parts: [p1, p2],
+            seasonTitle: "测试合集",
+            seasonEpisodes: [ep1, ep2]
+        )
+
+        XCTAssertTrue(detail.hasMultiParts)
+        XCTAssertTrue(detail.hasSeasonEpisodes)
+        XCTAssertEqual(detail.playableCollection.count, 2)
+        XCTAssertEqual(detail.playableCollection[0].cid, 1001)
+        XCTAssertEqual(detail.playableCollection[1].cid, 1002)
+    }
+
+    @MainActor
+    func testAngelLiveManagerFiltersOutSlowWebRouteWhenFLVRoutesExist() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lgerkino-angellive-webfilter-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let innerManifest = """
+        { "pluginId": "huya", "version": "2.3.1", "platform": "huya", "entry": "index.js" }
+        """
+        let pluginJS = """
+        globalThis.LiveParsePlugin = {
+          async getPlayback(args) {
+            return [
+              { cdn: 'HLS-WEB', displayName: '虎牙·HLS·网页端（TX/HS/AL）', qualitys: [{ roomId: args.roomId, title: '蓝光30M', qn: 30000, url: 'https://web.test/live.m3u8', liveCodeType: 'hls' }] },
+              { cdn: 'FLV-TX', displayName: '腾讯 · FLV', qualitys: [{ roomId: args.roomId, title: '原画', qn: 8000, url: 'https://tx.test/live.flv', liveCodeType: 'flv' }] },
+              { cdn: 'FLV-HS', displayName: '火山 · FLV', qualitys: [{ roomId: args.roomId, title: '原画', qn: 8000, url: 'https://hs.test/live.flv', liveCodeType: 'flv' }] },
+              { cdn: 'FLV-AL', displayName: '阿里 · FLV', qualitys: [{ roomId: args.roomId, title: '原画', qn: 8000, url: 'https://al.test/live.flv', liveCodeType: 'flv' }] }
+            ];
+          }
+        };
+        """
+        let zipData = try NativeZipExtractor.createArchive(
+            entries: ["manifest.json": Data(innerManifest.utf8), "index.js": Data(pluginJS.utf8)],
+            compress: true
+        )
+        let shaHex = SHA256.hash(data: zipData).map { String(format: "%02x", $0) }.joined()
+        let sourceManifest = """
+        { "apiVersion": 1, "sourceName": "Test", "plugins": [{ "pluginId": "huya", "version": "2.3.1", "platform": "huya", "platformName": "虎牙", "zipURL": "https://repo.test/huya.zip", "sha256": "\(shaHex)" }] }
+        """
+        let store = LocalStore(storageDirectory: tempDir)
+        let keychain = KeychainStore(service: "com.lgerkino.tests.webfilter.\(UUID().uuidString)")
+        let manager = AngelLiveManager(
+            store: store,
+            keychain: keychain,
+            customDataFetcher: { url in url.absoluteString.contains("manifest") ? Data(sourceManifest.utf8) : zipData }
+        )
+        let saved = try await manager.saveSource(name: "Test", url: "https://repo.test/manifest.json")
+        let plugin = try XCTUnwrap(saved.plugins?.first)
+        let routes = try await manager.getPlayback(pluginKey: plugin.key, roomId: "12345")
+        XCTAssertEqual(routes.count, 3)
+        XCTAssertEqual(routes.map(\.cdn), ["FLV-TX", "FLV-HS", "FLV-AL"])
+    }
 }

@@ -959,12 +959,36 @@ public final class JSBridgeRuntime: @unchecked Sendable {
                     (data, httpResp) = try await transport(urlReq, followRedirects)
                 } else {
                     let chosenSession = followRedirects ? normalSession : manualRedirectSession
-                    let (respData, resp) = try await chosenSession.data(for: urlReq)
-                    guard let http = resp as? HTTPURLResponse else {
-                        throw URLError(.badServerResponse)
+                    var attemptData: Data?
+                    var attemptResp: HTTPURLResponse?
+                    var lastErr: Error = URLError(.badServerResponse)
+                    let maxAttempts = (method == "GET" || method == "HEAD") ? 2 : 1
+                    for attempt in 0..<maxAttempts {
+                        do {
+                            let (respData, resp) = try await chosenSession.data(for: urlReq)
+                            guard let http = resp as? HTTPURLResponse else {
+                                throw URLError(.badServerResponse)
+                            }
+                            attemptData = respData
+                            attemptResp = http
+                            break
+                        } catch {
+                            lastErr = error
+                            if Task.isCancelled { throw error }
+                            if attempt + 1 < maxAttempts,
+                               let urlErr = error as? URLError,
+                               [.networkConnectionLost, .timedOut, .cannotConnectToHost, .dnsLookupFailed].contains(urlErr.code) {
+                                try? await Task.sleep(nanoseconds: 280_000_000)
+                                continue
+                            }
+                            throw error
+                        }
                     }
-                    data = respData
-                    httpResp = http
+                    guard let resolvedData = attemptData, let resolvedHTTP = attemptResp else {
+                        throw lastErr
+                    }
+                    data = resolvedData
+                    httpResp = resolvedHTTP
                 }
 
                 var respHeaders: [String: String] = [:]

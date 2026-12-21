@@ -1028,20 +1028,46 @@ public final class CloudStreamAcceleratorServer: @unchecked Sendable {
         }, useCachedEdge: false)
         req.httpMethod = method == "HEAD" ? "HEAD" : "GET"
         do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
+            let (asyncBytes, resp) = try await URLSession.shared.bytes(for: req)
             guard let http = resp as? HTTPURLResponse, (200..<400).contains(http.statusCode) else {
                 sendError(on: connection, status: "502 Bad Gateway")
+                connection.cancel()
                 return
             }
             let statusLine = http.statusCode == 206 ? "206 Partial Content" : "200 OK"
             let ct = http.value(forHTTPHeaderField: "Content-Type") ?? "video/mp4"
-            var hdr = "HTTP/1.1 \(statusLine)\r\nContent-Type: \(ct)\r\nContent-Length: \(data.count)\r\nConnection: close\r\n\r\n"
+            var hdr = "HTTP/1.1 \(statusLine)\r\nContent-Type: \(ct)\r\n"
             if let cr = http.value(forHTTPHeaderField: "Content-Range") {
-                hdr = "HTTP/1.1 \(statusLine)\r\nContent-Type: \(ct)\r\nContent-Range: \(cr)\r\nContent-Length: \(data.count)\r\nConnection: close\r\n\r\n"
+                hdr += "Content-Range: \(cr)\r\n"
             }
-            var payload = Data(hdr.utf8)
-            if method != "HEAD" { payload.append(data) }
-            _ = await sendAsync(data: payload, isComplete: true, on: connection)
+            if let cl = http.value(forHTTPHeaderField: "Content-Length"), !cl.isEmpty {
+                hdr += "Content-Length: \(cl)\r\n"
+            }
+            hdr += "Connection: close\r\n\r\n"
+
+            let headerSent = await sendAsync(data: Data(hdr.utf8), isComplete: method == "HEAD", on: connection)
+            guard headerSent, method != "HEAD" else {
+                connection.cancel()
+                return
+            }
+
+            // Stream upstream bytes in 64KB chunks instead of buffering an entire movie into RAM.
+            var buffer = Data()
+            buffer.reserveCapacity(65_536)
+            for try await byte in asyncBytes {
+                if Task.isCancelled { break }
+                buffer.append(byte)
+                if buffer.count >= 65_536 {
+                    let ok = await sendAsync(data: buffer, isComplete: false, on: connection)
+                    buffer.removeAll(keepingCapacity: true)
+                    if !ok { break }
+                }
+            }
+            if !buffer.isEmpty {
+                _ = await sendAsync(data: buffer, isComplete: true, on: connection)
+            } else {
+                _ = await sendAsync(data: Data(), isComplete: true, on: connection)
+            }
         } catch {
             sendError(on: connection, status: "502 Bad Gateway")
         }

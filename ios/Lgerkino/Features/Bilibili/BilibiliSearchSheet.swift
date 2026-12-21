@@ -47,6 +47,7 @@ struct BilibiliSearchView: View {
     @FocusState private var isSearchFieldFocused: Bool
     @State private var didTrackDetailPush: Bool = false
     @State private var didAppear: Bool = false
+    @State private var selectedCreator: BiliSearchUserItem?
     @Namespace private var scopeNamespace
 
     private var gridColumns: [GridItem] {
@@ -99,7 +100,7 @@ struct BilibiliSearchView: View {
                                     Image(systemName: "magnifyingglass")
                                         .font(.system(size: 26, weight: .light))
                                         .foregroundStyle(KinoTheme.Palette.textTertiary)
-                                    Text("输入关键词搜索 B 站视频、番剧或 UP 主")
+                                    Text("搜索视频、番剧或 UP 主")
                                         .font(KinoTheme.Typography.body)
                                         .foregroundStyle(KinoTheme.Palette.textSecondary)
                                 }
@@ -110,7 +111,7 @@ struct BilibiliSearchView: View {
                                     Image(systemName: "tray")
                                         .font(.system(size: 24, weight: .light))
                                         .foregroundStyle(KinoTheme.Palette.textTertiary)
-                                    Text("未找到相关内容，换个关键词试试")
+                                    Text("换个关键词试试")
                                         .font(KinoTheme.Typography.body)
                                         .foregroundStyle(KinoTheme.Palette.textSecondary)
                                 }
@@ -134,6 +135,23 @@ struct BilibiliSearchView: View {
         .navigationTitle("Bilibili 搜索")
         .navigationBarTitleDisplayMode(.inline)
         .kinoRestoreNavigationPop()
+        .sheet(item: $selectedCreator) { user in
+            NavigationStack {
+                BilibiliCreatorSpaceView(
+                    mid: user.mid,
+                    initialName: user.uname,
+                    initialFace: user.face,
+                    onSelectVideo: { nextTarget in
+                        selectedCreator = nil
+                        onSelectTarget(nextTarget)
+                    }
+                )
+                .environmentObject(container)
+                .environmentObject(bili)
+                .environment(\.kinoGlassTheme, container.glassTheme)
+                .environment(\.kinoAccentPalette, container.accentPalette)
+            }
+        }
         .onAppear {
             if !didTrackDetailPush {
                 didTrackDetailPush = true
@@ -354,34 +372,65 @@ struct BilibiliSearchView: View {
                     .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                 }
             }
+            if !session.bangumiResults.isEmpty {
+                HStack {
+                    Spacer()
+                    KinoGlassButton(session.isSearching ? "加载中…" : "加载更多", icon: "arrow.down.circle") {
+                        guard !session.isSearching else { return }
+                        Task { await runSearch(reset: false) }
+                    }
+                    Spacer()
+                }
+                .padding(.top, 6)
+            }
 
         case .user:
             LazyVStack(spacing: 10) {
                 ForEach(session.userResults) { user in
-                    HStack(spacing: 12) {
-                        KinoPosterImage(urlString: user.face, cornerRadius: 22, placeholderIcon: "person.circle")
-                            .frame(width: 44, height: 44)
-                            .clipShape(Circle())
+                    Button {
+                        KinoHaptics.shared.tap()
+                        selectedCreator = user
+                    } label: {
+                        HStack(spacing: 12) {
+                            KinoPosterImage(urlString: user.face, cornerRadius: 22, placeholderIcon: "person.circle")
+                                .frame(width: 44, height: 44)
+                                .clipShape(Circle())
 
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(user.uname)
-                                .font(KinoTheme.Typography.cardTitle)
-                                .foregroundStyle(KinoTheme.Palette.textPrimary)
-                            Text("粉丝 \(BiliNumberFormatter.compact(user.fans)) · 投稿 \(user.videos)")
-                                .font(KinoTheme.Typography.telemetry)
-                                .foregroundStyle(KinoTheme.Palette.amber)
-                            if !user.sign.isEmpty {
-                                Text(user.sign)
-                                    .font(KinoTheme.Typography.meta)
-                                    .foregroundStyle(KinoTheme.Palette.textSecondary)
-                                    .lineLimit(1)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(user.uname)
+                                    .font(KinoTheme.Typography.cardTitle)
+                                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                                Text("粉丝 \(BiliNumberFormatter.compact(user.fans)) · 投稿 \(user.videos)")
+                                    .font(KinoTheme.Typography.telemetry)
+                                    .foregroundStyle(KinoTheme.Palette.amber)
+                                if !user.sign.isEmpty {
+                                    Text(user.sign)
+                                        .font(KinoTheme.Typography.meta)
+                                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                                        .lineLimit(1)
+                                }
                             }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(KinoTheme.Palette.textTertiary)
                         }
-                        Spacer()
+                        .padding(12)
+                        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.80)
                     }
-                    .padding(12)
-                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.80)
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.98, triggerHaptic: false))
                 }
+            }
+            if !session.userResults.isEmpty {
+                HStack {
+                    Spacer()
+                    KinoGlassButton(session.isSearching ? "加载中…" : "加载更多", icon: "arrow.down.circle") {
+                        guard !session.isSearching else { return }
+                        Task { await runSearch(reset: false) }
+                    }
+                    Spacer()
+                }
+                .padding(.top, 6)
             }
         }
     }

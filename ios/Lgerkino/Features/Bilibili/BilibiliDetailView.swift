@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Navigation target for opening a Bilibili video or Bangumi season detail page.
 public enum BiliDetailTarget: Identifiable, Hashable, Sendable {
@@ -144,8 +147,11 @@ struct BilibiliDetailView: View {
                             interactionBar(detail)
                             qualityPreferenceBar
                         }
-                        if activeCollection.count > 1 {
-                            collectionSection(detail)
+                        if detail.hasMultiParts {
+                            multiPartsSection(detail)
+                        }
+                        if detail.hasSeasonEpisodes {
+                            seasonEpisodesSection(detail)
                         }
                         commentsPreviewCard(detail)
                         if !detail.desc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -176,6 +182,32 @@ struct BilibiliDetailView: View {
         }
         .navigationTitle(detail?.isBangumi == true ? "番剧详情" : "视频详情")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let detail, !detail.bvid.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button {
+                            Task { await handleAddToWatchLater(detail) }
+                        } label: {
+                            Label("加入稍后再看", systemImage: "clock.badge.plus")
+                        }
+                        Button {
+                            #if canImport(UIKit)
+                            UIPasteboard.general.string = "https://www.bilibili.com/video/\(detail.bvid)"
+                            #endif
+                            KinoHaptics.shared.tap()
+                            showToast("已复制视频链接")
+                        } label: {
+                            Label("复制视频链接", systemImage: "link")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(primaryInk)
+                    }
+                }
+            }
+        }
         .kinoRestoreNavigationPop()
         .sheet(isPresented: $showingAuthSheet) {
             BilibiliAuthSheet()
@@ -611,35 +643,43 @@ struct BilibiliDetailView: View {
         }
     }
 
-    // MARK: - 分P / 合集 / 番剧选集
+    // MARK: - 分P 选集（多段视频独立选择）
 
-    private func collectionSection(_ detail: BiliVideoDetail) -> some View {
+    private func multiPartsSection(_ detail: BiliVideoDetail) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            let sectionTitle = detail.isBangumi
-                ? "番剧选集"
-                : (detail.seasonTitle.map { "合集 · \($0)" } ?? "分 P 列表")
-            KinoSectionHeader(sectionTitle, badge: "\(activeCollection.count) 项")
+            KinoSectionHeader(detail.isBangumi ? "选集" : "分 P 选集", badge: "共 \(detail.parts.count) 段")
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
-                    ForEach(Array(activeCollection.enumerated()), id: \.element.id) { idx, part in
+                    ForEach(Array(detail.parts.enumerated()), id: \.element.id) { idx, part in
                         let isSelected = idx == selectedPartIndex
                         Button {
                             KinoHaptics.shared.selection()
                             selectedPartIndex = idx
-                            Task { await launchPlayback(partIndex: idx) }
+                            Task {
+                                if inlineSession.player != nil {
+                                    await startInlinePlayback(partIndex: idx)
+                                } else {
+                                    await launchPlayback(partIndex: idx)
+                                }
+                            }
                         } label: {
-                            VStack(alignment: .leading, spacing: 5) {
+                            VStack(alignment: .leading, spacing: 6) {
                                 HStack(spacing: 6) {
                                     Text("P\(idx + 1)")
                                         .font(KinoTheme.Typography.telemetry)
                                         .foregroundStyle(isSelected ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textTertiary)
-                                    if let badge = part.badge {
+                                    if let badge = part.badge, !badge.isEmpty {
                                         Text(badge)
                                             .font(.system(size: 9.5, weight: .semibold))
                                             .foregroundStyle(KinoTheme.Palette.amberBright)
                                     }
-                                    Spacer()
+                                    Spacer(minLength: 4)
+                                    if part.durationSeconds > 0 {
+                                        Text(PlayerTimeFormatter.format(TimeInterval(part.durationSeconds)))
+                                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                                            .foregroundStyle(KinoTheme.Palette.textTertiary)
+                                    }
                                 }
                                 Text(part.title)
                                     .font(KinoTheme.Typography.metaMedium)
@@ -647,7 +687,73 @@ struct BilibiliDetailView: View {
                                     .lineLimit(2)
                                     .multilineTextAlignment(.leading)
                             }
-                            .frame(width: 158, alignment: .leading)
+                            .frame(width: 168, alignment: .leading)
+                            .padding(11)
+                            .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.72, highlighted: isSelected)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 视频合集 / 番剧选集
+
+    private func seasonEpisodesSection(_ detail: BiliVideoDetail) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            let sectionTitle = detail.isBangumi
+                ? "番剧选集"
+                : (detail.seasonTitle.map { "合集 · \($0)" } ?? "视频合集")
+            KinoSectionHeader(sectionTitle, badge: "\(detail.seasonEpisodes.count) 集")
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(Array(detail.seasonEpisodes.enumerated()), id: \.element.id) { idx, part in
+                        let isSelected = detail.hasMultiParts
+                            ? (part.bvid == detail.bvid)
+                            : (idx == selectedPartIndex)
+                        Button {
+                            KinoHaptics.shared.selection()
+                            if !detail.isBangumi && !part.bvid.isEmpty && part.bvid != detail.bvid {
+                                // Switching to a different video in the UGC season reloads its full detail & its own 分P parts.
+                                inlineSession.teardown()
+                                currentTarget = .video(bvid: part.bvid, initialCard: nil)
+                            } else {
+                                selectedPartIndex = idx
+                                Task {
+                                    if inlineSession.player != nil {
+                                        await startInlinePlayback(partIndex: idx)
+                                    } else {
+                                        await launchPlayback(partIndex: idx)
+                                    }
+                                }
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    Text(detail.isBangumi ? "第 \(idx + 1) 话" : "\(idx + 1)")
+                                        .font(KinoTheme.Typography.telemetry)
+                                        .foregroundStyle(isSelected ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textTertiary)
+                                    if let badge = part.badge, !badge.isEmpty {
+                                        Text(badge)
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .foregroundStyle(KinoTheme.Palette.amberBright)
+                                    }
+                                    Spacer(minLength: 4)
+                                    if part.durationSeconds > 0 {
+                                        Text(PlayerTimeFormatter.format(TimeInterval(part.durationSeconds)))
+                                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                                            .foregroundStyle(KinoTheme.Palette.textTertiary)
+                                    }
+                                }
+                                Text(part.title)
+                                    .font(KinoTheme.Typography.metaMedium)
+                                    .foregroundStyle(isSelected ? KinoTheme.Palette.textPrimary : KinoTheme.Palette.textSecondary)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            .frame(width: 168, alignment: .leading)
                             .padding(11)
                             .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.72, highlighted: isSelected)
                         }
@@ -995,6 +1101,21 @@ struct BilibiliDetailView: View {
         }
     }
 
+    private func handleAddToWatchLater(_ detail: BiliVideoDetail) async {
+        guard bili.isAuthenticated else {
+            showingAuthSheet = true
+            return
+        }
+        guard !detail.bvid.isEmpty else { return }
+        do {
+            try await bili.addToWatchLater(bvid: detail.bvid)
+            KinoHaptics.shared.tap()
+            showToast("已加入稍后再看")
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
     private func showToast(_ text: String) {
         withAnimation(KinoTheme.Motion.standard) {
             feedbackToast = text
@@ -1017,28 +1138,49 @@ struct BilibiliVideoGridCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             ZStack(alignment: .bottom) {
-                KinoPosterImage(urlString: card.cover, cornerRadius: KinoTheme.Radius.small, placeholderIcon: "play.tv")
+                KinoPosterImage(urlString: card.cover, cornerRadius: 12, placeholderIcon: "play.tv")
                     .aspectRatio(16 / 10, contentMode: .fill)
                     .clipped()
-                    .clipShape(RoundedRectangle(cornerRadius: KinoTheme.Radius.small, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: KinoTheme.Radius.small, style: .continuous)
-                            .strokeBorder(KinoTheme.Palette.hairline, lineWidth: 0.5)
-                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .shadow(color: Color.black.opacity(0.16), radius: 8, x: 0, y: 4)
 
-                // List cards stay quiet: only the duration. Plays, danmaku and upload time live on the detail page.
-                HStack {
+                // Official Bilibili card bottom overlay: subtle scrim + views / danmu / duration
+                HStack(spacing: 8) {
+                    if card.viewCount > 0 {
+                        HStack(spacing: 3) {
+                            Image(systemName: "play.square")
+                                .font(.system(size: 9.5, weight: .medium))
+                            Text(BiliNumberFormatter.compact(card.viewCount))
+                                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        }
+                        .foregroundStyle(.white.opacity(0.92))
+                    }
+                    if card.danmuCount > 0 {
+                        HStack(spacing: 3) {
+                            Image(systemName: "text.bubble")
+                                .font(.system(size: 9, weight: .medium))
+                            Text(BiliNumberFormatter.compact(card.danmuCount))
+                                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        }
+                        .foregroundStyle(.white.opacity(0.86))
+                    }
                     Spacer(minLength: 0)
                     if !card.formattedDuration.isEmpty {
                         Text(card.formattedDuration)
-                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2.5)
-                            .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                     }
                 }
-                .padding(6)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 5)
+                .background(
+                    LinearGradient(
+                        colors: [Color.clear, Color.black.opacity(0.68)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .clipShape(RoundedRectangle(cornerRadius: KinoTheme.Radius.small, style: .continuous))
             }
             .overlay(alignment: .topLeading) {
                 if let badge = card.badge, !badge.isEmpty {

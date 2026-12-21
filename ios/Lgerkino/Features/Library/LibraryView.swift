@@ -164,8 +164,8 @@ struct LibraryView: View {
                     Image(systemName: icon)
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(KinoTheme.Palette.amberBright)
-                        .frame(width: 34, height: 34)
-                        .background(KinoTheme.Palette.amberGlow.opacity(0.8), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .frame(width: 36, height: 36)
+                        .background(KinoTheme.Palette.amberGlow.opacity(0.85), in: Circle())
                     Spacer()
                     Image(systemName: "chevron.right")
                         .font(.system(size: 11, weight: .semibold))
@@ -304,7 +304,7 @@ struct LibraryView: View {
                 } label: {
                     settingsRow(
                         icon: "server.rack",
-                        title: "点播订阅与站点",
+                        title: "片源站点",
                         value: siteCount > 0 ? "\(siteCount)" : nil
                     )
                 }
@@ -332,7 +332,7 @@ struct LibraryView: View {
                 } label: {
                     settingsRow(
                         icon: "dot.radiowaves.left.and.right",
-                        title: "IPTV 直播源",
+                        title: "IPTV",
                         value: liveCount > 0 ? "\(liveCount)" : nil
                     )
                 }
@@ -346,7 +346,7 @@ struct LibraryView: View {
                 } label: {
                     settingsRow(
                         icon: "text.bubble",
-                        title: "弹幕源与屏蔽词",
+                        title: "弹幕",
                         value: nil
                     )
                 }
@@ -373,10 +373,10 @@ struct LibraryView: View {
     private func settingsRow(icon: String, title: String, value: String?) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
-                .font(.system(size: 15, weight: .medium))
+                .font(.system(size: 14.5, weight: .medium))
                 .foregroundStyle(KinoTheme.Palette.amber)
                 .frame(width: 32, height: 32)
-                .background(KinoTheme.Palette.amberGlow.opacity(0.65), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(KinoTheme.Palette.amberGlow.opacity(0.65), in: Circle())
 
             Text(title)
                 .font(KinoTheme.Typography.cardTitle)
@@ -408,21 +408,21 @@ struct LibraryView: View {
                 .foregroundStyle(KinoTheme.Palette.textPrimary)
 
             VStack(spacing: 12) {
-                Toggle("自动连播下一集", isOn: $container.autoPlayNextEpisode)
+                Toggle("自动连播", isOn: $container.autoPlayNextEpisode)
                     .font(KinoTheme.Typography.cardTitle)
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
                     .tint(KinoTheme.Palette.amber)
 
                 rowDivider
 
-                Toggle("记忆播放倍速", isOn: $container.rememberSpeedAcrossEpisodes)
+                Toggle("记住倍速", isOn: $container.rememberSpeedAcrossEpisodes)
                     .font(KinoTheme.Typography.cardTitle)
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
                     .tint(KinoTheme.Palette.amber)
 
                 rowDivider
 
-                Toggle("后台自动画中画", isOn: $container.autoEnterPiP)
+                Toggle("自动画中画", isOn: $container.autoEnterPiP)
                     .font(KinoTheme.Typography.cardTitle)
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
                     .tint(KinoTheme.Palette.amber)
@@ -492,7 +492,7 @@ struct LibraryView: View {
                     .font(.system(size: 14.5, weight: .medium))
                     .foregroundStyle(KinoTheme.Palette.amber)
                     .frame(width: 32, height: 32)
-                    .background(KinoTheme.Palette.amberGlow.opacity(0.65), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background(KinoTheme.Palette.amberGlow.opacity(0.65), in: Circle())
 
                 Text("清理缓存")
                     .font(KinoTheme.Typography.cardTitle)

@@ -374,6 +374,7 @@ extension KSPlayerLayer: MediaPlayerDelegate {
         #if !os(macOS) && !os(tvOS)
         if #available(iOS 14.2, *) {
             if options.canStartPictureInPictureAutomaticallyFromInline {
+                player.pipController?.delegate = self
                 player.pipController?.canStartPictureInPictureAutomaticallyFromInline = true
             }
         }
@@ -473,12 +474,18 @@ extension KSPlayerLayer: MediaPlayerDelegate {
 
 @available(tvOS 14.0, *)
 extension KSPlayerLayer: AVPictureInPictureControllerDelegate {
+    public func pictureInPictureControllerDidStartPictureInPicture(_: AVPictureInPictureController) {
+        isPipActive = true
+    }
+
     public func pictureInPictureControllerDidStopPictureInPicture(_: AVPictureInPictureController) {
+        isPipActive = false
         player.pipController?.stop(restoreUserInterface: false)
     }
 
-    public func pictureInPictureController(_: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler _: @escaping (Bool) -> Void) {
+    public func pictureInPictureController(_: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
         isPipActive = false
+        completionHandler(true)
     }
 }
 

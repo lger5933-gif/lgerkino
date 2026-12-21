@@ -96,6 +96,12 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private var endObserver: NSObjectProtocol?
     private var failedToEndObserver: NSObjectProtocol?
     private var itemStatusObserver: NSKeyValueObservation?
+    private var audioInterruptionObserver: NSObjectProtocol?
+    private var audioRouteChangeObserver: NSObjectProtocol?
+    private var mediaServicesResetObserver: NSObjectProtocol?
+    private var wasPlayingBeforeInterruption: Bool = false
+    private var interruptionBeganAt: Date?
+    private var interruptionResumeTask: Task<Void, Never>?
     private var startupWatchdogTask: Task<Void, Never>?
     private var resolveTask: Task<Void, Never>?
     private var lyricTask: Task<Void, Never>?
@@ -245,6 +251,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
             store?.saveCachedNeteasePlaylists(lists)
         }
         configureRemoteCommands()
+        configureAudioSessionObservers()
     }
 
     private func hydratePersistentCaches() {
@@ -539,6 +546,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
     }
 
     public func pause() {
+        wasPlayingBeforeInterruption = false
+        interruptionResumeTask?.cancel()
+        interruptionResumeTask = nil
         cancelActiveCrossfade()
         startupWatchdogTask?.cancel()
         startupWatchdogTask = nil
@@ -708,10 +718,42 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
     public func switchToAlternateTrack(_ alternate: MusicTrack) {
         guard queue.indices.contains(currentIndex) else { return }
+        let originalTrack = queue[currentIndex]
         let resumeAt = currentTime
-        queue[currentIndex] = alternate
+        store.removeAutoCache(for: originalTrack)
+        store.removeAutoCache(for: alternate)
+        store.saveRememberedSource(
+            for: originalTrack,
+            matchedTrack: alternate,
+            qualityLabel: alternate.qualityTag ?? store.config.preferredQuality.shortBadge,
+            sourceLabel: alternate.sourceLabel,
+            isManual: true
+        )
+        var updated = originalTrack
+        updated.sourceKind = alternate.sourceKind
+        updated.sourceID = alternate.sourceID
+        updated.pluginID = alternate.pluginID
+        updated.pluginName = alternate.pluginName
+        updated.pluginExtraJSON = alternate.pluginExtraJSON
+        updated.streamURL = alternate.streamURL
+        updated.streamHeaders = alternate.streamHeaders
+        updated.qualityTag = alternate.qualityTag
+        if let altArt = alternate.artworkURL,
+           MusicArtworkURLNormalizer.shouldUpgrade(existing: updated.artworkURL, with: altArt) {
+            updated.artworkURL = altArt
+        }
+        queue[currentIndex] = updated
         startCurrentTrack(autoplay: true, resumeAt: resumeAt)
-        showBanner("已切换音源：\(alternate.sourceLabel)")
+        showBanner("已切换并记住音源：\(alternate.sourceLabel)")
+    }
+
+    public func rematchCurrentTrack() {
+        guard let track = currentTrack else { return }
+        let resumeAt = currentTime
+        store.clearRememberedSource(for: track)
+        store.removeAutoCache(for: track)
+        startCurrentTrack(autoplay: true, resumeAt: resumeAt)
+        showBanner("正在重新匹配原版音源…")
     }
 
     // MARK: - Unified Private FM Mode (No Separate Screen)
@@ -1542,15 +1584,131 @@ public final class MusicPlayerCoordinator: ObservableObject {
         return fallbackPartial ?? .empty
     }
 
-    // MARK: - Audio Session, Lock Screen & Native Dynamic Island
+    // MARK: - Audio Session, Interruption Auto-Resume, Lock Screen & Native Dynamic Island
 
-    private func activateAudioSession() {
+    @discardableResult
+    private func activateAudioSession() -> Bool {
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .default, options: [.allowAirPlay, .allowBluetoothA2DP])
-        try? session.setActive(true)
+        do {
+            try session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
+        } catch {
+            try? session.setCategory(.playback, mode: .default, options: [])
+        }
+        do {
+            try session.setActive(true)
+            UIApplication.shared.beginReceivingRemoteControlEvents()
+            return true
+        } catch {
+            return false
+        }
+        #else
+        return true
         #endif
     }
+
+    private func configureAudioSessionObservers() {
+        #if os(iOS)
+        let nc = NotificationCenter.default
+        audioInterruptionObserver = nc.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            let userInfo = notification.userInfo
+            let rawType = (userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
+            let rawOptions = (userInfo?[AVAudioSessionInterruptionOptionKey] as? NSNumber)?.uintValue ?? 0
+            Task { @MainActor [weak self] in
+                guard let self, let rawType, let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
+                self.handleAudioInterruption(type: type, options: AVAudioSession.InterruptionOptions(rawValue: rawOptions))
+            }
+        }
+
+        audioRouteChangeObserver = nc.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            let rawReason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue
+            Task { @MainActor [weak self] in
+                guard let self, let rawReason,
+                      let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason) else { return }
+                if reason == .oldDeviceUnavailable && self.isPlaying {
+                    self.pause()
+                }
+            }
+        }
+
+        mediaServicesResetObserver = nc.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.configureRemoteCommands()
+                if self.isPlaying || self.wasPlayingBeforeInterruption {
+                    self.activateAudioSession()
+                    self.player?.playImmediately(atRate: self.playbackRate)
+                }
+                self.updateNowPlayingInfo()
+            }
+        }
+        #endif
+    }
+
+    #if os(iOS)
+    /// Handles system & third-party audio interruptions (WeChat voice messages, calls, Siri, alarms)
+    /// and automatically restores playback once the interruption ends.
+    public func handleAudioInterruption(type: AVAudioSession.InterruptionType, options: AVAudioSession.InterruptionOptions) {
+        switch type {
+        case .began:
+            interruptionResumeTask?.cancel()
+            interruptionResumeTask = nil
+            let activelyPlaying = isPlaying || player?.timeControlStatus == .playing || player?.timeControlStatus == .waitingToPlayAtSpecifiedRate
+            if activelyPlaying {
+                wasPlayingBeforeInterruption = true
+                interruptionBeganAt = Date()
+            }
+            cancelActiveCrossfade()
+            player?.pause()
+            isPlaying = false
+            updateNowPlayingInfo()
+
+        case .ended:
+            let shouldResumeFlag = options.contains(.shouldResume)
+            let elapsed = interruptionBeganAt.map { Date().timeIntervalSince($0) } ?? 999
+            // Many messaging apps (e.g. WeChat voice messages / voice playback) deactivate audio without setting `.shouldResume`.
+            // Resume automatically whenever iOS sets `.shouldResume` OR a short interruption (< 3 min) interrupted active playback.
+            let shouldAutoResume = wasPlayingBeforeInterruption && (shouldResumeFlag || elapsed < 180)
+            wasPlayingBeforeInterruption = false
+            interruptionBeganAt = nil
+
+            guard shouldAutoResume, player != nil else { return }
+            interruptionResumeTask?.cancel()
+            interruptionResumeTask = Task { [weak self] in
+                guard let self else { return }
+                // Retry briefly in case the interrupting app finishes releasing the audio route 150-500ms after `.ended`.
+                for attempt in 0..<4 {
+                    if Task.isCancelled { return }
+                    if attempt > 0 {
+                        try? await Task.sleep(nanoseconds: UInt64(attempt) * 200_000_000)
+                        if Task.isCancelled { return }
+                    }
+                    if self.activateAudioSession() {
+                        self.player?.playImmediately(atRate: self.playbackRate)
+                        self.isPlaying = true
+                        self.updateNowPlayingInfo()
+                        return
+                    }
+                }
+            }
+
+        @unknown default:
+            break
+        }
+    }
+    #endif
 
     private func configureRemoteCommands() {
         let center = MPRemoteCommandCenter.shared()
@@ -1614,7 +1772,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(playbackRate) : 0.0,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(playbackRate),
-            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+            MPNowPlayingInfoPropertyIsLiveStream: false
         ]
 
         #if canImport(UIKit)
@@ -1622,7 +1781,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
             info[MPMediaItemPropertyArtwork] = artwork
         } else if let artStr = track.artworkURL, !artStr.isEmpty {
             let normalized = Self.normalizedHTTPSURLString(artStr)
-            if let mem = KinoImageCache.shared.memoryCachedImage(for: normalized, maxPixelSize: 640)
+            if let mem = KinoImageCache.shared.memoryCachedImage(for: normalized, maxPixelSize: 1024)
+                ?? KinoImageCache.shared.memoryCachedImage(for: normalized, maxPixelSize: 640)
                 ?? KinoImageCache.shared.memoryCachedImage(for: artStr, maxPixelSize: 640)
                 ?? KinoImageCache.shared.memoryCachedImage(for: normalized, maxPixelSize: 480) {
                 let artwork = Self.makeNowPlayingArtwork(from: mem)
@@ -1636,6 +1796,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
         let center = MPNowPlayingInfoCenter.default()
         center.nowPlayingInfo = info
+        center.playbackState = isPlaying ? .playing : .paused
     }
 
     private func refreshNowPlayingArtwork(for track: MusicTrack) {
@@ -1654,14 +1815,19 @@ public final class MusicPlayerCoordinator: ObservableObject {
         let rawURL = track.artworkURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let normalizedURL = Self.normalizedHTTPSURLString(rawURL)
 
-        // Fast-path: synchronous memory hit using the exact same 640px (960 bucket) cache as the vinyl sleeve UI.
+        // Fast-path: synchronous memory hit using cached sleeve art, while upgrading to 1024px for Lock Screen full-screen cover.
+        if !normalizedURL.isEmpty,
+           let mem = KinoImageCache.shared.memoryCachedImage(for: normalizedURL, maxPixelSize: 1024) {
+            cachedNowPlayingArtwork = Self.makeNowPlayingArtwork(from: mem)
+            updateNowPlayingInfo()
+            return
+        }
         if !normalizedURL.isEmpty,
            let mem = KinoImageCache.shared.memoryCachedImage(for: normalizedURL, maxPixelSize: 640)
             ?? KinoImageCache.shared.memoryCachedImage(for: rawURL, maxPixelSize: 640)
             ?? KinoImageCache.shared.memoryCachedImage(for: normalizedURL, maxPixelSize: 480) {
             cachedNowPlayingArtwork = Self.makeNowPlayingArtwork(from: mem)
             updateNowPlayingInfo()
-            return
         }
 
         let localURL = store.localPlayableURL(for: track)
@@ -1768,7 +1934,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         localFileURL: URL?
     ) async -> UIImage? {
         if !urlString.isEmpty {
-            if let img = await KinoImageCache.shared.loadImage(from: urlString, maxPixelSize: 800) {
+            if let img = await KinoImageCache.shared.loadImage(from: urlString, maxPixelSize: 1024) {
                 return img
             }
             var candidates: [String] = [urlString]
@@ -1807,10 +1973,11 @@ public final class MusicPlayerCoordinator: ObservableObject {
         return nil
     }
 
-    /// Renders a clean, opaque square sRGB UIImage (max 800×800 @1x) so iOS Lock Screen & Dynamic Island
-    /// reliably accept and display crisp HD artwork without EXIF/alpha/memory rejection.
-    nonisolated private static func makeNowPlayingArtwork(from image: UIImage) -> MPMediaItemArtwork {
-        let side: CGFloat = min(800, max(300, min(image.size.width * image.scale, image.size.height * image.scale)))
+    /// Renders a clean, opaque square sRGB UIImage (up to 1024×1024 @1x) so iOS Lock Screen
+    /// full-screen album artwork toggle and Dynamic Island display crisp HD covers without rejection.
+    nonisolated public static func makeNowPlayingArtwork(from image: UIImage) -> MPMediaItemArtwork {
+        let rawSide = min(image.size.width * image.scale, image.size.height * image.scale)
+        let side: CGFloat = min(1024, max(600, rawSide))
         let targetSize = CGSize(width: side, height: side)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1.0

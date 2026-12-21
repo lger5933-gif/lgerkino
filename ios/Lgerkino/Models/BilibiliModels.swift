@@ -379,9 +379,119 @@ public struct BiliVideoDetail: Identifiable, Hashable, Codable, Sendable {
         self.seasonId = seasonId
     }
 
+    public var hasMultiParts: Bool {
+        parts.count > 1
+    }
+
+    public var hasSeasonEpisodes: Bool {
+        seasonEpisodes.count > 1
+    }
+
     public var playableCollection: [BiliVideoPart] {
+        // Multi-part uploads (分P) MUST stay selectable even when the video also belongs to a ugc_season!
+        if parts.count > 1 { return parts }
         if !seasonEpisodes.isEmpty { return seasonEpisodes }
         return parts
+    }
+}
+
+// MARK: - Rich Dynamic / Following Feed Models (Matches Official Bilibili Following Page)
+
+public enum BiliDynamicFeedFilter: String, CaseIterable, Identifiable, Sendable {
+    case all = "all"
+    case video = "video"
+    case pgc = "pgc"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .all: return "全部"
+        case .video: return "视频"
+        case .pgc: return "追番"
+        }
+    }
+}
+
+public struct BiliDynamicPortalUP: Identifiable, Hashable, Sendable {
+    public let mid: Int64
+    public let uname: String
+    public let face: String
+    public let hasUpdate: Bool
+    public let isLive: Bool
+
+    public var id: Int64 { mid }
+
+    public init(mid: Int64, uname: String, face: String, hasUpdate: Bool = false, isLive: Bool = false) {
+        self.mid = mid
+        self.uname = uname
+        self.face = face
+        self.hasUpdate = hasUpdate
+        self.isLive = isLive
+    }
+}
+
+public struct BiliDynamicItem: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let type: String
+    public let authorMid: Int64
+    public let authorName: String
+    public let authorFace: String
+    public let pubTime: String
+    public let pubAction: String
+    public let text: String
+    public let videoCard: BiliVideoCard?
+    public let images: [String]
+    public let origAuthorName: String?
+    public let origAuthorMid: Int64?
+    public let origText: String?
+    public let origVideoCard: BiliVideoCard?
+    public let origImages: [String]
+    public let forwardCount: Int64
+    public let commentCount: Int64
+    public var likeCount: Int64
+    public var isLiked: Bool
+
+    public init(
+        id: String,
+        type: String,
+        authorMid: Int64,
+        authorName: String,
+        authorFace: String,
+        pubTime: String,
+        pubAction: String = "",
+        text: String = "",
+        videoCard: BiliVideoCard? = nil,
+        images: [String] = [],
+        origAuthorName: String? = nil,
+        origAuthorMid: Int64? = nil,
+        origText: String? = nil,
+        origVideoCard: BiliVideoCard? = nil,
+        origImages: [String] = [],
+        forwardCount: Int64 = 0,
+        commentCount: Int64 = 0,
+        likeCount: Int64 = 0,
+        isLiked: Bool = false
+    ) {
+        self.id = id
+        self.type = type
+        self.authorMid = authorMid
+        self.authorName = authorName
+        self.authorFace = authorFace
+        self.pubTime = pubTime
+        self.pubAction = pubAction
+        self.text = text
+        self.videoCard = videoCard
+        self.images = images
+        self.origAuthorName = origAuthorName
+        self.origAuthorMid = origAuthorMid
+        self.origText = origText
+        self.origVideoCard = origVideoCard
+        self.origImages = origImages
+        self.forwardCount = forwardCount
+        self.commentCount = commentCount
+        self.likeCount = likeCount
+        self.isLiked = isLiked
     }
 }
 

@@ -12,6 +12,7 @@ struct DiscoverView: View {
     @EnvironmentObject private var discover: DiscoverCatalogService
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.kinoAccentPalette) private var accentPalette
+    @Environment(\.kinoIsTabActive) private var isTabActive
 
     var popToRootTrigger: Int = 0
 
@@ -272,6 +273,20 @@ struct DiscoverView: View {
                     imageBaseURL: container.tmdbCustomImageBaseURL
                 )
             }
+            .onChange(of: isTabActive) { active in
+                if active && discover.shelfItems.isEmpty && !discover.isLoading {
+                    Task { @MainActor in
+                        await discover.loadAll(
+                            tmdbToken: container.tmdbToken,
+                            forceRefresh: true,
+                            omdbApiKey: container.omdbApiKey,
+                            mdblistApiKey: container.mdblistApiKey,
+                            baseURL: container.tmdbCustomBaseURL,
+                            imageBaseURL: container.tmdbCustomImageBaseURL
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -294,15 +309,51 @@ struct DiscoverView: View {
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
                 .frame(height: stageHeight)
-            } else {
+            } else if discover.isLoading {
                 VStack(spacing: 12) {
                     Spacer()
                     KinoBreathingDotsView(color: Color.white.opacity(0.85))
-                    Text("正在汇聚高清影视榜单…")
+                    Text("正在加载片单…")
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(Color.white.opacity(0.76))
                 }
                 .padding(.bottom, bottomClearance + 20)
+                .frame(maxWidth: .infinity)
+                .frame(height: stageHeight)
+            } else {
+                VStack(spacing: 14) {
+                    Spacer()
+                    Image(systemName: "wifi.exclamationmark")
+                        .font(.system(size: 28, weight: .light))
+                        .foregroundStyle(Color.white.opacity(0.78))
+                    Text(discover.lastError ?? "片单暂未加载")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.84))
+                        .multilineTextAlignment(.center)
+                    Button {
+                        KinoHaptics.shared.tap()
+                        Task { @MainActor in
+                            await discover.loadAll(
+                                tmdbToken: container.tmdbToken,
+                                forceRefresh: true,
+                                omdbApiKey: container.omdbApiKey,
+                                mdblistApiKey: container.mdblistApiKey,
+                                baseURL: container.tmdbCustomBaseURL,
+                                imageBaseURL: container.tmdbCustomImageBaseURL
+                            )
+                        }
+                    } label: {
+                        Label("重新加载", systemImage: "arrow.clockwise")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 9)
+                            .background(Color.white.opacity(0.18), in: Capsule())
+                    }
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+                }
+                .padding(.horizontal, hPad)
+                .padding(.bottom, bottomClearance + 24)
                 .frame(maxWidth: .infinity)
                 .frame(height: stageHeight)
             }

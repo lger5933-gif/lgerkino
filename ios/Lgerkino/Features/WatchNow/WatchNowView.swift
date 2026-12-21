@@ -32,15 +32,15 @@ public struct WatchNowEntry: Identifiable, Hashable, Sendable {
     }
 
     public var resumeTimeText: String {
-        guard position > 0 else { return "从头开始" }
+        guard position > 0 else { return "立即观看" }
         let total = Int(position.rounded())
         let h = total / 3600
         let m = (total % 3600) / 60
         let s = total % 60
         if h > 0 {
-            return String(format: "从 %d:%02d:%02d 继续播放", h, m, s)
+            return String(format: "续播 %d:%02d:%02d", h, m, s)
         }
-        return String(format: "从 %02d:%02d 继续播放", m, s)
+        return String(format: "续播 %02d:%02d", m, s)
     }
 }
 
@@ -610,12 +610,12 @@ struct WatchNowView: View {
                 .tracking(1.8)
                 .foregroundStyle(accentPalette.bright)
 
-            Text("开启你的私人影院")
+            Text("私人影院")
                 .font(.system(size: isRegularLayout ? 34 : 28, weight: .bold))
                 .tracking(-0.4)
                 .foregroundStyle(Color(hex: 0xFAF8F4))
 
-            Text("观看点播剧集、Bilibili 4K 或网盘原盘后，进度会自动汇入这里的大画幅待播海报墙")
+            Text("点播、Bilibili 与网盘的观影进度，将自动汇聚于此")
                 .font(.system(size: 13.5))
                 .foregroundStyle(Color.white.opacity(0.76))
                 .lineSpacing(3)

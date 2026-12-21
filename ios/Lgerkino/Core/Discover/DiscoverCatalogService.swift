@@ -33,6 +33,8 @@ public final class DiscoverCatalogService: ObservableObject {
     private var loadGeneration: Int = 0
     private var activeTokenFingerprint: String = ""
     private var lastCompletedLoadAt: Date?
+    private var activeLoadTask: Task<Void, Never>?
+    private var activeLoadKey: String = ""
     private var heroEnrichTask: Task<Void, Never>?
 
     private struct FastSnapshotEnvelope: Codable, Sendable {
@@ -48,6 +50,8 @@ public final class DiscoverCatalogService: ObservableObject {
         } else {
             let cfg = URLSessionConfiguration.default
             cfg.timeoutIntervalForRequest = 8
+            cfg.timeoutIntervalForResource = 18
+            cfg.waitsForConnectivity = false
             cfg.httpMaximumConnectionsPerHost = 6
             self.session = URLSession(configuration: cfg)
         }
@@ -144,9 +148,17 @@ public final class DiscoverCatalogService: ObservableObject {
     ) async {
         let cleanToken = TMDBMetadataClient.sanitizeToken(tmdbToken)
         let tokenFingerprint = Self.shortHash("\(cleanToken)|\(baseURL)|\(imageBaseURL)")
-        let tokenChanged = activeTokenFingerprint != tokenFingerprint
+        let hadPreviousFingerprint = !activeTokenFingerprint.isEmpty
+        let tokenChanged = hadPreviousFingerprint && activeTokenFingerprint != tokenFingerprint
         let force = forceRefresh || tokenChanged
         activeTokenFingerprint = tokenFingerprint
+
+        // Coalesce concurrent non-forced loads (e.g. AppContainer warm-up + DiscoverView.task)
+        // so switching from Music -> Cinema never cancels a healthy in-flight load.
+        if !force, let existing = activeLoadTask, activeLoadKey == tokenFingerprint {
+            await existing.value
+            return
+        }
 
         var hydratedFresh = false
         if !force {
@@ -163,9 +175,13 @@ public final class DiscoverCatalogService: ObservableObject {
             }
         }
 
+        // Run network work in an unstructured Task owned by DiscoverCatalogService so SwiftUI
+        // view re-renders / mode transitions never cancel the load with URLError -999.
+        activeLoadTask?.cancel()
         heroEnrichTask?.cancel()
         loadGeneration &+= 1
         let generation = loadGeneration
+        activeLoadKey = tokenFingerprint
         isLoading = shelfItems.isEmpty
         lastError = nil
 
@@ -173,78 +189,93 @@ public final class DiscoverCatalogService: ObservableObject {
         let effectiveBase = baseURL.isEmpty ? nil : baseURL
         let effectiveImageBase = imageBaseURL.isEmpty ? nil : imageBaseURL
 
-        // Wave 1: Progressive streaming commits (as each shelf arrives, commit immediately instead of stalling on the slowest endpoint!)
-        await streamWave1(
-            generation: generation,
-            session: urlSession,
-            cleanToken: cleanToken,
-            tokenFingerprint: tokenFingerprint,
-            baseURL: effectiveBase,
-            imageBaseURL: effectiveImageBase
-        )
-        guard loadGeneration == generation else { return }
-        isLoading = false
-        persistFastSnapshot(tokenFingerprint: tokenFingerprint)
-        prewarmHeroPosters()
-
-        // Wave 2: Extended Douban & TMDB streaming/chart shelves (bounded concurrency, batched commit)
-        let wave2Shelves = await fetchWave2(
-            session: urlSession,
-            cleanToken: cleanToken,
-            tokenFingerprint: tokenFingerprint,
-            baseURL: effectiveBase,
-            imageBaseURL: effectiveImageBase
-        )
-        guard loadGeneration == generation else { return }
-        applyBatch(week: nil, shelves: wave2Shelves)
-        lastCompletedLoadAt = Date()
-        persistFastSnapshot(tokenFingerprint: tokenFingerprint)
-
-        if shelfItems.isEmpty && bangumiWeek == nil {
-            lastError = "元数据暂时不可达，请下拉重试或检查网络"
-        }
-
-        // Low-priority background hero rating enrichment (never blocks Discover first paint or scroll)
-        let needsEnrich = !omdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || !mdblistApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || !cleanToken.isEmpty
-        if needsEnrich, !heroItems.isEmpty {
-            let itemsSnapshot = heroItems
-            heroEnrichTask = Task.detached(priority: .utility) { [weak self] in
-                guard let self else { return }
-                var updated = itemsSnapshot
-                var changed = false
-                for index in itemsSnapshot.indices {
-                    guard !Task.isCancelled else { return }
-                    let current = itemsSnapshot[index]
-                    // Skip TMDB items that already have backdrop + rating when no OMDb/MDbList keys are set
-                    if current.tmdbId != nil,
-                       current.backdropURL != nil,
-                       current.ratings?.tmdb != nil,
-                       omdbApiKey.isEmpty,
-                       mdblistApiKey.isEmpty {
-                        continue
-                    }
-                    let value = await MultiPlatformRatingsAggregator.shared.enrich(
-                        item: current,
-                        tmdbToken: cleanToken,
-                        omdbKey: omdbApiKey,
-                        mdblistKey: mdblistApiKey,
-                        baseURL: baseURL,
-                        imageBaseURL: imageBaseURL
-                    )
-                    if value != current {
-                        updated[index] = value
-                        changed = true
-                    }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.loadGeneration == generation {
+                    self.activeLoadTask = nil
+                    self.isLoading = false
                 }
-                guard changed, !Task.isCancelled else { return }
-                await MainActor.run {
-                    guard self.loadGeneration == generation else { return }
-                    self.heroItems = updated
+            }
+
+            // Wave 1: Progressive streaming commits (as each shelf arrives, commit immediately instead of stalling on the slowest endpoint!)
+            await self.streamWave1(
+                generation: generation,
+                session: urlSession,
+                cleanToken: cleanToken,
+                tokenFingerprint: tokenFingerprint,
+                baseURL: effectiveBase,
+                imageBaseURL: effectiveImageBase
+            )
+            guard !Task.isCancelled, self.loadGeneration == generation else { return }
+            self.isLoading = false
+            self.persistFastSnapshot(tokenFingerprint: tokenFingerprint)
+            self.prewarmHeroPosters()
+
+            // Wave 2: Extended Douban & TMDB streaming/chart shelves (bounded concurrency, batched commit)
+            let wave2Shelves = await self.fetchWave2(
+                session: urlSession,
+                cleanToken: cleanToken,
+                tokenFingerprint: tokenFingerprint,
+                baseURL: effectiveBase,
+                imageBaseURL: effectiveImageBase
+            )
+            guard !Task.isCancelled, self.loadGeneration == generation else { return }
+            self.applyBatch(week: nil, shelves: wave2Shelves)
+
+            if self.shelfItems.isEmpty && self.bangumiWeek == nil {
+                // Never poison lastCompletedLoadAt on total failure so next revisit retries immediately.
+                self.lastCompletedLoadAt = nil
+                self.lastError = "片单加载失败，请下拉刷新或检查网络"
+            } else {
+                self.lastCompletedLoadAt = Date()
+                self.lastError = nil
+                self.persistFastSnapshot(tokenFingerprint: tokenFingerprint)
+            }
+
+            // Low-priority background hero rating enrichment (never blocks Discover first paint or scroll)
+            let needsEnrich = !omdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !mdblistApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !cleanToken.isEmpty
+            if needsEnrich, !self.heroItems.isEmpty {
+                let itemsSnapshot = self.heroItems
+                self.heroEnrichTask = Task.detached(priority: .utility) { [weak self] in
+                    guard let self else { return }
+                    var updated = itemsSnapshot
+                    var changed = false
+                    for index in itemsSnapshot.indices {
+                        guard !Task.isCancelled else { return }
+                        let current = itemsSnapshot[index]
+                        if current.tmdbId != nil,
+                           current.backdropURL != nil,
+                           current.ratings?.tmdb != nil,
+                           omdbApiKey.isEmpty,
+                           mdblistApiKey.isEmpty {
+                            continue
+                        }
+                        let value = await MultiPlatformRatingsAggregator.shared.enrich(
+                            item: current,
+                            tmdbToken: cleanToken,
+                            omdbKey: omdbApiKey,
+                            mdblistKey: mdblistApiKey,
+                            baseURL: baseURL,
+                            imageBaseURL: imageBaseURL
+                        )
+                        if value != current {
+                            updated[index] = value
+                            changed = true
+                        }
+                    }
+                    guard changed, !Task.isCancelled else { return }
+                    await MainActor.run {
+                        guard self.loadGeneration == generation else { return }
+                        self.heroItems = updated
+                    }
                 }
             }
         }
+        activeLoadTask = task
+        await task.value
     }
 
     private func applyBatch(week: BangumiCalendarWeek?, shelves: [DiscoverShelfKind: [DiscoverItem]]) {
@@ -689,14 +720,26 @@ public final class DiscoverCatalogService: ObservableObject {
         guard let url = URL(string: "https://api.bgm.tv/calendar") else {
             throw URLError(.badURL)
         }
-        var request = URLRequest(url: url, timeoutInterval: 8)
-        request.setValue("Lgerkino/2.1 (iOS; tvbox-client)", forHTTPHeaderField: "User-Agent")
-        let (data, resp) = try await session.data(for: request)
-        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            throw NSError(domain: "BangumiCatalog", code: code, userInfo: [NSLocalizedDescriptionKey: "Bangumi HTTP \(code)"])
+        var lastErr: Error = URLError(.cannotLoadFromNetwork)
+        for attempt in 0..<2 {
+            var request = URLRequest(url: url, timeoutInterval: 8)
+            request.setValue("Lgerkino/2.7 (iOS; tvbox-client)", forHTTPHeaderField: "User-Agent")
+            do {
+                let (data, resp) = try await session.data(for: request)
+                guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                    let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                    throw NSError(domain: "BangumiCatalog", code: code, userInfo: [NSLocalizedDescriptionKey: "Bangumi HTTP \(code)"])
+                }
+                return try decodeBangumiCalendar(data: data)
+            } catch {
+                lastErr = error
+                if Task.isCancelled { throw error }
+                if attempt == 0 {
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                }
+            }
         }
-        return try decodeBangumiCalendar(data: data)
+        throw lastErr
     }
 
     public nonisolated static func decodeBangumiCalendar(data: Data, now: Date = Date()) throws -> BangumiCalendarWeek {
@@ -889,16 +932,27 @@ public final class DiscoverCatalogService: ObservableObject {
             URLQueryItem(name: "count", value: String(count))
         ]
         guard let url = comps.url else { throw URLError(.badURL) }
-        var request = URLRequest(url: url, timeoutInterval: 8)
-        request.setValue("https://m.douban.com/movie/", forHTTPHeaderField: "Referer")
-        request.setValue(TVBoxClient.defaultUserAgent, forHTTPHeaderField: "User-Agent")
-
-        let (data, resp) = try await session.data(for: request)
-        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            throw NSError(domain: "DoubanCatalog", code: code, userInfo: [NSLocalizedDescriptionKey: "Douban HTTP \(code)"])
+        var lastErr: Error = URLError(.cannotLoadFromNetwork)
+        for attempt in 0..<2 {
+            var request = URLRequest(url: url, timeoutInterval: 8)
+            request.setValue("https://m.douban.com/movie/", forHTTPHeaderField: "Referer")
+            request.setValue(TVBoxClient.defaultUserAgent, forHTTPHeaderField: "User-Agent")
+            do {
+                let (data, resp) = try await session.data(for: request)
+                guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                    let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                    throw NSError(domain: "DoubanCatalog", code: code, userInfo: [NSLocalizedDescriptionKey: "Douban HTTP \(code)"])
+                }
+                return try decodeDoubanCollection(data: data)
+            } catch {
+                lastErr = error
+                if Task.isCancelled { throw error }
+                if attempt == 0 {
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                }
+            }
         }
-        return try decodeDoubanCollection(data: data)
+        throw lastErr
     }
 
     public nonisolated static func decodeDoubanCollection(data: Data) throws -> [DiscoverItem] {

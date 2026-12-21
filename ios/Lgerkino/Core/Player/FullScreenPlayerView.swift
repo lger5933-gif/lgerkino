@@ -25,6 +25,8 @@ public struct FullScreenPlayerView: View {
     @State private var closeTask: Task<Void, Never>?
     @State private var isClosing: Bool = false
     @State private var suspendedLiveDanmuInBackground: Bool = false
+    @State private var biliHudLiked: Bool = false
+    @State private var biliHudFavorited: Bool = false
 
     public init(request: PlaybackMediaRequest) {
         self.request = request
@@ -43,6 +45,7 @@ public struct FullScreenPlayerView: View {
                         .frame(width: targetSize.width, height: targetSize.height)
                         .scaleEffect(coordinator.aspectMode == .autoCrop ? 1.12 : 1.0)
                         .clipped()
+                        .allowsHitTesting(false)
                         .animation(KinoTheme.Motion.standard, value: coordinator.aspectMode)
 
                     VideoEnhancementSurfaceView(
@@ -157,6 +160,16 @@ public struct FullScreenPlayerView: View {
             OrientationManager.shared.exitPlayerOrientation()
         }
         .onChange(of: scenePhase) { newPhase in
+            if newPhase == .active {
+                // Always recover interactive controls & clear any interrupted dismiss latch after returning from Home Screen / PiP.
+                isClosing = false
+                isTransientControlOpen = false
+                if !isScreenLocked {
+                    isHUDVisible = true
+                    scheduleAutoHide()
+                }
+            }
+
             guard let activeReq = coordinator.currentRequest ?? Optional(request),
                   let liveCtx = activeReq.liveContext,
                   case .angelLive = liveCtx else {
@@ -288,7 +301,8 @@ public struct FullScreenPlayerView: View {
             guard let container else { throw BilibiliError.loginRequired }
             switch action {
             case "like":
-                let liked = try await container.bilibiliClient.toggleLike(bvid: biliCtx.bvid, currentlyLiked: false)
+                let liked = try await container.bilibiliClient.toggleLike(bvid: biliCtx.bvid, currentlyLiked: biliHudLiked)
+                biliHudLiked = liked
                 KinoHaptics.shared.tap()
                 return liked ? "已点赞" : "已取消点赞"
             case "coin":
@@ -296,11 +310,14 @@ public struct FullScreenPlayerView: View {
                 KinoHaptics.shared.confirm()
                 return "投币成功 (+1)"
             case "fav":
-                let faved = try await container.bilibiliClient.toggleDefaultFavorite(aid: biliCtx.aid, currentlyFavorited: false)
+                let faved = try await container.bilibiliClient.toggleDefaultFavorite(aid: biliCtx.aid, currentlyFavorited: biliHudFavorited)
+                biliHudFavorited = faved
                 KinoHaptics.shared.tap()
                 return faved ? "已加入默认收藏夹" : "已取消收藏"
             case "triple":
                 _ = try await container.bilibiliClient.performTripleCombo(bvid: biliCtx.bvid)
+                biliHudLiked = true
+                biliHudFavorited = true
                 KinoHaptics.shared.success()
                 return "一键三连成功！"
             default:
@@ -474,11 +491,23 @@ public struct FullScreenPlayerView: View {
     private func closePlayer() {
         guard !isClosing else { return }
         isClosing = true
+        closeTask?.cancel()
         autoHideTask?.cancel()
         danmuMatchTask?.cancel()
         container.liveDanmuService.disconnect()
         castManager.stopDiscovery()
+        if coordinator.isPiPActive {
+            coordinator.togglePiP()
+        }
         coordinator.shutdown()
+
+        let performDismiss: @MainActor () -> Void = {
+            if container.activePlaybackRequest != nil {
+                container.activePlaybackRequest = nil
+            } else {
+                dismiss()
+            }
+        }
 
         if OrientationManager.shared.isPhoneCurrentlyLandscape {
             // Rotate the full-screen black canvas back to portrait cleanly before dismissing
@@ -487,14 +516,18 @@ public struct FullScreenPlayerView: View {
             OrientationManager.shared.exitPlayerOrientation()
             closeTask = Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 220_000_000)
-                guard !Task.isCancelled else { return }
-                container.activePlaybackRequest = nil
-                dismiss()
+                performDismiss()
+                // Safety valve: if UIKit ever swallowed the dismiss (e.g. mid-PiP transition), allow retrying back tap.
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                isClosing = false
             }
         } else {
             OrientationManager.shared.exitPlayerOrientation()
-            container.activePlaybackRequest = nil
-            dismiss()
+            performDismiss()
+            closeTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                isClosing = false
+            }
         }
     }
 

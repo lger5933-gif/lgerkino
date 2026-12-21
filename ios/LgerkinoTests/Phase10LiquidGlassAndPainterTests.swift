@@ -161,7 +161,7 @@ final class Phase10LiquidGlassAndPainterTests: XCTestCase {
         XCTAssertEqual(merged[0].kind, .bilibili)
         XCTAssertEqual(merged[0].title, "野钓大物实录")
         XCTAssertEqual(merged[1].kind, .vod)
-        XCTAssertEqual(merged[1].resumeTimeText, "从 08:17 继续播放")
+        XCTAssertEqual(merged[1].resumeTimeText, "续播 08:17")
     }
 
     // MARK: - AppContainer Accent Palette & Dock Tabs Persistence

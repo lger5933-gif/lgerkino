@@ -470,12 +470,17 @@ public struct KinoPageEntranceModifier: ViewModifier {
             .offset(y: revealed ? 0 : offsetY)
             .animation(KinoTheme.Motion.pageTransition, value: revealed)
             .onAppear {
-                if isTabActive {
+                if isTabActive && !revealed {
+                    revealed = true
+                }
+            }
+            .task(id: isTabActive) {
+                if isTabActive && !revealed {
                     revealed = true
                 }
             }
             .onChange(of: isTabActive) { active in
-                if active {
+                if active && !revealed {
                     revealed = true
                 }
             }
@@ -628,7 +633,14 @@ private struct KinoInteractivePopRestorer: UIViewControllerRepresentable {
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let nav = navigationController else { return false }
-            return nav.viewControllers.count > 1 && nav.transitionCoordinator == nil
+            guard nav.viewControllers.count > 1 && nav.transitionCoordinator == nil else { return false }
+            // Never intercept touches inside the top-left back button / navigation bar hit zone.
+            let loc = gestureRecognizer.location(in: nav.view)
+            let safeTop = nav.view.safeAreaInsets.top
+            if loc.y < safeTop + 54 && loc.x < 96 {
+                return false
+            }
+            return true
         }
 
         func gestureRecognizer(
@@ -642,8 +654,9 @@ private struct KinoInteractivePopRestorer: UIViewControllerRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
-            // Left-edge swipe-back takes precedence over inner horizontal carousels & scroll views
-            true
+            // Only take precedence over pan/scroll gestures (horizontal carousels & scroll views),
+            // NEVER block tap/press recognizers on top-left back buttons!
+            return otherGestureRecognizer is UIPanGestureRecognizer
         }
     }
 
@@ -668,6 +681,17 @@ private struct KinoInteractivePopRestorer: UIViewControllerRepresentable {
 
         func restoreInteractivePopIfNeeded() {
             guard let nav = navigationController else { return }
+            // Only apply from the active top view controller hierarchy so background root views cannot hijack a pushed detail view.
+            var isTop = false
+            var cursor: UIViewController? = self
+            while let vc = cursor {
+                if vc === nav.topViewController {
+                    isTop = true
+                    break
+                }
+                cursor = vc.parent
+            }
+            guard isTop else { return }
             if showNavigationBar && nav.isNavigationBarHidden {
                 nav.setNavigationBarHidden(false, animated: false)
             }

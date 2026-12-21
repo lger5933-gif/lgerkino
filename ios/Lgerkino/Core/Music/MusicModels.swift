@@ -580,6 +580,7 @@ public struct MusicStreamResolution: Sendable {
     public let isTrial: Bool
     public let matchedTrack: MusicTrack?
     public let backupURLs: [URL]
+    public let fromRememberedSource: Bool
 
     public init(
         url: URL,
@@ -588,7 +589,8 @@ public struct MusicStreamResolution: Sendable {
         sourceLabel: String,
         isTrial: Bool = false,
         matchedTrack: MusicTrack? = nil,
-        backupURLs: [URL] = []
+        backupURLs: [URL] = [],
+        fromRememberedSource: Bool = false
     ) {
         self.url = url
         self.headers = headers
@@ -597,6 +599,49 @@ public struct MusicStreamResolution: Sendable {
         self.isTrial = isTrial
         self.matchedTrack = matchedTrack
         self.backupURLs = backupURLs
+        self.fromRememberedSource = fromRememberedSource
+    }
+}
+
+public struct RememberedMusicSource: Codable, Equatable, Sendable {
+    public var trackKey: String
+    public var matchedTrack: MusicTrack
+    public var qualityLabel: String
+    public var sourceLabel: String
+    public var isManualSelection: Bool
+    public var savedAt: Date
+    public var failureCount: Int
+
+    public init(
+        trackKey: String,
+        matchedTrack: MusicTrack,
+        qualityLabel: String,
+        sourceLabel: String,
+        isManualSelection: Bool = false,
+        savedAt: Date = Date(),
+        failureCount: Int = 0
+    ) {
+        self.trackKey = trackKey
+        self.matchedTrack = matchedTrack
+        self.qualityLabel = qualityLabel
+        self.sourceLabel = sourceLabel
+        self.isManualSelection = isManualSelection
+        self.savedAt = savedAt
+        self.failureCount = failureCount
+    }
+}
+
+public struct MusicMatchAuditResult: Equatable, Sendable {
+    public let isApproved: Bool
+    public let score: Int
+    public let isOriginalStudio: Bool
+    public let reason: String
+
+    public init(isApproved: Bool, score: Int, isOriginalStudio: Bool, reason: String) {
+        self.isApproved = isApproved
+        self.score = score
+        self.isOriginalStudio = isOriginalStudio
+        self.reason = reason
     }
 }
 

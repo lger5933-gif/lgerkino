@@ -19,6 +19,7 @@ public struct MusicStoreDocument: Codable, Sendable {
     public var dismissedBuiltinPluginIDs: Set<String>?
     public var lyricOffsets: [String: Double]?
     public var sourcePolicyVersion: Int?
+    public var rememberedSources: [String: RememberedMusicSource]?
 
     public static let empty = MusicStoreDocument(
         playlists: [],
@@ -34,7 +35,8 @@ public struct MusicStoreDocument: Codable, Sendable {
         lastWasPrivateFM: false,
         dismissedBuiltinPluginIDs: [],
         lyricOffsets: [:],
-        sourcePolicyVersion: 2
+        sourcePolicyVersion: 2,
+        rememberedSources: [:]
     )
 }
 
@@ -205,6 +207,106 @@ public final class MusicStore: ObservableObject {
         }
         document.lyricOffsets = map
         persist()
+    }
+
+    // MARK: - Remembered Source Selection (Instant Replay Without Re-Matching)
+
+    private static func rememberedKeys(for track: MusicTrack) -> [String] {
+        var keys: [String] = []
+        let norm = track.normalizedSearchKey
+        if !norm.isEmpty {
+            keys.append("k:\(norm)")
+        }
+        if !track.id.isEmpty {
+            keys.append("id:\(track.id)")
+        }
+        return keys
+    }
+
+    public func rememberedSource(for track: MusicTrack) -> RememberedMusicSource? {
+        guard let map = document.rememberedSources, !map.isEmpty else { return nil }
+        for key in Self.rememberedKeys(for: track) {
+            if let entry = map[key] {
+                let maxFailures = entry.isManualSelection ? 3 : 2
+                if entry.failureCount < maxFailures {
+                    return entry
+                }
+            }
+        }
+        return nil
+    }
+
+    public func saveRememberedSource(
+        for track: MusicTrack,
+        matchedTrack: MusicTrack,
+        qualityLabel: String,
+        sourceLabel: String,
+        isManual: Bool
+    ) {
+        let keys = Self.rememberedKeys(for: track)
+        guard let primaryKey = keys.first else { return }
+
+        var map = document.rememberedSources ?? [:]
+        if !isManual, let existing = map[primaryKey], existing.isManualSelection, existing.failureCount == 0 {
+            // Preserve the user's explicit manual source selection unless they manually switch again.
+            return
+        }
+
+        let record = RememberedMusicSource(
+            trackKey: primaryKey,
+            matchedTrack: matchedTrack.upgradingArtworkToHD(),
+            qualityLabel: qualityLabel,
+            sourceLabel: sourceLabel,
+            isManualSelection: isManual,
+            savedAt: Date(),
+            failureCount: 0
+        )
+        for key in keys {
+            map[key] = record
+        }
+
+        // Keep map bounded to the 600 most recently used entries.
+        if map.count > 650 {
+            let sortedKeys = map.sorted { $0.value.savedAt > $1.value.savedAt }.prefix(600).map(\.key)
+            let keep = Set(sortedKeys)
+            map = map.filter { keep.contains($0.key) }
+        }
+        document.rememberedSources = map
+        persist()
+    }
+
+    public func recordRememberedSourceFailure(for track: MusicTrack) {
+        guard var map = document.rememberedSources else { return }
+        var changed = false
+        for key in Self.rememberedKeys(for: track) {
+            guard var entry = map[key] else { continue }
+            entry.failureCount += 1
+            let maxFailures = entry.isManualSelection ? 3 : 2
+            if entry.failureCount >= maxFailures {
+                map.removeValue(forKey: key)
+            } else {
+                map[key] = entry
+            }
+            changed = true
+        }
+        if changed {
+            document.rememberedSources = map
+            persist()
+        }
+    }
+
+    public func clearRememberedSource(for track: MusicTrack) {
+        guard var map = document.rememberedSources else { return }
+        var changed = false
+        for key in Self.rememberedKeys(for: track) {
+            if map.removeValue(forKey: key) != nil {
+                changed = true
+            }
+        }
+        if changed {
+            document.rememberedSources = map
+            persist()
+        }
     }
 
     // MARK: - Fast Disk Snapshot Caches (Music Discover & Playlists)

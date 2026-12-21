@@ -663,6 +663,271 @@ public final class BilibiliClient: ObservableObject {
         return (cards, nextOffset.isEmpty ? nil : nextOffset, hasMore)
     }
 
+    /// Fetches the top horizontal followed-UP avatar strip ("最常访问 / 关注列表") for the official-style Dynamic page.
+    public func fetchDynamicPortal() async throws -> [BiliDynamicPortalUP] {
+        guard isAuthenticated else { throw BilibiliError.loginRequired }
+        guard let url = URL(string: "https://api.bilibili.com/x/polymer/web-dynamic/v1/portal") else {
+            throw BilibiliError.invalidURL
+        }
+        let (data, _) = try await performGET(url: url, useCookie: true)
+        let d = try unwrapBiliDataObject(data)
+
+        var liveMids = Set<Int64>()
+        if let liveUsers = d["live_users"] as? [String: Any],
+           let liveItems = liveUsers["items"] as? [[String: Any]] {
+            for item in liveItems {
+                let mid = Self.int64(item["mid"])
+                if mid > 0 { liveMids.insert(mid) }
+            }
+        }
+
+        let upList = d["up_list"] as? [[String: Any]] ?? []
+        var result: [BiliDynamicPortalUP] = []
+        var seen = Set<Int64>()
+        for item in upList {
+            let mid = Self.int64(item["mid"])
+            let uname = Self.string(item["uname"])
+            guard mid > 0, !uname.isEmpty, seen.insert(mid).inserted else { continue }
+            result.append(
+                BiliDynamicPortalUP(
+                    mid: mid,
+                    uname: uname,
+                    face: Self.normalizeURL(Self.string(item["face"])),
+                    hasUpdate: (item["has_update"] as? Bool) ?? false,
+                    isLive: liveMids.contains(mid)
+                )
+            )
+        }
+        return result
+    }
+
+    /// Fetches the full official-style Bilibili Dynamic timeline (all / video / pgc, optionally filtered by `hostMid`).
+    public func fetchRichDynamics(
+        filter: BiliDynamicFeedFilter = .all,
+        hostMid: Int64? = nil,
+        offset: String? = nil
+    ) async throws -> (items: [BiliDynamicItem], nextOffset: String?, hasMore: Bool) {
+        guard isAuthenticated else { throw BilibiliError.loginRequired }
+        var comps = URLComponents(string: "https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/all")
+        var q: [URLQueryItem] = [URLQueryItem(name: "type", value: filter.rawValue)]
+        if let hostMid, hostMid > 0 {
+            q.append(URLQueryItem(name: "host_mid", value: "\(hostMid)"))
+        }
+        if let offset, !offset.isEmpty {
+            q.append(URLQueryItem(name: "offset", value: offset))
+        }
+        comps?.queryItems = q
+        guard let url = comps?.url else { throw BilibiliError.invalidURL }
+
+        let (data, _) = try await performGET(url: url, useCookie: true)
+        let d = try unwrapBiliDataObject(data)
+        let nextOffset = Self.string(d["offset"])
+        let hasMore = (d["has_more"] as? Bool) ?? false
+        let rawItems = d["items"] as? [[String: Any]] ?? []
+
+        let items = rawItems.compactMap(Self.parseRichDynamicItem)
+        return (items, nextOffset.isEmpty ? nil : nextOffset, hasMore)
+    }
+
+    private static func parseRichDynamicItem(_ entry: [String: Any]) -> BiliDynamicItem? {
+        let idStr = Self.string(entry["id_str"])
+        let dynType = Self.string(entry["type"])
+        guard !idStr.isEmpty,
+              let modules = entry["modules"] as? [String: Any] else { return nil }
+
+        let author = modules["module_author"] as? [String: Any]
+        let authorMid = Self.int64(author?["mid"])
+        let authorName = Self.string(author?["name"])
+        let authorFace = Self.normalizeURL(Self.string(author?["face"]))
+        let pubTime = Self.string(author?["pub_time"])
+        let pubAction = Self.string(author?["pub_action"])
+        let pubTs = Self.double(author?["pub_ts"])
+
+        let dyn = modules["module_dynamic"] as? [String: Any]
+        let extracted = Self.extractDynamicBody(
+            dyn: dyn,
+            authorName: authorName,
+            authorMid: authorMid,
+            authorFace: authorFace,
+            pubTs: pubTs
+        )
+
+        var origAuthorName: String?
+        var origAuthorMid: Int64?
+        var origText: String?
+        var origVideoCard: BiliVideoCard?
+        var origImages: [String] = []
+        if let orig = entry["orig"] as? [String: Any],
+           let origModules = orig["modules"] as? [String: Any] {
+            let oa = origModules["module_author"] as? [String: Any]
+            let oName = Self.string(oa?["name"])
+            let oMid = Self.int64(oa?["mid"])
+            let oFace = Self.normalizeURL(Self.string(oa?["face"]))
+            let oPubTs = Self.double(oa?["pub_ts"])
+            origAuthorName = oName.isEmpty ? nil : oName
+            origAuthorMid = oMid > 0 ? oMid : nil
+            let origBody = Self.extractDynamicBody(
+                dyn: origModules["module_dynamic"] as? [String: Any],
+                authorName: oName,
+                authorMid: oMid,
+                authorFace: oFace,
+                pubTs: oPubTs
+            )
+            origText = origBody.text.isEmpty ? nil : origBody.text
+            origVideoCard = origBody.videoCard
+            origImages = origBody.images
+        }
+
+        // Skip totally empty unsupported system cards
+        if extracted.text.isEmpty && extracted.videoCard == nil && extracted.images.isEmpty
+            && origText == nil && origVideoCard == nil && origImages.isEmpty {
+            return nil
+        }
+
+        let stat = modules["module_stat"] as? [String: Any]
+        let forwardStat = stat?["forward"] as? [String: Any]
+        let commentStat = stat?["comment"] as? [String: Any]
+        let likeStat = stat?["like"] as? [String: Any]
+
+        return BiliDynamicItem(
+            id: idStr,
+            type: dynType,
+            authorMid: authorMid,
+            authorName: authorName.isEmpty ? "UP 主" : authorName,
+            authorFace: authorFace,
+            pubTime: pubTime,
+            pubAction: pubAction,
+            text: extracted.text,
+            videoCard: extracted.videoCard,
+            images: extracted.images,
+            origAuthorName: origAuthorName,
+            origAuthorMid: origAuthorMid,
+            origText: origText,
+            origVideoCard: origVideoCard,
+            origImages: origImages,
+            forwardCount: Self.int64(forwardStat?["count"]),
+            commentCount: Self.int64(commentStat?["count"]),
+            likeCount: Self.int64(likeStat?["count"]),
+            isLiked: (likeStat?["status"] as? Bool) ?? false
+        )
+    }
+
+    private static func extractDynamicBody(
+        dyn: [String: Any]?,
+        authorName: String,
+        authorMid: Int64,
+        authorFace: String,
+        pubTs: TimeInterval
+    ) -> (text: String, videoCard: BiliVideoCard?, images: [String]) {
+        var text = Self.string((dyn?["desc"] as? [String: Any])?["text"])
+        var videoCard: BiliVideoCard?
+        var images: [String] = []
+
+        if let major = dyn?["major"] as? [String: Any] {
+            if let archive = major["archive"] as? [String: Any] {
+                let bvid = Self.string(archive["bvid"])
+                let title = Self.string(archive["title"])
+                if !bvid.isEmpty && !title.isEmpty {
+                    let stat = archive["stat"] as? [String: Any]
+                    let badgeText = Self.string((archive["badge"] as? [String: Any])?["text"])
+                    videoCard = BiliVideoCard(
+                        bvid: bvid,
+                        aid: Self.int64(archive["aid"]),
+                        title: title,
+                        cover: Self.normalizeURL(Self.string(archive["cover"])),
+                        durationSeconds: Self.parseDurationText(Self.string(archive["duration_text"])),
+                        authorName: authorName,
+                        authorMid: authorMid,
+                        authorFace: authorFace,
+                        viewCount: Self.parseCompactCount(Self.string(stat?["play"])),
+                        danmuCount: Self.parseCompactCount(Self.string(stat?["danmaku"])),
+                        pubDate: pubTs,
+                        badge: badgeText.isEmpty ? nil : badgeText
+                    )
+                }
+            } else if let pgc = major["pgc"] as? [String: Any] {
+                let title = Self.string(pgc["title"])
+                let epId = Self.int64(pgc["epid"])
+                let seasonId = Self.int64(pgc["season_id"])
+                if !title.isEmpty && (epId > 0 || seasonId > 0) {
+                    videoCard = BiliVideoCard(
+                        bvid: "",
+                        title: title,
+                        cover: Self.normalizeURL(Self.string(pgc["cover"])),
+                        authorName: authorName.isEmpty ? "番剧更新" : authorName,
+                        authorFace: authorFace,
+                        pubDate: pubTs,
+                        badge: "番剧",
+                        isBangumi: true,
+                        seasonId: seasonId > 0 ? seasonId : nil,
+                        epId: epId > 0 ? epId : nil
+                    )
+                }
+            } else if let draw = major["draw"] as? [String: Any],
+                      let drawItems = draw["items"] as? [[String: Any]] {
+                images = drawItems.compactMap { item in
+                    let src = Self.normalizeURL(Self.string(item["src"]))
+                    return src.isEmpty ? nil : src
+                }
+            } else if let opus = major["opus"] as? [String: Any] {
+                if text.isEmpty {
+                    let summary = Self.string((opus["summary"] as? [String: Any])?["text"])
+                    let opusTitle = Self.string(opus["title"])
+                    text = [opusTitle, summary].filter { !$0.isEmpty }.joined(separator: "\n")
+                }
+                if let pics = opus["pics"] as? [[String: Any]] {
+                    images = pics.compactMap { pic in
+                        let url = Self.normalizeURL(Self.string(pic["url"]))
+                        return url.isEmpty ? nil : url
+                    }
+                }
+            }
+        }
+        return (text, videoCard, images)
+    }
+
+    /// Likes or unlikes a Bilibili dynamic post.
+    public func toggleDynamicLike(dynamicId: String, currentlyLiked: Bool) async throws -> Bool {
+        guard isAuthenticated, let csrf = csrfToken, !csrf.isEmpty else {
+            throw BilibiliError.loginRequired
+        }
+        guard let url = URL(string: "https://api.bilibili.com/x/dynamic/feed/operate/like?csrf=\(BiliWbiSigner.percentEncode(csrf))") else {
+            throw BilibiliError.invalidURL
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue(Self.defaultUserAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue(Self.defaultReferer, forHTTPHeaderField: "Referer")
+        req.setValue("https://www.bilibili.com", forHTTPHeaderField: "Origin")
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        if !rawCookieString.isEmpty {
+            req.setValue(rawCookieString, forHTTPHeaderField: "Cookie")
+        }
+        let bodyObj: [String: Any] = [
+            "dyn_id_str": dynamicId,
+            "up": currentlyLiked ? 2 : 1
+        ]
+        req.httpBody = try JSONSerialization.data(withJSONObject: bodyObj)
+        let (data, _) = try await session.data(for: req)
+        try assertBiliSuccess(data)
+        return !currentlyLiked
+    }
+
+    /// Adds a video to Bilibili Watch Later (稍后再看).
+    public func addToWatchLater(bvid: String) async throws {
+        guard isAuthenticated, let csrf = csrfToken, !csrf.isEmpty else {
+            throw BilibiliError.loginRequired
+        }
+        guard let url = URL(string: "https://api.bilibili.com/x/v2/history/toview/add") else {
+            throw BilibiliError.invalidURL
+        }
+        let (data, _) = try await performFormPOST(url: url, form: [
+            "bvid": bvid,
+            "csrf": csrf
+        ])
+        try assertBiliSuccess(data)
+    }
+
     public func fetchFollowedBangumi(page: Int = 1) async throws -> [BiliBangumiCard] {
         guard isAuthenticated, let mid = profile?.mid, mid > 0 else { return [] }
         var comps = URLComponents(string: "https://api.bilibili.com/x/space/bangumi/follow/list")
@@ -996,13 +1261,13 @@ public final class BilibiliClient: ObservableObject {
         let rawPages = d["pages"] as? [[String: Any]] ?? []
         let parts: [BiliVideoPart] = rawPages.enumerated().map { idx, page in
             let pNum = Self.int(page["page"])
-            let partTitle = Self.string(page["part"])
+            let partTitle = Self.string(page["part"]).trimmingCharacters(in: .whitespacesAndNewlines)
             return BiliVideoPart(
                 index: idx,
                 bvid: resolvedBvid,
                 aid: aid,
                 cid: Self.int64(page["cid"]),
-                title: partTitle.isEmpty ? "P\(max(1, pNum))" : "P\(max(1, pNum)) \(partTitle)",
+                title: partTitle.isEmpty ? "第 \(max(1, pNum)) 段" : partTitle,
                 durationSeconds: Self.int(page["duration"])
             )
         }
@@ -1731,12 +1996,23 @@ public final class BilibiliClient: ObservableObject {
                 req.setValue(cookie, forHTTPHeaderField: "Cookie")
             }
         }
-        do {
-            let (data, resp) = try await session.data(for: req)
-            return (data, resp as? HTTPURLResponse)
-        } catch {
-            throw BilibiliError.networkError(error.localizedDescription)
+        var lastErr: Error = BilibiliError.networkError("网络请求失败")
+        for attempt in 0..<2 {
+            do {
+                let (data, resp) = try await session.data(for: req)
+                return (data, resp as? HTTPURLResponse)
+            } catch {
+                if Task.isCancelled { throw error }
+                lastErr = error
+                if attempt == 0, let urlErr = error as? URLError,
+                   [.networkConnectionLost, .timedOut, .cannotConnectToHost, .dnsLookupFailed].contains(urlErr.code) {
+                    try? await Task.sleep(nanoseconds: 280_000_000)
+                    continue
+                }
+                throw BilibiliError.networkError(error.localizedDescription)
+            }
         }
+        throw BilibiliError.networkError(lastErr.localizedDescription)
     }
 
     private func performFormPOST(url: URL, form: [String: String]) async throws -> (Data, HTTPURLResponse?) {

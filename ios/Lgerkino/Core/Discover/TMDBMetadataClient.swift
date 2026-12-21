@@ -563,7 +563,7 @@ public enum TMDBMetadataClient {
         guard let url = comps.url else {
             throw TMDBClientError.invalidResponse
         }
-        var request = URLRequest(url: url, timeoutInterval: 10)
+        var request = URLRequest(url: url, timeoutInterval: 6)
         if mode == .bearer {
             request.setValue("Bearer \(trimmed)", forHTTPHeaderField: "Authorization")
         }

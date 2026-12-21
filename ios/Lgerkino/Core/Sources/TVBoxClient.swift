@@ -368,16 +368,26 @@ public actor TVBoxClient {
     private let memoryTTL: TimeInterval = 5 * 60
     private let detailTTL: TimeInterval = 8 * 60
     private let diskSWRTTLMs: Double = 24 * 60 * 60 * 1000
-    private let circuitCooldownSeconds: TimeInterval = 90
+    private let circuitCooldownSeconds: TimeInterval = 35
+
+    private static func makeDefaultSession() -> URLSession {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 10
+        cfg.timeoutIntervalForResource = 24
+        cfg.waitsForConnectivity = false
+        cfg.httpMaximumConnectionsPerHost = 8
+        return URLSession(configuration: cfg)
+    }
 
     public init(
-        session: URLSession = .shared,
+        session: URLSession? = nil,
         cacheDirectory: URL? = nil,
         cloudDriveService: CloudDriveService? = nil,
         cloudDriveConfigProvider: @escaping @Sendable () -> CloudDriveMountConfig = { CloudDriveMountConfig() }
     ) {
-        self.session = session
-        self.cloudDriveService = cloudDriveService ?? CloudDriveService(session: session)
+        let resolvedSession = session ?? Self.makeDefaultSession()
+        self.session = resolvedSession
+        self.cloudDriveService = cloudDriveService ?? CloudDriveService(session: resolvedSession)
         self.cloudDriveConfigProvider = cloudDriveConfigProvider
         let dir = cacheDirectory
             ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
@@ -1101,7 +1111,10 @@ public actor TVBoxClient {
         )
     }
 
-    private func recordFailure(for siteId: String) {
+    private func recordFailure(for siteId: String, error: Error? = nil) {
+        // Never trip the site circuit breaker for Swift Task cancellations or client-aborted requests (-999).
+        if error is CancellationError { return }
+        if let urlErr = error as? URLError, urlErr.code == .cancelled { return }
         var state = siteHealth[siteId] ?? SiteHealthState()
         state.consecutiveFailures += 1
         if state.consecutiveFailures >= 3 {
@@ -1174,7 +1187,7 @@ public actor TVBoxClient {
             saveHomeCache(siteId: site.id, result: result)
             return result
         } catch {
-            recordFailure(for: site.id)
+            recordFailure(for: site.id, error: error)
             throw error
         }
     }
@@ -1217,7 +1230,7 @@ public actor TVBoxClient {
             recordSuccess(for: site.id, latencyMs: Date().timeIntervalSince(start) * 1000)
             return result
         } catch {
-            recordFailure(for: site.id)
+            recordFailure(for: site.id, error: error)
             throw error
         }
     }
@@ -1628,14 +1641,34 @@ public actor TVBoxClient {
         req.setValue(Self.defaultUserAgent, forHTTPHeaderField: "User-Agent")
         req.setValue("application/json, text/xml, */*", forHTTPHeaderField: "Accept")
 
-        let (data, resp) = try await session.data(for: req)
-        guard let http = resp as? HTTPURLResponse else {
-            throw TVBoxClientError.httpError(siteName: site.name, statusCode: -1, detail: "无效响应")
+        var lastError: Error = TVBoxClientError.httpError(siteName: site.name, statusCode: -1, detail: "无效响应")
+        for attempt in 0..<2 {
+            do {
+                let (data, resp) = try await session.data(for: req)
+                guard let http = resp as? HTTPURLResponse else {
+                    throw TVBoxClientError.httpError(siteName: site.name, statusCode: -1, detail: "无效响应")
+                }
+                if (200..<300).contains(http.statusCode) {
+                    return (data, http)
+                }
+                lastError = TVBoxClientError.httpError(siteName: site.name, statusCode: http.statusCode, detail: "")
+                if attempt == 0 && (http.statusCode == 502 || http.statusCode == 503 || http.statusCode == 504) {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    continue
+                }
+                throw lastError
+            } catch {
+                lastError = error
+                if Task.isCancelled { throw error }
+                if attempt == 0, let urlErr = error as? URLError,
+                   [.networkConnectionLost, .timedOut, .cannotConnectToHost, .dnsLookupFailed].contains(urlErr.code) {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    continue
+                }
+                throw error
+            }
         }
-        guard (200..<300).contains(http.statusCode) else {
-            throw TVBoxClientError.httpError(siteName: site.name, statusCode: http.statusCode, detail: "")
-        }
-        return (data, http)
+        throw lastError
     }
 
     // MARK: - Remote CatVodNode HTTP Adapter (Mirrors desktop `catvod-runner.ts`)
