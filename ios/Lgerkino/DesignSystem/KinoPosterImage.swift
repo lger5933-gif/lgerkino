@@ -70,7 +70,8 @@ public final class KinoImageCache: @unchecked Sendable {
     private var nextInflightToken: UInt64 = 1
     private var inflightTasks: [String: InflightEntry] = [:]
     private let networkGate = KinoImageDecodeGate(maxConcurrent: 6)
-    private let decodeGate = KinoImageDecodeGate(maxConcurrent: 3)
+    private let musicNetworkGate = KinoImageDecodeGate(maxConcurrent: 6)
+    private let decodeGate = KinoImageDecodeGate(maxConcurrent: 4)
     #endif
     private let diskDirectory: URL
     private let session: URLSession
@@ -137,6 +138,42 @@ public final class KinoImageCache: @unchecked Sendable {
         return memoryCache.object(forKey: key)
     }
 
+    /// Stores a decoded image (and optionally raw encoded bytes to disk) into the shared cache so
+    /// direct fallback downloaders (e.g. Lock Screen artwork loader) immediately hydrate UI cover views.
+    public func storeDecodedImage(
+        _ image: UIImage,
+        rawData: Data? = nil,
+        for urlString: String,
+        maxPixelSize: Int = 960
+    ) {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let bucket = Self.quantizedPixelBucket(maxPixelSize)
+        let key = memoryKey(for: trimmed, maxPixelSize: bucket)
+        storeInMemory(image, key: key)
+        if let rawData, !rawData.isEmpty {
+            let fileURL = diskDirectory.appendingPathComponent(diskKey(for: trimmed))
+            DispatchQueue.global(qos: .utility).async {
+                if !FileManager.default.fileExists(atPath: fileURL.path) {
+                    try? rawData.write(to: fileURL, options: .atomic)
+                }
+            }
+        }
+    }
+
+    private static func isMusicArtworkHost(_ host: String) -> Bool {
+        host.contains("126.net")
+            || host.contains("music.163.com")
+            || host.contains("mzstatic.com")
+            || host.contains("itunes.apple.com")
+            || host.contains("gtimg.cn")
+            || host.contains("qq.com")
+            || host.contains("kuwo.cn")
+            || host.contains("kugou.com")
+            || host.contains("joox.com")
+            || host.contains("migu.cn")
+    }
+
     /// Legacy compatibility shim — returns memory cache immediately (never blocks main thread with disk I/O).
     public func cachedImage(for urlString: String) -> UIImage? {
         memoryCachedImage(for: urlString, maxPixelSize: 480)
@@ -192,17 +229,18 @@ public final class KinoImageCache: @unchecked Sendable {
         guard !Task.isCancelled else { return nil }
 
         let taskKey = memoryKey(for: trimmed, maxPixelSize: bucketSize)
+        let isMusicHost = Self.isMusicArtworkHost(URL(string: trimmed)?.host?.lowercased() ?? "")
         let (task, token): (Task<UIImage?, Never>, UInt64) = {
             inflightLock.lock()
             defer { inflightLock.unlock() }
-            if var existing = inflightTasks[taskKey] {
+            if var existing = inflightTasks[taskKey], !existing.task.isCancelled {
                 existing.waiters += 1
                 inflightTasks[taskKey] = existing
                 return (existing.task, existing.token)
             }
             let assignedToken = nextInflightToken
             nextInflightToken &+= 1
-            let created = Task.detached(priority: .utility) { [weak self] () -> UIImage? in
+            let created = Task.detached(priority: isMusicHost ? .userInitiated : .utility) { [weak self] () -> UIImage? in
                 guard let self else { return nil }
                 defer {
                     self.inflightLock.lock()
@@ -231,38 +269,50 @@ public final class KinoImageCache: @unchecked Sendable {
 
                 guard !Task.isCancelled else { return nil }
 
-                // 2. Network fetch with bounded concurrency, anti-hotlink headers & CDN fallback
+                // 2. Network fetch with bounded concurrency (dedicated music fast lane so cinema hosts never starve covers)
                 let candidates = Self.candidateURLs(for: trimmed, maxPixelSize: bucketSize)
                 guard !candidates.isEmpty else { return nil }
 
                 var downloaded: Data?
-                await self.networkGate.acquire()
+                let activeGate = isMusicHost ? self.musicNetworkGate : self.networkGate
+                await activeGate.acquire()
                 outer: for (candidateIdx, url) in candidates.enumerated() {
                     if Task.isCancelled { break outer }
                     let host = url.host?.lowercased() ?? ""
                     let isTMDB = host.contains("tmdb.org") || host.contains("themoviedb.org")
                     let isBangumi = host.contains("bgm.tv")
                     let isDouban = host.contains("doubanio.com")
-                    let maxAttempts = (isTMDB || isBangumi || isDouban) ? 2 : 1
+                    let isMusicCDN = Self.isMusicArtworkHost(host)
+                    let maxAttempts = (isTMDB || isBangumi || isDouban || isMusicCDN) ? 2 : 1
 
                     for attempt in 0..<maxAttempts {
                         if Task.isCancelled { break outer }
-                        var request = URLRequest(url: url, timeoutInterval: isBangumi ? 10 : 12)
-                        request.setValue(TVBoxClient.defaultUserAgent, forHTTPHeaderField: "User-Agent")
-                        request.setValue("image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
-                        if isDouban {
-                            request.setValue("https://m.douban.com/movie/", forHTTPHeaderField: "Referer")
-                        } else if isBangumi {
-                            // First attempt sends clean request (lain.bgm.tv CDN doesn't require Referer and some proxies reject cross-site Referer); retry with bgm.tv Referer.
-                            if attempt == 1 {
-                                request.setValue("https://bgm.tv/", forHTTPHeaderField: "Referer")
+                        let timeout: TimeInterval = isMusicCDN ? (attempt == 0 ? 8 : 11) : (isBangumi ? 10 : 12)
+                        var request = URLRequest(url: url, timeoutInterval: timeout)
+                        if isMusicCDN {
+                            // Mainland China direct-connect music CDNs (NetEase / QQ / Kuwo / Kugou / Apple / JOOX)
+                            // work fastest without forged self-Referer headers that some edge nodes throttle or reject.
+                            request.setValue("image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
+                            if attempt == 1 && (host.contains("126.net") || host.contains("music.163.com")) {
+                                request.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
                             }
-                        } else if host.contains("hdslb.com") || host.contains("bilibili.com") {
-                            request.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
-                        } else if host.contains("baidu.com") {
-                            request.setValue("https://www.baidu.com/", forHTTPHeaderField: "Referer")
-                        } else if !isTMDB, !host.isEmpty {
-                            request.setValue("\(url.scheme ?? "https")://\(host)/", forHTTPHeaderField: "Referer")
+                        } else {
+                            request.setValue(TVBoxClient.defaultUserAgent, forHTTPHeaderField: "User-Agent")
+                            request.setValue("image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
+                            if isDouban {
+                                request.setValue("https://m.douban.com/movie/", forHTTPHeaderField: "Referer")
+                            } else if isBangumi {
+                                // First attempt sends clean request (lain.bgm.tv CDN doesn't require Referer and some proxies reject cross-site Referer); retry with bgm.tv Referer.
+                                if attempt == 1 {
+                                    request.setValue("https://bgm.tv/", forHTTPHeaderField: "Referer")
+                                }
+                            } else if host.contains("hdslb.com") || host.contains("bilibili.com") {
+                                request.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+                            } else if host.contains("baidu.com") {
+                                request.setValue("https://www.baidu.com/", forHTTPHeaderField: "Referer")
+                            } else if !isTMDB, !host.isEmpty {
+                                request.setValue("\(url.scheme ?? "https")://\(host)/", forHTTPHeaderField: "Referer")
+                            }
                         }
 
                         if let (candidate, resp) = try? await self.session.data(for: request),
@@ -280,7 +330,7 @@ public final class KinoImageCache: @unchecked Sendable {
                         }
                     }
                 }
-                await self.networkGate.release()
+                await activeGate.release()
                 guard !Task.isCancelled, let data = downloaded else { return nil }
 
                 // Decode under bounded concurrency before persisting so corrupt/HTML responses never poison disk cache.
@@ -306,8 +356,9 @@ public final class KinoImageCache: @unchecked Sendable {
             return (created, assignedToken)
         }()
 
-        // If every cell waiting on this image scrolls off-screen, cancel the detached task so
-        // fast-fling scrolling never starves newly visible posters of network/decode slots.
+        // If every cell waiting on a cinema poster scrolls off-screen, cancel the detached task so
+        // fast-fling scrolling never starves newly visible posters. For music covers, let an active
+        // download finish populating cache when toggling between Motion Mode and Normal Mode!
         let releaseOnce = AtomicReleaseOnce()
         return await withTaskCancellationHandler {
             let result = await task.value
@@ -317,7 +368,7 @@ public final class KinoImageCache: @unchecked Sendable {
             return result
         } onCancel: {
             if releaseOnce.claim() {
-                releaseWaiter(for: taskKey, token: token, cancelIfZero: true)
+                releaseWaiter(for: taskKey, token: token, cancelIfZero: !isMusicHost)
             }
         }
     }
@@ -576,6 +627,26 @@ public final class KinoImageCache: @unchecked Sendable {
                 }
             } else {
                 out.append(primary)
+            }
+        } else if host.contains("126.net") || host.contains("music.163.com") {
+            out.append(primary)
+            let abs = primary.absoluteString
+            if abs.contains("?param=") {
+                let base = abs.components(separatedBy: "?param=").first ?? abs
+                if let fallback500 = sanitizedURL(from: "\(base)?param=500y500"), fallback500 != primary {
+                    out.append(fallback500)
+                }
+                if let rawBase = sanitizedURL(from: base), rawBase != primary {
+                    out.append(rawBase)
+                }
+            }
+        } else if host.contains("mzstatic.com") {
+            out.append(primary)
+            let abs = primary.absoluteString
+            if abs.contains("/800x800bb.") {
+                if let fallback600 = sanitizedURL(from: abs.replacingOccurrences(of: "/800x800bb.", with: "/600x600bb.")) {
+                    out.append(fallback600)
+                }
             }
         } else {
             out.append(primary)

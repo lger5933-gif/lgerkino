@@ -135,4 +135,50 @@ final class FluidCinemaAndDiscoverTests: XCTestCase {
         XCTAssertEqual(rendered?.size.width ?? 0, 1024, accuracy: 1)
         #endif
     }
+
+    func testMusicRhythmEngineRespondsToPlaybackAndResetsWhenPaused() {
+        let engine = MusicRhythmEngine.shared
+        engine.configureForTrack(id: "track-rhythm-test-1")
+        let playing = engine.sample(at: 100.0, isPlaying: true)
+        XCTAssertGreaterThan(playing.energy, 0.1)
+        XCTAssertGreaterThan(playing.bass, 0.1)
+
+        engine.reset()
+        let paused = engine.sample(at: 100.1, isPlaying: false)
+        XCTAssertEqual(paused.energy, 0, accuracy: 0.001)
+    }
+
+    func testMusicImageCacheBuildsMainlandFallbackCandidatesForNeteaseAndApple() {
+        let neteaseURLs = KinoImageCache.candidateURLs(
+            for: "https://p1.music.126.net/abc/12345.jpg?param=800y800",
+            maxPixelSize: 960
+        )
+        XCTAssertGreaterThanOrEqual(neteaseURLs.count, 3)
+        XCTAssertEqual(neteaseURLs.first?.absoluteString, "https://p1.music.126.net/abc/12345.jpg?param=800y800")
+        XCTAssertTrue(neteaseURLs.contains { $0.absoluteString == "https://p1.music.126.net/abc/12345.jpg?param=500y500" })
+        XCTAssertTrue(neteaseURLs.contains { $0.absoluteString == "https://p1.music.126.net/abc/12345.jpg" })
+
+        let appleURLs = KinoImageCache.candidateURLs(
+            for: "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/11/22/33/800x800bb.jpg",
+            maxPixelSize: 960
+        )
+        XCTAssertEqual(appleURLs.count, 2)
+        XCTAssertEqual(appleURLs.last?.absoluteString, "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/11/22/33/600x600bb.jpg")
+    }
+
+    func testLockScreenAnimatedArtworkPreviewDimensions() {
+        #if canImport(UIKit)
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 600, height: 600))
+        let img = renderer.image { ctx in
+            UIColor.systemOrange.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 600, height: 600))
+        }
+        let preview1x1 = MusicAnimatedArtworkGenerator.renderPreviewImage(from: img, aspect: .square1x1, isDark: true)
+        let preview3x4 = MusicAnimatedArtworkGenerator.renderPreviewImage(from: img, aspect: .tall3x4, isDark: true)
+        XCTAssertEqual(preview1x1.size.width, 640, accuracy: 1)
+        XCTAssertEqual(preview1x1.size.height, 640, accuracy: 1)
+        XCTAssertEqual(preview3x4.size.width, 600, accuracy: 1)
+        XCTAssertEqual(preview3x4.size.height, 800, accuracy: 1)
+        #endif
+    }
 }

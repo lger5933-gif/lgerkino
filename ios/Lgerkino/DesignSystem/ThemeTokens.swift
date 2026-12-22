@@ -683,10 +683,44 @@ private struct KinoInteractivePopRestorer: UIViewControllerRepresentable {
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         weak var navigationController: UINavigationController?
+        weak var targetView: UIView?
+        weak var fullWidthPanGesture: UIPanGestureRecognizer?
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let nav = navigationController else { return false }
             guard nav.viewControllers.count > 1 && nav.transitionCoordinator == nil else { return false }
+
+            if gestureRecognizer === fullWidthPanGesture, let pan = gestureRecognizer as? UIPanGestureRecognizer {
+                let loc = pan.location(in: nav.view)
+                // Let UIKit's native interactivePopGestureRecognizer own the far-left edge strip.
+                if loc.x < 28 { return false }
+                let vel = pan.velocity(in: nav.view)
+                // Require an intentional rightward horizontal swipe.
+                guard vel.x > 60 && vel.x > abs(vel.y) * 1.35 else { return false }
+
+                // Yield to sliders/switches or inner horizontal scroll views that can still scroll left.
+                if let hostView = targetView,
+                   let hitView = hostView.hitTest(pan.location(in: hostView), with: nil) {
+                    var cursor: UIView? = hitView
+                    while let v = cursor, v !== hostView {
+                        if v is UISlider || v is UISwitch {
+                            return false
+                        }
+                        if let scroll = v as? UIScrollView,
+                           scroll.isScrollEnabled,
+                           scroll.contentSize.width > scroll.bounds.width + 4 {
+                            // Only allow full-width swipe-back if the horizontal shelf is already at its leading edge.
+                            if scroll.contentOffset.x > 4 {
+                                return false
+                            }
+                        }
+                        cursor = v.superview
+                    }
+                }
+                return true
+            }
+
+            // Native interactivePopGestureRecognizer delegate path:
             // Never intercept touches inside the top-left back button / navigation bar hit zone.
             let loc = gestureRecognizer.location(in: nav.view)
             let safeTop = nav.view.safeAreaInsets.top
@@ -707,15 +741,63 @@ private struct KinoInteractivePopRestorer: UIViewControllerRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
-            // Only take precedence over pan/scroll gestures (horizontal carousels & scroll views),
-            // NEVER block tap/press recognizers on top-left back buttons!
+            if gestureRecognizer === fullWidthPanGesture {
+                return false
+            }
+            // Native left-edge pop takes precedence over pan/scroll gestures (horizontal carousels & scroll views),
+            // NEVER blocks tap/press recognizers on top-left back buttons.
             return otherGestureRecognizer is UIPanGestureRecognizer
+        }
+
+        @objc func handleFullWidthSwipeBack(_ pan: UIPanGestureRecognizer) {
+            guard let nav = navigationController,
+                  nav.viewControllers.count > 1,
+                  let topView = nav.topViewController?.view else {
+                return
+            }
+
+            let translationX = max(0, pan.translation(in: nav.view).x)
+            let velocityX = pan.velocity(in: nav.view).x
+
+            switch pan.state {
+            case .began, .changed:
+                let damped = min(topView.bounds.width * 0.48, translationX * 0.55)
+                topView.transform = CGAffineTransform(translationX: damped, y: 0)
+
+            case .ended:
+                let shouldPop = translationX > 72 || velocityX > 420
+                if shouldPop {
+                    KinoHaptics.shared.selection()
+                    topView.transform = .identity
+                    nav.popViewController(animated: true)
+                } else {
+                    UIView.animate(
+                        withDuration: 0.24,
+                        delay: 0,
+                        usingSpringWithDamping: 0.86,
+                        initialSpringVelocity: 0.4,
+                        options: [.allowUserInteraction, .beginFromCurrentState]
+                    ) {
+                        topView.transform = .identity
+                    }
+                }
+
+            case .cancelled, .failed:
+                UIView.animate(withDuration: 0.2) {
+                    topView.transform = .identity
+                }
+
+            default:
+                break
+            }
         }
     }
 
     final class HostViewController: UIViewController {
         weak var coordinator: Coordinator?
         var showNavigationBar: Bool = true
+        private weak var installedPanTargetView: UIView?
+        private var installedPanGesture: UIPanGestureRecognizer?
 
         override func didMove(toParent parent: UIViewController?) {
             super.didMove(toParent: parent)
@@ -730,6 +812,32 @@ private struct KinoInteractivePopRestorer: UIViewControllerRepresentable {
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             restoreInteractivePopIfNeeded()
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            restoreInteractivePopIfNeeded()
+        }
+
+        override func willMove(toParent parent: UIViewController?) {
+            super.willMove(toParent: parent)
+            if parent == nil {
+                uninstallFullWidthPan()
+            }
+        }
+
+        deinit {
+            if let pan = installedPanGesture, let view = installedPanTargetView {
+                view.removeGestureRecognizer(pan)
+            }
+        }
+
+        private func uninstallFullWidthPan() {
+            if let pan = installedPanGesture, let view = installedPanTargetView {
+                view.removeGestureRecognizer(pan)
+            }
+            installedPanGesture = nil
+            installedPanTargetView = nil
         }
 
         func restoreInteractivePopIfNeeded() {
@@ -748,10 +856,33 @@ private struct KinoInteractivePopRestorer: UIViewControllerRepresentable {
             if showNavigationBar && nav.isNavigationBarHidden {
                 nav.setNavigationBarHidden(false, animated: false)
             }
+            let canPop = nav.viewControllers.count > 1
+            coordinator?.navigationController = nav
             if let pop = nav.interactivePopGestureRecognizer {
-                coordinator?.navigationController = nav
                 pop.delegate = coordinator
-                pop.isEnabled = nav.viewControllers.count > 1
+                pop.isEnabled = canPop
+            }
+
+            // Install full-width right-swipe back gesture on pushed views so users can swipe back
+            // smoothly from anywhere on cinema pages, not only the narrow 15pt screen bezel.
+            if canPop, let topView = nav.topViewController?.view, let coordinator {
+                if installedPanTargetView !== topView {
+                    uninstallFullWidthPan()
+                    let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleFullWidthSwipeBack(_:)))
+                    pan.cancelsTouchesInView = true
+                    pan.maximumNumberOfTouches = 1
+                    pan.delegate = coordinator
+                    if let edgePop = nav.interactivePopGestureRecognizer {
+                        pan.require(toFail: edgePop)
+                    }
+                    topView.addGestureRecognizer(pan)
+                    installedPanTargetView = topView
+                    installedPanGesture = pan
+                    coordinator.targetView = topView
+                    coordinator.fullWidthPanGesture = pan
+                }
+            } else {
+                uninstallFullWidthPan()
             }
         }
     }

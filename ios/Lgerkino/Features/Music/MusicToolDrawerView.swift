@@ -108,32 +108,15 @@ struct MusicToolDrawerView: View {
             .padding(.horizontal, 20)
             .padding(.bottom, 12)
 
-            // Micro status row (only visible inside drawer)
-            if let track = coordinator.currentTrack {
-                Button {
-                    togglePanel(.sourceSwitch)
-                    if activePanel == .sourceSwitch {
-                        loadAlternateSources()
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text("\(coordinator.activeQualityLabel.isEmpty ? "标准" : coordinator.activeQualityLabel) · \(coordinator.activeSourceLabel.isEmpty ? track.sourceLabel : coordinator.activeSourceLabel)")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(palette.textSecondary)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(palette.textTertiary)
-                        Spacer()
-                        if let mins = coordinator.sleepTimerRemainingMinutes {
-                            Text("定时 \(mins)m")
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(palette.textSecondary)
-                        }
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 12)
+            if let mins = coordinator.sleepTimerRemainingMinutes {
+                HStack {
+                    Text("定时关闭 \(mins) 分钟")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(palette.textSecondary)
+                    Spacer()
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 10)
             }
 
             Divider().overlay(palette.hairline)

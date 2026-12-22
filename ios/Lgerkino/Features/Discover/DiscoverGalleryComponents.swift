@@ -14,8 +14,7 @@ struct DiscoverCinemaHeroCarousel: View {
     let accentColor: Color
     let onSelect: (DiscoverItem) -> Void
 
-    @State private var dragOffset: CGFloat = 0
-    @State private var isDraggingHorizontally: Bool = false
+    @State private var livePageOffset: CGFloat = 0
 
     private var safeIndex: Int {
         guard !items.isEmpty else { return 0 }
@@ -45,8 +44,8 @@ struct DiscoverCinemaHeroCarousel: View {
             ZStack {
                 ForEach(visibleWindowIndices, id: \.self) { idx in
                     let item = items[idx]
-                    let relPosition = CGFloat(idx - safeIndex) + (dragOffset / max(1, stepStride))
-                    let absDist = min(abs(relPosition), 1.2)
+                    let relPosition = CGFloat(idx) - livePageOffset
+                    let absDist = min(abs(relPosition), 1.25)
                     let scale = 1.0 - min(0.08, absDist * 0.08)
                     let opacity = 1.0 - min(0.24, absDist * 0.24)
                     let xOffset = relPosition * stepStride
@@ -56,29 +55,38 @@ struct DiscoverCinemaHeroCarousel: View {
                         cardWidth: cardWidth,
                         cardHeight: cardHeight,
                         isRegularLayout: isRegularLayout,
-                        glassTheme: glassTheme,
-                        isFocused: idx == safeIndex,
-                        onTap: {
-                            if idx == safeIndex {
-                                KinoHaptics.shared.tap()
-                                onSelect(item)
-                            } else {
-                                KinoHaptics.shared.selection()
-                                withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
-                                    selectedIndex = idx
-                                }
-                            }
-                        }
+                        glassTheme: glassTheme
                     )
                     .scaleEffect(scale)
                     .opacity(opacity)
                     .offset(x: xOffset)
-                    .zIndex(idx == safeIndex ? 2 : 1)
+                    .zIndex(absDist < 0.5 ? 2 : 1)
                 }
+
+                #if canImport(UIKit)
+                DiscoverHeroPagingScrollBridge(
+                    itemCount: items.count,
+                    stepStride: stepStride,
+                    cardWidth: cardWidth,
+                    viewportWidth: viewportWidth,
+                    selectedIndex: $selectedIndex,
+                    livePageOffset: $livePageOffset,
+                    onTapCenter: {
+                        guard items.indices.contains(safeIndex) else { return }
+                        KinoHaptics.shared.tap()
+                        onSelect(items[safeIndex])
+                    },
+                    onStepIndex: { target in
+                        guard items.indices.contains(target) else { return }
+                        KinoHaptics.shared.selection()
+                        selectedIndex = target
+                    }
+                )
+                .frame(width: viewportWidth, height: cardHeight)
+                #endif
             }
             .frame(width: viewportWidth, height: cardHeight)
-            .contentShape(Rectangle())
-            .simultaneousGesture(carouselSwipeGesture)
+            .clipped()
 
             if items.count > 1 {
                 HStack(spacing: 5) {
@@ -91,65 +99,40 @@ struct DiscoverCinemaHeroCarousel: View {
                                     : EditorialPalette.tertiaryInk(for: glassTheme).opacity(0.45)
                             )
                             .frame(width: isCurrent ? 18 : 5, height: 4.5)
+                            .contentShape(Rectangle().inset(by: -6))
+                            .onTapGesture {
+                                guard idx != safeIndex else { return }
+                                KinoHaptics.shared.selection()
+                                selectedIndex = idx
+                            }
                             .animation(.spring(response: 0.28, dampingFraction: 0.82), value: safeIndex)
                     }
                 }
             }
         }
         .onAppear {
+            livePageOffset = CGFloat(safeIndex)
             prefetchHeroNeighbors(around: safeIndex)
         }
         .onChange(of: safeIndex) { newIdx in
             prefetchHeroNeighbors(around: newIdx)
         }
+        .onChange(of: items.count) { _ in
+            let clamped = safeIndex
+            if selectedIndex != clamped {
+                selectedIndex = clamped
+            }
+            livePageOffset = CGFloat(clamped)
+        }
     }
 
     private var visibleWindowIndices: [Int] {
         guard !items.isEmpty else { return [] }
-        let lo = max(0, safeIndex - 1)
-        let hi = min(items.count - 1, safeIndex + 1)
+        let center = Int(livePageOffset.rounded())
+        let lo = max(0, center - 1)
+        let hi = min(items.count - 1, center + 1)
+        guard lo <= hi else { return [safeIndex] }
         return Array(lo...hi)
-    }
-
-    private var carouselSwipeGesture: some Gesture {
-        DragGesture(minimumDistance: 14)
-            .onChanged { value in
-                let dx = value.translation.width
-                let dy = value.translation.height
-                if !isDraggingHorizontally {
-                    guard abs(dx) > abs(dy) * 1.25 else { return }
-                    isDraggingHorizontally = true
-                }
-                let atLeadingEdge = safeIndex == 0 && dx > 0
-                let atTrailingEdge = safeIndex == items.count - 1 && dx < 0
-                dragOffset = (atLeadingEdge || atTrailingEdge) ? dx * 0.28 : dx
-            }
-            .onEnded { value in
-                defer { isDraggingHorizontally = false }
-                guard isDraggingHorizontally else {
-                    if dragOffset != 0 {
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
-                            dragOffset = 0
-                        }
-                    }
-                    return
-                }
-                let dx = value.translation.width
-                let predicted = value.predictedEndTranslation.width
-                let threshold = cardWidth * 0.22
-                var target = safeIndex
-                if (dx < -threshold || predicted < -cardWidth * 0.42) && safeIndex + 1 < items.count {
-                    target = safeIndex + 1
-                    KinoHaptics.shared.selection()
-                } else if (dx > threshold || predicted > cardWidth * 0.42) && safeIndex - 1 >= 0 {
-                    target = safeIndex - 1
-                    KinoHaptics.shared.selection()
-                }
-                withAnimation(.spring(response: 0.36, dampingFraction: 0.85)) {
-                    selectedIndex = target
-                    dragOffset = 0
-                }
-            }
     }
 
     private func prefetchHeroNeighbors(around index: Int) {
@@ -172,14 +155,212 @@ struct DiscoverCinemaHeroCarousel: View {
     }
 }
 
+#if canImport(UIKit)
+/// Native UIKit horizontal UIScrollView paging overlay so poster swiping has zero conflict with the
+/// enclosing vertical ScrollView, locks horizontally on the slightest flick, and snaps smoothly card-by-card.
+private struct DiscoverHeroPagingScrollBridge: UIViewRepresentable {
+    let itemCount: Int
+    let stepStride: CGFloat
+    let cardWidth: CGFloat
+    let viewportWidth: CGFloat
+    @Binding var selectedIndex: Int
+    @Binding var livePageOffset: CGFloat
+    let onTapCenter: () -> Void
+    let onStepIndex: (Int) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> UIScrollView {
+        let scroll = UIScrollView()
+        scroll.backgroundColor = .clear
+        scroll.isOpaque = false
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.showsVerticalScrollIndicator = false
+        scroll.alwaysBounceHorizontal = itemCount > 1
+        scroll.alwaysBounceVertical = false
+        scroll.bounces = true
+        scroll.isDirectionalLockEnabled = true
+        scroll.decelerationRate = .fast
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.delaysContentTouches = false
+        scroll.canCancelContentTouches = true
+        scroll.delegate = context.coordinator
+
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
+        tap.cancelsTouchesInView = false
+        scroll.addGestureRecognizer(tap)
+
+        context.coordinator.scrollView = scroll
+        context.coordinator.syncLayout(in: scroll, animated: false)
+        return scroll
+    }
+
+    func updateUIView(_ uiView: UIScrollView, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.syncLayout(in: uiView, animated: !context.coordinator.isUserInteracting)
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        var parent: DiscoverHeroPagingScrollBridge
+        weak var scrollView: UIScrollView?
+        var isUserInteracting: Bool = false
+        private var dragStartIndex: Int = 0
+        private var lastSyncedCount: Int = -1
+        private var lastSyncedStride: CGFloat = 0
+        private var lastSyncedViewport: CGFloat = 0
+        private var lastProgrammaticIndex: Int = -1
+        private var isApplyingProgrammaticOffset: Bool = false
+
+        init(parent: DiscoverHeroPagingScrollBridge) {
+            self.parent = parent
+        }
+
+        func syncLayout(in scroll: UIScrollView, animated: Bool) {
+            let count = max(1, parent.itemCount)
+            let stride = max(1, parent.stepStride)
+            let vp = max(1, parent.viewportWidth)
+            let clampedIdx = min(max(0, parent.selectedIndex), count - 1)
+            let targetX = CGFloat(clampedIdx) * stride
+            let expectedContentWidth = vp + CGFloat(count - 1) * stride
+
+            scroll.alwaysBounceHorizontal = count > 1
+
+            let geometryChanged = lastSyncedCount != count
+                || abs(lastSyncedStride - stride) > 0.5
+                || abs(lastSyncedViewport - vp) > 0.5
+
+            if geometryChanged {
+                lastSyncedCount = count
+                lastSyncedStride = stride
+                lastSyncedViewport = vp
+                scroll.contentSize = CGSize(width: expectedContentWidth, height: 1)
+                isApplyingProgrammaticOffset = true
+                scroll.setContentOffset(CGPoint(x: targetX, y: 0), animated: false)
+                isApplyingProgrammaticOffset = false
+                lastProgrammaticIndex = clampedIdx
+                if abs(parent.livePageOffset - CGFloat(clampedIdx)) > 0.001 {
+                    DispatchQueue.main.async {
+                        self.parent.livePageOffset = CGFloat(clampedIdx)
+                    }
+                }
+                return
+            }
+
+            if !isUserInteracting && lastProgrammaticIndex != clampedIdx {
+                lastProgrammaticIndex = clampedIdx
+                if abs(scroll.contentOffset.x - targetX) > 1.0 {
+                    scroll.setContentOffset(CGPoint(x: targetX, y: 0), animated: animated)
+                }
+            }
+        }
+
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            isUserInteracting = true
+            let stride = max(1, parent.stepStride)
+            dragStartIndex = min(max(0, Int((scrollView.contentOffset.x / stride).rounded())), max(0, parent.itemCount - 1))
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            guard !isApplyingProgrammaticOffset else { return }
+            let stride = max(1, parent.stepStride)
+            let page = scrollView.contentOffset.x / stride
+            if abs(parent.livePageOffset - page) > 0.001 {
+                parent.livePageOffset = page
+            }
+        }
+
+        func scrollViewWillEndDragging(
+            _ scrollView: UIScrollView,
+            withVelocity velocity: CGPoint,
+            targetContentOffset: UnsafeMutablePointer<CGPoint>
+        ) {
+            let count = max(1, parent.itemCount)
+            let stride = max(1, parent.stepStride)
+            let deltaX = scrollView.contentOffset.x - CGFloat(dragStartIndex) * stride
+
+            var target = dragStartIndex
+            if (velocity.x > 0.14 || deltaX > stride * 0.14) && dragStartIndex + 1 < count {
+                target = dragStartIndex + 1
+            } else if (velocity.x < -0.14 || deltaX < -stride * 0.14) && dragStartIndex - 1 >= 0 {
+                target = dragStartIndex - 1
+            }
+
+            targetContentOffset.pointee.x = CGFloat(target) * stride
+            lastProgrammaticIndex = target
+
+            if target != parent.selectedIndex {
+                KinoHaptics.shared.selection()
+                DispatchQueue.main.async {
+                    self.parent.selectedIndex = target
+                }
+            }
+        }
+
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            if !decelerate {
+                finishInteraction(scrollView)
+            }
+        }
+
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+            finishInteraction(scrollView)
+        }
+
+        func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+            let stride = max(1, parent.stepStride)
+            let page = scrollView.contentOffset.x / stride
+            parent.livePageOffset = page
+        }
+
+        private func finishInteraction(_ scrollView: UIScrollView) {
+            isUserInteracting = false
+            let count = max(1, parent.itemCount)
+            let stride = max(1, parent.stepStride)
+            let settled = min(max(0, Int((scrollView.contentOffset.x / stride).rounded())), count - 1)
+            let snapX = CGFloat(settled) * stride
+            if abs(scrollView.contentOffset.x - snapX) > 0.5 {
+                scrollView.setContentOffset(CGPoint(x: snapX, y: 0), animated: true)
+            }
+            lastProgrammaticIndex = settled
+            if parent.selectedIndex != settled {
+                parent.selectedIndex = settled
+            }
+            parent.livePageOffset = CGFloat(settled)
+        }
+
+        @objc func handleTap(_ gesture: UITapGestureRecognizer) {
+            guard let scrollView, !scrollView.isDragging, !scrollView.isDecelerating else { return }
+            let locInViewportX = gesture.location(in: scrollView).x - scrollView.contentOffset.x
+            let centerMin = (parent.viewportWidth - parent.cardWidth) * 0.5
+            let centerMax = centerMin + parent.cardWidth
+            let current = min(max(0, parent.selectedIndex), max(0, parent.itemCount - 1))
+
+            if locInViewportX < centerMin && current > 0 {
+                let target = current - 1
+                lastProgrammaticIndex = target
+                scrollView.setContentOffset(CGPoint(x: CGFloat(target) * parent.stepStride, y: 0), animated: true)
+                parent.onStepIndex(target)
+            } else if locInViewportX > centerMax && current + 1 < parent.itemCount {
+                let target = current + 1
+                lastProgrammaticIndex = target
+                scrollView.setContentOffset(CGPoint(x: CGFloat(target) * parent.stepStride, y: 0), animated: true)
+                parent.onStepIndex(target)
+            } else {
+                parent.onTapCenter()
+            }
+        }
+    }
+}
+#endif
+
 private struct DiscoverHeroPosterSlide: View {
     let item: DiscoverItem
     let cardWidth: CGFloat
     let cardHeight: CGFloat
     let isRegularLayout: Bool
     let glassTheme: KinoGlassTheme
-    let isFocused: Bool
-    let onTap: () -> Void
 
     private let cornerRadius: CGFloat = 24
 
@@ -213,82 +394,80 @@ private struct DiscoverHeroPosterSlide: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
-        Button(action: onTap) {
-            ZStack(alignment: .bottom) {
-                // Top-aligned artwork prevents ever slicing off heads or top studio logos
-                DiscoverTopAlignedPosterImage(
-                    urlString: artworkURL,
-                    placeholderIcon: item.mediaType == .anime ? "sparkles.tv" : "film",
-                    maxPixelSize: 960
-                )
-                .frame(width: cardWidth, height: cardHeight)
-
-                // Deep lower cinema legibility veil — top 48% remains 100% untouched original art
-                LinearGradient(
-                    stops: [
-                        .init(color: Color.clear, location: 0.0),
-                        .init(color: Color.clear, location: 0.46),
-                        .init(color: Color(hex: 0x0C0B0A, opacity: 0.42), location: 0.66),
-                        .init(color: Color(hex: 0x0C0B0A, opacity: 0.84), location: 0.86),
-                        .init(color: Color(hex: 0x0C0B0A, opacity: 0.94), location: 1.0)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .allowsHitTesting(false)
-
-                // Centered Apple TV+ / Criterion Official ClearLogo + Mono Metadata + Play CTA
-                VStack(spacing: 10) {
-                    if let logoURL = item.logoURL, !logoURL.isEmpty {
-                        KinoClearLogo(
-                            urlString: logoURL,
-                            fallbackTitle: item.title,
-                            maxWidth: min(cardWidth - 48, isRegularLayout ? 340 : 244),
-                            maxHeight: isRegularLayout ? 82 : 70,
-                            fallbackSize: isRegularLayout ? 30 : 25,
-                            ink: Color(hex: 0xFAF8F4)
-                        )
-                    } else {
-                        Text(item.title)
-                            .font(EditorialTypography.serifTitle(size: isRegularLayout ? 32 : 26, weight: .bold))
-                            .foregroundStyle(Color(hex: 0xFAF8F4))
-                            .multilineTextAlignment(.center)
-                            .lineLimit(2)
-                            .shadow(color: Color.black.opacity(0.45), radius: 8, x: 0, y: 2)
-                            .padding(.horizontal, 12)
-                    }
-
-                    Text(metadataLine)
-                        .font(EditorialTypography.monoMeta(size: 11, weight: .medium))
-                        .tracking(0.35)
-                        .foregroundStyle(Color(hex: 0xEAE4D7).opacity(0.88))
-                        .lineLimit(1)
-
-                    HStack(spacing: 6) {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 10.5, weight: .bold))
-                        Text("立即观看")
-                            .font(.system(size: 13, weight: .semibold))
-                    }
-                    .foregroundStyle(Color(hex: 0x1A1816))
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 9)
-                    .background(Color(hex: 0xFBF9F4), in: Capsule(style: .continuous))
-                    .padding(.top, 2)
-                }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 20)
-                .frame(maxWidth: .infinity)
-            }
+        ZStack(alignment: .bottom) {
+            // Top-aligned artwork prevents ever slicing off heads or top studio logos
+            DiscoverTopAlignedPosterImage(
+                urlString: artworkURL,
+                placeholderIcon: item.mediaType == .anime ? "sparkles.tv" : "film",
+                maxPixelSize: 960
+            )
             .frame(width: cardWidth, height: cardHeight)
-            .clipShape(shape)
-            .overlay {
-                shape
-                    .strokeBorder(EditorialPalette.innerStroke(for: glassTheme), lineWidth: 0.6)
-                    .allowsHitTesting(false)
+
+            // Deep lower cinema legibility veil — top 48% remains 100% untouched original art
+            LinearGradient(
+                stops: [
+                    .init(color: Color.clear, location: 0.0),
+                    .init(color: Color.clear, location: 0.46),
+                    .init(color: Color(hex: 0x0C0B0A, opacity: 0.42), location: 0.66),
+                    .init(color: Color(hex: 0x0C0B0A, opacity: 0.84), location: 0.86),
+                    .init(color: Color(hex: 0x0C0B0A, opacity: 0.94), location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .allowsHitTesting(false)
+
+            // Centered Apple TV+ / Criterion Official ClearLogo + Mono Metadata + Play CTA
+            VStack(spacing: 10) {
+                if let logoURL = item.logoURL, !logoURL.isEmpty {
+                    KinoClearLogo(
+                        urlString: logoURL,
+                        fallbackTitle: item.title,
+                        maxWidth: min(cardWidth - 48, isRegularLayout ? 340 : 244),
+                        maxHeight: isRegularLayout ? 82 : 70,
+                        fallbackSize: isRegularLayout ? 30 : 25,
+                        ink: Color(hex: 0xFAF8F4)
+                    )
+                } else {
+                    Text(item.title)
+                        .font(EditorialTypography.serifTitle(size: isRegularLayout ? 32 : 26, weight: .bold))
+                        .foregroundStyle(Color(hex: 0xFAF8F4))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .shadow(color: Color.black.opacity(0.45), radius: 8, x: 0, y: 2)
+                        .padding(.horizontal, 12)
+                }
+
+                Text(metadataLine)
+                    .font(EditorialTypography.monoMeta(size: 11, weight: .medium))
+                    .tracking(0.35)
+                    .foregroundStyle(Color(hex: 0xEAE4D7).opacity(0.88))
+                    .lineLimit(1)
+
+                HStack(spacing: 6) {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 10.5, weight: .bold))
+                    Text("立即观看")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                .foregroundStyle(Color(hex: 0x1A1816))
+                .padding(.horizontal, 20)
+                .padding(.vertical, 9)
+                .background(Color(hex: 0xFBF9F4), in: Capsule(style: .continuous))
+                .padding(.top, 2)
             }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 20)
+            .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.plain)
+        .frame(width: cardWidth, height: cardHeight)
+        .clipShape(shape)
+        .overlay {
+            shape
+                .strokeBorder(EditorialPalette.innerStroke(for: glassTheme), lineWidth: 0.6)
+                .allowsHitTesting(false)
+        }
+        .allowsHitTesting(false)
     }
 }
 

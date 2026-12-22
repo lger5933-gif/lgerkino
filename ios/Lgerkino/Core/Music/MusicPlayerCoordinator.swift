@@ -46,6 +46,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     @Published public private(set) var sleepTimerRemainingMinutes: Int?
     @Published public private(set) var isDownloadingCurrent: Bool = false
     @Published public private(set) var isNextTrackPreloaded: Bool = false
+    @Published public private(set) var artworkRevision: UInt64 = 0
     @Published public private(set) var recentlyPausedTrackForVideo: MusicTrack?
     @Published public private(set) var recentlyPausedAt: Date?
     @Published public private(set) var monthlyListeningSeconds: TimeInterval = 0
@@ -155,6 +156,14 @@ public final class MusicPlayerCoordinator: ObservableObject {
         guard queue.indices.contains(currentIndex) else { return nil }
         return queue[currentIndex]
     }
+
+    #if canImport(UIKit)
+    /// Current track's decoded cover image strictly bound to `currentTrack?.id` (never stale across track switches).
+    public var currentArtworkImage: UIImage? {
+        guard let id = currentTrack?.id, cachedArtworkTrackID == id else { return nil }
+        return cachedArtworkImage
+    }
+    #endif
 
     /// Exact index that `previousTrack()` will jump to (matches carousel left sleeve 100%).
     public var upcomingPreviousIndex: Int? {
@@ -1259,6 +1268,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         let asset = AVURLAsset(url: url, options: options)
         let item = AVPlayerItem(asset: asset)
         item.preferredForwardBufferDuration = bufferDuration
+        MusicRhythmEngine.shared.attachAudioTap(to: item)
         return item
     }
 
@@ -2082,7 +2092,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
         if #available(iOS 26.0, *), let sourceImage = activeSourceImage {
             let supportedKeys = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
             let themeIsDark = animatedArtworkThemeIsDark
-            let baseID = "lgerkino-anim-\(track.id)-\(themeIsDark ? "dark" : "paper")"
+            let urlTag = String((track.artworkURL ?? "").hashValue & 0x7FFF_FFFF, radix: 16)
+            let baseID = "lgerkino-anim-v3-\(track.id)-\(urlTag)-\(themeIsDark ? "dark" : "paper")"
             let cacheKey = "\(track.id)|\(track.artworkURL ?? "")"
 
             if supportedKeys.contains(MPNowPlayingInfoProperty1x1AnimatedArtwork) {
@@ -2136,6 +2147,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     }
 
     private func refreshNowPlayingArtwork(for track: MusicTrack) {
+        MusicRhythmEngine.shared.configureForTrack(id: track.id)
         #if canImport(UIKit)
         if cachedArtworkTrackID == track.id,
            cachedArtworkURL == track.artworkURL,
@@ -2150,11 +2162,13 @@ public final class MusicPlayerCoordinator: ObservableObject {
         cachedNowPlayingArtwork = nil
         cachedArtworkImage = nil
         cachedArtworkIsHD1024 = false
+        artworkRevision &+= 1
 
         let rawURL = track.artworkURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let normalizedURL = Self.normalizedHTTPSURLString(rawURL)
         let themeIsDark = true
         let cacheKey = "\(track.id)|\(track.artworkURL ?? "")"
+        let targetTrackID = track.id
 
         // Fast-path: immediate 1024px memory hit for Lock Screen full-screen cover.
         if !normalizedURL.isEmpty,
@@ -2163,10 +2177,15 @@ public final class MusicPlayerCoordinator: ObservableObject {
             cachedNowPlayingArtwork = Self.makeNowPlayingArtwork(from: mem)
             cachedArtworkImage = mem
             cachedArtworkIsHD1024 = true
+            artworkRevision &+= 1
             updateNowPlayingInfo()
             if #available(iOS 26.0, *) {
-                Task(priority: .utility) {
-                    await MusicAnimatedArtworkGenerator.shared.prewarm(source: mem, cacheKey: cacheKey, isDark: themeIsDark)
+                Task(priority: .utility) { [weak self] in
+                    await MusicAnimatedArtworkGenerator.shared.prewarmAndWait(source: mem, cacheKey: cacheKey, isDark: themeIsDark)
+                    await MainActor.run {
+                        guard let self, self.currentTrack?.id == targetTrackID else { return }
+                        self.updateNowPlayingInfo()
+                    }
                 }
             }
             return
@@ -2178,11 +2197,11 @@ public final class MusicPlayerCoordinator: ObservableObject {
             ?? KinoImageCache.shared.memoryCachedImage(for: normalizedURL, maxPixelSize: 480) {
             cachedNowPlayingArtwork = Self.makeNowPlayingArtwork(from: mem)
             cachedArtworkImage = mem
+            artworkRevision &+= 1
             updateNowPlayingInfo()
         }
 
         let localURL = store.localPlayableURL(for: track)
-        let targetTrackID = track.id
 
         artworkTask = Task { [weak self] in
             guard let self else { return }
@@ -2196,9 +2215,12 @@ public final class MusicPlayerCoordinator: ObservableObject {
             self.cachedNowPlayingArtwork = artwork
             self.cachedArtworkImage = loaded
             self.cachedArtworkIsHD1024 = true
+            self.artworkRevision &+= 1
             self.updateNowPlayingInfo()
             if #available(iOS 26.0, *) {
-                await MusicAnimatedArtworkGenerator.shared.prewarm(source: loaded, cacheKey: cacheKey, isDark: true)
+                await MusicAnimatedArtworkGenerator.shared.prewarmAndWait(source: loaded, cacheKey: cacheKey, isDark: true)
+                guard !Task.isCancelled, self.currentTrack?.id == targetTrackID else { return }
+                self.updateNowPlayingInfo()
             }
         }
         #endif
@@ -2303,13 +2325,18 @@ public final class MusicPlayerCoordinator: ObservableObject {
             // Direct clean URLSession fallback (no custom Referer that certain music CDNs reject)
             for candidateStr in candidates where !candidateStr.isEmpty {
                 guard let url = URL(string: candidateStr) else { continue }
-                var req = URLRequest(url: url, timeoutInterval: 12)
-                req.setValue("image/*", forHTTPHeaderField: "Accept")
+                var req = URLRequest(url: url, timeoutInterval: 10)
+                req.setValue("image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
                 if let (data, resp) = try? await URLSession.shared.data(for: req),
                    let http = resp as? HTTPURLResponse,
                    (200..<300).contains(http.statusCode),
                    let img = UIImage(data: data) {
-                    return img
+                    let decoded = img.preparingForDisplay() ?? img
+                    KinoImageCache.shared.storeDecodedImage(decoded, rawData: data, for: urlString, maxPixelSize: 1024)
+                    if !fallbackRawURL.isEmpty && fallbackRawURL != urlString {
+                        KinoImageCache.shared.storeDecodedImage(decoded, rawData: data, for: fallbackRawURL, maxPixelSize: 1024)
+                    }
+                    return decoded
                 }
             }
         }

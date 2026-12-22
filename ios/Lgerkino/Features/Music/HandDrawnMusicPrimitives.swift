@@ -475,29 +475,76 @@ final class MusicGyroscopeSheenDriver: ObservableObject {
 
 #if canImport(UIKit)
 enum MusicArtworkImageLoader {
-    static func memoryCached(for key: String, maxPixelSize: Int) -> UIImage? {
-        if let mem = KinoImageCache.shared.memoryCachedImage(for: key, maxPixelSize: maxPixelSize) {
+    static func memoryCached(for key: String, rawURL: String? = nil, maxPixelSize: Int) -> UIImage? {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let mem = KinoImageCache.shared.memoryCachedImage(for: trimmed, maxPixelSize: maxPixelSize) {
             return mem
         }
-        if let fallback = MusicArtworkURLNormalizer.jooxFallback500URL(for: key),
-           let mem = KinoImageCache.shared.memoryCachedImage(for: fallback, maxPixelSize: maxPixelSize) {
+        // Cross-bucket hit: e.g. 960/1024px already decoded by Motion Mode or Lock Screen -> reuse instantly.
+        let alternateBucket = maxPixelSize > 520 ? 480 : 960
+        if let mem = KinoImageCache.shared.memoryCachedImage(for: trimmed, maxPixelSize: alternateBucket) {
+            return mem
+        }
+        if let fallback = MusicArtworkURLNormalizer.jooxFallback500URL(for: trimmed),
+           let mem = KinoImageCache.shared.memoryCachedImage(for: fallback, maxPixelSize: maxPixelSize)
+            ?? KinoImageCache.shared.memoryCachedImage(for: fallback, maxPixelSize: alternateBucket) {
+            return mem
+        }
+        if let raw = rawURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty, raw != trimmed,
+           let mem = KinoImageCache.shared.memoryCachedImage(for: raw, maxPixelSize: maxPixelSize)
+            ?? KinoImageCache.shared.memoryCachedImage(for: raw, maxPixelSize: alternateBucket) {
             return mem
         }
         return nil
     }
 
-    static func load(for key: String, maxPixelSize: Int) async -> UIImage? {
-        if let mem = memoryCached(for: key, maxPixelSize: maxPixelSize) {
+    static func load(for key: String, rawURL: String? = nil, maxPixelSize: Int) async -> UIImage? {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let mem = memoryCached(for: trimmed, rawURL: rawURL, maxPixelSize: maxPixelSize) {
             return mem
         }
-        if let fetched = await KinoImageCache.shared.loadImage(from: key, maxPixelSize: maxPixelSize) {
+        if let fetched = await KinoImageCache.shared.loadImage(from: trimmed, maxPixelSize: maxPixelSize) {
             return fetched
         }
-        guard !Task.isCancelled,
-              let fallback = MusicArtworkURLNormalizer.jooxFallback500URL(for: key) else {
-            return nil
+        guard !Task.isCancelled else { return nil }
+        if let fallback = MusicArtworkURLNormalizer.jooxFallback500URL(for: trimmed),
+           let fetched = await KinoImageCache.shared.loadImage(from: fallback, maxPixelSize: maxPixelSize) {
+            KinoImageCache.shared.storeDecodedImage(fetched, for: trimmed, maxPixelSize: maxPixelSize)
+            return fetched
         }
-        return await KinoImageCache.shared.loadImage(from: fallback, maxPixelSize: maxPixelSize)
+        if let raw = rawURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty, raw != trimmed,
+           let fetched = await KinoImageCache.shared.loadImage(from: raw, maxPixelSize: maxPixelSize) {
+            KinoImageCache.shared.storeDecodedImage(fetched, for: trimmed, maxPixelSize: maxPixelSize)
+            return fetched
+        }
+        guard !Task.isCancelled else { return nil }
+        // Final clean URLSession fallback for mainland direct-connect CDNs
+        var directCandidates: [String] = [trimmed]
+        if let fallback = MusicArtworkURLNormalizer.jooxFallback500URL(for: trimmed) {
+            directCandidates.append(fallback)
+        }
+        if let raw = rawURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty, !directCandidates.contains(raw) {
+            directCandidates.append(raw)
+        }
+        for cand in directCandidates {
+            if Task.isCancelled { return nil }
+            guard let url = URL(string: cand) else { continue }
+            var req = URLRequest(url: url, timeoutInterval: 10)
+            req.setValue("image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               (200..<300).contains(http.statusCode),
+               let img = UIImage(data: data) {
+                let decoded = img.preparingForDisplay() ?? img
+                KinoImageCache.shared.storeDecodedImage(decoded, rawData: data, for: trimmed, maxPixelSize: maxPixelSize)
+                return decoded
+            }
+        }
+        return nil
     }
 }
 #endif
@@ -511,6 +558,7 @@ struct MusicArtworkImage: View {
     #if canImport(UIKit)
     @State private var loadedImage: UIImage?
     @State private var loadedKey: String = ""
+    @State private var retryCount: Int = 0
     #endif
 
     private var normalizedURL: String {
@@ -540,22 +588,32 @@ struct MusicArtworkImage: View {
         }
         .clipped()
         #if canImport(UIKit)
-        .task(id: normalizedURL) {
+        .onChange(of: normalizedURL) { _ in
+            retryCount = 0
+        }
+        .task(id: "\(normalizedURL)|\(retryCount)") {
             let key = normalizedURL
             guard !key.isEmpty else {
                 loadedImage = nil
                 loadedKey = ""
                 return
             }
-            if let mem = MusicArtworkImageLoader.memoryCached(for: key, maxPixelSize: maxPixelSize) {
+            if let mem = MusicArtworkImageLoader.memoryCached(for: key, rawURL: urlString, maxPixelSize: maxPixelSize) {
                 loadedImage = mem
                 loadedKey = key
                 return
             }
-            let fetched = await MusicArtworkImageLoader.load(for: key, maxPixelSize: maxPixelSize)
-            if !Task.isCancelled {
+            let fetched = await MusicArtworkImageLoader.load(for: key, rawURL: urlString, maxPixelSize: maxPixelSize)
+            guard !Task.isCancelled else { return }
+            if let fetched {
                 loadedImage = fetched
                 loadedKey = key
+            } else if retryCount < 2 {
+                // Automatic mainland direct-connect recovery after brief backoff
+                try? await Task.sleep(nanoseconds: 1_100_000_000)
+                if !Task.isCancelled {
+                    retryCount += 1
+                }
             }
         }
         #endif
@@ -565,7 +623,7 @@ struct MusicArtworkImage: View {
     private var displayedImage: UIImage? {
         let key = normalizedURL
         guard !key.isEmpty else { return nil }
-        if let mem = MusicArtworkImageLoader.memoryCached(for: key, maxPixelSize: maxPixelSize) {
+        if let mem = MusicArtworkImageLoader.memoryCached(for: key, rawURL: urlString, maxPixelSize: maxPixelSize) {
             return mem
         }
         return loadedKey == key ? loadedImage : nil
