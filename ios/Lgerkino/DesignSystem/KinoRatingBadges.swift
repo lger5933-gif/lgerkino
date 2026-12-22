@@ -40,8 +40,9 @@ public extension DiscoverRatingValue.Site {
 public enum KinoRatingLogoCache {
     private static var cache: [String: UIImage] = [:]
 
-    public static func image(for site: DiscoverRatingValue.Site, size: CGSize, scale: CGFloat) -> UIImage {
-        let key = "\(site.cacheKey)_\(Int((size.width * 10).rounded()))x\(Int((size.height * 10).rounded()))@\(Int(scale))"
+    public static func image(for site: DiscoverRatingValue.Site, size: CGSize, scale: CGFloat, editorial: Bool = true) -> UIImage {
+        let modeSuffix = editorial ? "_ed" : "_clr"
+        let key = "\(site.cacheKey)\(modeSuffix)_\(Int((size.width * 10).rounded()))x\(Int((size.height * 10).rounded()))@\(Int(scale))"
         if let hit = cache[key] {
             return hit
         }
@@ -53,27 +54,32 @@ public enum KinoRatingLogoCache {
 
         let rendered = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
             let rect = CGRect(origin: .zero, size: size)
-            draw(site: site, in: rect, context: ctx.cgContext)
+            draw(site: site, in: rect, context: ctx.cgContext, editorial: editorial)
         }
         cache[key] = rendered
         return rendered
     }
 
-    private static func draw(site: DiscoverRatingValue.Site, in rect: CGRect, context: CGContext) {
+    private static func draw(site: DiscoverRatingValue.Site, in rect: CGRect, context: CGContext, editorial: Bool) {
         let w = rect.width
         let h = rect.height
+        let charcoal = UIColor(red: 0x2B / 255.0, green: 0x27 / 255.0, blue: 0x23 / 255.0, alpha: 0.92)
+        let warmIvory = UIColor(red: 0xFB / 255.0, green: 0xF9 / 255.0, blue: 0xF4 / 255.0, alpha: 1.0)
+        let mutedCinnabar = UIColor(red: 0xB8 / 255.0, green: 0x4A / 255.0, blue: 0x32 / 255.0, alpha: 0.92)
+        let mutedStone = UIColor(red: 0x6E / 255.0, green: 0x73 / 255.0, blue: 0x68 / 255.0, alpha: 0.92)
 
         switch site {
         case .douban:
-            // Douban signature green rounded square with crisp white '豆'
+            // Restrained editorial warm-charcoal stamp (no fluorescent green)
             let bg = UIBezierPath(roundedRect: rect, cornerRadius: h * 0.24)
-            UIColor(red: 0.0, green: 0.71, blue: 0.11, alpha: 1.0).setFill()
+            (editorial ? charcoal : UIColor(red: 0.0, green: 0.71, blue: 0.11, alpha: 1.0)).setFill()
             bg.fill()
-            drawCenteredGlyph("豆", in: rect, font: .systemFont(ofSize: h * 0.68, weight: .bold), color: .white)
+            drawCenteredGlyph("豆", in: rect, font: .systemFont(ofSize: h * 0.68, weight: .bold), color: warmIvory)
 
         case .bangumi:
-            // Bangumi signature pink mini-TV outline + twin antennas
-            let tvColor = UIColor(red: 0.94, green: 0.57, blue: 0.60, alpha: 1.0)
+            let tvColor = editorial
+                ? UIColor(red: 0x9C / 255.0, green: 0x6E / 255.0, blue: 0x68 / 255.0, alpha: 1.0)
+                : UIColor(red: 0.94, green: 0.57, blue: 0.60, alpha: 1.0)
             tvColor.setStroke()
             tvColor.setFill()
             let strokeW = max(1.1, h * 0.11)
@@ -91,7 +97,6 @@ public enum KinoRatingLogoCache {
             ant.addLine(to: CGPoint(x: w * 0.76, y: h * 0.06))
             ant.stroke()
 
-            // Cute eyes inside TV
             let eyeY = bodyRect.midY - h * 0.04
             let eyeSize = max(1.2, h * 0.13)
             UIBezierPath(ovalIn: CGRect(x: w * 0.31 - eyeSize / 2, y: eyeY, width: eyeSize, height: eyeSize)).fill()
@@ -99,37 +104,51 @@ public enum KinoRatingLogoCache {
 
         case .imdb:
             let bg = UIBezierPath(roundedRect: rect, cornerRadius: h * 0.22)
-            UIColor(red: 0.96, green: 0.77, blue: 0.09, alpha: 1.0).setFill()
-            bg.fill()
-            drawCenteredGlyph("IMDb", in: rect, font: .systemFont(ofSize: h * 0.64, weight: .black), color: .black)
+            if editorial {
+                UIColor(red: 0x8F / 255.0, green: 0x76 / 255.0, blue: 0x48 / 255.0, alpha: 0.94).setFill()
+                bg.fill()
+                drawCenteredGlyph("IMDb", in: rect, font: .systemFont(ofSize: h * 0.64, weight: .black), color: warmIvory)
+            } else {
+                UIColor(red: 0.96, green: 0.77, blue: 0.09, alpha: 1.0).setFill()
+                bg.fill()
+                drawCenteredGlyph("IMDb", in: rect, font: .systemFont(ofSize: h * 0.64, weight: .black), color: .black)
+            }
 
         case .tmdb:
-            // A layered teal mark loosely mirrors TMDB's double-row wordmark while
-            // remaining legible at the 12–14pt size used by the hero rating row.
-            let lowerRect = rect.offsetBy(dx: 0, dy: h * 0.12)
-            let lower = UIBezierPath(roundedRect: lowerRect, cornerRadius: h * 0.25)
-            UIColor(red: 0.01, green: 0.55, blue: 0.69, alpha: 0.72).setFill()
-            lower.fill()
+            if editorial {
+                let bg = UIBezierPath(roundedRect: rect.insetBy(dx: 0, dy: h * 0.04), cornerRadius: h * 0.25)
+                UIColor(red: 0x3E / 255.0, green: 0x52 / 255.0, blue: 0x59 / 255.0, alpha: 0.92).setFill()
+                bg.fill()
+                drawCenteredGlyph("TMDB", in: rect.insetBy(dx: 0, dy: h * 0.04), font: .systemFont(ofSize: h * 0.50, weight: .heavy), color: warmIvory)
+            } else {
+                let lowerRect = rect.offsetBy(dx: 0, dy: h * 0.12)
+                let lower = UIBezierPath(roundedRect: lowerRect, cornerRadius: h * 0.25)
+                UIColor(red: 0.01, green: 0.55, blue: 0.69, alpha: 0.72).setFill()
+                lower.fill()
 
-            let bg = UIBezierPath(roundedRect: rect.insetBy(dx: 0, dy: h * 0.04), cornerRadius: h * 0.25)
-            if let grad = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                colors: [
-                    UIColor(red: 0.48, green: 0.87, blue: 0.58, alpha: 1.0).cgColor,
-                    UIColor(red: 0.00, green: 0.72, blue: 0.88, alpha: 1.0).cgColor
-                ] as CFArray,
-                locations: [0.0, 1.0]
-            ) {
-                context.saveGState()
-                bg.addClip()
-                context.drawLinearGradient(grad, start: .zero, end: CGPoint(x: w, y: h), options: [])
-                context.restoreGState()
+                let bg = UIBezierPath(roundedRect: rect.insetBy(dx: 0, dy: h * 0.04), cornerRadius: h * 0.25)
+                if let grad = CGGradient(
+                    colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                    colors: [
+                        UIColor(red: 0.48, green: 0.87, blue: 0.58, alpha: 1.0).cgColor,
+                        UIColor(red: 0.00, green: 0.72, blue: 0.88, alpha: 1.0).cgColor
+                    ] as CFArray,
+                    locations: [0.0, 1.0]
+                ) {
+                    context.saveGState()
+                    bg.addClip()
+                    context.drawLinearGradient(grad, start: .zero, end: CGPoint(x: w, y: h), options: [])
+                    context.restoreGState()
+                }
+                drawCenteredGlyph("TMDB", in: rect.insetBy(dx: 0, dy: h * 0.04), font: .systemFont(ofSize: h * 0.50, weight: .heavy), color: UIColor(red: 0.03, green: 0.16, blue: 0.24, alpha: 1.0))
             }
-            drawCenteredGlyph("TMDB", in: rect.insetBy(dx: 0, dy: h * 0.04), font: .systemFont(ofSize: h * 0.50, weight: .heavy), color: UIColor(red: 0.03, green: 0.16, blue: 0.24, alpha: 1.0))
 
         case .trakt:
             let bg = UIBezierPath(roundedRect: rect, cornerRadius: h * 0.25)
-            if let grad = CGGradient(
+            if editorial {
+                UIColor(red: 0x5A / 255.0, green: 0x4A / 255.0, blue: 0x58 / 255.0, alpha: 0.92).setFill()
+                bg.fill()
+            } else if let grad = CGGradient(
                 colorsSpace: CGColorSpaceCreateDeviceRGB(),
                 colors: [
                     UIColor(red: 0.62, green: 0.26, blue: 0.78, alpha: 1.0).cgColor,
@@ -145,7 +164,7 @@ public enum KinoRatingLogoCache {
             let inset = rect.insetBy(dx: h * 0.12, dy: h * 0.12)
             let frame = UIBezierPath(roundedRect: inset, cornerRadius: h * 0.18)
             frame.lineWidth = max(0.8, h * 0.06)
-            UIColor.white.withAlphaComponent(0.92).setStroke()
+            warmIvory.withAlphaComponent(0.92).setStroke()
             frame.stroke()
             let check = UIBezierPath()
             check.lineWidth = max(1.1, h * 0.11)
@@ -154,27 +173,33 @@ public enum KinoRatingLogoCache {
             check.move(to: CGPoint(x: w * 0.30, y: h * 0.52))
             check.addLine(to: CGPoint(x: w * 0.44, y: h * 0.66))
             check.addLine(to: CGPoint(x: w * 0.71, y: h * 0.36))
-            UIColor.white.setStroke()
+            warmIvory.setStroke()
             check.stroke()
 
         case .metacritic:
             let bg = UIBezierPath(ovalIn: rect)
-            UIColor(red: 0.10, green: 0.12, blue: 0.16, alpha: 1.0).setFill()
+            charcoal.setFill()
             bg.fill()
             let ring = UIBezierPath(ovalIn: rect.insetBy(dx: h * 0.06, dy: h * 0.06))
             ring.lineWidth = max(1.0, h * 0.10)
-            UIColor(red: 1.0, green: 0.80, blue: 0.20, alpha: 1.0).setStroke()
+            (editorial ? UIColor(red: 0xA8 / 255.0, green: 0x8F / 255.0, blue: 0x5A / 255.0, alpha: 1.0) : UIColor(red: 1.0, green: 0.80, blue: 0.20, alpha: 1.0)).setStroke()
             ring.stroke()
-            drawCenteredGlyph("m", in: rect.offsetBy(dx: 0, dy: -h * 0.03), font: .systemFont(ofSize: h * 0.62, weight: .black), color: .white)
+            drawCenteredGlyph("m", in: rect.offsetBy(dx: 0, dy: -h * 0.03), font: .systemFont(ofSize: h * 0.62, weight: .black), color: warmIvory)
 
         case .letterboxd:
             let dotW = h * 0.92
             let cy = (h - dotW) / 2
-            let colors: [UIColor] = [
-                UIColor(red: 1.0, green: 0.50, blue: 0.0, alpha: 0.95),
-                UIColor(red: 0.0, green: 0.88, blue: 0.33, alpha: 0.95),
-                UIColor(red: 0.25, green: 0.74, blue: 0.96, alpha: 0.95)
-            ]
+            let colors: [UIColor] = editorial
+                ? [
+                    mutedCinnabar,
+                    UIColor(red: 0x6D / 255.0, green: 0x7F / 255.0, blue: 0x6B / 255.0, alpha: 0.92),
+                    UIColor(red: 0x5C / 255.0, green: 0x73 / 255.0, blue: 0x82 / 255.0, alpha: 0.92)
+                ]
+                : [
+                    UIColor(red: 1.0, green: 0.50, blue: 0.0, alpha: 0.95),
+                    UIColor(red: 0.0, green: 0.88, blue: 0.33, alpha: 0.95),
+                    UIColor(red: 0.25, green: 0.74, blue: 0.96, alpha: 0.95)
+                ]
             let xs: [CGFloat] = [0, (w - dotW) / 2, w - dotW]
             for i in 0..<3 {
                 colors[i].setFill()
@@ -183,7 +208,7 @@ public enum KinoRatingLogoCache {
 
         case .tomatometer(let fresh):
             if fresh {
-                UIColor(red: 0.22, green: 0.74, blue: 0.22, alpha: 1.0).setFill()
+                (editorial ? mutedStone : UIColor(red: 0.22, green: 0.74, blue: 0.22, alpha: 1.0)).setFill()
                 let stem = UIBezierPath()
                 stem.lineWidth = max(1.0, h * 0.10)
                 stem.lineCapStyle = .round
@@ -198,20 +223,20 @@ public enum KinoRatingLogoCache {
                 leaf.close()
                 leaf.fill()
 
-                UIColor(red: 0.98, green: 0.20, blue: 0.04, alpha: 1.0).setFill()
+                (editorial ? mutedCinnabar : UIColor(red: 0.98, green: 0.20, blue: 0.04, alpha: 1.0)).setFill()
                 UIBezierPath(ovalIn: CGRect(x: w * 0.08, y: h * 0.18, width: w * 0.84, height: h * 0.78)).fill()
-                UIColor.white.withAlphaComponent(0.30).setFill()
+                UIColor.white.withAlphaComponent(0.24).setFill()
                 UIBezierPath(ovalIn: CGRect(x: w * 0.22, y: h * 0.28, width: w * 0.20, height: h * 0.16)).fill()
             } else {
-                UIColor(red: 0.04, green: 0.78, blue: 0.33, alpha: 1.0).setFill()
+                (editorial ? mutedStone : UIColor(red: 0.04, green: 0.78, blue: 0.33, alpha: 1.0)).setFill()
                 UIBezierPath(ovalIn: CGRect(x: w * 0.10, y: h * 0.16, width: w * 0.80, height: h * 0.72)).fill()
             }
 
         case .popcornmeter(let upright):
-            let cupColor = upright
-                ? UIColor(red: 0.94, green: 0.24, blue: 0.20, alpha: 1.0)
-                : UIColor(red: 0.35, green: 0.72, blue: 0.32, alpha: 1.0)
-            UIColor(red: 1.0, green: 0.85, blue: 0.34, alpha: 1.0).setFill()
+            let cupColor = editorial
+                ? (upright ? mutedCinnabar : mutedStone)
+                : (upright ? UIColor(red: 0.94, green: 0.24, blue: 0.20, alpha: 1.0) : UIColor(red: 0.35, green: 0.72, blue: 0.32, alpha: 1.0))
+            (editorial ? UIColor(red: 0xD2 / 255.0, green: 0xC2 / 255.0, blue: 0x9E / 255.0, alpha: 1.0) : UIColor(red: 1.0, green: 0.85, blue: 0.34, alpha: 1.0)).setFill()
             UIBezierPath(ovalIn: CGRect(x: w * 0.14, y: h * 0.04, width: w * 0.72, height: h * 0.36)).fill()
             cupColor.setFill()
             let cup = UIBezierPath()
@@ -222,7 +247,7 @@ public enum KinoRatingLogoCache {
             cup.close()
             cup.fill()
 
-            UIColor.white.withAlphaComponent(0.74).setStroke()
+            warmIvory.withAlphaComponent(0.74).setStroke()
             let stripes = UIBezierPath()
             stripes.lineWidth = max(0.65, h * 0.045)
             stripes.move(to: CGPoint(x: w * 0.36, y: h * 0.36))
@@ -256,14 +281,16 @@ public enum KinoRatingLogoCache {
 public struct KinoRatingBadge: View {
     public let value: DiscoverRatingValue
     public let size: CGFloat
+    public var editorial: Bool = true
 
     #if canImport(UIKit)
     @Environment(\.displayScale) private var displayScale
     #endif
 
-    public init(value: DiscoverRatingValue, size: CGFloat = 12) {
+    public init(value: DiscoverRatingValue, size: CGFloat = 12, editorial: Bool = true) {
         self.value = value
         self.size = size
+        self.editorial = editorial
     }
 
     public var body: some View {
@@ -273,7 +300,7 @@ public struct KinoRatingBadge: View {
 
         HStack(spacing: size * 0.28) {
             #if canImport(UIKit)
-            Image(uiImage: KinoRatingLogoCache.image(for: value.site, size: CGSize(width: logoW, height: logoH), scale: displayScale))
+            Image(uiImage: KinoRatingLogoCache.image(for: value.site, size: CGSize(width: logoW, height: logoH), scale: displayScale, editorial: editorial))
                 .resizable()
                 .frame(width: logoW, height: logoH)
                 .frame(height: size)
@@ -285,7 +312,7 @@ public struct KinoRatingBadge: View {
             #endif
 
             Text(value.score)
-                .font(.system(size: size * 0.94, weight: .bold, design: .rounded).monospacedDigit())
+                .font(KinoTheme.Typography.monoMeta(size: size * 0.92, weight: .semibold))
                 .lineLimit(1)
                 .fixedSize()
         }
@@ -302,17 +329,20 @@ public struct KinoRatingBadgeRow: View {
     public var size: CGFloat = 12
     public var limit: Int = .max
     public var onPicture: Bool = false
+    public var editorial: Bool = true
 
     public init(
         values: [DiscoverRatingValue],
         size: CGFloat = 12,
         limit: Int = .max,
-        onPicture: Bool = false
+        onPicture: Bool = false,
+        editorial: Bool = true
     ) {
         self.values = values
         self.size = size
         self.limit = limit
         self.onPicture = onPicture
+        self.editorial = editorial
     }
 
     public var body: some View {
@@ -320,13 +350,13 @@ public struct KinoRatingBadgeRow: View {
         if !shown.isEmpty {
             let row = Group {
                 if shown.count == 1 {
-                    KinoRatingBadge(value: shown[0], size: size)
+                    KinoRatingBadge(value: shown[0], size: size, editorial: editorial)
                 } else {
                     ViewThatFits(in: .horizontal) {
                         ForEach((1...shown.count).reversed(), id: \.self) { count in
                             HStack(spacing: size * 0.62) {
                                 ForEach(shown.prefix(count)) { badgeValue in
-                                    KinoRatingBadge(value: badgeValue, size: size)
+                                    KinoRatingBadge(value: badgeValue, size: size, editorial: editorial)
                                 }
                             }
                         }
@@ -336,16 +366,15 @@ public struct KinoRatingBadgeRow: View {
             .accessibilityElement(children: .combine)
 
             if onPicture {
-                // Zero-blur translucent cinema pill (avoids per-card live `.ultraThinMaterial`
-                // offscreen backdrop passes inside scrolling shelves while staying crisp over artwork).
+                // Restrained obsidian monochrome frosted pill (zero-blur for 120Hz scrolling shelves).
                 row
                     .environment(\.colorScheme, .dark)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color(hex: 0xF4F0E8))
                     .padding(.horizontal, max(9, size * 0.80))
                     .padding(.vertical, max(4.5, size * 0.42))
                     .background(
                         Capsule(style: .continuous)
-                            .fill(Color(hex: 0x0B0C10).opacity(0.72))
+                            .fill(Color(hex: 0x1A1816).opacity(0.76))
                     )
                     .overlay {
                         Capsule(style: .continuous)
@@ -429,7 +458,7 @@ public struct KinoCardFactsLine: View {
 
     private func factsText(_ parts: [String]) -> some View {
         Text(parts.joined(separator: " · ").trimmingCharacters(in: .whitespaces))
-            .font(.system(size: size, weight: .medium, design: .rounded).monospacedDigit())
+            .font(KinoTheme.Typography.monoMeta(size: size, weight: .medium))
             .foregroundStyle(factsColor)
     }
 }

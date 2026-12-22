@@ -5,6 +5,7 @@ import Foundation
 public enum AppTab: String, CaseIterable, Identifiable, Hashable, Codable, Sendable {
     case watchNow
     case discover
+    case music
     case cinema
     case live
     case bilibili
@@ -13,21 +14,22 @@ public enum AppTab: String, CaseIterable, Identifiable, Hashable, Codable, Senda
 
     public var id: String { rawValue }
 
-    /// Default 5-slot Yingxia floating dock layout: 现在观看 · 发现 · 直播 · 全局搜索 · 更多
-    public static let defaultDockTabs: [AppTab] = [.watchNow, .discover, .live, .search, .library]
+    /// Default 4-slot quiet-luxury floating dock layout: 发现 · 在看 · 声乐 · 片源
+    public static let defaultDockTabs: [AppTab] = [.discover, .watchNow, .music, .library]
 
-    /// Ordered startup page choices surfaced in settings (Watch Now, Discover, Live first).
-    public static let startupTabOptions: [AppTab] = [.watchNow, .discover, .live, .cinema, .bilibili, .search, .library]
+    /// Ordered startup page choices surfaced in settings (includes every `AppTab` case).
+    public static let startupTabOptions: [AppTab] = [.discover, .watchNow, .music, .live, .cinema, .bilibili, .search, .library]
 
     public var title: String {
         switch self {
-        case .watchNow: return "现在观看"
+        case .watchNow: return "在看"
         case .discover: return "发现"
+        case .music: return "声乐"
         case .cinema: return "影院"
         case .live: return "直播"
         case .bilibili: return "Bilibili"
         case .search: return "搜索"
-        case .library: return "更多"
+        case .library: return "片源"
         }
     }
 
@@ -35,11 +37,12 @@ public enum AppTab: String, CaseIterable, Identifiable, Hashable, Codable, Senda
         switch self {
         case .watchNow: return "待播清单 · 续播 · 收藏"
         case .discover: return "片库 · 榜单 · 放送表"
+        case .music: return "黑胶 · 诗意歌词 · 无损"
         case .cinema: return "TVBox · CatVod · T4"
         case .live: return "IPTV · Angel Live"
         case .bilibili: return "纯净 4K · 无广告"
         case .search: return "全源并发聚合"
-        case .library: return "片源 · 网盘 · 外观 · 同步"
+        case .library: return "片源 · 护照 · 外观 · 同步"
         }
     }
 
@@ -47,6 +50,7 @@ public enum AppTab: String, CaseIterable, Identifiable, Hashable, Codable, Senda
         switch self {
         case .watchNow: return "play.circle"
         case .discover: return "sparkles.tv"
+        case .music: return "music.note"
         case .cinema: return "film.stack"
         case .live: return "dot.radiowaves.left.and.right"
         case .bilibili: return "play.tv"
@@ -59,6 +63,7 @@ public enum AppTab: String, CaseIterable, Identifiable, Hashable, Codable, Senda
         switch self {
         case .watchNow: return "play.circle.fill"
         case .discover: return "sparkles.tv.fill"
+        case .music: return "music.note"
         case .cinema: return "film.stack.fill"
         case .live: return "dot.radiowaves.left.and.right"
         case .bilibili: return "play.tv.fill"

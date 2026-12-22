@@ -150,6 +150,8 @@ struct AdaptiveRootView: View {
             WatchNowView(popToRootTrigger: popCounter)
         case .discover:
             DiscoverView(popToRootTrigger: popCounter)
+        case .music:
+            MusicModeRootView(coordinator: container.musicCoordinator)
         case .cinema:
             CinemaView(popToRootTrigger: popCounter)
         case .live:
@@ -176,34 +178,92 @@ struct AdaptiveRootView: View {
             ? min(420, max(260, windowWidth - 32))
             : max(260, windowWidth - horizontalInset * 2)
         let showDock = container.isRootTabBarVisible && !isKeyboardVisible
-        // Generous clearance: dock (58) + bottom padding + 38pt breathing room so last rows scroll cleanly above the bar.
-        let chromeInset: CGFloat = container.isRootTabBarVisible ? 58 + dockBottomPadding + 38 : 0
+        let showsMiniVinylReserve = showDock && container.selectedTab != .music && container.musicCoordinator.currentTrack != nil
+        // Generous clearance: dock (58) + bottom padding + optional 44pt micro-vinyl capsule + breathing room.
+        let chromeInset: CGFloat = container.isRootTabBarVisible
+            ? 58 + dockBottomPadding + 38 + (showsMiniVinylReserve ? 52 : 0)
+            : 0
         return ZStack(alignment: .bottom) {
             persistentTabStage()
                 .environment(\.kinoBottomChromeInset, chromeInset)
 
+            // Anti-bleed 72pt bottom progressive blur + alpha gradient mask feathering scrolling content under the dock.
             if showDock {
-                // No opaque canvas gradient veil behind the dock: scrolling posters & vibrant hero colors
-                // flow directly underneath the crystal-clear Liquid Glass capsule for genuine optical refraction.
-                FloatingGlassDock(
-                    tabs: container.dockTabs,
-                    selectedTab: container.selectedTab,
-                    accentPalette: container.accentPalette,
-                    namespace: dockNamespace,
-                    dockWidth: resolvedDockWidth,
-                    isWideIsland: isCenteredIsland,
-                    onSelect: { tab in
-                        selectOrPop(tab)
+                BottomProgressiveDockScrim(bottomSafeArea: bottomSafeArea)
+                    .transition(.opacity)
+            }
+
+            if showDock {
+                VStack(spacing: 8) {
+                    if let resumeTrack = container.musicResumePromptTrack {
+                        MusicResumeToast(
+                            track: resumeTrack,
+                            onResume: {
+                                withAnimation(KinoTheme.Motion.standard) {
+                                    container.resumeMusicAfterVideo()
+                                }
+                            },
+                            onDismiss: {
+                                withAnimation(KinoTheme.Motion.snappy) {
+                                    container.dismissMusicResumePrompt()
+                                }
+                            }
+                        )
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
-                )
+
+                    if container.selectedTab != .music {
+                        MicroVinylCapsuleHost(
+                            coordinator: container.musicCoordinator,
+                            namespace: dockNamespace,
+                            onOpenMusic: {
+                                withAnimation(KinoTheme.Motion.standard) {
+                                    selectOrPop(.music)
+                                }
+                            }
+                        )
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+
+                    FloatingGlassDock(
+                        tabs: container.dockTabs,
+                        selectedTab: container.selectedTab,
+                        accentPalette: container.accentPalette,
+                        namespace: dockNamespace,
+                        dockWidth: resolvedDockWidth,
+                        isWideIsland: isCenteredIsland,
+                        onSelect: { tab in
+                            selectOrPop(tab)
+                        }
+                    )
+                }
                 .frame(maxWidth: isCenteredIsland ? 420 : .infinity)
                 .padding(.horizontal, horizontalInset)
                 .padding(.bottom, dockBottomPadding)
                 .ignoresSafeArea(.keyboard, edges: .bottom)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if let resumeTrack = container.musicResumePromptTrack {
+                MusicResumeToast(
+                    track: resumeTrack,
+                    onResume: {
+                        withAnimation(KinoTheme.Motion.standard) {
+                            container.resumeMusicAfterVideo()
+                        }
+                    },
+                    onDismiss: {
+                        withAnimation(KinoTheme.Motion.snappy) {
+                            container.dismissMusicResumePrompt()
+                        }
+                    }
+                )
+                .padding(.horizontal, horizontalInset)
+                .padding(.bottom, max(16, bottomSafeArea + 8))
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .animation(KinoTheme.Motion.standard, value: showDock)
+        .animation(KinoTheme.Motion.standard, value: container.musicResumePromptTrack?.id)
+        .animation(KinoTheme.Motion.standard, value: container.selectedTab)
         // Tab content follows the keyboard; the dock hides while typing instead of floating over it.
     }
 
@@ -229,6 +289,30 @@ struct AdaptiveRootView: View {
                 }
                 .zIndex(1)
 
+            if let resumeTrack = container.musicResumePromptTrack {
+                VStack {
+                    Spacer()
+                    MusicResumeToast(
+                        track: resumeTrack,
+                        onResume: {
+                            withAnimation(KinoTheme.Motion.standard) {
+                                container.resumeMusicAfterVideo()
+                            }
+                        },
+                        onDismiss: {
+                            withAnimation(KinoTheme.Motion.snappy) {
+                                container.dismissMusicResumePrompt()
+                            }
+                        }
+                    )
+                    .padding(.leading, sidebarWidth + 24)
+                    .padding(.trailing, 24)
+                    .padding(.bottom, 22)
+                }
+                .zIndex(4)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
             if isSidebarOrbMode {
                 VStack {
                     Spacer()
@@ -245,7 +329,7 @@ struct AdaptiveRootView: View {
                                 .foregroundStyle(accentPalette.bright)
                                 .frame(width: 48, height: 48)
                                 .kinoLiquidGlass(
-                                    tint: Color(hex: 0x0B101C).opacity(0.52),
+                                    tint: Color(hex: 0x1A1816).opacity(0.52),
                                     interactive: true,
                                     in: Circle()
                                 )
@@ -343,7 +427,22 @@ struct AdaptiveRootView: View {
 
             Spacer(minLength: 10)
 
-            // Clean Theme Toggle (Dark Glass / Translucent Glass)
+            if !isSidebarCompactRail && container.selectedTab != .music {
+                MicroVinylCapsuleHost(
+                    coordinator: container.musicCoordinator,
+                    namespace: sidebarNamespace,
+                    onOpenMusic: {
+                        withAnimation(KinoTheme.Motion.standard) {
+                            selectOrPop(.music)
+                        }
+                    }
+                )
+                .padding(.horizontal, 10)
+                .padding(.bottom, 8)
+                .transition(.opacity)
+            }
+
+            // Clean Theme Toggle (Dark Glass / Translucent Glass / Warm Paper)
             Button {
                 withAnimation(.easeInOut(duration: 0.3)) {
                     container.toggleGlassTheme()
@@ -352,7 +451,7 @@ struct AdaptiveRootView: View {
                 HStack(spacing: 8) {
                     Image(systemName: container.glassTheme.iconName)
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(KinoTheme.Palette.amberBright)
+                        .foregroundStyle(KinoTheme.Palette.vermilion)
                         .frame(width: 38, height: 36)
 
                     Text(container.glassTheme.displayName)
@@ -379,13 +478,13 @@ struct AdaptiveRootView: View {
             ZStack {
                 Rectangle().fill(.ultraThinMaterial)
                 Rectangle().fill(
-                    isTranslucent
-                        ? Color.white.opacity(0.06)
-                        : Color(hex: 0x07090F).opacity(0.56)
+                    glassTheme == .daylight
+                        ? Color(hex: 0xF5F1E8).opacity(0.76)
+                        : (isTranslucent ? Color.white.opacity(0.06) : Color(hex: 0x0F0E0D).opacity(0.66))
                 )
                 LinearGradient(
                     colors: [
-                        Color.white.opacity(isTranslucent ? 0.12 : 0.05),
+                        Color.white.opacity(glassTheme == .daylight ? 0.36 : (isTranslucent ? 0.12 : 0.04)),
                         Color.clear
                     ],
                     startPoint: .topLeading,
@@ -397,17 +496,11 @@ struct AdaptiveRootView: View {
         .overlay(alignment: .trailing) {
             Rectangle()
                 .fill(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(isTranslucent ? 0.28 : 0.14),
-                            Color.white.opacity(isTranslucent ? 0.12 : 0.05),
-                            Color.white.opacity(isTranslucent ? 0.20 : 0.09)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
+                    glassTheme == .daylight
+                        ? Color(hex: 0x1F1C19).opacity(0.08)
+                        : Color.white.opacity(isTranslucent ? 0.22 : 0.10)
                 )
-                .frame(width: 0.6)
+                .frame(width: 0.5)
                 .ignoresSafeArea()
         }
     }
@@ -589,7 +682,7 @@ private struct FloatingGlassDock: View {
     }
 
     private func inactiveForeground(isDaylight: Bool) -> Color {
-        isDaylight ? Color(hex: 0x1E1A16).opacity(0.84) : Color.white.opacity(0.88)
+        isDaylight ? Color(hex: 0x1F1C19).opacity(0.68) : Color(hex: 0xF4F0E8).opacity(0.72)
     }
 
     private var scrubGesture: some Gesture {
@@ -622,24 +715,24 @@ private struct FloatingGlassDock: View {
 
     private func pillFill(isDaylight: Bool, isTranslucent: Bool, scrubbing: Bool) -> Color {
         if isDaylight {
-            return Color(hex: 0x1E1A16).opacity(scrubbing ? 0.10 : 0.065)
+            return Color(hex: 0x1F1C19).opacity(scrubbing ? 0.09 : 0.055)
         }
-        return Color.white.opacity(scrubbing ? 0.22 : (isTranslucent ? 0.18 : 0.14))
+        return Color(hex: 0xF4F0E8).opacity(scrubbing ? 0.18 : (isTranslucent ? 0.16 : 0.11))
     }
 
     private func pillRimGradient(isDaylight: Bool, isTranslucent: Bool) -> LinearGradient {
         if isDaylight {
             return LinearGradient(
-                colors: [Color.white.opacity(0.95), Color(hex: 0x3A2E22).opacity(0.08), Color.white.opacity(0.65)],
+                colors: [Color.white.opacity(0.65), Color(hex: 0x1F1C19).opacity(0.08), Color.white.opacity(0.45)],
                 startPoint: .top,
                 endPoint: .bottom
             )
         }
         return LinearGradient(
             colors: [
-                Color.white.opacity(isTranslucent ? 0.42 : 0.30),
+                Color.white.opacity(isTranslucent ? 0.36 : 0.24),
                 Color.white.opacity(0.06),
-                Color.white.opacity(isTranslucent ? 0.24 : 0.16)
+                Color.white.opacity(isTranslucent ? 0.20 : 0.12)
             ],
             startPoint: .top,
             endPoint: .bottom
@@ -647,9 +740,323 @@ private struct FloatingGlassDock: View {
     }
 }
 
+// MARK: - Bottom 72pt Anti-Bleed Progressive Blur + Alpha Gradient Mask
+
+/// Feathers scrolling text/posters smoothly before they enter the floating dock so typography never bleeds through.
+private struct BottomProgressiveDockScrim: View {
+    @Environment(\.kinoGlassTheme) private var rawGlassTheme
+    @Environment(\.colorScheme) private var colorScheme
+    let bottomSafeArea: CGFloat
+
+    private var glassTheme: KinoGlassTheme { rawGlassTheme.resolved(for: colorScheme) }
+
+    var body: some View {
+        let isDaylight = glassTheme == .daylight
+        let canvasTint = isDaylight ? Color(hex: 0xF5F1E8) : Color(hex: 0x0F0E0D)
+        let totalHeight = 72 + max(0, bottomSafeArea)
+
+        ZStack {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .mask {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: .black.opacity(0.45), location: 0.42),
+                            .init(color: .black.opacity(0.88), location: 0.78),
+                            .init(color: .black, location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+
+            LinearGradient(
+                stops: [
+                    .init(color: canvasTint.opacity(0.0), location: 0.0),
+                    .init(color: canvasTint.opacity(isDaylight ? 0.48 : 0.40), location: 0.55),
+                    .init(color: canvasTint.opacity(isDaylight ? 0.86 : 0.80), location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        .frame(height: totalHeight)
+        .frame(maxWidth: .infinity)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .ignoresSafeArea(edges: .bottom)
+    }
+}
+
+// MARK: - Cross-Domain 44pt Micro-Vinyl Capsule
+
+/// Isolated observer host so `MusicPlayerCoordinator` publishes never re-render the entire root shell.
+private struct MicroVinylCapsuleHost: View {
+    @ObservedObject var coordinator: MusicPlayerCoordinator
+    let namespace: Namespace.ID
+    let onOpenMusic: () -> Void
+
+    var body: some View {
+        if let track = coordinator.currentTrack {
+            MicroVinylCapsule(
+                track: track,
+                isPlaying: coordinator.isPlaying,
+                clock: coordinator.clock,
+                onTogglePlayPause: { coordinator.togglePlayPause() },
+                onTapOpen: onOpenMusic
+            )
+        }
+    }
+}
+
+private struct MicroVinylCapsule: View {
+    @Environment(\.kinoGlassTheme) private var rawGlassTheme
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.kinoAccentPalette) private var accentPalette
+
+    let track: MusicTrack
+    let isPlaying: Bool
+    let clock: MusicPlaybackClock
+    let onTogglePlayPause: () -> Void
+    let onTapOpen: () -> Void
+
+    private var glassTheme: KinoGlassTheme { rawGlassTheme.resolved(for: colorScheme) }
+
+    var body: some View {
+        let isDaylight = glassTheme == .daylight
+        let capsule = Capsule(style: .continuous)
+
+        HStack(spacing: 10) {
+            MicroSpinningVinylThumb(urlString: track.artworkURL, isPlaying: isPlaying)
+                .frame(width: 30, height: 30)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(track.title)
+                    .font(KinoTheme.Typography.editorialTitle(size: 13, weight: .semibold))
+                    .foregroundStyle(isDaylight ? Color(hex: 0x1F1C19) : Color(hex: 0xF4F0E8))
+                    .lineLimit(1)
+
+                Text(track.artistDisplay)
+                    .font(KinoTheme.Typography.monoMeta(size: 10, weight: .regular))
+                    .foregroundStyle(isDaylight ? Color(hex: 0x7D756D) : Color(hex: 0xA8A095))
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 6)
+
+            Button {
+                onTogglePlayPause()
+            } label: {
+                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(isDaylight ? Color(hex: 0x1F1C19) : Color(hex: 0xF4F0E8))
+                    .frame(width: 32, height: 32)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(KinoPressButtonStyle(scale: 0.90, triggerHaptic: false))
+            .accessibilityLabel(isPlaying ? "暂停音乐" : "播放音乐")
+        }
+        .padding(.leading, 7)
+        .padding(.trailing, 8)
+        .frame(height: 44)
+        .overlay(alignment: .bottom) {
+            MicroVinylProgressLine(clock: clock, tint: accentPalette.bright)
+                .padding(.horizontal, 18)
+        }
+        .contentShape(capsule)
+        .onTapGesture {
+            onTapOpen()
+        }
+        .background {
+            ZStack {
+                capsule.fill(.ultraThinMaterial)
+                capsule.fill(
+                    isDaylight
+                        ? Color(hex: 0xFBF9F4).opacity(0.68)
+                        : Color(hex: 0x1A1816).opacity(0.66)
+                )
+                // Inner top highlight: 0.5pt white @ 65%
+                capsule.inset(by: 0.5).strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(isDaylight ? 0.65 : 0.28),
+                            Color.white.opacity(0.06),
+                            Color.clear
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.5
+                )
+                // Outer micro-border: 0.5pt warm charcoal @ 8% (light) / subtle light (dark)
+                capsule.strokeBorder(
+                    isDaylight
+                        ? Color(hex: 0x1F1C19).opacity(0.08)
+                        : Color(hex: 0xF4F0E8).opacity(0.14),
+                    lineWidth: 0.5
+                )
+            }
+            .clipShape(capsule)
+        }
+        #if canImport(UIKit)
+        .background {
+            KinoStaticCapsuleShadow(
+                opacity: isDaylight ? 0.08 : 0.24,
+                radius: 10,
+                yOffset: 4
+            )
+        }
+        #endif
+        .accessibilityElement(children: .contain)
+        .accessibilityHint("轻点进入声乐页面")
+    }
+}
+
+/// Isolated 16Hz cinnabar progress hairline along the bottom edge of the micro-vinyl capsule.
+private struct MicroVinylProgressLine: View {
+    @ObservedObject var clock: MusicPlaybackClock
+    let tint: Color
+
+    var body: some View {
+        GeometryReader { geo in
+            let fraction = CGFloat(min(1, max(0, clock.progress)))
+            ZStack(alignment: .leading) {
+                Capsule(style: .continuous)
+                    .fill(tint.opacity(0.16))
+                    .frame(height: 1)
+                Capsule(style: .continuous)
+                    .fill(tint)
+                    .frame(width: max(0, geo.size.width * fraction), height: 1)
+            }
+            .frame(maxHeight: .infinity, alignment: .bottom)
+        }
+        .frame(height: 2)
+        .allowsHitTesting(false)
+    }
+}
+
+/// Smooth GPU rotation for the 30pt micro-vinyl sleeve that pauses immediately when playback stops.
+private struct MicroSpinningVinylThumb: View {
+    let urlString: String?
+    let isPlaying: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying)) { context in
+            let angle = isPlaying
+                ? Angle.degrees(context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 12.0) * 30.0)
+                : .zero
+
+            ZStack {
+                Circle()
+                    .fill(Color(hex: 0x1A1816))
+
+                if let urlString, !urlString.isEmpty {
+                    KinoPosterImage(
+                        urlString: urlString,
+                        cornerRadius: 15,
+                        placeholderIcon: "music.note",
+                        maxPixelSize: 120,
+                        showBorder: false
+                    )
+                    .clipShape(Circle())
+                    .padding(1.5)
+                } else {
+                    Image(systemName: "music.note")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Color(hex: 0xF4F0E8).opacity(0.75))
+                }
+
+                // Subtle center spindle hole
+                Circle()
+                    .fill(Color(hex: 0xFBF9F4).opacity(0.88))
+                    .frame(width: 5, height: 5)
+                Circle()
+                    .fill(Color(hex: 0x1F1C19))
+                    .frame(width: 2, height: 2)
+            }
+            .overlay {
+                Circle()
+                    .strokeBorder(Color(hex: 0x1F1C19).opacity(0.16), lineWidth: 0.5)
+            }
+            .rotationEffect(angle)
+        }
+    }
+}
+
+// MARK: - Subtle Audio Resume Toast ("继续听《歌名》")
+
+private struct MusicResumeToast: View {
+    @Environment(\.kinoGlassTheme) private var rawGlassTheme
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.kinoAccentPalette) private var accentPalette
+
+    let track: MusicTrack
+    let onResume: () -> Void
+    let onDismiss: () -> Void
+
+    private var glassTheme: KinoGlassTheme { rawGlassTheme.resolved(for: colorScheme) }
+
+    var body: some View {
+        let isDaylight = glassTheme == .daylight
+        let capsule = Capsule(style: .continuous)
+
+        HStack(spacing: 8) {
+            Button(action: onResume) {
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(accentPalette.bright)
+                        .frame(width: 6, height: 6)
+
+                    Text("继续听《\(track.title)》")
+                        .font(KinoTheme.Typography.editorialTitle(size: 12.5, weight: .medium))
+                        .foregroundStyle(isDaylight ? Color(hex: 0x1F1C19) : Color(hex: 0xF4F0E8))
+                        .lineLimit(1)
+
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(accentPalette.bright)
+                }
+            }
+            .buttonStyle(.plain)
+
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(isDaylight ? Color(hex: 0x7D756D) : Color(hex: 0xA8A095))
+                    .frame(width: 20, height: 20)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭提示")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background {
+            ZStack {
+                capsule.fill(.ultraThinMaterial)
+                capsule.fill(isDaylight ? Color(hex: 0xFBF9F4).opacity(0.86) : Color(hex: 0x1A1816).opacity(0.86))
+                capsule.inset(by: 0.5).strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(isDaylight ? 0.65 : 0.24), Color.clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.5
+                )
+                capsule.strokeBorder(
+                    isDaylight ? Color(hex: 0x1F1C19).opacity(0.08) : Color(hex: 0xF4F0E8).opacity(0.14),
+                    lineWidth: 0.5
+                )
+            }
+            .clipShape(capsule)
+        }
+        .shadow(color: Color(hex: 0x1F1C19).opacity(isDaylight ? 0.08 : 0.28), radius: 10, y: 4)
+    }
+}
+
 /// GPU-native Liquid Glass capsule surface for the bottom floating dock.
 /// - iOS 26+: Real WindowServer `.glassEffect(.clear/.regular)` with optical refraction and zero SwiftUI offscreen shadow pass.
-/// - iOS 16-18: Crystal-clear `.ultraThinMaterial` with specular meniscus rim and pre-pathed `KinoStaticCapsuleShadow` (zero scroll hitching).
+/// - iOS 16-18: Crystal-clear `.ultraThinMaterial` with double micro-border and pre-pathed `KinoStaticCapsuleShadow` (zero scroll hitching).
 private struct LiquidGlassDockChromeModifier: ViewModifier {
     let glassTheme: KinoGlassTheme
     let isScrubbing: Bool
@@ -657,20 +1064,26 @@ private struct LiquidGlassDockChromeModifier: ViewModifier {
     func body(content: Content) -> some View {
         let capsule = Capsule(style: .continuous)
         if #available(iOS 26.0, *) {
-            // Native iOS 26 Liquid Glass: crystal-clear refractive capsule matching system TabView glass,
-            // letting scrolling posters & vibrant backdrops refract smoothly through the curved rim at 120Hz.
             let baseGlass: Glass = {
                 switch glassTheme {
                 case .daylight:
-                    return Glass.regular.tint(Color.white.opacity(0.18)).interactive()
+                    return Glass.regular.tint(Color(hex: 0xFBF9F4).opacity(0.28)).interactive()
                 case .translucent:
                     return Glass.clear.interactive()
                 case .obsidian:
-                    return Glass.clear.tint(Color(hex: 0x161412).opacity(0.16)).interactive()
+                    return Glass.clear.tint(Color(hex: 0x1A1816).opacity(0.24)).interactive()
                 }
             }()
             content
                 .glassEffect(baseGlass, in: capsule)
+                .overlay {
+                    capsule.strokeBorder(
+                        glassTheme == .daylight
+                            ? Color(hex: 0x1F1C19).opacity(0.08)
+                            : Color(hex: 0xF4F0E8).opacity(0.14),
+                        lineWidth: 0.5
+                    )
+                }
         } else {
             let isDaylight = glassTheme == .daylight
             let isTranslucent = glassTheme == .translucent
@@ -679,47 +1092,46 @@ private struct LiquidGlassDockChromeModifier: ViewModifier {
                     ZStack {
                         capsule.fill(.ultraThinMaterial)
 
-                        // Light optical glaze — translucent enough that posters & hero colors gleam cleanly through.
                         if isDaylight {
-                            capsule.fill(Color(hex: 0xFCFBF8).opacity(0.46))
+                            capsule.fill(Color(hex: 0xFBF9F4).opacity(0.62))
                         } else if isTranslucent {
                             capsule.fill(Color.white.opacity(0.08))
                         } else {
-                            capsule.fill(Color(hex: 0x141311).opacity(0.28))
+                            capsule.fill(Color(hex: 0x1A1816).opacity(0.56))
                         }
 
-                        // Curved top-edge liquid meniscus highlight.
+                        // Subtle curved top-edge liquid meniscus glaze.
                         capsule.fill(
                             LinearGradient(
                                 stops: [
-                                    .init(color: Color.white.opacity(isDaylight ? 0.52 : 0.22), location: 0.0),
-                                    .init(color: Color.white.opacity(isDaylight ? 0.14 : 0.04), location: 0.28),
-                                    .init(color: Color.clear, location: 0.56),
-                                    .init(color: Color.white.opacity(isDaylight ? 0.24 : 0.09), location: 1.0)
+                                    .init(color: Color.white.opacity(isDaylight ? 0.36 : 0.14), location: 0.0),
+                                    .init(color: Color.clear, location: 0.45)
                                 ],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
                         )
 
-                        // Crisp optical specular rim highlight.
-                        capsule.strokeBorder(
+                        // Double micro-border 1: inner top edge highlight (0.5pt #FFFFFF @ 65% on light).
+                        capsule.inset(by: 0.5).strokeBorder(
                             LinearGradient(
-                                colors: isDaylight
-                                    ? [
-                                        Color.white.opacity(0.95),
-                                        Color(hex: 0x3A2E22).opacity(0.10),
-                                        Color.white.opacity(0.70)
-                                    ]
-                                    : [
-                                        Color.white.opacity(isTranslucent ? 0.60 : 0.48),
-                                        Color.white.opacity(0.12),
-                                        Color.white.opacity(isTranslucent ? 0.36 : 0.28)
-                                    ],
+                                colors: [
+                                    Color.white.opacity(isDaylight ? 0.65 : (isTranslucent ? 0.48 : 0.30)),
+                                    Color.white.opacity(isDaylight ? 0.08 : 0.04),
+                                    Color.clear
+                                ],
                                 startPoint: .top,
                                 endPoint: .bottom
                             ),
-                            lineWidth: 0.85
+                            lineWidth: 0.5
+                        )
+
+                        // Double micro-border 2: outer hairline (0.5pt #1F1C19 @ 8% on light / subtle light on dark).
+                        capsule.strokeBorder(
+                            isDaylight
+                                ? Color(hex: 0x1F1C19).opacity(0.08)
+                                : Color(hex: 0xF4F0E8).opacity(isTranslucent ? 0.22 : 0.14),
+                            lineWidth: 0.5
                         )
                     }
                     .clipShape(capsule)
@@ -728,7 +1140,7 @@ private struct LiquidGlassDockChromeModifier: ViewModifier {
                 .background {
                     // Explicit CALayer.shadowPath behind the material: zero offscreen alpha-mask shadow pass during 120Hz scroll.
                     KinoStaticCapsuleShadow(
-                        opacity: isDaylight ? 0.11 : 0.30,
+                        opacity: isDaylight ? 0.09 : 0.28,
                         radius: isScrubbing ? 18 : 14,
                         yOffset: 6
                     )

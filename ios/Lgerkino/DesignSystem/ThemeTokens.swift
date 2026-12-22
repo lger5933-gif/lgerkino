@@ -83,9 +83,10 @@ private struct KinoGlassThemeKey: EnvironmentKey {
     static let defaultValue: KinoGlassTheme = .obsidian
 }
 
-// MARK: - Multi-Theme Accent Palette (Yingxia Rose Pink Default + 5 Curated Palettes)
+// MARK: - Multi-Theme Accent Palette (Cinnabar Terracotta Default + Curated Palettes)
 
 public enum KinoAccentPalette: String, CaseIterable, Identifiable, Codable, Sendable {
+    case terracotta
     case rosePink
     case classicSlate
     case ocean
@@ -93,10 +94,14 @@ public enum KinoAccentPalette: String, CaseIterable, Identifiable, Codable, Send
     case mint
     case amber
 
+    /// Canonical default quiet-luxury soul accent (Cinnabar Terracotta `#B84A32` light / `#DC6B4E` dark).
+    public static let `default`: KinoAccentPalette = .terracotta
+
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
+        case .terracotta: return "朱砂陶"
         case .rosePink: return "樱花玫瑰"
         case .classicSlate: return "经典极夜"
         case .ocean: return "深海蓝"
@@ -108,6 +113,7 @@ public enum KinoAccentPalette: String, CaseIterable, Identifiable, Codable, Send
 
     public var primaryHex: UInt32 {
         switch self {
+        case .terracotta: return 0xB84A32
         case .rosePink: return 0xFF4D88
         case .classicSlate: return 0x7A99C2
         case .ocean: return 0x3B82F6
@@ -119,6 +125,7 @@ public enum KinoAccentPalette: String, CaseIterable, Identifiable, Codable, Send
 
     public var brightHex: UInt32 {
         switch self {
+        case .terracotta: return 0xDC6B4E
         case .rosePink: return 0xFF7AA8
         case .classicSlate: return 0x9FBBE0
         case .ocean: return 0x60A5FA
@@ -130,6 +137,7 @@ public enum KinoAccentPalette: String, CaseIterable, Identifiable, Codable, Send
 
     public var deepHex: UInt32 {
         switch self {
+        case .terracotta: return 0xB84A32
         case .rosePink: return 0xD12A64
         case .classicSlate: return 0x52719A
         case .ocean: return 0x2563EB
@@ -139,16 +147,21 @@ public enum KinoAccentPalette: String, CaseIterable, Identifiable, Codable, Send
         }
     }
 
-    public var primary: Color { Color(hex: primaryHex) }
+    public var primary: Color {
+        if self == .terracotta {
+            return KinoDynamicColor.make(dark: brightHex, light: primaryHex)
+        }
+        return Color(hex: primaryHex)
+    }
     /// Bright accent for ink/icons; on the light (daylight) scheme it resolves to the deep tone for contrast.
     public var bright: Color { KinoDynamicColor.make(dark: brightHex, light: deepHex) }
     public var deep: Color { Color(hex: deepHex) }
-    public var glow: Color { Color(hex: primaryHex, opacity: 0.18) }
-    public var stroke: Color { Color(hex: primaryHex, opacity: 0.42) }
+    public var glow: Color { KinoDynamicColor.make(dark: brightHex, darkOpacity: 0.16, light: primaryHex, lightOpacity: 0.14) }
+    public var stroke: Color { KinoDynamicColor.make(dark: brightHex, darkOpacity: 0.40, light: primaryHex, lightOpacity: 0.36) }
 }
 
 private struct KinoAccentPaletteKey: EnvironmentKey {
-    static let defaultValue: KinoAccentPalette = .rosePink
+    static let defaultValue: KinoAccentPalette = .default
 }
 
 private struct KinoTabActiveKey: EnvironmentKey {
@@ -264,45 +277,63 @@ public extension View {
 public enum KinoTheme {
     // MARK: Palette
     public enum Palette {
-        /// Primary canvas: Warm Cinema Charcoal (`#131210`) / Claude-inspired Warm Alabaster Paper (`#F5F1E8`)
-        public static let canvas = KinoDynamicColor.make(dark: 0x131210, light: 0xF5F1E8)
-        /// Secondary recessed tray (`#1B1916`) / Warm Linen Sand (`#EBE5D9`)
-        public static let canvasRecessed = KinoDynamicColor.make(dark: 0x1B1916, light: 0xEBE5D9)
-        /// Primary elevated surface (`#201E1A`) / Archival Ivory Card (`#FBF9F4`)
-        public static let surface = KinoDynamicColor.make(dark: 0x201E1A, light: 0xFBF9F4, lightOpacity: 0.96)
-        /// Higher elevation card/popover surface (`#282520`) / Crisp Warm Cream (`#FFFDF8`)
-        public static let surfaceElevated = KinoDynamicColor.make(dark: 0x282520, light: 0xFFFDF8, lightOpacity: 0.99)
-        /// Interactive hover/pressed fill (`#312D27`) / Soft Sandstone (`#E6DFD2`)
-        public static let surfaceInteractive = KinoDynamicColor.make(dark: 0x312D27, light: 0xE6DFD2)
+        /// Primary canvas: Obsidian Darkroom (`#0F0E0D`, never `#000000`) / Warm Rice Paper (`#F5F1E8`)
+        public static let canvas = KinoDynamicColor.make(dark: 0x0F0E0D, light: 0xF5F1E8)
+        /// Secondary recessed tray (`#141311`) / Warm Linen Sand (`#ECE7DC`)
+        public static let canvasRecessed = KinoDynamicColor.make(dark: 0x141311, light: 0xECE7DC)
+        /// Primary elevated surface (`#1A1816`) / Archival Card Paper (`#FBF9F4`, never `#FFFFFF`)
+        public static let surface = KinoDynamicColor.make(dark: 0x1A1816, light: 0xFBF9F4)
+        /// Higher elevation card/popover surface (`#22201D`) / Archival Card Paper (`#FBF9F4`, never `#FFFFFF`)
+        public static let surfaceElevated = KinoDynamicColor.make(dark: 0x22201D, light: 0xFBF9F4)
+        /// Interactive hover/pressed fill (`#2A2724`) / Soft Sandstone (`#E8E2D6`)
+        public static let surfaceInteractive = KinoDynamicColor.make(dark: 0x2A2724, light: 0xE8E2D6)
 
-        /// Primary Warm Terracotta Amber accent (`#C96442` light / `#DF8C5E` dark)
-        public static let amber = KinoDynamicColor.make(dark: 0xDF8C5E, light: 0xC96442)
-        /// Luminous ember core highlight (`#F0AC80` dark / `#A64B2C` light)
-        public static let amberBright = KinoDynamicColor.make(dark: 0xF0AC80, light: 0xA64B2C)
-        /// Deep burnished terracotta for gradients (`#A64B2C`)
-        public static let amberDeep = Color(hex: 0xA64B2C)
+        /// Explicit realm constants for editorial curation views
+        public static let paperCanvas = Color(hex: 0xF5F1E8)
+        public static let paperSurface = Color(hex: 0xFBF9F4)
+        public static let obsidianCanvas = Color(hex: 0x0F0E0D)
+        public static let obsidianSurface = Color(hex: 0x1A1816)
+
+        /// Canonical soul accent: Cinnabar Terracotta (`#B84A32` light / `#DC6B4E` dark)
+        public static let vermilion = KinoDynamicColor.make(dark: 0xDC6B4E, light: 0xB84A32)
+        /// Soft cinnabar ambient wash/glow
+        public static let vermilionGlow = KinoDynamicColor.make(dark: 0xDC6B4E, darkOpacity: 0.16, light: 0xB84A32, lightOpacity: 0.12)
+        /// Crisp cinnabar hairline stroke
+        public static let vermilionStroke = KinoDynamicColor.make(dark: 0xDC6B4E, darkOpacity: 0.40, light: 0xB84A32, lightOpacity: 0.34)
+
+        /// Primary Warm Terracotta accent aligned to Cinnabar Terracotta (`#B84A32` light / `#DC6B4E` dark)
+        public static let amber = KinoDynamicColor.make(dark: 0xDC6B4E, light: 0xB84A32)
+        /// Luminous ember core highlight (`#E8866B` dark / `#9B3B26` light)
+        public static let amberBright = KinoDynamicColor.make(dark: 0xE8866B, light: 0x9B3B26)
+        /// Deep burnished cinnabar for gradients (`#8F3522`)
+        public static let amberDeep = Color(hex: 0x8F3522)
         /// Subtle warm terracotta ambient glow
-        public static let amberGlow = Color(hex: 0xC96442, opacity: 0.14)
+        public static let amberGlow = KinoDynamicColor.make(dark: 0xDC6B4E, darkOpacity: 0.16, light: 0xB84A32, lightOpacity: 0.12)
         /// Restrained warm terracotta stroke for active pills
-        public static let amberStroke = Color(hex: 0xC96442, opacity: 0.36)
+        public static let amberStroke = KinoDynamicColor.make(dark: 0xDC6B4E, darkOpacity: 0.40, light: 0xB84A32, lightOpacity: 0.34)
 
-        /// Primary high-contrast ink: Warm Ivory (`#F4F0E8`) / Deep Warm Espresso (`#1E1A16`)
-        public static let textPrimary = KinoDynamicColor.make(dark: 0xF4F0E8, light: 0x1E1A16)
-        /// Secondary metadata ink: Warm Stone (`#A8A095`) / Muted Umber (`#675E54`)
-        public static let textSecondary = KinoDynamicColor.make(dark: 0xA8A095, light: 0x675E54)
-        /// Tertiary subtle caption ink: Driftwood (`#7A7268` / `#948A7E`)
-        public static let textTertiary = KinoDynamicColor.make(dark: 0x7A7268, light: 0x948A7E)
+        /// Strict monochromatic icon discipline: Warm Charcoal `#1F1C19` / Warm Ivory `#F4F0E8`
+        public static let iconPrimary = KinoDynamicColor.make(dark: 0xF4F0E8, light: 0x1F1C19)
+        /// Muted icon ink: Warm Gray `#7D756D` / Warm Stone `#A8A095`
+        public static let iconMuted = KinoDynamicColor.make(dark: 0xA8A095, light: 0x7D756D)
 
-        /// Semantic status hues
-        public static let liveRed = Color(hex: 0xD64F49)
-        public static let onlineGreen = Color(hex: 0x459F74)
-        public static let bilibiliPink = Color(hex: 0xE86A8E)
-        public static let warningAmber = Color(hex: 0xD4883E)
+        /// Primary high-contrast ink: Warm Ivory (`#F4F0E8`) / Warm Charcoal (`#1F1C19`)
+        public static let textPrimary = KinoDynamicColor.make(dark: 0xF4F0E8, light: 0x1F1C19)
+        /// Secondary metadata ink: Warm Stone (`#A8A095`) / Warm Gray (`#7D756D`)
+        public static let textSecondary = KinoDynamicColor.make(dark: 0xA8A095, light: 0x7D756D)
+        /// Tertiary subtle caption ink: Driftwood (`#7A7268` / `#968E84`)
+        public static let textTertiary = KinoDynamicColor.make(dark: 0x7A7268, light: 0x968E84)
 
-        /// Precision hairlines (0.5pt warm taupe)
-        public static let hairline = KinoDynamicColor.make(dark: 0xF5EFE6, darkOpacity: 0.10, light: 0x3A2E22, lightOpacity: 0.09)
-        public static let hairlineStrong = KinoDynamicColor.make(dark: 0xF5EFE6, darkOpacity: 0.18, light: 0x3A2E22, lightOpacity: 0.15)
-        public static let hairlineSubtle = KinoDynamicColor.make(dark: 0xF5EFE6, darkOpacity: 0.06, light: 0x3A2E22, lightOpacity: 0.055)
+        /// Semantic status hues (restrained editorial tones)
+        public static let liveRed = KinoDynamicColor.make(dark: 0xDC6B4E, light: 0xB84A32)
+        public static let onlineGreen = Color(hex: 0x4C8C6B)
+        public static let bilibiliPink = Color(hex: 0xB86E7A)
+        public static let warningAmber = Color(hex: 0xB57A3D)
+
+        /// Precision hairlines (0.5pt warm charcoal / ivory)
+        public static let hairline = KinoDynamicColor.make(dark: 0xF4F0E8, darkOpacity: 0.10, light: 0x1F1C19, lightOpacity: 0.08)
+        public static let hairlineStrong = KinoDynamicColor.make(dark: 0xF4F0E8, darkOpacity: 0.18, light: 0x1F1C19, lightOpacity: 0.14)
+        public static let hairlineSubtle = KinoDynamicColor.make(dark: 0xF4F0E8, darkOpacity: 0.06, light: 0x1F1C19, lightOpacity: 0.05)
 
         /// Top-lit specular glass rim gradient (directional light reflection)
         public static let glassRimGradient = LinearGradient(
@@ -328,13 +359,13 @@ public enum KinoTheme {
             endPoint: .bottomTrailing
         )
 
-        /// Warm paper card rim: delicate ivory top-left edge, soft warm-taupe base for editorial definition.
+        /// Warm paper card rim: delicate ivory top highlight (65%), outer warm charcoal (8%) hairline.
         public static let pearlRimGradient = LinearGradient(
             colors: [
-                Color(hex: 0xFFFDF8, opacity: 0.92),
-                Color(hex: 0xFFFDF8, opacity: 0.42),
-                Color(hex: 0x3A2E22, opacity: 0.05),
-                Color(hex: 0x3A2E22, opacity: 0.10)
+                Color.white.opacity(0.65),
+                Color(hex: 0xFBF9F4, opacity: 0.40),
+                Color(hex: 0x1F1C19, opacity: 0.06),
+                Color(hex: 0x1F1C19, opacity: 0.08)
             ],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
@@ -349,20 +380,20 @@ public enum KinoTheme {
             }
         }
 
-        /// Ink drawn directly on glass: warm ivory on dark schemes, warm espresso on warm paper.
-        public static let ink = KinoDynamicColor.make(dark: 0xF4F0E8, light: 0x1E1A16)
+        /// Ink drawn directly on glass: warm ivory on dark schemes, warm charcoal on warm paper.
+        public static let ink = KinoDynamicColor.make(dark: 0xF4F0E8, light: 0x1F1C19)
 
-        /// Warm frost fill; on warm paper it resolves to soft ivory linen instead of stark hospital white.
+        /// Warm frost fill; on warm paper it resolves to soft archival paper `#FBF9F4` instead of pure white.
         public static func frost(_ opacity: Double) -> Color {
-            KinoDynamicColor.make(dark: 0xFAF6EE, darkOpacity: opacity, light: 0xFCFBF7, lightOpacity: min(0.92, 0.56 + opacity * 1.4))
+            KinoDynamicColor.make(dark: 0xF4F0E8, darkOpacity: opacity, light: 0xFBF9F4, lightOpacity: min(0.92, 0.58 + opacity * 1.3))
         }
 
-        /// Hairline rim for frosted chips (warm ivory on dark schemes, faint warm umber on warm paper).
+        /// Hairline rim for frosted chips (warm ivory on dark schemes, subtle warm charcoal on warm paper).
         public static func frostRim(_ opacity: Double) -> Color {
-            KinoDynamicColor.make(dark: 0xFAF6EE, darkOpacity: opacity, light: 0x3A2E22, lightOpacity: min(0.12, 0.04 + opacity * 0.32))
+            KinoDynamicColor.make(dark: 0xF4F0E8, darkOpacity: opacity, light: 0x1F1C19, lightOpacity: min(0.12, 0.04 + opacity * 0.30))
         }
 
-        /// Warm amber metallic button fill
+        /// Warm cinnabar terracotta button fill
         public static let amberButtonGradient = LinearGradient(
             colors: [amberBright, amber, amberDeep],
             startPoint: .topLeading,
@@ -382,11 +413,11 @@ public enum KinoTheme {
             )
         }
 
-        /// Obsidian ambient top sheen
+        /// Obsidian darkroom ambient top sheen
         public static let ambientBackdropGradient = RadialGradient(
             colors: [
-                Color(hex: 0xE5A95C, opacity: 0.11),
-                Color(hex: 0x1E2942, opacity: 0.34),
+                Color(hex: 0xDC6B4E, opacity: 0.09),
+                Color(hex: 0x241F1B, opacity: 0.28),
                 Color.clear
             ],
             center: UnitPoint(x: 0.5, y: -0.06),
@@ -396,7 +427,6 @@ public enum KinoTheme {
     }
 
     // MARK: Typography
-    // Strictly Apple native SF Pro + PingFang SC; zero decorative serifs.
     public enum Typography {
         public static let heroTitle = Font.system(size: 28, weight: .semibold, design: .default)
         public static let pageTitle = Font.system(size: 24, weight: .semibold, design: .default)
@@ -409,8 +439,31 @@ public enum KinoTheme {
         public static let telemetry = Font.system(size: 11.5, weight: .medium, design: .rounded).monospacedDigit()
         public static let telemetryLarge = Font.system(size: 20, weight: .semibold, design: .rounded).monospacedDigit()
         public static let heroDisplay = Font.system(size: 32, weight: .bold, design: .default)
-        public static let ratingBadge = Font.system(size: 11.5, weight: .semibold, design: .rounded).monospacedDigit()
-        public static let progressMetric = Font.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit()
+        public static let ratingBadge = Font.system(size: 11.5, weight: .semibold, design: .monospaced).monospacedDigit()
+        public static let progressMetric = Font.system(size: 11, weight: .semibold, design: .monospaced).monospacedDigit()
+        public static let monoBadge = Font.system(size: 10.5, weight: .medium, design: .monospaced).monospacedDigit()
+
+        /// Editorial serif title (prefers Songti SC, falls back cleanly to system serif).
+        public static func editorialTitle(size: CGFloat, weight: Font.Weight = .semibold) -> Font {
+            #if canImport(UIKit)
+            let candidates: [String]
+            switch weight {
+            case .regular, .light, .thin, .ultraLight:
+                candidates = ["STSongti-SC-Regular", "Songti SC"]
+            default:
+                candidates = ["STSongti-SC-Bold", "STSongti-SC-Black", "STSongti-SC-Regular", "Songti SC"]
+            }
+            for name in candidates where UIFont(name: name, size: size) != nil {
+                return .custom(name, size: size)
+            }
+            #endif
+            return .system(size: size, weight: weight, design: .serif)
+        }
+
+        /// Tabular monospaced metadata typography (SF Mono + monospacedDigit).
+        public static func monoMeta(size: CGFloat, weight: Font.Weight = .medium) -> Font {
+            .system(size: size, weight: weight, design: .monospaced).monospacedDigit()
+        }
     }
 
     // MARK: Geometry & Spacing
