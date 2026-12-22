@@ -1,5 +1,215 @@
 import SwiftUI
 
+// MARK: - Deterministic Editorial Metadata Hygiene
+
+/// Cleans messy cloud-drive filenames, splits pipe-delimited source/quality tags,
+/// and classifies UGC/Bilibili entries so 16:9 covers are never stretched into heroes.
+public enum EditorialMetadataHygiene {
+    public struct CleanedTitle: Hashable, Sendable {
+        public let title: String
+        public let episodeBadge: String?
+
+        public init(title: String, episodeBadge: String? = nil) {
+            self.title = title
+            self.episodeBadge = episodeBadge
+        }
+    }
+
+    private static func compile(_ pattern: String) -> NSRegularExpression? {
+        try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+    }
+
+    // Matches leading episode + video extension like `"01 mp4 中头奖还是要上班】"` or `"05.mkv_剧名"`.
+    private static let leadingEpisodeExt = compile(#"^\s*(?:ep?\s*)?(\d{1,3})[\s._-]*(?:mp4|mkv|mov|m4v|ts|flv|avi|webm|rmvb|wmv|iso|m2ts)(?=$|[\s._\-:：【\[])[\s._\-:：【\[]*"#)
+    // Matches `"S02E01"` or `"S02 E01"`.
+    private static let seasonEpisode = compile(#"S(\d{1,2})[\s._-]?E(\d{1,3})"#)
+    // Matches `"第01集"` / `"第12话"`.
+    private static let chineseEpisode = compile(#"第\s*(\d{1,4})\s*[集话話期]"#)
+    // Matches standalone `"EP01"` / `"E01"` token.
+    private static let epToken = compile(#"(?:^|[\s._\-\[【])EP?[\s._-]?(\d{1,3})(?![0-9])"#)
+    // Matches pure numeric episode string.
+    private static let pureDigits = compile(#"^\d{1,4}$"#)
+    // Matches bracketed metadata tags like `[2.0GB]`, `【4K】`.
+    private static let bracketedTag = compile(#"\[[^\]]*\]|【[^】]*】"#)
+    // Matches trailing file extensions.
+    private static let trailingExt = compile(#"[\s._-]*\.(mp4|mkv|mov|m4v|ts|flv|avi|webm|rmvb|wmv|iso|m2ts)$"#)
+    // Matches trailing release specs like `2160p`, `4K`, `HDR10`, `WEB-DL`, `HEVC`, etc.
+    private static let releaseTail = compile(#"[\s._-]+((19|20)\d{2}|2160p|1080p|720p|480p|4k|uhd|hdr10\+?|hdr|dv|dolby[\s._-]*vision|web-?dl|webrip|bluray|blu-ray|bdrip|hdtv|x26[45]|h\.?26[45]|hevc|avc|aac|flac|ddp?5\.1)([\s._-].*)?$"#)
+    private static let multiSep = compile(#"[._\s]+"#)
+    private static let tagSplitChars = CharacterSet(charactersIn: "|｜/·•,，+;")
+
+    /// Example: `"01 mp4 中头奖还是要上班】"` -> `CleanedTitle(title: "中头奖还是要上班", episodeBadge: "EP 01")`.
+    public static func cleanCloudTitle(_ raw: String, episodeHint: String? = nil) -> CleanedTitle {
+        var working = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !working.isEmpty else {
+            return CleanedTitle(title: raw, episodeBadge: normalizeEpisodeBadge(from: episodeHint))
+        }
+
+        var badge: String?
+
+        // 1. Extract leading episode + extension prefix first (before stripping stray brackets).
+        if let groups = firstMatch(leadingEpisodeExt, in: working), groups.count >= 2,
+           let epNum = Int(groups[1]) {
+            badge = String(format: "EP %02d", epNum)
+            if let wholeRange = firstMatchRange(leadingEpisodeExt, in: working) {
+                working = (working as NSString).replacingCharacters(in: wholeRange, with: "")
+            }
+        }
+
+        // 2. Capture SxxExx or 第xx集 tokens if still no badge.
+        if badge == nil, let groups = firstMatch(seasonEpisode, in: working), groups.count >= 3,
+           let s = Int(groups[1]), let e = Int(groups[2]) {
+            badge = String(format: "S%02dE%02d", s, e)
+        } else if badge == nil, let groups = firstMatch(chineseEpisode, in: working), groups.count >= 2,
+                  let e = Int(groups[1]) {
+            badge = String(format: "EP %02d", e)
+        }
+
+        let looksNoisy = badge != nil
+            || working.contains("】")
+            || working.contains("【")
+            || working.contains("]")
+            || working.contains("[")
+            || firstMatch(trailingExt, in: working) != nil
+            || working.filter({ $0 == "." }).count >= 2
+            || working.contains("_")
+
+        if looksNoisy {
+            working = replace(bracketedTag, in: working, with: " ")
+            working = replace(trailingExt, in: working, with: "")
+            working = replace(releaseTail, in: working, with: "")
+            working = replace(multiSep, in: working, with: " ")
+            working = working
+                .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "】【][-_·•")))
+        }
+
+        // 3. Fallback badge extraction from episodeHint if title didn't carry one.
+        if badge == nil {
+            badge = normalizeEpisodeBadge(from: episodeHint)
+        }
+
+        let finalTitle = working.isEmpty ? raw.trimmingCharacters(in: CharacterSet(charactersIn: "】【][ ")) : working
+        return CleanedTitle(
+            title: finalTitle.isEmpty ? raw : finalTitle,
+            episodeBadge: badge
+        )
+    }
+
+    public static func normalizeEpisodeBadge(from hint: String?) -> String? {
+        guard let hint else { return nil }
+        let s = hint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return nil }
+
+        if let groups = firstMatch(seasonEpisode, in: s), groups.count >= 3,
+           let season = Int(groups[1]), let ep = Int(groups[2]) {
+            return String(format: "S%02dE%02d", season, ep)
+        }
+        if let groups = firstMatch(chineseEpisode, in: s), groups.count >= 2,
+           let ep = Int(groups[1]) {
+            return String(format: "EP %02d", ep)
+        }
+        if firstMatch(pureDigits, in: s) != nil, let ep = Int(s) {
+            return String(format: "EP %02d", ep)
+        }
+        if let groups = firstMatch(epToken, in: s), groups.count >= 2,
+           let ep = Int(groups[1]) {
+            return String(format: "EP %02d", ep)
+        }
+        if let groups = firstMatch(leadingEpisodeExt, in: s), groups.count >= 2,
+           let ep = Int(groups[1]) {
+            return String(format: "EP %02d", ep)
+        }
+        let cleaned = KinoEpisodeTitle.clean(s)
+        if cleaned.count <= 10 && !cleaned.isEmpty {
+            return cleaned
+        }
+        return nil
+    }
+
+    /// Splits source/quality strings like `"虎斑|4K"` or `"虎斑|4K|HDR10"` into separated micro-tags.
+    public static func splitSourceTags(_ raw: String, limit: Int = 4) -> [String] {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        let parts = trimmed
+            .components(separatedBy: tagSplitChars)
+            .map { normalizeTag($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            .filter { !$0.isEmpty }
+
+        var seen: Set<String> = []
+        var out: [String] = []
+        for tag in parts {
+            let key = tag.lowercased()
+            if seen.insert(key).inserted {
+                out.append(tag)
+            }
+            if out.count >= limit { break }
+        }
+        return out
+    }
+
+    private static func normalizeTag(_ raw: String) -> String {
+        let lower = raw.lowercased()
+        switch lower {
+        case "2160p", "uhd", "4k uhd":
+            return "4K"
+        case "hdr10", "hdr10+", "hdr":
+            return "HDR"
+        case "dv", "dolby vision", "dovi":
+            return "DV"
+        case "1080p", "fhd":
+            return "1080P"
+        default:
+            return raw
+        }
+    }
+
+    public static func isUGC(sourceKind: WatchNowSourceKind, sourceName: String) -> Bool {
+        if sourceKind == .bilibili { return true }
+        let lower = sourceName.lowercased()
+        return lower.contains("bilibili") || lower.contains("哔哩") || lower.contains("b站") || lower.contains("ugc")
+    }
+
+    public static func formatResumeMono(position: Double) -> String {
+        guard position > 0 else { return "立即观看" }
+        let total = Int(position.rounded())
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 {
+            return String(format: "续播 %d:%02d:%02d", h, m, s)
+        }
+        return String(format: "续播 %02d:%02d", m, s)
+    }
+
+    private static func firstMatch(_ re: NSRegularExpression?, in s: String) -> [String]? {
+        guard let re else { return nil }
+        let ns = s as NSString
+        guard let m = re.firstMatch(in: s, options: [], range: NSRange(location: 0, length: ns.length)) else {
+            return nil
+        }
+        return (0..<m.numberOfRanges).map { idx in
+            let r = m.range(at: idx)
+            return r.location == NSNotFound ? "" : ns.substring(with: r)
+        }
+    }
+
+    private static func firstMatchRange(_ re: NSRegularExpression?, in s: String) -> NSRange? {
+        guard let re else { return nil }
+        let ns = s as NSString
+        guard let m = re.firstMatch(in: s, options: [], range: NSRange(location: 0, length: ns.length)) else {
+            return nil
+        }
+        return m.range
+    }
+
+    private static func replace(_ re: NSRegularExpression?, in s: String, with template: String) -> String {
+        guard let re else { return s }
+        let ns = s as NSString
+        return re.stringByReplacingMatches(in: s, options: [], range: NSRange(location: 0, length: ns.length), withTemplate: template)
+    }
+}
+
 // MARK: - Unified Cross-Source Watch Now Models & Aggregator
 
 public enum WatchNowSourceKind: String, Codable, Hashable, Sendable {
@@ -22,6 +232,10 @@ public struct WatchNowEntry: Identifiable, Hashable, Sendable {
     public let vodHistoryItem: WatchHistoryItem?
     public let biliCard: BiliVideoCard?
 
+    public var isUGC: Bool {
+        EditorialMetadataHygiene.isUGC(sourceKind: kind, sourceName: sourceName)
+    }
+
     public var progressFraction: Double {
         guard duration > 0 else { return 0 }
         return min(max(position / duration, 0), 1)
@@ -32,15 +246,7 @@ public struct WatchNowEntry: Identifiable, Hashable, Sendable {
     }
 
     public var resumeTimeText: String {
-        guard position > 0 else { return "立即观看" }
-        let total = Int(position.rounded())
-        let h = total / 3600
-        let m = (total % 3600) / 60
-        let s = total % 60
-        if h > 0 {
-            return String(format: "续播 %d:%02d:%02d", h, m, s)
-        }
-        return String(format: "续播 %02d:%02d", m, s)
+        EditorialMetadataHygiene.formatResumeMono(position: position)
     }
 }
 
@@ -105,7 +311,7 @@ public enum WatchNowAggregator {
     }
 }
 
-// MARK: - Watch Now Home View (Warm Paper Editorial Cinema Redesign)
+// MARK: - Watch Now Home View (Paper & Obsidian Editorial Framing)
 
 struct WatchNowView: View {
     @Environment(\.kinoGlassTheme) private var rawGlassTheme
@@ -133,6 +339,7 @@ struct WatchNowView: View {
     @State private var viewportWidth: CGFloat = 393
     @State private var selectedHeroIndex: Int = 0
     @State private var heroScrollBox = KinoHeroScrollBox()
+    @State private var pullTracker = EditorialPullRefreshTracker(threshold: 68)
     @State private var biliRecentHistory: [BiliVideoCard] = []
     @State private var showingConfigCenter: Bool = false
     @StateObject private var embeddedBiliSearchSession = BilibiliSearchSession()
@@ -141,18 +348,15 @@ struct WatchNowView: View {
         horizontalSizeClass == .regular && viewportWidth >= 680
     }
 
-    private func heroStageHeight(isEmpty: Bool) -> CGFloat {
-        if isEmpty {
-            return isRegularLayout ? 400 : 364
-        }
-        return isRegularLayout ? 520 : 480
+    private var heroCardHeight: CGFloat {
+        isRegularLayout ? 404 : min(364, max(308, viewportWidth * 0.88))
     }
 
     private var upNextEntries: [WatchNowEntry] {
         WatchNowAggregator.mergeUpNext(
             vodHistory: container.store.history,
             biliHistory: biliRecentHistory,
-            limit: 6
+            limit: 8
         )
     }
 
@@ -161,122 +365,96 @@ struct WatchNowView: View {
         return min(max(0, selectedHeroIndex), count - 1)
     }
 
-    private var primaryInk: Color { KinoTheme.Palette.textPrimary }
-    private var secondaryInk: Color { KinoTheme.Palette.textSecondary }
-    private var tertiaryInk: Color { KinoTheme.Palette.textTertiary }
-
-    private var cardSurface: Color {
-        switch glassTheme {
-        case .daylight: return Color(hex: 0xFCFBF7)
-        case .translucent: return Color.white.opacity(0.12)
-        case .obsidian: return Color(hex: 0x1E1C19)
-        }
-    }
-
-    private var cardStroke: Color {
-        switch glassTheme {
-        case .daylight: return Color(hex: 0x3A2E22).opacity(0.10)
-        case .translucent: return Color.white.opacity(0.22)
-        case .obsidian: return Color(hex: 0xF5EFE6).opacity(0.10)
-        }
-    }
+    private var primaryInk: Color { EditorialPalette.primaryInk(for: glassTheme) }
+    private var secondaryInk: Color { EditorialPalette.secondaryInk(for: glassTheme) }
+    private var tertiaryInk: Color { EditorialPalette.tertiaryInk(for: glassTheme) }
+    private var accentColor: Color { EditorialPalette.accent(for: glassTheme) }
+    private var cardSurface: Color { EditorialPalette.cardSurface(for: glassTheme) }
+    private var cardStroke: Color { EditorialPalette.hairline(for: glassTheme) }
 
     var body: some View {
         NavigationStack(path: $navPath) {
-            // Compute merged Up-Next list ONCE per body pass (instead of re-sorting 7+ times across hero & shelves).
             let entries = upNextEntries
-            let currentHeroIdx = safeHeroIndex(count: entries.count)
-            let activeEntry: WatchNowEntry? = entries.indices.contains(currentHeroIdx) ? entries[currentHeroIdx] : nil
-            let artworkURLs = entries.map { KinoHeroArtwork.highResPoster($0.posterURL) }
+            // Strict UGC downgrade isolation: 16:9 text-heavy Bilibili/UGC thumbnails NEVER become full-bleed heroes.
+            let cinemaEntries = entries.filter { !$0.isUGC }
+            let ugcEntries = entries.filter { $0.isUGC }
+            let currentHeroIdx = safeHeroIndex(count: cinemaEntries.count)
+            let activeCinemaEntry: WatchNowEntry? = cinemaEntries.indices.contains(currentHeroIdx) ? cinemaEntries[currentHeroIdx] : nil
             let hPad = KinoLayoutMetrics.horizontalPadding(
                 forWidth: viewportWidth,
                 isRegular: horizontalSizeClass == .regular
             )
-            let stageHeight = heroStageHeight(isEmpty: entries.isEmpty)
-            let isDaylight = glassTheme == .daylight
 
             ZStack(alignment: .top) {
-                ObsidianBackdrop(accentIntensity: 0.72)
+                EditorialPalette.canvas(for: glassTheme)
+                    .ignoresSafeArea()
 
-                // Pinned full-bleed theatrical poster stage (or atmospheric cinema marquee when empty)
-                if !entries.isEmpty {
-                    KinoHeroBackdropStage(
-                        scrollModel: heroScrollBox.model,
-                        urls: artworkURLs,
-                        index: currentHeroIdx,
-                        height: stageHeight + 60,
-                        mistStart: 0.42,
-                        scrimStyle: .cinematicPoster
-                    )
-                } else {
-                    emptyMarqueeBackdrop(height: stageHeight + 60)
-                }
+                VStack(spacing: 0) {
+                    // Clean warm-paper / obsidian header (`在看`), status-bar safe.
+                    editorialHeader(hPad: hPad, activeEntry: activeCinemaEntry ?? entries.first)
 
-                ScrollView(showsIndicators: false) {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        Group {
-                            if entries.isEmpty {
-                                emptyHeroStageOverlay(hPad: hPad, stageHeight: stageHeight)
-                            } else {
-                                upNextPosterStageOverlay(
-                                    entries: entries,
+                    ScrollView(showsIndicators: false) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            Color.clear
+                                .frame(height: 0)
+                                .kinoLegacyScrollOffsetProbe(coordinateSpace: "watchNowScroll")
+
+                            if !cinemaEntries.isEmpty {
+                                insetCinemaHeroSection(
+                                    entries: cinemaEntries,
                                     safeIdx: currentHeroIdx,
-                                    hPad: hPad,
-                                    stageHeight: stageHeight
+                                    hPad: hPad
                                 )
+                                .padding(.top, 14)
+                                .padding(.bottom, 22)
+                            } else if ugcEntries.isEmpty {
+                                emptyEditorialHeroCard(hPad: hPad)
+                                    .padding(.top, 14)
+                                    .padding(.bottom, 22)
                             }
-                        }
-                        .kinoLegacyScrollOffsetProbe(coordinateSpace: "watchNowScroll")
 
-                        // Top-rounded architectural deck cap on daylight paper (keeps LazyVStack flat & lazy).
-                        if isDaylight {
-                            KinoTopRoundedShape(radius: 26)
-                                .fill(KinoTheme.Palette.canvas)
-                                .frame(height: 22)
-                                .padding(.top, -20)
-                        }
+                            // Isolated horizontal Continue Watching lead cards for Bilibili / UGC entries.
+                            if !ugcEntries.isEmpty {
+                                ugcLeadSection(entries: ugcEntries, hPad: hPad)
+                                    .padding(.top, cinemaEntries.isEmpty ? 14 : 0)
+                                    .padding(.bottom, 24)
+                            }
 
-                        quickAccessStrip(hPad: hPad)
-                            .padding(.top, isDaylight ? 2 : 16)
-                            .padding(.bottom, 26)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(isDaylight ? KinoTheme.Palette.canvas : Color.clear)
-
-                        if !container.store.history.isEmpty {
-                            continueWatchingShelf(hPad: hPad)
+                            quickAccessStrip(hPad: hPad)
                                 .padding(.bottom, 26)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(isDaylight ? KinoTheme.Palette.canvas : Color.clear)
-                        }
 
-                        if !container.store.favorites.isEmpty || !container.store.liveFavorites.isEmpty {
-                            favoritesShelf(hPad: hPad)
-                                .padding(.bottom, 26)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(isDaylight ? KinoTheme.Palette.canvas : Color.clear)
-                        }
+                            if !container.store.history.isEmpty {
+                                continueWatchingShelf(hPad: hPad)
+                                    .padding(.bottom, 26)
+                            }
 
-                        pinnedSourcesShelf(hPad: hPad)
-                            .kinoDockClearance(sidebar: 36, extra: 4)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(isDaylight ? KinoTheme.Palette.canvas : Color.clear)
+                            if !container.store.favorites.isEmpty || !container.store.liveFavorites.isEmpty {
+                                favoritesShelf(hPad: hPad)
+                                    .padding(.bottom, 26)
+                            }
+
+                            pinnedSourcesShelf(hPad: hPad)
+                                .kinoDockClearance(sidebar: 36, extra: 8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
+                    .overlay(alignment: .top) {
+                        EditorialFilmReelPullIndicator(tracker: pullTracker, theme: glassTheme)
+                            .padding(.top, 6)
+                    }
+                    .kinoTrackScrollOffset(coordinateSpace: "watchNowScroll") { minY in
+                        pullTracker.update(pullOffset: minY)
+                        heroScrollBox.model.updateFromScroll(rawOffset: minY, stageHeight: heroCardHeight)
+                    }
+                    .refreshable {
+                        pullTracker.beginRefreshing()
+                        await Task { @MainActor in
+                            await refreshWatchNow()
+                        }.value
+                        pullTracker.endRefreshing()
+                    }
+                    .kinoSoftScrollEdge()
                 }
-                .kinoTrackScrollOffset(coordinateSpace: "watchNowScroll") { minY in
-                    heroScrollBox.model.updateFromScroll(rawOffset: minY, stageHeight: stageHeight)
-                }
-                .refreshable {
-                    await Task { @MainActor in
-                        await refreshWatchNow()
-                    }.value
-                }
-                .ignoresSafeArea(edges: .top)
-                .kinoSoftScrollEdge()
-
-                // Floating top chrome overlaid cleanly inside safe area
-                floatingTopBar(activeEntry: activeEntry)
-                    .padding(.horizontal, hPad)
-                    .padding(.top, horizontalSizeClass == .regular ? 14 : 6)
             }
             .kinoPageEntrance(offsetY: 8)
             .readViewportWidth($viewportWidth)
@@ -343,14 +521,14 @@ struct WatchNowView: View {
         }
     }
 
-    // MARK: - Floating Translucent Top Bar (Over Poster Vignette)
+    // MARK: - Editorial Header (`在看`, Status-Bar Safe)
 
-    private func floatingTopBar(activeEntry: WatchNowEntry?) -> some View {
+    private func editorialHeader(hPad: CGFloat, activeEntry: WatchNowEntry?) -> some View {
         HStack(alignment: .center) {
-            Text("现在观看")
-                .font(.system(size: 24, weight: .bold))
-                .foregroundStyle(Color(hex: 0xFAF8F4))
-                .shadow(color: Color.black.opacity(0.45), radius: 8, x: 0, y: 2)
+            Text("在看")
+                .font(EditorialTypography.serifTitle(size: isRegularLayout ? 34 : 30, weight: .bold))
+                .foregroundStyle(primaryInk)
+                .tracking(0.4)
 
             Spacer()
 
@@ -391,298 +569,431 @@ struct WatchNowView: View {
                 }
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.system(size: 14.5, weight: .semibold))
-                    .foregroundStyle(Color.white)
-                    .frame(width: 38, height: 38)
-                    .kinoLiquidGlass(interactive: true, clear: true, in: Circle())
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(primaryInk)
+                    .frame(width: 36, height: 36)
+                    .background(cardSurface, in: Circle())
+                    .overlay {
+                        Circle().strokeBorder(cardStroke, lineWidth: 0.6)
+                    }
+                    .shadow(color: EditorialPalette.ambientShadow(for: glassTheme), radius: 6, x: 0, y: 2)
             }
             .accessibilityLabel("更多操作")
         }
+        .padding(.horizontal, hPad)
+        .padding(.top, isRegularLayout ? 12 : 6)
+        .padding(.bottom, 10)
+        .background(EditorialPalette.canvas(for: glassTheme))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(EditorialPalette.hairline(for: glassTheme))
+                .frame(height: 0.5)
+        }
     }
 
-    // MARK: - Full-Bleed Theatrical Up-Next Poster Stage
+    // MARK: - Inset Framed Cinema Hero (VOD / Cloud Drive Posters ONLY)
 
-    private func upNextPosterStageOverlay(
+    private func insetCinemaHeroSection(
         entries: [WatchNowEntry],
         safeIdx: Int,
-        hPad: CGFloat,
-        stageHeight: CGFloat
+        hPad: CGFloat
     ) -> some View {
-        let bottomClearance: CGFloat = glassTheme == .daylight ? 38 : 22
+        let cardHeight = heroCardHeight
+        let cornerRadius: CGFloat = 20
+        let frameShape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
         return TabView(selection: $selectedHeroIndex) {
             ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                upNextPosterSlide(
+                insetCinemaHeroSlide(
                     entry: entry,
                     totalCount: entries.count,
                     safeIdx: safeIdx,
-                    hPad: hPad,
-                    bottomClearance: bottomClearance
+                    cardHeight: cardHeight,
+                    cornerRadius: cornerRadius
                 )
                 .tag(index)
             }
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
-        .frame(maxWidth: .infinity)
-        .frame(height: stageHeight)
+        .frame(height: cardHeight)
+        .clipShape(frameShape)
+        .overlay {
+            frameShape
+                .strokeBorder(EditorialPalette.innerStroke(for: glassTheme), lineWidth: 0.6)
+                .allowsHitTesting(false)
+        }
+        .shadow(
+            color: EditorialPalette.contactShadow(for: glassTheme),
+            radius: glassTheme == .daylight ? 16 : 22,
+            x: 0,
+            y: glassTheme == .daylight ? 9 : 12
+        )
+        .shadow(color: EditorialPalette.ambientShadow(for: glassTheme), radius: 4, x: 0, y: 2)
+        .padding(.horizontal, hPad)
     }
 
-    private func upNextPosterSlide(
+    private func insetCinemaHeroSlide(
         entry: WatchNowEntry,
         totalCount: Int,
         safeIdx: Int,
-        hPad: CGFloat,
-        bottomClearance: CGFloat
+        cardHeight: CGFloat,
+        cornerRadius: CGFloat
     ) -> some View {
-        let episode = KinoEpisodeTitle.clean(entry.episodeLabel)
-        let sourceTag = entry.kind == .bilibili ? "哔哩哔哩" : entry.sourceName
+        let cleaned = EditorialMetadataHygiene.cleanCloudTitle(entry.title, episodeHint: entry.episodeLabel)
+        let sourceTags = EditorialMetadataHygiene.splitSourceTags(entry.sourceName)
+        let posterURL = KinoHeroArtwork.highResPoster(entry.posterURL)
 
-        return VStack(alignment: .leading, spacing: 0) {
-            // Tappable upper poster canvas opens detail / resumes directly
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    KinoHaptics.shared.tap()
-                    openWatchNowEntry(entry)
+        return Button {
+            KinoHaptics.shared.tap()
+            openWatchNowEntry(entry)
+        } label: {
+            ZStack(alignment: .bottomLeading) {
+                if !posterURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    KinoPosterImage(
+                        urlString: posterURL,
+                        cornerRadius: cornerRadius,
+                        placeholderIcon: "film",
+                        maxPixelSize: 880,
+                        showBorder: false
+                    )
+                    .frame(maxWidth: .infinity)
+                    .frame(height: cardHeight)
+                } else {
+                    EditorialGrainPlaceholder(
+                        theme: .obsidian,
+                        icon: entry.kind == .cloudDrive ? "externaldrive" : "film",
+                        caption: sourceTags.first,
+                        cornerRadius: cornerRadius,
+                        showBorder: false
+                    )
+                    .frame(maxWidth: .infinity)
+                    .frame(height: cardHeight)
                 }
 
-            VStack(alignment: .leading, spacing: 10) {
-                // Source pill + episode + progress percentage
-                HStack(spacing: 8) {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(entry.kind == .bilibili ? KinoTheme.Palette.bilibiliPink : accentPalette.primary)
-                            .frame(width: 6, height: 6)
-                        Text(sourceTag)
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            .foregroundStyle(Color.white)
-                            .lineLimit(1)
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.clear, location: 0.0),
+                        .init(color: Color.clear, location: 0.34),
+                        .init(color: Color(hex: 0x0F0E0D, opacity: 0.48), location: 0.60),
+                        .init(color: Color(hex: 0x0F0E0D, opacity: 0.88), location: 0.85),
+                        .init(color: Color(hex: 0x0F0E0D, opacity: 0.96), location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .allowsHitTesting(false)
+
+                VStack(alignment: .leading, spacing: 9) {
+                    // Separated micro-outlined source/quality pills + episode badge
+                    HStack(spacing: 6) {
+                        ForEach(sourceTags.prefix(2), id: \.self) { tag in
+                            Text(tag)
+                                .font(EditorialTypography.monoMeta(size: 10, weight: .semibold))
+                                .foregroundStyle(Color(hex: 0xF4F0E8))
+                                .padding(.horizontal, 7.5)
+                                .padding(.vertical, 3)
+                                .background(Color.white.opacity(0.14), in: Capsule(style: .continuous))
+                                .overlay {
+                                    Capsule(style: .continuous)
+                                        .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.5)
+                                }
+                        }
+
+                        if let ep = cleaned.episodeBadge {
+                            Text(ep)
+                                .font(EditorialTypography.monoMeta(size: 10, weight: .semibold))
+                                .foregroundStyle(Color(hex: 0xE8E0D4))
+                                .lineLimit(1)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if entry.duration > 0 {
+                            Text(entry.progressPercentText)
+                                .font(EditorialTypography.monoMeta(size: 10.5, weight: .bold))
+                                .foregroundStyle(Color(hex: 0xFAF8F4))
+                        }
                     }
-                    .padding(.horizontal, 9.5)
-                    .padding(.vertical, 4)
-                    .background(Color.white.opacity(0.16), in: Capsule(style: .continuous))
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.5)
-                    }
 
-                    if !episode.isEmpty {
-                        Text(episode)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Color.white.opacity(0.84))
-                            .lineLimit(1)
-                    }
+                    Text(cleaned.title)
+                        .font(EditorialTypography.serifTitle(size: isRegularLayout ? 30 : 24, weight: .bold))
+                        .foregroundStyle(Color(hex: 0xFAF8F4))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
 
-                    Spacer(minLength: 4)
-
-                    if entry.duration > 0 {
-                        Text(entry.progressPercentText)
-                            .font(.system(size: 11.5, weight: .bold, design: .rounded).monospacedDigit())
-                            .foregroundStyle(Color.white.opacity(0.92))
-                    }
-                }
-
-                // Grand theatrical title
-                Text(entry.title)
-                    .font(.system(size: isRegularLayout ? 32 : 26, weight: .bold))
-                    .tracking(-0.35)
-                    .foregroundStyle(Color(hex: 0xFAF8F4))
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                    .shadow(color: Color.black.opacity(0.45), radius: 10, x: 0, y: 3)
-
-                // Sleek playback progress rail + resume timestamp (zero GeometryReader)
-                VStack(alignment: .leading, spacing: 6) {
+                    // Thin cinnabar progress rail + resume mono readout
                     if entry.duration > 0 {
                         ZStack(alignment: .leading) {
                             Capsule(style: .continuous)
                                 .fill(Color.white.opacity(0.24))
                             Capsule(style: .continuous)
-                                .fill(accentPalette.primary)
+                                .fill(Color(hex: EditorialPalette.darkAccentHex))
                                 .scaleEffect(x: max(0.03, entry.progressFraction), y: 1, anchor: .leading)
                         }
-                        .frame(height: 3.5)
-                        .frame(maxWidth: isRegularLayout ? 420 : .infinity)
+                        .frame(height: 3)
+                        .frame(maxWidth: isRegularLayout ? 380 : .infinity)
                     }
 
-                    Text(entry.resumeTimeText)
-                        .font(.system(size: 12, weight: .medium, design: .rounded).monospacedDigit())
-                        .foregroundStyle(Color.white.opacity(0.76))
-                        .lineLimit(1)
+                    HStack(alignment: .center, spacing: 10) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 10.5, weight: .bold))
+                            Text(entry.resumeTimeText)
+                                .font(EditorialTypography.monoMeta(size: 12, weight: .semibold))
+                        }
+                        .foregroundStyle(Color(hex: 0x1F1C19))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8.5)
+                        .background(Color(hex: 0xFBF9F4), in: Capsule(style: .continuous))
+
+                        Spacer()
+
+                        if totalCount > 1 {
+                            HStack(spacing: 4.5) {
+                                ForEach(0..<totalCount, id: \.self) { idx in
+                                    Capsule(style: .continuous)
+                                        .fill(idx == safeIdx ? Color(hex: 0xFAF8F4) : Color.white.opacity(0.32))
+                                        .frame(width: idx == safeIdx ? 16 : 5, height: 4.5)
+                                        .animation(KinoTheme.Motion.snappy, value: safeIdx)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+                .padding(.horizontal, 18)
+                .padding(.bottom, 18)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: cardHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Isolated Bilibili / UGC Horizontal Continue Watching Lead Cards
+
+    private func ugcLeadSection(entries: [WatchNowEntry], hPad: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            shelfHeader(title: "B站续播", trailingText: "专区") {
+                navPath.append(.bilibili)
+            }
+            .padding(.horizontal, hPad)
+
+            VStack(spacing: 11) {
+                ForEach(entries.prefix(3)) { entry in
+                    ugcContinueWatchingCard(entry: entry)
+                }
+            }
+            .padding(.horizontal, hPad)
+        }
+    }
+
+    /// Strictly uncropped 16:9 thumbnail paired with warm-paper ivory/obsidian info panel.
+    private func ugcContinueWatchingCard(entry: WatchNowEntry) -> some View {
+        let thumbWidth: CGFloat = isRegularLayout ? 204 : 148
+        let thumbHeight: CGFloat = thumbWidth * 9.0 / 16.0
+        let creator = entry.biliCard?.authorName.trimmingCharacters(in: .whitespacesAndNewlines) ?? entry.episodeLabel
+
+        return Button {
+            KinoHaptics.shared.tap()
+            openWatchNowEntry(entry)
+        } label: {
+            HStack(alignment: .center, spacing: 12) {
+                // Left: full uncropped 16:9 thumbnail with 0.5pt inner stroke
+                Group {
+                    if !entry.posterURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        KinoPosterImage(
+                            urlString: entry.posterURL,
+                            cornerRadius: 10,
+                            placeholderIcon: "play.tv",
+                            maxPixelSize: 420,
+                            showBorder: false
+                        )
+                    } else {
+                        EditorialGrainPlaceholder(
+                            theme: glassTheme,
+                            icon: "play.tv",
+                            cornerRadius: 10,
+                            showBorder: false
+                        )
+                    }
+                }
+                .frame(width: thumbWidth, height: thumbHeight)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(EditorialPalette.innerStroke(for: glassTheme), lineWidth: 0.5)
+                        .allowsHitTesting(false)
                 }
 
-                // Crisp Apple TV+ style Play pill + next control + inline dots
-                HStack(alignment: .center, spacing: 10) {
+                // Right: warm-paper ivory / obsidian metadata panel
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(creator.isEmpty ? "BILIBILI" : creator)
+                        .font(EditorialTypography.monoMeta(size: 10, weight: .medium))
+                        .foregroundStyle(secondaryInk)
+                        .lineLimit(1)
+
+                    Text(entry.title)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(primaryInk)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+
+                    Spacer(minLength: 2)
+
+                    if entry.duration > 0 {
+                        ZStack(alignment: .leading) {
+                            Capsule(style: .continuous)
+                                .fill(EditorialPalette.hairline(for: glassTheme))
+                            Capsule(style: .continuous)
+                                .fill(accentColor)
+                                .scaleEffect(x: max(0.04, entry.progressFraction), y: 1, anchor: .leading)
+                        }
+                        .frame(height: 2.5)
+                    }
+
+                    HStack(spacing: 8) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 8.5, weight: .bold))
+                            Text(entry.resumeTimeText)
+                                .font(EditorialTypography.monoMeta(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundStyle(accentColor)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(accentColor.opacity(0.09), in: Capsule(style: .continuous))
+                        .overlay {
+                            Capsule(style: .continuous)
+                                .strokeBorder(accentColor.opacity(0.28), lineWidth: 0.5)
+                        }
+
+                        if entry.duration > 0 {
+                            Text(entry.progressPercentText)
+                                .font(EditorialTypography.monoMeta(size: 10, weight: .medium))
+                                .foregroundStyle(tertiaryInk)
+                        }
+
+                        Spacer(minLength: 0)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: thumbHeight, alignment: .leading)
+            }
+            .padding(11)
+            .background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(cardStroke, lineWidth: 0.55)
+            }
+            .shadow(
+                color: EditorialPalette.ambientShadow(for: glassTheme),
+                radius: glassTheme == .daylight ? 8 : 10,
+                x: 0,
+                y: 3
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(KinoPressButtonStyle(scale: 0.98, triggerHaptic: false))
+    }
+
+    // MARK: - Framed Empty Editorial Card
+
+    private func emptyEditorialHeroCard(hPad: CGFloat) -> some View {
+        let cornerRadius: CGFloat = 20
+        let cardHeight: CGFloat = isRegularLayout ? 290 : 256
+
+        return ZStack(alignment: .bottomLeading) {
+            EditorialGrainPlaceholder(
+                theme: glassTheme,
+                icon: "film.stack",
+                cornerRadius: cornerRadius,
+                showBorder: false
+            )
+            .opacity(glassTheme == .daylight ? 0.68 : 0.9)
+
+            VStack(alignment: .leading, spacing: 11) {
+                Text("PRIVATE CINEMA")
+                    .font(EditorialTypography.monoMeta(size: 10.5, weight: .semibold))
+                    .tracking(1.6)
+                    .foregroundStyle(accentColor)
+
+                Text("静候开映")
+                    .font(EditorialTypography.serifTitle(size: isRegularLayout ? 32 : 27, weight: .bold))
+                    .foregroundStyle(primaryInk)
+
+                Text("点播、Bilibili 与网盘的观影进度，将自动汇聚于此")
+                    .font(.system(size: 13))
+                    .foregroundStyle(secondaryInk)
+                    .lineSpacing(3)
+
+                HStack(spacing: 10) {
                     Button {
                         KinoHaptics.shared.tap()
-                        openWatchNowEntry(entry)
+                        navPath.append(.cinema)
                     } label: {
-                        HStack(spacing: 7) {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 12, weight: .bold))
-                            Text("继续播放")
-                                .font(.system(size: 14.5, weight: .semibold))
+                        HStack(spacing: 6) {
+                            Image(systemName: "film.stack")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("浏览片源")
+                                .font(.system(size: 13.5, weight: .semibold))
                         }
-                        .foregroundStyle(Color(hex: 0x161412))
-                        .padding(.horizontal, 22)
-                        .padding(.vertical, 11)
-                        .background(Color(hex: 0xFAF8F4), in: Capsule(style: .continuous))
+                        .foregroundStyle(Color(hex: 0xFAF8F4))
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 9.5)
+                        .background(accentColor, in: Capsule(style: .continuous))
                     }
                     .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
 
-                    if totalCount > 1 {
-                        Button {
-                            KinoHaptics.shared.selection()
-                            withAnimation(KinoTheme.Motion.snappy) {
-                                selectedHeroIndex = (safeIdx + 1) % totalCount
-                            }
-                        } label: {
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(Color.white)
-                                .frame(width: 40, height: 40)
-                                .background(Color.white.opacity(0.16), in: Circle())
-                                .overlay {
-                                    Circle().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.6)
-                                }
+                    Button {
+                        KinoHaptics.shared.tap()
+                        navPath.append(.bilibili)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "play.tv")
+                                .font(.system(size: 12, weight: .medium))
+                            Text("Bilibili")
+                                .font(.system(size: 13.5, weight: .medium))
                         }
-                        .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
-                        .accessibilityLabel("切换下一条待播")
-                    }
-
-                    Spacer()
-
-                    if totalCount > 1 {
-                        HStack(spacing: 5) {
-                            ForEach(0..<totalCount, id: \.self) { idx in
-                                Capsule(style: .continuous)
-                                    .fill(idx == safeIdx ? Color.white : Color.white.opacity(0.32))
-                                    .frame(width: idx == safeIdx ? 18 : 5.5, height: 5)
-                                    .animation(KinoTheme.Motion.snappy, value: safeIdx)
-                            }
+                        .foregroundStyle(primaryInk)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9.5)
+                        .background(EditorialPalette.elevatedSurface(for: glassTheme), in: Capsule(style: .continuous))
+                        .overlay {
+                            Capsule(style: .continuous).strokeBorder(cardStroke, lineWidth: 0.6)
                         }
                     }
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
                 }
-                .padding(.top, 4)
+                .padding(.top, 2)
             }
-            .padding(.horizontal, hPad)
-            .padding(.bottom, bottomClearance)
+            .padding(22)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-    }
-
-    // MARK: - Empty Atmospheric Cinema Marquee Stage
-
-    private func emptyMarqueeBackdrop(height: CGFloat) -> some View {
-        ZStack {
-            LinearGradient(
-                colors: [Color(hex: 0x201A16), Color(hex: 0x161310), Color(hex: 0x131210)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            RadialGradient(
-                colors: [accentPalette.primary.opacity(0.32), Color.clear],
-                center: UnitPoint(x: 0.78, y: 0.24),
-                startRadius: 12,
-                endRadius: 340
-            )
-            RadialGradient(
-                colors: [Color(hex: 0xDF8C5E).opacity(0.18), Color.clear],
-                center: UnitPoint(x: 0.16, y: 0.62),
-                startRadius: 10,
-                endRadius: 280
-            )
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: height)
-        .ignoresSafeArea(edges: .top)
-        .allowsHitTesting(false)
-    }
-
-    private func emptyHeroStageOverlay(hPad: CGFloat, stageHeight: CGFloat) -> some View {
-        let bottomClearance: CGFloat = glassTheme == .daylight ? 40 : 24
-
-        return VStack(alignment: .leading, spacing: 12) {
-            Spacer(minLength: 0)
-
-            Text("PRIVATE CINEMA")
-                .font(.system(size: 11, weight: .bold, design: .rounded))
-                .tracking(1.8)
-                .foregroundStyle(accentPalette.bright)
-
-            Text("私人影院")
-                .font(.system(size: isRegularLayout ? 34 : 28, weight: .bold))
-                .tracking(-0.4)
-                .foregroundStyle(Color(hex: 0xFAF8F4))
-
-            Text("点播、Bilibili 与网盘的观影进度，将自动汇聚于此")
-                .font(.system(size: 13.5))
-                .foregroundStyle(Color.white.opacity(0.76))
-                .lineSpacing(3)
-                .frame(maxWidth: isRegularLayout ? 480 : .infinity, alignment: .leading)
-
-            HStack(spacing: 10) {
-                Button {
-                    KinoHaptics.shared.tap()
-                    navPath.append(.cinema)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "film.stack")
-                            .font(.system(size: 12.5, weight: .semibold))
-                        Text("浏览片源")
-                            .font(.system(size: 14, weight: .semibold))
-                    }
-                    .foregroundStyle(Color(hex: 0x161412))
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 11)
-                    .background(Color(hex: 0xFAF8F4), in: Capsule(style: .continuous))
-                    .shadow(color: Color.black.opacity(0.24), radius: 8, x: 0, y: 4)
-                }
-                .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
-
-                Button {
-                    KinoHaptics.shared.tap()
-                    navPath.append(.bilibili)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "play.tv")
-                            .font(.system(size: 12.5, weight: .semibold))
-                        Text("Bilibili")
-                            .font(.system(size: 14, weight: .semibold))
-                    }
-                    .foregroundStyle(Color.white)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 11)
-                    .background(Color.white.opacity(0.16), in: Capsule(style: .continuous))
-                    .overlay {
-                        Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.24), lineWidth: 0.6)
-                    }
-                }
-                .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
-            }
-            .padding(.top, 4)
-        }
-        .padding(.horizontal, hPad)
-        .padding(.bottom, bottomClearance)
         .frame(maxWidth: .infinity, alignment: .bottomLeading)
-        .frame(height: stageHeight)
+        .frame(height: cardHeight)
+        .background(cardSurface, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(cardStroke, lineWidth: 0.6)
+        }
+        .shadow(color: EditorialPalette.ambientShadow(for: glassTheme), radius: 10, x: 0, y: 4)
+        .padding(.horizontal, hPad)
     }
 
-    // MARK: - Slim Editorial Quick Access Strip
+    // MARK: - Editorial Quick Access Strip
 
     private func quickAccessStrip(hPad: CGFloat) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 9) {
-                quickAccessChip(icon: "film.stack", title: "片源", tint: accentPalette.primary) {
+                quickAccessChip(icon: "film.stack", title: "片源") {
                     navPath.append(.cinema)
                 }
-                quickAccessChip(icon: "play.tv", title: "B站", tint: KinoTheme.Palette.bilibiliPink) {
+                quickAccessChip(icon: "play.tv", title: "B站") {
                     navPath.append(.bilibili)
                 }
-                quickAccessChip(icon: "externaldrive.connected.to.line.below", title: "网盘", tint: Color(hex: 0x5B7EA6)) {
+                quickAccessChip(icon: "externaldrive.connected.to.line.below", title: "网盘") {
                     navPath.append(.cloudFiles)
                 }
-                quickAccessChip(icon: "arrow.down.circle", title: "离线缓存", tint: KinoTheme.Palette.onlineGreen) {
+                quickAccessChip(icon: "arrow.down.circle", title: "离线缓存") {
                     navPath.append(.offlineDownloads)
                 }
             }
@@ -693,37 +1004,36 @@ struct WatchNowView: View {
     private func quickAccessChip(
         icon: String,
         title: String,
-        tint: Color,
         action: @escaping () -> Void
     ) -> some View {
         Button {
             KinoHaptics.shared.tap()
             action()
         } label: {
-            HStack(spacing: 7) {
+            HStack(spacing: 6.5) {
                 Image(systemName: icon)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(tint)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(secondaryInk)
                 Text(title)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(primaryInk)
                     .lineLimit(1)
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 9.5)
+            .padding(.vertical, 9)
             .background(cardSurface, in: Capsule(style: .continuous))
             .overlay {
                 Capsule(style: .continuous)
-                    .strokeBorder(cardStroke, lineWidth: 0.65)
+                    .strokeBorder(cardStroke, lineWidth: 0.6)
             }
         }
         .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
     }
 
-    // MARK: - Continue Watching Shelf
+    // MARK: - Continue Watching Shelf (With Metadata Hygiene & Separated Pill Tags)
 
     private func continueWatchingShelf(hPad: CGFloat) -> some View {
-        let cardWidth: CGFloat = horizontalSizeClass == .regular ? 260 : 216
+        let cardWidth: CGFloat = horizontalSizeClass == .regular ? 264 : 228
         let cardHeight: CGFloat = cardWidth * 9 / 16
 
         return VStack(alignment: .leading, spacing: 12) {
@@ -736,67 +1046,107 @@ struct WatchNowView: View {
                 LazyHStack(alignment: .top, spacing: 13) {
                     ForEach(container.store.history.prefix(16)) { hist in
                         let isFav = container.store.isFavorited(showId: hist.id)
+                        let cleaned = EditorialMetadataHygiene.cleanCloudTitle(hist.vodName, episodeHint: hist.episodeName)
+                        let sourceTags = EditorialMetadataHygiene.splitSourceTags(hist.siteName, limit: 2)
+                        let remarkTags = EditorialMetadataHygiene.splitSourceTags(hist.vodRemarks ?? "", limit: 2)
+                        let combinedTags: [String] = {
+                            var out: [String] = []
+                            for t in (sourceTags + remarkTags) where !out.contains(t) && t.count <= 8 {
+                                out.append(t)
+                                if out.count >= 3 { break }
+                            }
+                            return out
+                        }()
+
                         Button {
                             KinoHaptics.shared.tap()
                             navPath.append(.vodDetail(VodDetailRoute(item: hist.asVodItem)))
                         } label: {
                             VStack(alignment: .leading, spacing: 7) {
                                 ZStack(alignment: .bottomLeading) {
-                                    KinoPosterImage(
-                                        urlString: hist.vodPic,
-                                        cornerRadius: 14,
-                                        maxPixelSize: 480,
-                                        showBorder: true
-                                    )
-                                    .frame(width: cardWidth, height: cardHeight)
+                                    if !hist.vodPic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        KinoPosterImage(
+                                            urlString: hist.vodPic,
+                                            cornerRadius: 13,
+                                            maxPixelSize: 480,
+                                            showBorder: false
+                                        )
+                                        .frame(width: cardWidth, height: cardHeight)
+                                    } else {
+                                        EditorialGrainPlaceholder(
+                                            theme: glassTheme,
+                                            icon: "film",
+                                            caption: cleaned.episodeBadge,
+                                            cornerRadius: 13,
+                                            showBorder: false
+                                        )
+                                        .frame(width: cardWidth, height: cardHeight)
+                                    }
 
                                     LinearGradient(
-                                        colors: [Color.clear, Color(hex: 0x1A1510).opacity(0.68)],
-                                        startPoint: UnitPoint(x: 0.5, y: 0.45),
+                                        colors: [Color.clear, Color(hex: 0x0F0E0D).opacity(0.76)],
+                                        startPoint: UnitPoint(x: 0.5, y: 0.44),
                                         endPoint: .bottom
                                     )
-                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
                                     .allowsHitTesting(false)
 
                                     VStack(alignment: .leading, spacing: 5) {
                                         HStack(spacing: 5) {
                                             if isFav {
                                                 Image(systemName: "heart.fill")
-                                                    .font(.system(size: 9.5, weight: .bold))
-                                                    .foregroundStyle(accentPalette.bright)
+                                                    .font(.system(size: 9, weight: .bold))
+                                                    .foregroundStyle(Color(hex: EditorialPalette.darkAccentHex))
                                             }
-                                            Text(KinoEpisodeTitle.clean(hist.episodeName))
-                                                .font(.system(size: 11, weight: .semibold))
-                                                .foregroundStyle(Color.white.opacity(0.95))
+                                            Text(cleaned.episodeBadge ?? KinoEpisodeTitle.clean(hist.episodeName))
+                                                .font(EditorialTypography.monoMeta(size: 10.5, weight: .semibold))
+                                                .foregroundStyle(Color(hex: 0xFAF8F4))
                                                 .lineLimit(1)
                                             Spacer(minLength: 4)
                                             Text("\(Int((hist.progressFraction * 100).rounded()))%")
-                                                .font(KinoTheme.Typography.progressMetric)
-                                                .foregroundStyle(Color.white.opacity(0.86))
+                                                .font(EditorialTypography.monoMeta(size: 10, weight: .semibold))
+                                                .foregroundStyle(Color.white.opacity(0.84))
                                         }
                                         ZStack(alignment: .leading) {
                                             Capsule(style: .continuous)
-                                                .fill(Color.white.opacity(0.28))
+                                                .fill(Color.white.opacity(0.26))
                                             Capsule(style: .continuous)
-                                                .fill(accentPalette.primary)
-                                                .frame(width: max(5, (cardWidth - 20) * hist.progressFraction))
+                                                .fill(Color(hex: EditorialPalette.darkAccentHex))
+                                                .scaleEffect(x: max(0.03, hist.progressFraction), y: 1, anchor: .leading)
                                         }
-                                        .frame(height: 3)
+                                        .frame(height: 2.5)
                                     }
                                     .padding(.horizontal, 10)
                                     .padding(.bottom, 9)
                                 }
                                 .frame(width: cardWidth, height: cardHeight)
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                        .strokeBorder(EditorialPalette.innerStroke(for: glassTheme), lineWidth: 0.5)
+                                        .allowsHitTesting(false)
+                                }
 
-                                Text(hist.vodName)
-                                    .font(.system(size: 13.5, weight: .semibold))
+                                Text(cleaned.title)
+                                    .font(.system(size: 13.5, weight: .medium))
                                     .foregroundStyle(primaryInk)
                                     .lineLimit(1)
 
-                                Text(hist.siteName)
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(secondaryInk)
-                                    .lineLimit(1)
+                                // Separated micro-outlined source/quality pill tags (e.g. `虎斑`, `4K`, `HDR`).
+                                if !combinedTags.isEmpty {
+                                    HStack(spacing: 4.5) {
+                                        ForEach(combinedTags, id: \.self) { tag in
+                                            Text(tag)
+                                                .font(EditorialTypography.monoMeta(size: 9.5, weight: .medium))
+                                                .foregroundStyle(secondaryInk)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .overlay {
+                                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                        .strokeBorder(cardStroke, lineWidth: 0.6)
+                                                }
+                                        }
+                                    }
+                                }
                             }
                             .frame(width: cardWidth, alignment: .leading)
                             .contentShape(Rectangle())
@@ -824,8 +1174,12 @@ struct WatchNowView: View {
     // MARK: - Favorites Shelf (VOD + Live Unified)
 
     private func favoritesShelf(hPad: CGFloat) -> some View {
-        let cardWidth: CGFloat = horizontalSizeClass == .regular ? 142 : 118
-        let cardHeight: CGFloat = cardWidth * 1.50
+        let shelfSpacing: CGFloat = 11
+        let visibleAfterLeftPad = max(280, viewportWidth - hPad)
+        let cardWidth: CGFloat = isRegularLayout
+            ? max(142, min(172, (visibleAfterLeftPad - hPad - shelfSpacing * 3.35) / 4.35))
+            : max(128, (visibleAfterLeftPad - shelfSpacing * 2.35) / 2.35)
+        let cardHeight: CGFloat = cardWidth * 1.48
 
         return VStack(alignment: .leading, spacing: 12) {
             shelfHeader(title: "我的收藏", trailingText: "全部") {
@@ -834,24 +1188,41 @@ struct WatchNowView: View {
             .padding(.horizontal, hPad)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 12) {
+                LazyHStack(spacing: shelfSpacing) {
                     ForEach(container.store.favorites.prefix(16)) { fav in
+                        let cleaned = EditorialMetadataHygiene.cleanCloudTitle(fav.vodName)
+                        let tags = EditorialMetadataHygiene.splitSourceTags(fav.siteName, limit: 2)
+
                         VStack(alignment: .leading, spacing: 6) {
-                            KinoPosterImage(
-                                urlString: fav.vodPic,
-                                cornerRadius: 12,
-                                maxPixelSize: 360,
-                                showBorder: true
-                            )
+                            Group {
+                                if !fav.vodPic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    KinoPosterImage(
+                                        urlString: fav.vodPic,
+                                        cornerRadius: 12,
+                                        maxPixelSize: 400,
+                                        showBorder: false
+                                    )
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .strokeBorder(EditorialPalette.innerStroke(for: glassTheme), lineWidth: 0.5)
+                                    }
+                                } else {
+                                    EditorialGrainPlaceholder(
+                                        theme: glassTheme,
+                                        icon: "film",
+                                        cornerRadius: 12
+                                    )
+                                }
+                            }
                             .frame(width: cardWidth, height: cardHeight)
 
-                            Text(fav.vodName)
+                            Text(cleaned.title)
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(primaryInk)
                                 .lineLimit(1)
 
-                            Text(fav.siteName)
-                                .font(.system(size: 11))
+                            Text(tags.joined(separator: " · "))
+                                .font(EditorialTypography.monoMeta(size: 10.5, weight: .medium))
                                 .foregroundStyle(secondaryInk)
                                 .lineLimit(1)
                         }
@@ -865,16 +1236,35 @@ struct WatchNowView: View {
 
                     ForEach(container.store.liveFavorites.prefix(8)) { liveFav in
                         VStack(alignment: .leading, spacing: 6) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(KinoTheme.Palette.canvasRecessed)
-                                KinoPosterImage(
-                                    urlString: liveFav.logo ?? "",
-                                    cornerRadius: 12,
-                                    placeholderIcon: "dot.radiowaves.left.and.right",
-                                    maxPixelSize: 320,
-                                    showBorder: true
-                                )
+                            Group {
+                                if let logo = liveFav.logo, !logo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    ZStack {
+                                        EditorialGrainPlaceholder(
+                                            theme: glassTheme,
+                                            icon: "dot.radiowaves.left.and.right",
+                                            cornerRadius: 12,
+                                            showBorder: false
+                                        )
+                                        KinoPosterImage(
+                                            urlString: logo,
+                                            cornerRadius: 12,
+                                            placeholderIcon: "dot.radiowaves.left.and.right",
+                                            maxPixelSize: 320,
+                                            showBorder: false
+                                        )
+                                    }
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .strokeBorder(EditorialPalette.innerStroke(for: glassTheme), lineWidth: 0.5)
+                                    }
+                                } else {
+                                    EditorialGrainPlaceholder(
+                                        theme: glassTheme,
+                                        icon: "dot.radiowaves.left.and.right",
+                                        caption: "LIVE",
+                                        cornerRadius: 12
+                                    )
+                                }
                             }
                             .frame(width: cardWidth, height: cardHeight)
 
@@ -884,7 +1274,7 @@ struct WatchNowView: View {
                                 .lineLimit(1)
 
                             Text("直播 · \(liveFav.sourceName)")
-                                .font(.system(size: 11))
+                                .font(EditorialTypography.monoMeta(size: 10.5, weight: .medium))
                                 .foregroundStyle(secondaryInk)
                                 .lineLimit(1)
                         }
@@ -916,6 +1306,7 @@ struct WatchNowView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(sites.prefix(12)) { site in
+                            let tags = EditorialMetadataHygiene.splitSourceTags(site.name, limit: 2)
                             Button {
                                 KinoHaptics.shared.selection()
                                 container.isCinemaAggregatedMode = false
@@ -924,17 +1315,22 @@ struct WatchNowView: View {
                             } label: {
                                 HStack(spacing: 6) {
                                     Circle()
-                                        .fill(accentPalette.primary)
-                                        .frame(width: 6, height: 6)
-                                    Text(site.name)
+                                        .fill(accentColor)
+                                        .frame(width: 5, height: 5)
+                                    Text(tags.first ?? site.name)
                                         .font(.system(size: 12.5, weight: .medium))
                                         .foregroundStyle(primaryInk)
+                                    if tags.count > 1 {
+                                        Text(tags[1])
+                                            .font(EditorialTypography.monoMeta(size: 9.5, weight: .semibold))
+                                            .foregroundStyle(secondaryInk)
+                                    }
                                 }
                                 .padding(.horizontal, 13)
                                 .padding(.vertical, 8.5)
                                 .background(cardSurface, in: Capsule(style: .continuous))
                                 .overlay {
-                                    Capsule(style: .continuous).strokeBorder(cardStroke, lineWidth: 0.65)
+                                    Capsule(style: .continuous).strokeBorder(cardStroke, lineWidth: 0.6)
                                 }
                             }
                             .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
@@ -953,16 +1349,16 @@ struct WatchNowView: View {
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(title)
-                    .font(.system(size: 18.5, weight: .bold))
+                    .font(EditorialTypography.serifTitle(size: 19.5, weight: .bold))
                     .foregroundStyle(primaryInk)
                 Spacer()
                 HStack(spacing: 3) {
                     if let trailingText {
                         Text(trailingText)
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(.system(size: 12, weight: .medium))
                     }
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 10.5, weight: .semibold))
                 }
                 .foregroundStyle(secondaryInk)
             }

@@ -193,18 +193,18 @@ struct KinoHeroBackdropStage: View {
             .clipped()
     }
 
-    /// Blends the poster's dominant hue softly into deep cinema charcoal so bright posters
+    /// Blends the poster's dominant hue softly into warm obsidian so bright posters
     /// still yield rich, high-contrast legibility behind white editorial typography.
     private func cinemaTint(_ paint: KinoCoverPaint) -> Color {
-        let baseR = 0.075 // ~#131210
-        let baseG = 0.071
-        let baseB = 0.063
-        let tintWeight = 0.24
+        let baseR = 0.059 // ~#0F0E0D
+        let baseG = 0.055
+        let baseB = 0.051
+        let tintWeight = 0.22
         return Color(
             .sRGB,
-            red: min(0.24, baseR * (1 - tintWeight) + paint.red * tintWeight),
-            green: min(0.22, baseG * (1 - tintWeight) + paint.green * tintWeight),
-            blue: min(0.22, baseB * (1 - tintWeight) + paint.blue * tintWeight),
+            red: min(0.22, baseR * (1 - tintWeight) + paint.red * tintWeight),
+            green: min(0.20, baseG * (1 - tintWeight) + paint.green * tintWeight),
+            blue: min(0.20, baseB * (1 - tintWeight) + paint.blue * tintWeight),
             opacity: 1.0
         )
     }
@@ -219,16 +219,16 @@ struct KinoHeroBackdropStage: View {
         switch scrimStyle {
         case .cinematicPoster:
             let deepTint = cinemaTint(paint)
-            let bottomBase: Color = theme == .daylight ? Color(hex: 0x13110F) : Color(hex: 0x131210)
+            let bottomBase: Color = theme == .daylight ? Color(hex: 0x0F0E0D) : Color(hex: 0x0F0E0D)
             LinearGradient(
                 stops: [
-                    .init(color: Color.black.opacity(0.46), location: 0.0),
-                    .init(color: Color.black.opacity(0.12), location: 0.16),
+                    .init(color: Color.black.opacity(0.42), location: 0.0),
+                    .init(color: Color.black.opacity(0.10), location: 0.16),
                     .init(color: Color.clear, location: 0.24),
                     .init(color: Color.clear, location: start),
                     .init(color: deepTint.opacity(0.56), location: min(0.76, start + 0.22)),
                     .init(color: deepTint.opacity(0.88), location: 0.90),
-                    .init(color: bottomBase.opacity(theme == .daylight ? 0.96 : 1.0), location: 1.0)
+                    .init(color: bottomBase.opacity(theme == .daylight ? 0.95 : 1.0), location: 1.0)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -266,10 +266,10 @@ struct KinoHeroBackdropStage: View {
     private var placeholder: some View {
         LinearGradient(
             colors: scrimStyle == .cinematicPoster
-                ? [Color(hex: 0x221E1A), Color(hex: 0x171512), Color(hex: 0x131210)]
+                ? [Color(hex: 0x1A1816), Color(hex: 0x131110), Color(hex: 0x0F0E0D)]
                 : (theme == .daylight
                     ? [Color(hex: 0xEAE4D7), Color(hex: 0xF1ECE1), Color(hex: 0xF5F1E8)]
-                    : [Color(hex: 0x201D19), Color(hex: 0x131210)]),
+                    : [Color(hex: 0x1A1816), Color(hex: 0x0F0E0D)]),
             startPoint: .top,
             endPoint: .bottom
         )
@@ -403,6 +403,395 @@ extension View {
                     )
                 }
             )
+        }
+    }
+}
+
+// MARK: - Editorial Quiet Luxury Shared Primitives (Paper & Obsidian)
+
+/// Self-contained color tokens for the Editorial Framing Protocol so cinema modules stay
+/// decoupled from shell token changes while honoring `#F5F1E8` / `#FBF9F4` (daylight) and
+/// `#0F0E0D` / `#1A1816` (obsidian darkroom).
+enum EditorialPalette {
+    static let lightCanvasHex: UInt32 = 0xF5F1E8
+    static let lightCardHex: UInt32 = 0xFBF9F4
+    static let lightElevatedHex: UInt32 = 0xFFFDF8
+    static let lightInkHex: UInt32 = 0x1F1C19
+    static let lightMutedInkHex: UInt32 = 0x7D756D
+    static let lightAccentHex: UInt32 = 0xB84A32
+
+    static let darkCanvasHex: UInt32 = 0x0F0E0D
+    static let darkCardHex: UInt32 = 0x1A1816
+    static let darkElevatedHex: UInt32 = 0x23201D
+    static let darkInkHex: UInt32 = 0xF4F0E8
+    static let darkMutedInkHex: UInt32 = 0xA8A095
+    static let darkAccentHex: UInt32 = 0xDC6B4E
+
+    static func canvas(for theme: KinoGlassTheme) -> Color {
+        theme == .daylight ? Color(hex: lightCanvasHex) : Color(hex: darkCanvasHex)
+    }
+
+    static func cardSurface(for theme: KinoGlassTheme) -> Color {
+        switch theme {
+        case .daylight: return Color(hex: lightCardHex)
+        case .translucent: return Color.white.opacity(0.09)
+        case .obsidian: return Color(hex: darkCardHex)
+        }
+    }
+
+    static func elevatedSurface(for theme: KinoGlassTheme) -> Color {
+        switch theme {
+        case .daylight: return Color(hex: lightElevatedHex)
+        case .translucent: return Color.white.opacity(0.14)
+        case .obsidian: return Color(hex: darkElevatedHex)
+        }
+    }
+
+    static func primaryInk(for theme: KinoGlassTheme) -> Color {
+        theme == .daylight ? Color(hex: lightInkHex) : Color(hex: darkInkHex)
+    }
+
+    static func secondaryInk(for theme: KinoGlassTheme) -> Color {
+        theme == .daylight ? Color(hex: lightMutedInkHex) : Color(hex: darkMutedInkHex)
+    }
+
+    static func tertiaryInk(for theme: KinoGlassTheme) -> Color {
+        theme == .daylight ? Color(hex: 0x9A9086) : Color(hex: 0x7A7268)
+    }
+
+    static func accent(for theme: KinoGlassTheme) -> Color {
+        theme == .daylight ? Color(hex: lightAccentHex) : Color(hex: darkAccentHex)
+    }
+
+    static func hairline(for theme: KinoGlassTheme) -> Color {
+        theme == .daylight
+            ? Color(hex: lightInkHex, opacity: 0.08)
+            : Color(hex: 0xF5EFE6, opacity: 0.10)
+    }
+
+    static func innerStroke(for theme: KinoGlassTheme) -> Color {
+        theme == .daylight
+            ? Color.black.opacity(0.08)
+            : Color.white.opacity(0.12)
+    }
+
+    static func contactShadow(for theme: KinoGlassTheme) -> Color {
+        theme == .daylight
+            ? Color(hex: 0x2B2118, opacity: 0.14)
+            : Color.black.opacity(0.42)
+    }
+
+    static func ambientShadow(for theme: KinoGlassTheme) -> Color {
+        theme == .daylight
+            ? Color(hex: 0x2B2118, opacity: 0.07)
+            : Color.black.opacity(0.28)
+    }
+}
+
+/// Editorial serif + tabular mono font helpers compatible with iOS 16+.
+enum EditorialTypography {
+    #if canImport(UIKit)
+    private static let songtiBoldName: String? = {
+        for name in ["STSongti-SC-Bold", "SongtiSC-Bold", "STSongti-SC-Black"] {
+            if UIFont(name: name, size: 24) != nil { return name }
+        }
+        return nil
+    }()
+
+    private static let songtiSemiBoldName: String? = {
+        for name in ["STSongti-SC-Semibold", "SongtiSC-Semibold", "STSongti-SC-Bold", "STSongti-SC-Regular"] {
+            if UIFont(name: name, size: 20) != nil { return name }
+        }
+        return nil
+    }()
+    #endif
+
+    static func serifTitle(size: CGFloat, weight: Font.Weight = .bold) -> Font {
+        #if canImport(UIKit)
+        let candidate = (weight == .bold || weight == .heavy) ? songtiBoldName : songtiSemiBoldName
+        if let name = candidate {
+            return .custom(name, size: size)
+        }
+        #endif
+        return .system(size: size, weight: weight, design: .serif)
+    }
+
+    static func monoMeta(size: CGFloat, weight: Font.Weight = .medium) -> Font {
+        .system(size: size, weight: weight, design: .monospaced).monospacedDigit()
+    }
+}
+
+/// Monochrome frosted mono rating micro-badge (e.g. `TMDB 6.6`, `豆瓣 8.4`) with zero fluorescent hues.
+struct EditorialMonochromeRatingBadge: View {
+    let value: DiscoverRatingValue
+    var theme: KinoGlassTheme = .daylight
+    var onPicture: Bool = true
+    var fontSize: CGFloat = 10.5
+
+    static func shortLabel(for site: DiscoverRatingValue.Site) -> String {
+        switch site {
+        case .douban: return "豆瓣"
+        case .bangumi: return "BGM"
+        case .imdb: return "IMDb"
+        case .tmdb: return "TMDB"
+        case .trakt: return "TRK"
+        case .metacritic: return "MC"
+        case .letterboxd: return "LB"
+        case .tomatometer: return "RT"
+        case .popcornmeter: return "AUD"
+        }
+    }
+
+    var body: some View {
+        let label = Self.shortLabel(for: value.site)
+        HStack(spacing: 4) {
+            Text(label)
+                .font(EditorialTypography.monoMeta(size: max(9, fontSize - 1), weight: .semibold))
+                .tracking(0.4)
+                .opacity(0.76)
+            Text(value.score)
+                .font(EditorialTypography.monoMeta(size: fontSize, weight: .bold))
+        }
+        .foregroundStyle(onPicture ? Color(hex: 0xF4F0E8) : EditorialPalette.primaryInk(for: theme))
+        .padding(.horizontal, onPicture ? 8.5 : 6)
+        .padding(.vertical, onPicture ? 3.5 : 2)
+        .background {
+            if onPicture {
+                Capsule(style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .overlay {
+                        Capsule(style: .continuous)
+                            .fill(Color(hex: 0x141210, opacity: 0.58))
+                    }
+            } else {
+                Capsule(style: .continuous)
+                    .fill(EditorialPalette.cardSurface(for: theme))
+            }
+        }
+        .overlay {
+            Capsule(style: .continuous)
+                .strokeBorder(
+                    onPicture ? Color.white.opacity(0.22) : EditorialPalette.hairline(for: theme),
+                    lineWidth: 0.5
+                )
+        }
+        .fixedSize()
+        .accessibilityLabel("\(label) \(value.score)")
+    }
+}
+
+/// Deterministic cached monochrome paper-grain tile rendered once via LCG PRNG.
+#if canImport(UIKit)
+enum EditorialGrainTileCache {
+    static let tileImage: UIImage = {
+        let size = 128
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        var pixels = [UInt8](repeating: 0, count: size * size * 4)
+        var state: UInt64 = 0x5EED_CAFE_BABA_1337
+        for i in 0..<(size * size) {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            let sample = Int((state >> 33) & 0xFF)
+            // Warm neutral grain centered around mid-tone for soft overlay texture.
+            let v = UInt8(max(0, min(255, sample)))
+            let offset = i * 4
+            pixels[offset] = v
+            pixels[offset + 1] = UInt8(max(0, Int(v) - 3))
+            pixels[offset + 2] = UInt8(max(0, Int(v) - 8))
+            pixels[offset + 3] = 28 // ~11% alpha inside tile; further scaled at view layer
+        }
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData),
+              let cg = CGImage(
+                  width: size,
+                  height: size,
+                  bitsPerComponent: 8,
+                  bitsPerPixel: 32,
+                  bytesPerRow: size * 4,
+                  space: colorSpace,
+                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+                  provider: provider,
+                  decode: nil,
+                  shouldInterpolate: false,
+                  intent: .defaultIntent
+              ) else {
+            return UIImage()
+        }
+        return UIImage(cgImage: cg, scale: 2.0, orientation: .up)
+    }()
+}
+#endif
+
+/// Warm grain-textured editorial placeholder card used when artwork is absent or loading.
+struct EditorialGrainPlaceholder: View {
+    var theme: KinoGlassTheme = .daylight
+    var icon: String = "film"
+    var caption: String? = nil
+    var cornerRadius: CGFloat = 12
+    var showBorder: Bool = true
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        ZStack {
+            LinearGradient(
+                colors: theme == .daylight
+                    ? [Color(hex: 0xEDE7DA), Color(hex: 0xE3DBCA)]
+                    : [Color(hex: 0x221F1C), Color(hex: 0x161412)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+
+            #if canImport(UIKit)
+            Image(uiImage: EditorialGrainTileCache.tileImage)
+                .resizable(resizingMode: .tile)
+                .opacity(theme == .daylight ? 0.36 : 0.28)
+                .allowsHitTesting(false)
+            #endif
+
+            VStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: .light))
+                    .foregroundStyle(EditorialPalette.secondaryInk(for: theme).opacity(0.75))
+                if let caption, !caption.isEmpty {
+                    Text(caption)
+                        .font(EditorialTypography.monoMeta(size: 9.5, weight: .medium))
+                        .foregroundStyle(EditorialPalette.secondaryInk(for: theme).opacity(0.70))
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                }
+            }
+        }
+        .clipShape(shape)
+        .overlay {
+            if showBorder {
+                shape.strokeBorder(EditorialPalette.innerStroke(for: theme), lineWidth: 0.5)
+            }
+        }
+    }
+}
+
+/// Isolated observable tracker for pull-to-refresh film-reel overscroll so 120Hz scrolling
+/// never invalidates parent ScrollView bodies. Fires `KinoHaptics.shared.lockEngage()` once
+/// upon passing threshold.
+@MainActor
+final class EditorialPullRefreshTracker: ObservableObject {
+    @Published private(set) var progress: CGFloat = 0
+    @Published private(set) var isRefreshing: Bool = false
+
+    private let threshold: CGFloat
+    private var didTriggerHaptic: Bool = false
+
+    init(threshold: CGFloat = 68) {
+        self.threshold = max(36, threshold)
+    }
+
+    func update(pullOffset: CGFloat) {
+        let clamped = max(0, pullOffset)
+        let next = min(1.15, clamped / threshold)
+
+        if next >= 1.0 && !didTriggerHaptic && !isRefreshing {
+            didTriggerHaptic = true
+            KinoHaptics.shared.lockEngage()
+        } else if next < 0.25 && !isRefreshing {
+            didTriggerHaptic = false
+        }
+
+        if abs(next - progress) > 0.015 {
+            progress = next
+        }
+    }
+
+    func beginRefreshing() {
+        if !isRefreshing {
+            isRefreshing = true
+            progress = 1.0
+        }
+    }
+
+    func endRefreshing() {
+        if isRefreshing {
+            isRefreshing = false
+            didTriggerHaptic = false
+            withAnimation(.easeOut(duration: 0.24)) {
+                progress = 0
+            }
+        }
+    }
+}
+
+/// Subtle film-counter / reel-arc pull-to-refresh indicator rendered cleanly above scroll content.
+struct EditorialFilmReelPullIndicator: View {
+    @ObservedObject var tracker: EditorialPullRefreshTracker
+    let theme: KinoGlassTheme
+
+    @State private var spinAngle: Double = 0
+
+    var body: some View {
+        let p = tracker.progress
+        let active = tracker.isRefreshing || p > 0.08
+        let displayProgress = tracker.isRefreshing ? 1.0 : min(1.0, p)
+        let frameCount = min(24, max(1, Int((displayProgress * 24).rounded())))
+        let accent = EditorialPalette.accent(for: theme)
+        let ink = EditorialPalette.secondaryInk(for: theme)
+
+        Group {
+            if active {
+                HStack(spacing: 8) {
+                    ZStack {
+                        Circle()
+                            .stroke(EditorialPalette.hairline(for: theme), lineWidth: 1.5)
+
+                        Circle()
+                            .trim(from: 0, to: tracker.isRefreshing ? 0.62 : displayProgress)
+                            .stroke(accent, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                            .rotationEffect(.degrees(tracker.isRefreshing ? spinAngle : -90))
+
+                        // Minimalist sprocket center dot
+                        Circle()
+                            .fill(p >= 1.0 || tracker.isRefreshing ? accent : ink.opacity(0.55))
+                            .frame(width: 3.5, height: 3.5)
+                    }
+                    .frame(width: 18, height: 18)
+
+                    Text(tracker.isRefreshing
+                         ? "装片刷新…"
+                         : (p >= 1.0 ? "松开换卷" : String(format: "FRM %02d", frameCount)))
+                        .font(EditorialTypography.monoMeta(size: 10.5, weight: .semibold))
+                        .tracking(0.5)
+                        .foregroundStyle(p >= 1.0 || tracker.isRefreshing ? EditorialPalette.primaryInk(for: theme) : ink)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(EditorialPalette.cardSurface(for: theme).opacity(0.95), in: Capsule(style: .continuous))
+                .overlay {
+                    Capsule(style: .continuous)
+                        .strokeBorder(EditorialPalette.hairline(for: theme), lineWidth: 0.5)
+                }
+                .shadow(color: EditorialPalette.ambientShadow(for: theme), radius: 8, x: 0, y: 3)
+                .opacity(tracker.isRefreshing ? 1.0 : Double(min(1.0, (p - 0.08) / 0.35)))
+                .scaleEffect(tracker.isRefreshing ? 1.0 : (0.90 + 0.10 * min(1.0, p)))
+                .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                .onAppear {
+                    if tracker.isRefreshing {
+                        startSpin()
+                    }
+                }
+                .onChange(of: tracker.isRefreshing) { refreshing in
+                    if refreshing {
+                        startSpin()
+                    } else {
+                        spinAngle = 0
+                    }
+                }
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: active)
+        .allowsHitTesting(false)
+        .accessibilityHidden(!active)
+    }
+
+    private func startSpin() {
+        spinAngle = 0
+        withAnimation(.linear(duration: 0.95).repeatForever(autoreverses: false)) {
+            spinAngle = 360
         }
     }
 }

@@ -1,10 +1,13 @@
 import SwiftUI
 
-/// Yingxia-inspired Discover Metadata Hub (Screenshot 2):
-/// - Full-bleed cover-painted hero carousel with dynamic dominant canvas color & adaptive ink
-/// - Top-right floating Liquid Glass dual-capsule [Filter | Search]
-/// - Bangumi Today Anime + Airing Series + Douban Hot Charts + optional TMDB Trending shelves
-/// - Vector multi-platform rating badges & customizable shelf layout
+/// Editorial Quiet Luxury Discover Gallery (Paper & Obsidian):
+/// - Clean warm-paper `#F5F1E8` (light) / obsidian `#0F0E0D` (dark) safe-area header with serif title `发现`,
+///   compact circular search/filter buttons, and inline channel switcher (`全部 / 电影 / 番剧 / 直播`).
+/// - Inset Editorial Hero Card (16pt horizontal margins, 20pt continuous corner radius) with soft bottom scrim
+///   and monochrome frosted mono rating micro-badge (e.g. `TMDB 6.6` — zero fluorescent green).
+/// - 2.35-column horizontal gallery shelves for anti-truncation Chinese titles; `即将播出` moves below the title
+///   as a micro-dot caption (`● 即将播出 · 6.8`) so poster logos are never occluded.
+/// - Film-counter / reel-arc pull-to-refresh feedback with rigid lock haptic on threshold crossing.
 struct DiscoverView: View {
     @Environment(\.kinoGlassTheme) private var rawGlassTheme
     @Environment(\.colorScheme) private var colorScheme
@@ -24,10 +27,30 @@ struct DiscoverView: View {
         case seeAll(DiscoverShelfKind)
     }
 
+    private enum ChannelItem: String, CaseIterable, Identifiable {
+        case all
+        case movie
+        case anime
+        case live
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .all: return "精选"
+            case .movie: return "电影"
+            case .anime: return "番剧"
+            case .live: return "直播"
+            }
+        }
+    }
+
     @State private var navPath: [Route] = []
     @State private var viewportWidth: CGFloat = 393
     @State private var selectedHeroIndex: Int = 0
     @State private var heroScrollBox = KinoHeroScrollBox()
+    @State private var pullTracker = EditorialPullRefreshTracker(threshold: 68)
+    @Namespace private var channelUnderlineNS
 
     @State private var activeMediaFilter: DiscoverMediaType? = nil
     @State private var showingFilterSheet: Bool = false
@@ -39,8 +62,19 @@ struct DiscoverView: View {
         horizontalSizeClass == .regular && viewportWidth >= 680
     }
 
-    private var heroStageHeight: CGFloat {
-        isRegularLayout ? 540 : 500
+    private var heroCardHeight: CGFloat {
+        if isRegularLayout {
+            return 456
+        }
+        return min(432, max(372, viewportWidth * 1.06))
+    }
+
+    private var selectedChannel: ChannelItem {
+        switch activeMediaFilter {
+        case .movie: return .movie
+        case .anime: return .anime
+        default: return .all
+        }
     }
 
     private var heroCandidates: [DiscoverItem] {
@@ -52,47 +86,17 @@ struct DiscoverView: View {
         return base
     }
 
-    private var heroArtworkURLs: [String] {
-        heroCandidates.map { item in
-            let backdrop = item.backdropURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let poster = KinoHeroArtwork.highResPoster(item.posterURL)
-            if isRegularLayout {
-                return backdrop.isEmpty ? poster : backdrop
-            }
-            return poster.isEmpty ? backdrop : poster
-        }
-    }
-
     private var safeHeroIndex: Int {
         guard !heroCandidates.isEmpty else { return 0 }
         return min(max(0, selectedHeroIndex), heroCandidates.count - 1)
     }
 
-    private var primaryInk: Color { KinoTheme.Palette.textPrimary }
-    private var secondaryInk: Color { KinoTheme.Palette.textSecondary }
-    private var tertiaryInk: Color { KinoTheme.Palette.textTertiary }
-
-    private var cardSurface: Color {
-        switch glassTheme {
-        case .daylight: return Color(hex: 0xFCFBF7)
-        case .translucent: return Color.white.opacity(0.12)
-        case .obsidian: return Color(hex: 0x1E1C19)
-        }
-    }
-
-    private var cardStroke: Color {
-        switch glassTheme {
-        case .daylight: return Color(hex: 0x3A2E22).opacity(0.10)
-        case .translucent: return Color.white.opacity(0.22)
-        case .obsidian: return Color(hex: 0xF5EFE6).opacity(0.10)
-        }
-    }
-
-    private var cardShadow: Color {
-        glassTheme == .daylight
-            ? Color(hex: 0x2B2118).opacity(0.08)
-            : Color.black.opacity(0.32)
-    }
+    private var primaryInk: Color { EditorialPalette.primaryInk(for: glassTheme) }
+    private var secondaryInk: Color { EditorialPalette.secondaryInk(for: glassTheme) }
+    private var tertiaryInk: Color { EditorialPalette.tertiaryInk(for: glassTheme) }
+    private var accentColor: Color { EditorialPalette.accent(for: glassTheme) }
+    private var cardSurface: Color { EditorialPalette.cardSurface(for: glassTheme) }
+    private var cardStroke: Color { EditorialPalette.hairline(for: glassTheme) }
 
     private var visibleShelves: [DiscoverShelfKind] {
         let hasTMDB = !container.tmdbToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -113,97 +117,91 @@ struct DiscoverView: View {
                 forWidth: viewportWidth,
                 isRegular: horizontalSizeClass == .regular
             )
-            let stageHeight = heroStageHeight
-            let isDaylight = glassTheme == .daylight
             let activeShelves = visibleShelves.compactMap { shelf -> (DiscoverShelfKind, [DiscoverItem])? in
                 let items = itemsForShelf(shelf)
                 return items.isEmpty ? nil : (shelf, items)
             }
 
             ZStack(alignment: .top) {
-                ObsidianBackdrop(accentIntensity: 0.72)
+                // Dual-realm editorial canvas — fills edge-to-edge cleanly behind status bar with ZERO harsh cut.
+                EditorialPalette.canvas(for: glassTheme)
+                    .ignoresSafeArea()
 
-                // Pinned full-bleed theatrical poster stage (120Hz zero-parent-rerender scroll parallax)
-                KinoHeroBackdropStage(
-                    scrollModel: heroScrollBox.model,
-                    urls: heroArtworkURLs,
-                    index: safeHeroIndex,
-                    height: stageHeight + 60,
-                    mistStart: 0.44,
-                    scrimStyle: .cinematicPoster
-                )
+                if glassTheme != .daylight {
+                    // Subtle warm obsidian ambient glow near upper edge of darkroom gallery.
+                    RadialGradient(
+                        colors: [
+                            EditorialPalette.darkElevatedHexColor.opacity(0.65),
+                            Color.clear
+                        ],
+                        center: UnitPoint(x: 0.5, y: 0.0),
+                        startRadius: 20,
+                        endRadius: 360
+                    )
+                    .frame(height: 300)
+                    .ignoresSafeArea(edges: .top)
+                    .allowsHitTesting(false)
+                }
 
-                ScrollView(showsIndicators: false) {
-                    // Single flat LazyVStack (no nested LazyVStack!) so shelves truly virtualize on vertical scroll.
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        heroPosterStageOverlay(hPad: hPad, stageHeight: stageHeight)
-                            .kinoLegacyScrollOffsetProbe(coordinateSpace: "discoverScroll")
+                VStack(spacing: 0) {
+                    // Safe-area-respecting editorial header (never collides with status bar).
+                    editorialHeader(hPad: hPad)
 
-                        if isDaylight {
-                            KinoTopRoundedShape(radius: 26)
-                                .fill(KinoTheme.Palette.canvas)
-                                .frame(height: 24)
-                                .padding(.top, -20)
-                        }
+                    ScrollView(showsIndicators: false) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            Color.clear
+                                .frame(height: 0)
+                                .kinoLegacyScrollOffsetProbe(coordinateSpace: "discoverScroll")
 
-                        if discover.isLoading && discover.shelfItems.isEmpty {
-                            loadingPlaceholderSection
-                                .padding(.top, isDaylight ? 2 : 18)
-                                .frame(maxWidth: .infinity)
-                                .background(isDaylight ? KinoTheme.Palette.canvas : Color.clear)
-                        } else if let err = discover.lastError, discover.shelfItems.isEmpty {
-                            errorPlaceholderSection(err)
-                                .padding(.top, isDaylight ? 2 : 18)
-                                .frame(maxWidth: .infinity)
-                                .background(isDaylight ? KinoTheme.Palette.canvas : Color.clear)
-                        }
-
-                        ForEach(activeShelves, id: \.0.id) { shelf, items in
-                            shelfRow(shelf: shelf, items: items)
-                                .padding(.top, shelf == activeShelves.first?.0 ? (isDaylight ? 2 : 18) : 0)
+                            insetHeroSection(hPad: hPad)
+                                .padding(.top, 12)
                                 .padding(.bottom, 26)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(isDaylight ? KinoTheme.Palette.canvas : Color.clear)
+
+                            if discover.isLoading && discover.shelfItems.isEmpty {
+                                loadingPlaceholderSection
+                                    .padding(.bottom, 20)
+                            } else if let err = discover.lastError, discover.shelfItems.isEmpty {
+                                errorPlaceholderSection(err)
+                                    .padding(.bottom, 20)
+                            }
+
+                            ForEach(activeShelves, id: \.0.id) { shelf, items in
+                                shelfRow(shelf: shelf, items: items, hPad: hPad)
+                                    .padding(.bottom, 28)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+
+                            footerControlsSection
+                                .padding(.horizontal, hPad)
+                                .kinoDockClearance(sidebar: 36, extra: 8)
+                                .frame(maxWidth: .infinity)
                         }
-
-                        footerControlsSection
-                            .padding(.horizontal, hPad)
-                            .kinoDockClearance(sidebar: 36, extra: 4)
-                            .frame(maxWidth: .infinity)
-                            .background(isDaylight ? KinoTheme.Palette.canvas : Color.clear)
                     }
+                    .overlay(alignment: .top) {
+                        EditorialFilmReelPullIndicator(tracker: pullTracker, theme: glassTheme)
+                            .padding(.top, 6)
+                    }
+                    .kinoTrackScrollOffset(coordinateSpace: "discoverScroll") { minY in
+                        pullTracker.update(pullOffset: minY)
+                        heroScrollBox.model.updateFromScroll(rawOffset: minY, stageHeight: heroCardHeight)
+                    }
+                    .refreshable {
+                        pullTracker.beginRefreshing()
+                        // Run in an unstructured Task so SwiftUI state changes don't cancel in-flight requests (URLError -999).
+                        await Task { @MainActor in
+                            await discover.loadAll(
+                                tmdbToken: container.tmdbToken,
+                                forceRefresh: true,
+                                omdbApiKey: container.omdbApiKey,
+                                mdblistApiKey: container.mdblistApiKey,
+                                baseURL: container.tmdbCustomBaseURL,
+                                imageBaseURL: container.tmdbCustomImageBaseURL
+                            )
+                        }.value
+                        pullTracker.endRefreshing()
+                    }
+                    .kinoSoftScrollEdge()
                 }
-                .kinoTrackScrollOffset(coordinateSpace: "discoverScroll") { minY in
-                    heroScrollBox.model.updateFromScroll(rawOffset: minY, stageHeight: stageHeight)
-                }
-                .refreshable {
-                    // Run in an unstructured Task: SwiftUI cancels the refresh gesture's own task as soon as a state change
-                    // re-renders the ScrollView, which aborted the requests (URLError -999) and made pull-to-refresh look dead.
-                    await Task { @MainActor in
-                        await discover.loadAll(
-                            tmdbToken: container.tmdbToken,
-                            forceRefresh: true,
-                            omdbApiKey: container.omdbApiKey,
-                            mdblistApiKey: container.mdblistApiKey,
-                            baseURL: container.tmdbCustomBaseURL,
-                            imageBaseURL: container.tmdbCustomImageBaseURL
-                        )
-                    }.value
-                }
-                .ignoresSafeArea(edges: .top)
-                .kinoSoftScrollEdge()
-
-                // Floating top chrome observes ONLY the discrete boolean threshold (re-renders once per crossing, never 120Hz).
-                DiscoverFloatingTopBar(
-                    headerThreshold: heroScrollBox.headerThreshold,
-                    glassTheme: glassTheme,
-                    accentPalette: accentPalette,
-                    hPad: hPad,
-                    topPadding: horizontalSizeClass == .regular ? 14 : 6,
-                    activeMediaFilter: $activeMediaFilter,
-                    onTapFilter: { showingFilterSheet = true },
-                    onTapSearch: { showingSearchSheet = true }
-                )
             }
             .kinoPageEntrance(offsetY: 8)
             .readViewportWidth($viewportWidth)
@@ -263,6 +261,9 @@ struct DiscoverView: View {
                     navPath.removeAll()
                 }
             }
+            .onChange(of: activeMediaFilter) { _ in
+                selectedHeroIndex = 0
+            }
             .task(id: "\(container.tmdbToken)|\(container.tmdbCustomBaseURL)|\(container.tmdbCustomImageBaseURL)") {
                 await discover.loadAll(
                     tmdbToken: container.tmdbToken,
@@ -290,167 +291,412 @@ struct DiscoverView: View {
         }
     }
 
-    // MARK: - Full-Bleed Theatrical Poster Stage Overlay
+    // MARK: - Editorial Header (Status-Bar Safe)
 
-    private func heroPosterStageOverlay(hPad: CGFloat, stageHeight: CGFloat) -> some View {
-        let bottomClearance: CGFloat = glassTheme == .daylight ? 38 : 22
+    private func editorialHeader(hPad: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
+                Text("发现")
+                    .font(EditorialTypography.serifTitle(size: isRegularLayout ? 34 : 30, weight: .bold))
+                    .foregroundStyle(primaryInk)
+                    .tracking(0.4)
 
-        return ZStack(alignment: .bottom) {
+                if let filter = activeMediaFilter, filter == .tv {
+                    Button {
+                        KinoHaptics.shared.selection()
+                        withAnimation(KinoTheme.Motion.snappy) {
+                            activeMediaFilter = nil
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(filter.displayName)
+                            Image(systemName: "xmark")
+                                .font(.system(size: 8.5, weight: .bold))
+                        }
+                        .font(EditorialTypography.monoMeta(size: 11, weight: .semibold))
+                        .foregroundStyle(Color(hex: 0xFAF8F4))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(accentColor, in: Capsule(style: .continuous))
+                    }
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
+                }
+
+                Spacer()
+
+                HStack(spacing: 8) {
+                    editorialIconButton(
+                        systemName: "magnifyingglass",
+                        accessibilityLabel: "搜索片库"
+                    ) {
+                        showingSearchSheet = true
+                    }
+
+                    editorialIconButton(
+                        systemName: "line.3.horizontal.decrease",
+                        showsActiveDot: activeMediaFilter != nil,
+                        accessibilityLabel: "筛选与发现设置"
+                    ) {
+                        showingFilterSheet = true
+                    }
+                }
+            }
+
+            // Inline editorial channel switcher (`精选 / 电影 / 番剧 / 直播`)
+            HStack(spacing: 20) {
+                ForEach(ChannelItem.allCases) { channel in
+                    let isSelected = channel != .live && selectedChannel == channel
+                    Button {
+                        KinoHaptics.shared.selection()
+                        handleChannelTap(channel)
+                    } label: {
+                        VStack(spacing: 5) {
+                            HStack(spacing: 4) {
+                                Text(channel.title)
+                                    .font(.system(size: 14.5, weight: isSelected ? .semibold : .regular))
+                                    .foregroundStyle(isSelected ? primaryInk : secondaryInk)
+                                if channel == .live {
+                                    Circle()
+                                        .fill(accentColor.opacity(0.85))
+                                        .frame(width: 4.5, height: 4.5)
+                                }
+                            }
+
+                            ZStack {
+                                Color.clear.frame(height: 1.5)
+                                if isSelected {
+                                    Capsule(style: .continuous)
+                                        .fill(accentColor)
+                                        .frame(width: 18, height: 1.5)
+                                        .matchedGeometryEffect(id: "discoverChannelUnderline", in: channelUnderlineNS)
+                                }
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Spacer()
+            }
+        }
+        .padding(.horizontal, hPad)
+        .padding(.top, isRegularLayout ? 12 : 6)
+        .padding(.bottom, 6)
+        .background(EditorialPalette.canvas(for: glassTheme))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(EditorialPalette.hairline(for: glassTheme))
+                .frame(height: 0.5)
+        }
+    }
+
+    private func editorialIconButton(
+        systemName: String,
+        showsActiveDot: Bool = false,
+        accessibilityLabel: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            KinoHaptics.shared.tap()
+            action()
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: systemName)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(primaryInk)
+                    .frame(width: 36, height: 36)
+                    .background(cardSurface, in: Circle())
+                    .overlay {
+                        Circle()
+                            .strokeBorder(EditorialPalette.hairline(for: glassTheme), lineWidth: 0.6)
+                    }
+                    .shadow(
+                        color: EditorialPalette.ambientShadow(for: glassTheme),
+                        radius: 6,
+                        x: 0,
+                        y: 2
+                    )
+
+                if showsActiveDot {
+                    Circle()
+                        .fill(accentColor)
+                        .frame(width: 6.5, height: 6.5)
+                        .overlay {
+                            Circle().stroke(EditorialPalette.canvas(for: glassTheme), lineWidth: 1.2)
+                        }
+                        .offset(x: -1, y: 1)
+                }
+            }
+        }
+        .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
+        .accessibilityLabel(accessibilityLabel)
+    }
+
+    private func handleChannelTap(_ channel: ChannelItem) {
+        switch channel {
+        case .all:
+            withAnimation(KinoTheme.Motion.snappy) {
+                activeMediaFilter = nil
+            }
+        case .movie:
+            withAnimation(KinoTheme.Motion.snappy) {
+                activeMediaFilter = activeMediaFilter == .movie ? nil : .movie
+            }
+        case .anime:
+            withAnimation(KinoTheme.Motion.snappy) {
+                activeMediaFilter = activeMediaFilter == .anime ? nil : .anime
+            }
+        case .live:
+            container.selectTab(.live)
+        }
+    }
+
+    // MARK: - Inset Editorial Hero Card (16pt Margins, 20pt Continuous Radius)
+
+    private func insetHeroSection(hPad: CGFloat) -> some View {
+        let cardHeight = heroCardHeight
+        let cornerRadius: CGFloat = 20
+        let frameShape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
+        return Group {
             if !heroCandidates.isEmpty {
                 TabView(selection: $selectedHeroIndex) {
                     ForEach(Array(heroCandidates.enumerated()), id: \.element.id) { index, item in
-                        heroPosterSlide(
+                        insetHeroCard(
                             item: item,
-                            hPad: hPad,
-                            bottomClearance: bottomClearance
+                            index: index,
+                            totalCount: heroCandidates.count,
+                            cardHeight: cardHeight,
+                            cornerRadius: cornerRadius
                         )
                         .tag(index)
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
-                .frame(height: stageHeight)
+                .frame(height: cardHeight)
+                .clipShape(frameShape)
+                .overlay {
+                    frameShape
+                        .strokeBorder(EditorialPalette.innerStroke(for: glassTheme), lineWidth: 0.6)
+                        .allowsHitTesting(false)
+                }
+                .shadow(
+                    color: EditorialPalette.contactShadow(for: glassTheme),
+                    radius: glassTheme == .daylight ? 16 : 22,
+                    x: 0,
+                    y: glassTheme == .daylight ? 9 : 12
+                )
+                .shadow(
+                    color: EditorialPalette.ambientShadow(for: glassTheme),
+                    radius: 4,
+                    x: 0,
+                    y: 2
+                )
             } else if discover.isLoading {
-                VStack(spacing: 12) {
-                    Spacer()
-                    KinoBreathingDotsView(color: Color.white.opacity(0.85))
-                    Text("正在加载片单…")
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.76))
-                }
-                .padding(.bottom, bottomClearance + 20)
-                .frame(maxWidth: .infinity)
-                .frame(height: stageHeight)
-            } else {
-                VStack(spacing: 14) {
-                    Spacer()
-                    Image(systemName: "wifi.exclamationmark")
-                        .font(.system(size: 28, weight: .light))
-                        .foregroundStyle(Color.white.opacity(0.78))
-                    Text(discover.lastError ?? "片单暂未加载")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.84))
-                        .multilineTextAlignment(.center)
-                    Button {
-                        KinoHaptics.shared.tap()
-                        Task { @MainActor in
-                            await discover.loadAll(
-                                tmdbToken: container.tmdbToken,
-                                forceRefresh: true,
-                                omdbApiKey: container.omdbApiKey,
-                                mdblistApiKey: container.mdblistApiKey,
-                                baseURL: container.tmdbCustomBaseURL,
-                                imageBaseURL: container.tmdbCustomImageBaseURL
-                            )
-                        }
-                    } label: {
-                        Label("重新加载", systemImage: "arrow.clockwise")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(Color.white)
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 9)
-                            .background(Color.white.opacity(0.18), in: Capsule())
+                ZStack {
+                    EditorialGrainPlaceholder(
+                        theme: glassTheme,
+                        icon: "film",
+                        caption: "CURATING GALLERY",
+                        cornerRadius: cornerRadius
+                    )
+                    VStack(spacing: 10) {
+                        Spacer()
+                        KinoBreathingDotsView(color: secondaryInk)
+                        Text("正在策展片单…")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(secondaryInk)
                     }
-                    .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+                    .padding(.bottom, 28)
                 }
-                .padding(.horizontal, hPad)
-                .padding(.bottom, bottomClearance + 24)
-                .frame(maxWidth: .infinity)
-                .frame(height: stageHeight)
+                .frame(height: cardHeight)
+                .shadow(color: EditorialPalette.ambientShadow(for: glassTheme), radius: 10, x: 0, y: 4)
+            } else {
+                ZStack {
+                    EditorialGrainPlaceholder(
+                        theme: glassTheme,
+                        icon: "wifi.exclamationmark",
+                        cornerRadius: cornerRadius
+                    )
+                    VStack(spacing: 12) {
+                        Image(systemName: "wifi.exclamationmark")
+                            .font(.system(size: 24, weight: .light))
+                            .foregroundStyle(secondaryInk)
+                        Text(discover.lastError ?? "片单暂未加载")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(primaryInk)
+                            .multilineTextAlignment(.center)
+                        Button {
+                            KinoHaptics.shared.tap()
+                            Task { @MainActor in
+                                await discover.loadAll(
+                                    tmdbToken: container.tmdbToken,
+                                    forceRefresh: true,
+                                    omdbApiKey: container.omdbApiKey,
+                                    mdblistApiKey: container.mdblistApiKey,
+                                    baseURL: container.tmdbCustomBaseURL,
+                                    imageBaseURL: container.tmdbCustomImageBaseURL
+                                )
+                            }
+                        } label: {
+                            Label("重新加载", systemImage: "arrow.clockwise")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Color(hex: 0xFAF8F4))
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 8.5)
+                                .background(accentColor, in: Capsule(style: .continuous))
+                        }
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+                    }
+                    .padding(.horizontal, 24)
+                }
+                .frame(height: cardHeight)
             }
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: stageHeight)
+        .padding(.horizontal, hPad)
     }
 
-    private func heroPosterSlide(item: DiscoverItem, hPad: CGFloat, bottomClearance: CGFloat) -> some View {
-        let badges = DiscoverRatingValue.all(from: item.ratings)
+    private func insetHeroCard(
+        item: DiscoverItem,
+        index: Int,
+        totalCount: Int,
+        cardHeight: CGFloat,
+        cornerRadius: CGFloat
+    ) -> some View {
+        let artworkURL: String = {
+            let backdrop = item.backdropURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let poster = KinoHeroArtwork.highResPoster(item.posterURL)
+            if isRegularLayout {
+                return backdrop.isEmpty ? poster : backdrop
+            }
+            return poster.isEmpty ? backdrop : poster
+        }()
+        let primaryRating = DiscoverRatingValue.compact(from: item.ratings).first
         let summary = item.overview.isEmpty ? item.subtitle : item.overview
 
         return Button {
             KinoHaptics.shared.tap()
             navPath.append(.detail(item))
         } label: {
-            VStack(alignment: .leading, spacing: 0) {
-                Spacer(minLength: 0)
+            ZStack(alignment: .bottomLeading) {
+                // Framed artwork layer
+                if !artworkURL.isEmpty {
+                    KinoPosterImage(
+                        urlString: artworkURL,
+                        cornerRadius: cornerRadius,
+                        placeholderIcon: item.mediaType == .anime ? "sparkles.tv" : "film",
+                        maxPixelSize: 960,
+                        showBorder: false
+                    )
+                    .frame(maxWidth: .infinity)
+                    .frame(height: cardHeight)
+                } else {
+                    EditorialGrainPlaceholder(
+                        theme: .obsidian,
+                        icon: item.mediaType == .anime ? "sparkles.tv" : "film",
+                        cornerRadius: cornerRadius,
+                        showBorder: false
+                    )
+                    .frame(maxWidth: .infinity)
+                    .frame(height: cardHeight)
+                }
 
-                VStack(alignment: .leading, spacing: 10) {
-                    // Category pill + metadata + vector rating badges
+                // Soft dark editorial bottom gradient veil (leaves center/top artwork completely clear)
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.clear, location: 0.0),
+                        .init(color: Color.clear, location: 0.36),
+                        .init(color: Color(hex: 0x0F0E0D, opacity: 0.42), location: 0.62),
+                        .init(color: Color(hex: 0x0F0E0D, opacity: 0.84), location: 0.84),
+                        .init(color: Color(hex: 0x0F0E0D, opacity: 0.94), location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .allowsHitTesting(false)
+
+                // Editorial typography + monochrome frosted mono rating micro-badge
+                VStack(alignment: .leading, spacing: 9) {
                     HStack(alignment: .center, spacing: 8) {
                         Text(item.mediaType.displayName)
-                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(Color.white)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 3.5)
-                            .background(Color.white.opacity(0.18), in: Capsule(style: .continuous))
+                            .font(EditorialTypography.monoMeta(size: 10, weight: .semibold))
+                            .foregroundStyle(Color(hex: 0xF4F0E8))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.white.opacity(0.16), in: Capsule(style: .continuous))
                             .overlay {
                                 Capsule(style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.5)
+                                    .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.5)
                             }
 
                         Text(heroMetaLine(for: item))
-                            .font(.system(size: 12, weight: .medium, design: .rounded))
-                            .foregroundStyle(Color.white.opacity(0.84))
+                            .font(EditorialTypography.monoMeta(size: 10.5, weight: .medium))
+                            .foregroundStyle(Color(hex: 0xE6DFD3).opacity(0.86))
                             .lineLimit(1)
 
                         Spacer(minLength: 4)
 
-                        if !badges.isEmpty {
-                            KinoRatingBadgeRow(values: Array(badges.prefix(2)), size: 11.5, onPicture: true)
+                        if let rating = primaryRating {
+                            EditorialMonochromeRatingBadge(
+                                value: rating,
+                                theme: glassTheme,
+                                onPicture: true,
+                                fontSize: 10.5
+                            )
                         }
                     }
 
-                    // Commanding theatrical title
                     Text(item.title)
-                        .font(.system(size: isRegularLayout ? 34 : 28, weight: .bold))
-                        .tracking(-0.4)
+                        .font(EditorialTypography.serifTitle(size: isRegularLayout ? 32 : 25, weight: .bold))
                         .foregroundStyle(Color(hex: 0xFAF8F4))
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
-                        .shadow(color: Color.black.opacity(0.45), radius: 10, x: 0, y: 3)
+                        .shadow(color: Color.black.opacity(0.35), radius: 8, x: 0, y: 2)
 
                     if !summary.isEmpty {
                         Text(summary)
-                            .font(.system(size: 13.5, weight: .regular))
-                            .foregroundStyle(Color.white.opacity(0.80))
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundStyle(Color(hex: 0xEAE4D7).opacity(0.86))
                             .lineLimit(2)
                             .lineSpacing(2.5)
                             .multilineTextAlignment(.leading)
-                            .frame(maxWidth: isRegularLayout ? 540 : .infinity, alignment: .leading)
+                            .frame(maxWidth: isRegularLayout ? 520 : .infinity, alignment: .leading)
                     }
 
-                    // Action pill + inline carousel indicators
                     HStack(alignment: .center, spacing: 12) {
                         HStack(spacing: 6) {
                             Image(systemName: "play.fill")
-                                .font(.system(size: 11.5, weight: .bold))
+                                .font(.system(size: 10.5, weight: .bold))
                             Text("查看详情")
-                                .font(.system(size: 14, weight: .semibold))
+                                .font(.system(size: 13, weight: .semibold))
                         }
-                        .foregroundStyle(Color(hex: 0x161412))
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 10)
-                        .background(Color(hex: 0xFAF8F4), in: Capsule(style: .continuous))
-                        .shadow(color: Color.black.opacity(0.26), radius: 10, x: 0, y: 4)
+                        .foregroundStyle(Color(hex: 0x1F1C19))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8.5)
+                        .background(Color(hex: 0xFBF9F4), in: Capsule(style: .continuous))
+                        .shadow(color: Color.black.opacity(0.20), radius: 6, x: 0, y: 3)
 
                         Spacer()
 
-                        if heroCandidates.count > 1 {
-                            HStack(spacing: 5) {
-                                ForEach(0..<min(heroCandidates.count, 10), id: \.self) { idx in
+                        if totalCount > 1 {
+                            HStack(spacing: 4.5) {
+                                ForEach(0..<min(totalCount, 10), id: \.self) { idx in
                                     Capsule(style: .continuous)
-                                        .fill(idx == safeHeroIndex ? Color.white : Color.white.opacity(0.32))
-                                        .frame(width: idx == safeHeroIndex ? 18 : 5.5, height: 5)
+                                        .fill(idx == safeHeroIndex ? Color(hex: 0xFAF8F4) : Color.white.opacity(0.34))
+                                        .frame(width: idx == safeHeroIndex ? 16 : 5, height: 4.5)
                                         .animation(KinoTheme.Motion.snappy, value: safeHeroIndex)
                                 }
                             }
                         }
                     }
-                    .padding(.top, 4)
+                    .padding(.top, 2)
                 }
-                .padding(.horizontal, hPad)
-                .padding(.bottom, bottomClearance)
+                .padding(.horizontal, 18)
+                .padding(.bottom, 18)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            .frame(maxWidth: .infinity)
+            .frame(height: cardHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -472,16 +718,21 @@ struct DiscoverView: View {
         return parts.joined(separator: " · ")
     }
 
-    // MARK: - Horizontal Shelf Rows
+    // MARK: - 2.35-Column Horizontal Gallery Shelf Rows
 
     private func itemsForShelf(_ shelf: DiscoverShelfKind) -> [DiscoverItem] {
         discover.shelfItems[shelf] ?? []
     }
 
-    private func shelfRow(shelf: DiscoverShelfKind, items: [DiscoverItem]) -> some View {
-        let hPad = KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular)
-        let cardWidth: CGFloat = horizontalSizeClass == .regular ? 142 : 118
-        let wideWidth: CGFloat = horizontalSizeClass == .regular ? 268 : 228
+    private func shelfRow(shelf: DiscoverShelfKind, items: [DiscoverItem], hPad: CGFloat) -> some View {
+        let shelfSpacing: CGFloat = 11
+        let visibleAfterLeftPad = max(280, viewportWidth - hPad)
+        // 2.35-column gallery rhythm on compact iPhone so 2 full cards + ~0.35 edge of 3rd card peek cleanly,
+        // giving ~146-160pt width for 11-13 Chinese characters without truncation.
+        let posterCardWidth: CGFloat = isRegularLayout
+            ? max(148, min(186, (visibleAfterLeftPad - hPad - shelfSpacing * 3.35) / 4.35))
+            : max(134, (visibleAfterLeftPad - shelfSpacing * 2.35) / 2.35)
+        let wideWidth: CGFloat = isRegularLayout ? 276 : min(252, max(226, viewportWidth * 0.64))
         let style = shelf.cardStyle
 
         return VStack(alignment: .leading, spacing: 12) {
@@ -498,14 +749,14 @@ struct DiscoverView: View {
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(shelf.title)
-                        .font(.system(size: 18.5, weight: .bold))
+                        .font(EditorialTypography.serifTitle(size: 19.5, weight: .bold))
                         .foregroundStyle(primaryInk)
                     Spacer()
                     HStack(spacing: 3) {
                         Text(shelf == .todayAnime || shelf == .todaySeries ? "放送表" : "全部")
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(.system(size: 12, weight: .medium))
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 10.5, weight: .semibold))
                     }
                     .foregroundStyle(secondaryInk)
                 }
@@ -515,7 +766,7 @@ struct DiscoverView: View {
             .buttonStyle(.plain)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: style == .wideBackdrop ? 14 : 13) {
+                LazyHStack(alignment: .top, spacing: style == .wideBackdrop ? 13 : shelfSpacing) {
                     ForEach(Array(items.prefix(20).enumerated()), id: \.element.id) { idx, item in
                         Button {
                             KinoHaptics.shared.tap()
@@ -525,9 +776,9 @@ struct DiscoverView: View {
                             case .wideBackdrop:
                                 shelfWideBackdropCard(item: item, width: wideWidth)
                             case .rankedPoster:
-                                shelfPosterCard(item: item, width: cardWidth, isTodayAnime: false, rank: idx + 1)
+                                shelfPosterCard(item: item, width: posterCardWidth, isTodayAnime: false, rank: idx + 1)
                             case .poster:
-                                shelfPosterCard(item: item, width: cardWidth, isTodayAnime: shelf == .todayAnime, rank: nil)
+                                shelfPosterCard(item: item, width: posterCardWidth, isTodayAnime: shelf == .todayAnime, rank: nil)
                             }
                         }
                         .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
@@ -539,114 +790,200 @@ struct DiscoverView: View {
     }
 
     private func shelfPosterCard(item: DiscoverItem, width: CGFloat, isTodayAnime: Bool, rank: Int? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ZStack(alignment: .topLeading) {
-                KinoPosterImage(
-                    urlString: item.posterURL,
-                    cornerRadius: 12,
-                    placeholderIcon: item.mediaType == .anime ? "sparkles.tv" : "film",
-                    maxPixelSize: 380,
-                    showBorder: true
-                )
-                .frame(width: width, height: width * 1.50)
+        let primaryRating = DiscoverRatingValue.compact(from: item.ratings).first
+        let posterHeight = width * 1.48
 
-                if isTodayAnime && item.isAiringSoon {
-                    Text("即将播出")
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3.5)
-                        .background(accentPalette.primary.opacity(0.92), in: Capsule(style: .continuous))
+        return VStack(alignment: .leading, spacing: 7) {
+            ZStack(alignment: .topLeading) {
+                if !item.posterURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    KinoPosterImage(
+                        urlString: item.posterURL,
+                        cornerRadius: 12,
+                        placeholderIcon: item.mediaType == .anime ? "sparkles.tv" : "film",
+                        maxPixelSize: 440,
+                        showBorder: false
+                    )
+                    .frame(width: width, height: posterHeight)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(EditorialPalette.innerStroke(for: glassTheme), lineWidth: 0.5)
+                            .allowsHitTesting(false)
+                    }
+                } else {
+                    EditorialGrainPlaceholder(
+                        theme: glassTheme,
+                        icon: item.mediaType == .anime ? "sparkles.tv" : "film",
+                        cornerRadius: 12
+                    )
+                    .frame(width: width, height: posterHeight)
+                }
+
+                // Zero occlusion for anime airing badges — `即将播出` lives neatly below the title.
+                if let rank {
+                    Text(String(format: "%02d", rank))
+                        .font(EditorialTypography.monoMeta(size: 10.5, weight: .bold))
+                        .foregroundStyle(Color(hex: 0xFAF8F4))
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 3)
+                        .background(
+                            rank == 1 ? accentColor.opacity(0.92) : Color(hex: 0x141210, opacity: 0.68),
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
+                        }
                         .padding(7)
-                } else if let rank {
-                    Text("\(rank)")
-                        .font(.system(size: 11, weight: .heavy, design: .rounded).monospacedDigit())
-                        .foregroundStyle(.white)
-                        .frame(minWidth: 22, minHeight: 22)
-                        .padding(.horizontal, rank >= 10 ? 5 : 0)
-                        .background(rankBadgeColor(rank), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .padding(6)
                 }
             }
+            .shadow(
+                color: EditorialPalette.ambientShadow(for: glassTheme),
+                radius: glassTheme == .daylight ? 8 : 10,
+                x: 0,
+                y: 4
+            )
 
             Text(item.title)
-                .font(.system(size: 13.5, weight: .medium))
+                .font(.system(size: 13, weight: .medium))
+                .tracking(-0.15)
                 .foregroundStyle(primaryInk)
                 .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-            KinoCardFactsLine(
-                facts: item.compactFacts,
-                values: DiscoverRatingValue.compact(from: item.ratings),
-                size: 11,
-                factsColor: (isTodayAnime && item.isAiringSoon) ? accentPalette.bright : secondaryInk,
-                badgeColor: primaryInk.opacity(0.84)
-            )
+            // Refined micro-dot airing caption or quiet monochrome rating line
+            if isTodayAnime && item.isAiringSoon {
+                HStack(spacing: 4.5) {
+                    Circle()
+                        .fill(accentColor)
+                        .frame(width: 5, height: 5)
+                    Text("即将播出")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(accentColor)
+                    if let rating = primaryRating {
+                        Text("·")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(tertiaryInk)
+                        Text(rating.score)
+                            .font(EditorialTypography.monoMeta(size: 11, weight: .semibold))
+                            .foregroundStyle(secondaryInk)
+                    } else if let airTime = item.airTimeLabel, !airTime.isEmpty {
+                        Text("·")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(tertiaryInk)
+                        Text(airTime)
+                            .font(EditorialTypography.monoMeta(size: 10.5, weight: .medium))
+                            .foregroundStyle(secondaryInk)
+                    }
+                }
+                .lineLimit(1)
+            } else {
+                HStack(spacing: 4.5) {
+                    let fact = item.airTimeLabel?.isEmpty == false
+                        ? item.airTimeLabel!
+                        : (item.year.map(String.init) ?? item.genres.first ?? "")
+                    if !fact.isEmpty {
+                        Text(fact)
+                            .font(EditorialTypography.monoMeta(size: 10.5, weight: .medium))
+                            .foregroundStyle(secondaryInk)
+                            .lineLimit(1)
+                    }
+                    if let rating = primaryRating {
+                        if !fact.isEmpty {
+                            Text("·")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(tertiaryInk)
+                        }
+                        Text("\(EditorialMonochromeRatingBadge.shortLabel(for: rating.site)) \(rating.score)")
+                            .font(EditorialTypography.monoMeta(size: 10.5, weight: .semibold))
+                            .foregroundStyle(primaryInk.opacity(0.76))
+                            .lineLimit(1)
+                    }
+                }
+            }
         }
         .frame(width: width, alignment: .leading)
     }
 
     private func shelfWideBackdropCard(item: DiscoverItem, width: CGFloat) -> some View {
         let height = width * 9.0 / 16.0
-        let badges = DiscoverRatingValue.compact(from: item.ratings)
+        let primaryRating = DiscoverRatingValue.compact(from: item.ratings).first
+
         return VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .bottomLeading) {
-                KinoPosterImage(
-                    urlString: item.heroArtworkURL,
-                    cornerRadius: 13,
-                    placeholderIcon: "film",
-                    maxPixelSize: 520,
-                    showBorder: true
-                )
-                .frame(width: width, height: height)
+                if !item.heroArtworkURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    KinoPosterImage(
+                        urlString: item.heroArtworkURL,
+                        cornerRadius: 14,
+                        placeholderIcon: "film",
+                        maxPixelSize: 560,
+                        showBorder: false
+                    )
+                    .frame(width: width, height: height)
+                } else {
+                    EditorialGrainPlaceholder(
+                        theme: glassTheme,
+                        icon: "film",
+                        cornerRadius: 14,
+                        showBorder: false
+                    )
+                    .frame(width: width, height: height)
+                }
 
                 LinearGradient(
                     stops: [
-                        .init(color: Color.clear, location: 0.35),
-                        .init(color: Color.black.opacity(0.76), location: 1.0)
+                        .init(color: Color.clear, location: 0.32),
+                        .init(color: Color(hex: 0x0F0E0D, opacity: 0.80), location: 1.0)
                     ],
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .allowsHitTesting(false)
 
                 HStack(alignment: .bottom, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.title)
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.white)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(Color(hex: 0xFAF8F4))
                             .lineLimit(1)
 
                         let meta = item.compactFacts.joined(separator: " · ")
                         if !meta.isEmpty {
                             Text(meta)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(Color.white.opacity(0.78))
+                                .font(EditorialTypography.monoMeta(size: 10, weight: .medium))
+                                .foregroundStyle(Color.white.opacity(0.76))
                                 .lineLimit(1)
                         }
                     }
 
                     Spacer(minLength: 4)
 
-                    if !badges.isEmpty {
-                        KinoRatingBadgeRow(values: Array(badges.prefix(1)), size: 10.5, onPicture: true)
+                    if let rating = primaryRating {
+                        EditorialMonochromeRatingBadge(
+                            value: rating,
+                            theme: glassTheme,
+                            onPicture: true,
+                            fontSize: 9.5
+                        )
                     }
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 11)
                 .padding(.bottom, 9)
             }
             .frame(width: width, height: height)
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(EditorialPalette.innerStroke(for: glassTheme), lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            }
+            .shadow(
+                color: EditorialPalette.ambientShadow(for: glassTheme),
+                radius: glassTheme == .daylight ? 8 : 10,
+                x: 0,
+                y: 4
+            )
         }
         .frame(width: width, alignment: .leading)
-    }
-
-    private func rankBadgeColor(_ rank: Int) -> Color {
-        switch rank {
-        case 1: return Color(hex: 0xD97706)
-        case 2: return Color(hex: 0x9CA3AF)
-        case 3: return Color(hex: 0xB45309)
-        default: return Color.black.opacity(0.68)
-        }
     }
 
     // MARK: - Footer & Loading States
@@ -661,13 +998,13 @@ struct DiscoverView: View {
                     Image(systemName: "slider.horizontal.3")
                     Text("编辑发现页布局")
                 }
-                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(primaryInk)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
+                .padding(.horizontal, 15)
+                .padding(.vertical, 9.5)
                 .background(cardSurface, in: Capsule(style: .continuous))
                 .overlay {
-                    Capsule(style: .continuous).strokeBorder(cardStroke, lineWidth: 0.7)
+                    Capsule(style: .continuous).strokeBorder(cardStroke, lineWidth: 0.6)
                 }
             }
             .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
@@ -681,20 +1018,20 @@ struct DiscoverView: View {
                         Image(systemName: "key.fill")
                         Text("配置 TMDB")
                     }
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
-                    .foregroundStyle(accentPalette.bright)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(accentColor)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
+                    .padding(.vertical, 9.5)
                     .background(cardSurface, in: Capsule(style: .continuous))
                     .overlay {
-                        Capsule(style: .continuous).strokeBorder(cardStroke, lineWidth: 0.7)
+                        Capsule(style: .continuous).strokeBorder(cardStroke, lineWidth: 0.6)
                     }
                 }
                 .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 6)
+        .padding(.top, 4)
     }
 
     private var loadingPlaceholderSection: some View {
@@ -705,7 +1042,7 @@ struct DiscoverView: View {
                 .foregroundStyle(secondaryInk)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 32)
+        .padding(.vertical, 28)
     }
 
     private func errorPlaceholderSection(_ message: String) -> some View {
@@ -726,114 +1063,15 @@ struct DiscoverView: View {
                 }
             }
             .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(accentPalette.primary)
+            .foregroundStyle(accentColor)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 32)
+        .padding(.vertical, 28)
     }
 }
 
-// MARK: - Scroll-Adaptive Floating Top Bar (Zero Parent Re-Render)
-
-private struct DiscoverFloatingTopBar: View {
-    @ObservedObject var headerThreshold: KinoHeroHeaderThreshold
-    let glassTheme: KinoGlassTheme
-    let accentPalette: KinoAccentPalette
-    let hPad: CGFloat
-    let topPadding: CGFloat
-    @Binding var activeMediaFilter: DiscoverMediaType?
-    let onTapFilter: () -> Void
-    let onTapSearch: () -> Void
-
-    private var isScrolledPastHero: Bool {
-        headerThreshold.isScrolledPastHero
-    }
-
-    var body: some View {
-        let onLightPaper = glassTheme == .daylight && isScrolledPastHero
-        let titleColor: Color = onLightPaper ? KinoTheme.Palette.textPrimary : Color(hex: 0xFAF8F4)
-        let iconColor: Color = onLightPaper ? KinoTheme.Palette.textPrimary : Color.white
-
-        HStack(alignment: .center, spacing: 10) {
-            Text("发现")
-                .font(.system(size: 24, weight: .bold))
-                .foregroundStyle(titleColor)
-                .shadow(color: onLightPaper ? .clear : Color.black.opacity(0.45), radius: 8, x: 0, y: 2)
-
-            if let filter = activeMediaFilter {
-                Button {
-                    KinoHaptics.shared.selection()
-                    withAnimation(KinoTheme.Motion.snappy) {
-                        activeMediaFilter = nil
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(filter.displayName)
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9.5, weight: .bold))
-                    }
-                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5.5)
-                    .background(accentPalette.primary.opacity(0.92), in: Capsule(style: .continuous))
-                }
-                .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
-            }
-
-            Spacer()
-
-            HStack(spacing: 2) {
-                Button {
-                    KinoHaptics.shared.tap()
-                    onTapFilter()
-                } label: {
-                    Image(systemName: activeMediaFilter == nil ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
-                        .font(.system(size: 14.5, weight: .semibold))
-                        .foregroundStyle(activeMediaFilter == nil ? iconColor : accentPalette.bright)
-                        .frame(width: 36, height: 32)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
-                .accessibilityLabel("筛选与发现设置")
-
-                Rectangle()
-                    .fill(onLightPaper ? Color(hex: 0x3A2E22).opacity(0.16) : Color.white.opacity(0.22))
-                    .frame(width: 0.6, height: 15)
-
-                Button {
-                    KinoHaptics.shared.tap()
-                    onTapSearch()
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 14.5, weight: .semibold))
-                        .foregroundStyle(iconColor)
-                        .frame(width: 36, height: 32)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
-                .accessibilityLabel("搜索片库")
-            }
-            .padding(3)
-            .kinoLiquidGlass(interactive: true, clear: !onLightPaper, in: Capsule(style: .continuous))
-        }
-        .padding(.horizontal, hPad)
-        .padding(.top, topPadding)
-        .padding(.bottom, isScrolledPastHero ? 10 : 4)
-        .background {
-            if isScrolledPastHero {
-                Rectangle()
-                    .fill(glassTheme == .daylight ? KinoTheme.Palette.canvas.opacity(0.92) : Color(hex: 0x131210).opacity(0.86))
-                    .overlay(alignment: .bottom) {
-                        Rectangle()
-                            .fill(KinoTheme.Palette.hairline)
-                            .frame(height: 0.5)
-                    }
-                    .ignoresSafeArea(edges: .top)
-            }
-        }
-        .animation(.easeOut(duration: 0.18), value: isScrolledPastHero)
-    }
+private extension EditorialPalette {
+    static let darkElevatedHexColor = Color(hex: 0x23201D)
 }
 
 // MARK: - See All Grid View

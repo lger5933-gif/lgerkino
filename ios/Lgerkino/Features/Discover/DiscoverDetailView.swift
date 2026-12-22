@@ -1,12 +1,19 @@
 import SwiftUI
+#if canImport(CoreMotion) && os(iOS)
+import CoreMotion
+#endif
 
 /// Full-bleed cover-painted Discover Detail page with multi-platform rating badges,
 /// season selector, cast carousel, and background silent cross-source aggregation.
 struct DiscoverDetailView: View {
-    @Environment(\.kinoGlassTheme) private var glassTheme
+    @Environment(\.kinoGlassTheme) private var rawGlassTheme
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var container: AppContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.kinoAccentPalette) private var accentPalette
+
+    private var glassTheme: KinoGlassTheme { rawGlassTheme.resolved(for: colorScheme) }
 
     let item: DiscoverItem
 
@@ -25,6 +32,7 @@ struct DiscoverDetailView: View {
 
     @State private var heroPaint: KinoCoverPaint?
     @State private var heroScrollBox = KinoHeroScrollBox()
+    @State private var gyroMotion = EditorialGyroMotionModel()
     @State private var viewportWidth: CGFloat = 393
     @State private var showCompactNavTitle: Bool = false
     @State private var isSynopsisExpanded: Bool = false
@@ -78,6 +86,14 @@ struct DiscoverDetailView: View {
         if let backdrop = metadata?.backdropURL, !backdrop.isEmpty { return backdrop }
         if let poster = metadata?.posterURL, !poster.isEmpty { return poster }
         return item.heroArtworkURL
+    }
+
+    private var effectivePosterURL: String {
+        let metaPoster = metadata?.posterURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !metaPoster.isEmpty { return KinoHeroArtwork.highResPoster(metaPoster) }
+        let itemPoster = item.posterURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !itemPoster.isEmpty { return KinoHeroArtwork.highResPoster(itemPoster) }
+        return effectiveArtworkURL
     }
 
     private var mergedRatings: DiscoverExternalRatings? {
@@ -194,11 +210,24 @@ struct DiscoverDetailView: View {
             await loadSeasonEpisodesIfNeeded()
         }
         .onChange(of: container.activePlaybackRequest != nil) { isPlaying in
-            // Thermal guard: pause background source discovery while fullscreen player is active
+            // Thermal guard: pause background source discovery & gyro updates while fullscreen player is active
             if isPlaying {
                 stopSourceDiscovery()
-            } else if matchedVodSources.isEmpty && !isDiscoveringSources {
-                startSourceDiscovery()
+                gyroMotion.stop()
+            } else {
+                if scenePhase == .active {
+                    gyroMotion.start()
+                }
+                if matchedVodSources.isEmpty && !isDiscoveringSources {
+                    startSourceDiscovery()
+                }
+            }
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active && container.activePlaybackRequest == nil {
+                gyroMotion.start()
+            } else {
+                gyroMotion.stop()
             }
         }
         .onAppear {
@@ -206,11 +235,15 @@ struct DiscoverDetailView: View {
                 didTrackDetailPush = true
                 container.pushDetailView()
             }
+            if scenePhase == .active && container.activePlaybackRequest == nil {
+                gyroMotion.start()
+            }
             if !hasCompletedSourceDiscovery && !isDiscoveringSources && matchedVodSources.isEmpty && matchedBiliTargets.isEmpty {
                 startSourceDiscovery()
             }
         }
         .onDisappear {
+            gyroMotion.stop()
             stopSourceDiscovery()
             if didTrackDetailPush {
                 didTrackDetailPush = false
@@ -223,6 +256,10 @@ struct DiscoverDetailView: View {
 
     private var heroHeader: some View {
         let hPad = KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular)
+        let isRegular = horizontalSizeClass == .regular
+        let posterWidth: CGFloat = isRegular ? 132 : 96
+        let posterHeight: CGFloat = posterWidth * 1.50
+
         return ZStack(alignment: .bottomLeading) {
             DiscoverDetailBackdropWrapper(
                 scrollModel: heroScrollBox.model,
@@ -233,32 +270,46 @@ struct DiscoverDetailView: View {
                 }
             )
 
-            VStack(alignment: .leading, spacing: 10) {
-                KinoClearLogo(
-                    urlString: metadata?.logoURL ?? item.logoURL,
-                    fallbackTitle: effectiveTitle,
-                    maxWidth: 240,
-                    maxHeight: 72,
-                    fallbackSize: horizontalSizeClass == .regular ? 34 : 28,
-                    ink: primaryInk
+            HStack(alignment: .bottom, spacing: isRegular ? 20 : 14) {
+                // Framed poster print with CoreMotion gyroscope-driven foil/specular sheen (isolated 30Hz updates).
+                EditorialGyroPosterCard(
+                    urlString: effectivePosterURL,
+                    motion: gyroMotion,
+                    theme: glassTheme,
+                    width: posterWidth,
+                    height: posterHeight,
+                    cornerRadius: 14,
+                    placeholderIcon: item.mediaType == .anime ? "sparkles.tv" : "film"
                 )
-                .frame(maxWidth: 240, alignment: .leading)
 
-                if let orig = effectiveOriginalTitle, !orig.isEmpty, orig != effectiveTitle {
-                    Text(orig)
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(secondaryInk)
-                        .lineLimit(1)
+                VStack(alignment: .leading, spacing: 9) {
+                    KinoClearLogo(
+                        urlString: metadata?.logoURL ?? item.logoURL,
+                        fallbackTitle: effectiveTitle,
+                        maxWidth: isRegular ? 260 : 210,
+                        maxHeight: isRegular ? 72 : 58,
+                        fallbackSize: isRegular ? 32 : 24,
+                        ink: primaryInk
+                    )
+                    .frame(maxWidth: isRegular ? 260 : 210, alignment: .leading)
+
+                    if let orig = effectiveOriginalTitle, !orig.isEmpty, orig != effectiveTitle {
+                        Text(orig)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(secondaryInk)
+                            .lineLimit(1)
+                    }
+
+                    metadataFactsLine
+
+                    if !allRatings.isEmpty {
+                        KinoRatingBadgeRow(values: allRatings, size: 12, onPicture: true)
+                    }
                 }
-
-                metadataFactsLine
-
-                if !allRatings.isEmpty {
-                    KinoRatingBadgeRow(values: allRatings, size: 12.5, onPicture: true)
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, hPad)
-            .padding(.bottom, 20)
+            .padding(.bottom, 22)
         }
         .frame(height: heroHeight)
     }
@@ -395,11 +446,11 @@ struct DiscoverDetailView: View {
                                     .padding(.vertical, 10)
                                     .background(
                                         RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                            .fill(isDarkCanvas ? Color(hex: 0xF5EFE6).opacity(0.08) : Color(hex: 0xFCFBF7))
+                                            .fill(isDarkCanvas ? Color(hex: EditorialPalette.darkCardHex).opacity(0.88) : Color(hex: EditorialPalette.lightCardHex))
                                     )
                                     .overlay {
                                         RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                            .strokeBorder(primaryInk.opacity(0.14), lineWidth: 0.6)
+                                            .strokeBorder(primaryInk.opacity(0.12), lineWidth: 0.5)
                                     }
                                 }
                                 .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
@@ -428,11 +479,11 @@ struct DiscoverDetailView: View {
                                     .padding(.vertical, 10)
                                     .background(
                                         RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                            .fill(isDarkCanvas ? Color(hex: 0xF5EFE6).opacity(0.08) : Color(hex: 0xFCFBF7))
+                                            .fill(isDarkCanvas ? Color(hex: EditorialPalette.darkCardHex).opacity(0.88) : Color(hex: EditorialPalette.lightCardHex))
                                     )
                                     .overlay {
                                         RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                            .strokeBorder(primaryInk.opacity(0.14), lineWidth: 0.6)
+                                            .strokeBorder(primaryInk.opacity(0.12), lineWidth: 0.5)
                                     }
                                 }
                                 .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
@@ -479,8 +530,12 @@ struct DiscoverDetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(isDarkCanvas ? Color(hex: 0xF5EFE6).opacity(0.07) : Color(hex: 0xFCFBF7))
+                .fill(isDarkCanvas ? Color(hex: EditorialPalette.darkCardHex).opacity(0.86) : Color(hex: EditorialPalette.lightCardHex))
         )
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(primaryInk.opacity(0.08), lineWidth: 0.5)
+        }
     }
 
     // MARK: - Seasons & Episodes
@@ -742,5 +797,242 @@ private struct DiscoverDetailBackdropWrapper: View {
             scrollOffset: scrollModel.clampedOffset,
             onPaintResolved: onPaintResolved
         )
+    }
+}
+
+// MARK: - Module 7: CoreMotion Gyroscope Poster Foil / Specular Sheen
+
+/// Non-isolated CoreMotion bridge so `stop()` is 100% safe to invoke from `deinit`
+/// under Swift 5.10 strict concurrency.
+private final class EditorialGyroPump: @unchecked Sendable {
+    #if canImport(CoreMotion) && os(iOS)
+    private let manager = CMMotionManager()
+    private let queue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "com.lgerkino.editorial.gyro"
+        q.maxConcurrentOperationCount = 1
+        q.qualityOfService = .userInteractive
+        return q
+    }()
+    private let lock = NSLock()
+    private var isRunning: Bool = false
+
+    func start(onSample: @escaping @Sendable (Double, Double) -> Void) {
+        lock.lock()
+        guard !isRunning else {
+            lock.unlock()
+            return
+        }
+        guard manager.isDeviceMotionAvailable else {
+            lock.unlock()
+            return
+        }
+        isRunning = true
+        manager.deviceMotionUpdateInterval = 1.0 / 30.0
+        lock.unlock()
+
+        manager.startDeviceMotionUpdates(to: queue) { motion, _ in
+            guard let attitude = motion?.attitude else { return }
+            onSample(attitude.pitch, attitude.roll)
+        }
+    }
+
+    func stop() {
+        lock.lock()
+        let wasRunning = isRunning
+        isRunning = false
+        lock.unlock()
+        if wasRunning {
+            manager.stopDeviceMotionUpdates()
+        }
+    }
+    #else
+    func start(onSample: @escaping @Sendable (Double, Double) -> Void) {}
+    func stop() {}
+    #endif
+
+    deinit {
+        stop()
+    }
+}
+
+/// Lifecycle-safe, simulator-safe low-pass filtered gyroscope observable.
+/// Held in `@State` by `DiscoverDetailView` and observed ONLY by `EditorialGyroPosterCard`
+/// so 30Hz motion samples never re-render the rest of the detail scroll tree.
+@MainActor
+final class EditorialGyroMotionModel: ObservableObject {
+    @Published private(set) var tiltX: Double = 0
+    @Published private(set) var tiltY: Double = 0
+
+    private let pump = EditorialGyroPump()
+    private var baselinePitch: Double?
+    private var baselineRoll: Double?
+    private var smoothedX: Double = 0
+    private var smoothedY: Double = 0
+    private var active: Bool = false
+
+    func start() {
+        guard !active else { return }
+        active = true
+        baselinePitch = nil
+        baselineRoll = nil
+        pump.start { [weak self] pitch, roll in
+            Task { @MainActor in
+                self?.consume(pitch: pitch, roll: roll)
+            }
+        }
+    }
+
+    func stop() {
+        guard active else { return }
+        active = false
+        pump.stop()
+        baselinePitch = nil
+        baselineRoll = nil
+        smoothedX = 0
+        smoothedY = 0
+        if tiltX != 0 || tiltY != 0 {
+            withAnimation(.easeOut(duration: 0.32)) {
+                tiltX = 0
+                tiltY = 0
+            }
+        }
+    }
+
+    private func consume(pitch: Double, roll: Double) {
+        guard active else { return }
+        if baselinePitch == nil || baselineRoll == nil {
+            baselinePitch = pitch
+            baselineRoll = roll
+            return
+        }
+        let maxTilt = 0.34 // ~19.5 degrees for full sheen travel
+        let rawX = max(-1.0, min(1.0, (roll - (baselineRoll ?? 0)) / maxTilt))
+        let rawY = max(-1.0, min(1.0, (pitch - (baselinePitch ?? 0)) / maxTilt))
+
+        // Gentle exponential smoothing for archival, jitter-free foil shimmer.
+        let alpha = 0.14
+        smoothedX += (rawX - smoothedX) * alpha
+        smoothedY += (rawY - smoothedY) * alpha
+
+        if abs(smoothedX - tiltX) > 0.012 || abs(smoothedY - tiltY) > 0.012 {
+            tiltX = smoothedX
+            tiltY = smoothedY
+        }
+    }
+
+    deinit {
+        pump.stop()
+    }
+}
+
+/// Subtle angled foil / specular sheen overlay driven by `EditorialGyroMotionModel`.
+/// Calm champagne-pearl highlight (zero neon rainbow) that mimics laminated collector print stock.
+struct EditorialGyroPosterSheen: View {
+    let tiltX: Double
+    let tiltY: Double
+    var cornerRadius: CGFloat = 14
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let magnitude = min(1.0, sqrt(tiltX * tiltX + tiltY * tiltY))
+        let startX = 0.18 + tiltX * 0.38
+        let startY = 0.08 + tiltY * 0.32
+        let endX = 0.86 + tiltX * 0.34
+        let endY = 0.92 + tiltY * 0.28
+
+        ZStack {
+            // Diagonal laminated specular band
+            LinearGradient(
+                stops: [
+                    .init(color: Color.white.opacity(0.0), location: 0.0),
+                    .init(color: Color(hex: 0xFAF6EE).opacity(0.07 + magnitude * 0.11), location: 0.42),
+                    .init(color: Color(hex: 0xFFFFFF).opacity(0.11 + magnitude * 0.14), location: 0.50),
+                    .init(color: Color(hex: 0xEDE2CF).opacity(0.05 + magnitude * 0.08), location: 0.58),
+                    .init(color: Color.white.opacity(0.0), location: 1.0)
+                ],
+                startPoint: UnitPoint(x: startX, y: startY),
+                endPoint: UnitPoint(x: endX, y: endY)
+            )
+            .blendMode(.screen)
+
+            // Whisper-soft localized radial catchlight near upper edge
+            RadialGradient(
+                colors: [
+                    Color(hex: 0xFFFDF8).opacity(0.09 + magnitude * 0.09),
+                    Color.clear
+                ],
+                center: UnitPoint(x: 0.5 + tiltX * 0.36, y: 0.28 + tiltY * 0.28),
+                startRadius: 4,
+                endRadius: 96
+            )
+            .blendMode(.softLight)
+        }
+        .clipShape(shape)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Isolated framed poster card observing gyroscope tilt at 30Hz without invalidating the parent view.
+private struct EditorialGyroPosterCard: View {
+    let urlString: String
+    @ObservedObject var motion: EditorialGyroMotionModel
+    let theme: KinoGlassTheme
+    let width: CGFloat
+    let height: CGFloat
+    var cornerRadius: CGFloat = 14
+    var placeholderIcon: String = "film"
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let rotX = -motion.tiltY * 2.8
+        let rotY = motion.tiltX * 2.8
+
+        Group {
+            if !urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                KinoPosterImage(
+                    urlString: urlString,
+                    cornerRadius: cornerRadius,
+                    placeholderIcon: placeholderIcon,
+                    maxPixelSize: 480,
+                    showBorder: false
+                )
+            } else {
+                EditorialGrainPlaceholder(
+                    theme: theme,
+                    icon: placeholderIcon,
+                    cornerRadius: cornerRadius,
+                    showBorder: false
+                )
+            }
+        }
+        .frame(width: width, height: height)
+        .overlay {
+            EditorialGyroPosterSheen(
+                tiltX: motion.tiltX,
+                tiltY: motion.tiltY,
+                cornerRadius: cornerRadius
+            )
+        }
+        .overlay {
+            shape
+                .strokeBorder(EditorialPalette.innerStroke(for: theme), lineWidth: 0.6)
+                .allowsHitTesting(false)
+        }
+        .shadow(
+            color: EditorialPalette.contactShadow(for: theme),
+            radius: 12,
+            x: CGFloat(motion.tiltX * -3.5),
+            y: CGFloat(7.0 + motion.tiltY * -2.0)
+        )
+        .shadow(
+            color: EditorialPalette.ambientShadow(for: theme),
+            radius: 3,
+            x: 0,
+            y: 2
+        )
+        .rotation3DEffect(.degrees(rotX), axis: (x: 1, y: 0, z: 0), perspective: 0.55)
+        .rotation3DEffect(.degrees(rotY), axis: (x: 0, y: 1, z: 0), perspective: 0.55)
     }
 }
