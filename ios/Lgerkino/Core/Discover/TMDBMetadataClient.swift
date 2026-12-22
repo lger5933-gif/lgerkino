@@ -329,12 +329,14 @@ public enum TMDBMetadataClient {
             if a.1 != b.1 { return a.1 < b.1 }
             return a.2 < b.2
         }
-        let resolved = imageURL(
+        guard let resolved = imageURL(
             path: best?["file_path"] as? String,
             size: "w500",
             imageBaseURL: imageBaseURL
-        )
-        return resolved.isEmpty ? nil : resolved
+        ), !resolved.isEmpty else {
+            return nil
+        }
+        return resolved
     }
 
     public static func fetchDetails(
