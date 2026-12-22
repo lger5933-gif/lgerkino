@@ -1,11 +1,122 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
-/// More & Settings Hub (更多) — Houses Cinema/Bilibili quick portals, Cloud/Sync Config,
-/// 6-theme Accent Palette & Glass Theme switcher, 5-slot Dock Customizer, and playback/storage preferences.
+// MARK: - Self-Contained Editorial Passport Tokens & Helpers
+
+private enum PassportPalette {
+    /// Warm rice paper (light) / Obsidian darkroom (dark)
+    static let canvas = KinoDynamicColor.make(dark: 0x0F0E0D, light: 0xF5F1E8)
+    /// Archival ticket surface (light) / Elevated obsidian (dark)
+    static let paper = KinoDynamicColor.make(dark: 0x1A1816, light: 0xFBF9F4)
+    /// Subtle recessed paper tone
+    static let recessed = KinoDynamicColor.make(dark: 0x24211E, light: 0xEDE7DC)
+    /// Unified icon & primary ink: warm charcoal (light) / warm ivory (dark)
+    static let ink = KinoDynamicColor.make(dark: 0xF4F0E8, light: 0x1F1C19)
+    /// Muted ink: warm gray (light) / warm stone (dark)
+    static let inkMuted = KinoDynamicColor.make(dark: 0xA8A095, light: 0x7D756D)
+    /// Faint archival ink
+    static let inkFaint = KinoDynamicColor.make(dark: 0x6F6860, light: 0xA49B91)
+    /// Default soul accent: Cinnabar Terracotta
+    static let cinnabar = KinoDynamicColor.make(dark: 0xDC6B4E, light: 0xB84A32)
+    /// Soft cinnabar tint
+    static let cinnabarWash = KinoDynamicColor.make(dark: 0xDC6B4E, darkOpacity: 0.14, light: 0xB84A32, lightOpacity: 0.08)
+    /// Hairline frame strokes
+    static let hairline = KinoDynamicColor.make(dark: 0xF4F0E8, darkOpacity: 0.10, light: 0x1F1C19, lightOpacity: 0.10)
+    static let hairlineSubtle = KinoDynamicColor.make(dark: 0xF4F0E8, darkOpacity: 0.06, light: 0x1F1C19, lightOpacity: 0.07)
+    static let hairlineStrong = KinoDynamicColor.make(dark: 0xF4F0E8, darkOpacity: 0.18, light: 0x1F1C19, lightOpacity: 0.16)
+    /// Subtle contact shadow for archival ticket
+    static let ticketShadow = KinoDynamicColor.make(dark: 0x000000, darkOpacity: 0.34, light: 0x1F1C19, lightOpacity: 0.06)
+}
+
+private enum PassportType {
+    static func serifTitle(size: CGFloat) -> Font {
+        #if canImport(UIKit)
+        let candidates = ["STSongti-SC-Bold", "Songti SC", "SourceHanSerifSC-SemiBold", "NotoSerifSC-SemiBold"]
+        for name in candidates {
+            if UIFont(name: name, size: size) != nil {
+                return .custom(name, size: size)
+            }
+        }
+        #endif
+        return .system(size: size, weight: .semibold, design: .serif)
+    }
+
+    static func mono(size: CGFloat, weight: Font.Weight = .medium) -> Font {
+        .system(size: size, weight: weight, design: .monospaced).monospacedDigit()
+    }
+}
+
+private struct PassportBackdrop: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            PassportPalette.canvas
+            RadialGradient(
+                colors: [
+                    (colorScheme == .dark
+                        ? Color(hex: 0xDC6B4E, opacity: 0.07)
+                        : Color(hex: 0xB84A32, opacity: 0.03)),
+                    Color.clear
+                ],
+                center: UnitPoint(x: 0.78, y: -0.04),
+                startRadius: 12,
+                endRadius: 420
+            )
+            .allowsHitTesting(false)
+        }
+        .ignoresSafeArea()
+    }
+}
+
+private struct PassportCardModifier: ViewModifier {
+    var cornerRadius: CGFloat = 16
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(PassportPalette.paper)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(PassportPalette.hairline, lineWidth: 0.5)
+            }
+            .shadow(color: PassportPalette.ticketShadow, radius: 6, x: 0, y: 2)
+    }
+}
+
+private extension View {
+    func passportCard(cornerRadius: CGFloat = 16) -> some View {
+        modifier(PassportCardModifier(cornerRadius: cornerRadius))
+    }
+}
+
+private struct PassportDashedRule: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+        return path
+    }
+}
+
+private struct PassportCollageItem: Identifiable {
+    let id: String
+    let urlString: String
+    let placeholderIcon: String
+}
+
+// MARK: - MoreHubView (片源 & 个人策展护照)
+
+/// Sources & Cultural Archive Hub (片源) — Features the Monthly Film & Music Curatorial Passport Card,
+/// Cinema/Bilibili/Music/Cloud portals, Cloud/Sync Config, Theme & Dock Customizer (4/5-slot resilient),
+/// and playback/storage preferences.
 struct MoreHubView: View {
     @EnvironmentObject private var container: AppContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.kinoAccentPalette) private var accentPalette
 
     var popToRootTrigger: Int = 0
 
@@ -38,29 +149,36 @@ struct MoreHubView: View {
 
     private let holdSpeedOptions: [Double] = [1.5, 2.0, 2.5, 3.0]
 
+    private var issueStampText: String {
+        let components = Calendar.current.dateComponents([.year, .month], from: Date())
+        let year = components.year ?? 2026
+        let month = components.month ?? 12
+        return String(format: "ARCHIVE · %04d.%02d", year, month)
+    }
+
     var body: some View {
         NavigationStack(path: $navPath) {
             ScrollView(showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
+                LazyVStack(alignment: .leading, spacing: 20) {
                     header
-                    quickLibraryCards
+                    curatorialPassportCard
                     contentGroup
-                    playbackPreferencesCard
                     managementCard
+                    playbackPreferencesCard
                     appearanceSection
                     dockCustomizerSection
                     storageCard
                 }
                 .frame(maxWidth: 1080, alignment: .leading)
                 .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
-                .padding(.top, 10)
+                .padding(.top, 12)
                 .kinoDockClearance(sidebar: 52, extra: 34)
                 .frame(maxWidth: .infinity)
             }
             .kinoSoftScrollEdge()
             .kinoPageEntrance(offsetY: 8)
             .readViewportWidth($viewportWidth)
-            .background(ObsidianBackdrop(accentIntensity: 0.85))
+            .background(PassportBackdrop())
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .cinema:
@@ -163,26 +281,348 @@ struct MoreHubView: View {
     // MARK: - Header
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("更多")
-                .font(KinoTheme.Typography.pageTitle)
-                .foregroundStyle(KinoTheme.Palette.textPrimary)
-            Text("Lgerkino v\(container.telemetry.appVersion) (\(container.telemetry.buildNumber))")
-                .font(KinoTheme.Typography.telemetry)
-                .foregroundStyle(KinoTheme.Palette.textTertiary)
+        HStack(alignment: .firstTextBaseline) {
+            Text("片源")
+                .font(PassportType.serifTitle(size: 32))
+                .foregroundStyle(PassportPalette.ink)
+            Spacer()
+            Text("v\(container.telemetry.appVersion) · \(container.telemetry.buildNumber)")
+                .font(PassportType.mono(size: 10.5, weight: .regular))
+                .foregroundStyle(PassportPalette.inkFaint)
         }
     }
 
-    // MARK: - Content (one list instead of six portal cards duplicated elsewhere)
+    // MARK: - Monthly Film & Music Curatorial Passport Card
+
+    private var passportCollageItems: [PassportCollageItem] {
+        var result: [PassportCollageItem] = []
+        var seenURLs = Set<String>()
+
+        let musicStore = container.musicCoordinator.store
+        let candidateTracks = musicStore.favoriteTracks + musicStore.historyTracks
+        for track in candidateTracks {
+            guard result.count < 3 else { break }
+            if let url = track.artworkURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !url.isEmpty,
+               seenURLs.insert(url).inserted {
+                result.append(PassportCollageItem(id: "m-\(track.id)", urlString: url, placeholderIcon: "music.note"))
+            }
+        }
+
+        if result.count < 3 {
+            let sortedHistory = container.store.history.sorted { $0.updatedAt > $1.updatedAt }
+            for item in sortedHistory {
+                guard result.count < 3 else { break }
+                let url = item.vodPic.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !url.isEmpty, seenURLs.insert(url).inserted {
+                    result.append(PassportCollageItem(id: "f-\(item.id)", urlString: url, placeholderIcon: "film"))
+                }
+            }
+        }
+
+        return result
+    }
+
+    private var formattedListeningMetric: (value: String, unit: String) {
+        let historyTracks = container.musicCoordinator.store.historyTracks
+        guard !historyTracks.isEmpty else {
+            return ("0", "首听过")
+        }
+        let totalSeconds = historyTracks.reduce(0.0) { partial, track in
+            partial + (track.duration > 0 ? track.duration : 210.0)
+        }
+        let totalMinutes = Int((totalSeconds / 60.0).rounded())
+        if totalMinutes >= 60 {
+            let hours = totalSeconds / 3600.0
+            return (String(format: "%.1f", hours), "小时 · \(historyTracks.count) 首")
+        }
+        return ("\(max(1, totalMinutes))", "分钟 · \(historyTracks.count) 首")
+    }
+
+    private var passportLatestSubtitle: String {
+        if let recentFilm = container.store.history.max(by: { $0.updatedAt < $1.updatedAt }) {
+            return "最近观影 · \(recentFilm.vodName)"
+        }
+        if let recentTrack = container.musicCoordinator.store.historyTracks.first {
+            return "最近聆听 · \(recentTrack.title)"
+        }
+        return "尚未留下本月观影与听歌记录"
+    }
+
+    private var curatorialPassportCard: some View {
+        let collage = passportCollageItems
+        let listenMetric = formattedListeningMetric
+        let watchedCount = container.store.history.count
+        let favCount = container.store.favorites.count
+
+        return VStack(spacing: 0) {
+            // Top archival ticket stamp bar
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(PassportPalette.cinnabar)
+                        .frame(width: 5, height: 5)
+                    Text(issueStampText)
+                        .font(PassportType.mono(size: 10.5, weight: .semibold))
+                        .tracking(0.8)
+                        .foregroundStyle(PassportPalette.ink)
+                }
+
+                Spacer()
+
+                Text("CURATORIAL PASS")
+                    .font(PassportType.mono(size: 9.5, weight: .medium))
+                    .tracking(1.1)
+                    .foregroundStyle(PassportPalette.inkFaint)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+
+            // Dashed archival perforation line with side punch-out notches
+            ZStack {
+                PassportDashedRule()
+                    .stroke(PassportPalette.hairlineStrong, style: StrokeStyle(lineWidth: 0.6, dash: [4, 4]))
+                    .frame(height: 1)
+                    .padding(.horizontal, 14)
+
+                HStack {
+                    Circle()
+                        .fill(PassportPalette.canvas)
+                        .frame(width: 10, height: 10)
+                        .overlay {
+                            Circle().strokeBorder(PassportPalette.hairline, lineWidth: 0.5)
+                        }
+                        .offset(x: -5)
+                    Spacer()
+                    Circle()
+                        .fill(PassportPalette.canvas)
+                        .frame(width: 10, height: 10)
+                        .overlay {
+                            Circle().strokeBorder(PassportPalette.hairline, lineWidth: 0.5)
+                        }
+                        .offset(x: 5)
+                }
+            }
+            .frame(height: 10)
+
+            // Main ticket body: Left album/film collage + Right tabular mono metrics
+            HStack(alignment: .center, spacing: 16) {
+                Button {
+                    KinoHaptics.shared.tap()
+                    showingHistorySheet = true
+                } label: {
+                    passportCollageWall(collage)
+                }
+                .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+                .accessibilityLabel("查看观影足迹")
+
+                VStack(alignment: .leading, spacing: 10) {
+                    // Listening metric
+                    Button {
+                        KinoHaptics.shared.tap()
+                        container.enterMusicMode()
+                    } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(listenMetric.value)
+                                .font(PassportType.mono(size: 20, weight: .semibold))
+                                .foregroundStyle(PassportPalette.ink)
+                            Text(listenMetric.unit)
+                                .font(.system(size: 11, weight: .regular))
+                                .foregroundStyle(PassportPalette.inkMuted)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                            Image(systemName: "waveform")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(PassportPalette.inkFaint)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Rectangle()
+                        .fill(PassportPalette.hairlineSubtle)
+                        .frame(height: 0.5)
+
+                    // Film history & Favorites side-by-side tabular mono metrics
+                    HStack(spacing: 16) {
+                        Button {
+                            KinoHaptics.shared.tap()
+                            showingHistorySheet = true
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(watchedCount)")
+                                    .font(PassportType.mono(size: 18, weight: .semibold))
+                                    .foregroundStyle(PassportPalette.ink)
+                                Text("观影足迹")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(PassportPalette.inkMuted)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Rectangle()
+                            .fill(PassportPalette.hairlineSubtle)
+                            .frame(width: 0.5, height: 28)
+
+                        Button {
+                            KinoHaptics.shared.tap()
+                            showingFavoritesSheet = true
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(favCount)")
+                                    .font(PassportType.mono(size: 18, weight: .semibold))
+                                    .foregroundStyle(favCount > 0 ? PassportPalette.cinnabar : PassportPalette.ink)
+                                Text("收藏档案")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(PassportPalette.inkMuted)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+
+            // Bottom archival stub footer
+            Rectangle()
+                .fill(PassportPalette.hairlineSubtle)
+                .frame(height: 0.5)
+                .padding(.horizontal, 16)
+
+            HStack(spacing: 8) {
+                Text(passportLatestSubtitle)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(PassportPalette.inkMuted)
+                    .lineLimit(1)
+
+                Spacer(minLength: 8)
+
+                Button {
+                    KinoHaptics.shared.tap()
+                    showingHistorySheet = true
+                } label: {
+                    HStack(spacing: 3) {
+                        Text("足迹")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                    }
+                    .foregroundStyle(PassportPalette.cinnabar)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+        }
+        .background {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(PassportPalette.paper)
+        }
+        .overlay {
+            // Double archival ticket frame (outer 0.5pt + inner inset 0.5pt)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(PassportPalette.hairlineStrong, lineWidth: 0.5)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(PassportPalette.hairlineSubtle, lineWidth: 0.5)
+                        .padding(4)
+                }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .shadow(color: PassportPalette.ticketShadow, radius: 8, x: 0, y: 3)
+    }
+
+    /// Overlapping album/film cover collage with a subtle vinyl groove motif peeking behind.
+    private func passportCollageWall(_ items: [PassportCollageItem]) -> some View {
+        ZStack(alignment: .leading) {
+            // Subtle vinyl disc motif peeking from behind right edge
+            ZStack {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [Color(hex: 0x2A2623), Color(hex: 0x151311)],
+                            center: .center,
+                            startRadius: 8,
+                            endRadius: 34
+                        )
+                    )
+                Circle()
+                    .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5)
+                    .padding(7)
+                Circle()
+                    .strokeBorder(Color.white.opacity(0.06), lineWidth: 0.5)
+                    .padding(13)
+                Circle()
+                    .fill(PassportPalette.cinnabar)
+                    .frame(width: 14, height: 14)
+                Circle()
+                    .fill(PassportPalette.paper)
+                    .frame(width: 3.5, height: 3.5)
+            }
+            .frame(width: 66, height: 66)
+            .offset(x: 34, y: 2)
+
+            if items.isEmpty {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(PassportPalette.recessed)
+                    .frame(width: 66, height: 66)
+                    .overlay {
+                        Image(systemName: "opticaldisc")
+                            .font(.system(size: 22, weight: .light))
+                            .foregroundStyle(PassportPalette.inkMuted)
+                    }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(PassportPalette.hairline, lineWidth: 0.5)
+                    }
+            } else {
+                ForEach(Array(items.enumerated().reversed()), id: \.element.id) { index, item in
+                    let offsetX = CGFloat(index) * 14
+                    let offsetY = CGFloat(index) * -3
+                    let rotation = Double(index) * -5.0
+                    KinoPosterImage(
+                        urlString: item.urlString,
+                        cornerRadius: 7,
+                        placeholderIcon: item.placeholderIcon,
+                        maxPixelSize: 200,
+                        showBorder: false
+                    )
+                    .frame(width: 62, height: 62)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(PassportPalette.paper, lineWidth: 1.5)
+                    }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(PassportPalette.hairline, lineWidth: 0.5)
+                    }
+                    .shadow(color: Color.black.opacity(0.14), radius: 4, x: 1, y: 2)
+                    .rotationEffect(.degrees(rotation))
+                    .offset(x: offsetX, y: offsetY)
+                }
+            }
+        }
+        .frame(width: 102, height: 76, alignment: .leading)
+    }
+
+    // MARK: - Content Group
 
     private var contentGroup: some View {
         let siteCount = container.store.mergedSites(includeHidden: false).count
         let offlineCount = OfflineDownloadManager.shared.records.count
         let localMusicCount = container.musicCoordinator.store.localImportedTracks.count
         return VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("内容")
+            sectionTitle("内容馆藏", eyebrow: "COLLECTION")
             VStack(spacing: 0) {
-                settingsButtonRow(icon: "music.note", title: "听歌模式", value: "极简手绘播放器") {
+                settingsButtonRow(icon: "music.note", title: "声乐模式", value: "黑胶播放器") {
                     container.enterMusicMode()
                 }
                 rowDivider
@@ -206,110 +646,150 @@ struct MoreHubView: View {
                     navPath.append(.offlineDownloads)
                 }
             }
-            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.72)
+            .passportCard()
         }
     }
 
-    // MARK: - History & Favorites
+    // MARK: - Sources & Sync
 
-    private var quickLibraryCards: some View {
-        let history = container.store.history.sorted { $0.updatedAt > $1.updatedAt }
-        let recent = Array(history.prefix(4))
-        return HStack(alignment: .top, spacing: 12) {
-            Button {
-                KinoHaptics.shared.tap()
-                showingHistorySheet = true
-            } label: {
-                HStack(spacing: 14) {
-                    posterFan(recent)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("观影足迹")
-                            .font(KinoTheme.Typography.cardTitle)
-                            .foregroundStyle(KinoTheme.Palette.textPrimary)
-                        Text(recent.first.map { "最近 · \($0.vodName)" } ?? "还没有观看记录")
-                            .font(KinoTheme.Typography.meta)
-                            .foregroundStyle(KinoTheme.Palette.textSecondary)
-                            .lineLimit(1)
-                        Text("\(history.count) 部")
-                            .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
-                            .foregroundStyle(accentPalette.bright)
-                    }
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(KinoTheme.Palette.textTertiary)
-                }
-                .padding(14)
-                .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
-                .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.72)
-            }
-            .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
+    private var managementCard: some View {
+        let siteCount = container.store.mergedSites(includeHidden: false).count
+        let mountedCount = container.store.cloudDriveConfig.totalMountedCount
+        let pluginCount = container.store.enabledAngelLivePlugins.count
+        let liveCount = container.store.liveSources.filter(\.enabled).count
 
-            Button {
-                KinoHaptics.shared.tap()
-                showingFavoritesSheet = true
-            } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Image(systemName: "star.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(accentPalette.bright)
-                        .frame(width: 32, height: 32)
-                        .background(accentPalette.glow.opacity(0.9), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    Spacer(minLength: 0)
-                    Text("\(container.store.favorites.count)")
-                        .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    Text("收藏")
-                        .font(KinoTheme.Typography.metaMedium)
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+        return VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("片源与同步", eyebrow: "SOURCES")
+
+            VStack(spacing: 0) {
+                settingsButtonRow(icon: "slider.horizontal.3", title: "配置中心", value: mountedCount > 0 ? "\(mountedCount)" : nil) {
+                    configCenterTab = .cloudDrives
+                    showingConfigCenter = true
                 }
-                .padding(14)
-                .frame(width: 96, height: 112, alignment: .leading)
-                .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.72)
+                rowDivider
+                settingsButtonRow(icon: "server.rack", title: "点播订阅与站点", value: siteCount > 0 ? "\(siteCount)" : nil) {
+                    showingSourceManager = true
+                }
+                rowDivider
+                settingsButtonRow(icon: "puzzlepiece.extension", title: "直播插件", value: pluginCount > 0 ? "\(pluginCount)" : nil) {
+                    showingAngelLiveConfig = true
+                }
+                rowDivider
+                settingsButtonRow(icon: "antenna.radiowaves.left.and.right", title: "IPTV 直播源", value: liveCount > 0 ? "\(liveCount)" : nil) {
+                    showingIPTVManager = true
+                }
+                rowDivider
+                settingsButtonRow(icon: "icloud", title: "iCloud 同步与账号", value: container.iCloudSyncService.accountProfile?.displayName ?? container.iCloudSyncService.activeMode.shortBadge) {
+                    showingSyncCenter = true
+                }
             }
-            .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
+            .passportCard()
         }
     }
 
-    /// Up to four recent posters fanned like a hand of cards.
-    private func posterFan(_ items: [WatchHistoryItem]) -> some View {
-        let step: CGFloat = 16
-        let width: CGFloat = 50 + step * CGFloat(max(0, items.count - 1))
-        return ZStack(alignment: .leading) {
-            if items.isEmpty {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(KinoTheme.Palette.surfaceElevated)
-                    .frame(width: 50, height: 72)
-                    .overlay {
-                        Image(systemName: "film")
-                            .font(.system(size: 16, weight: .light))
-                            .foregroundStyle(KinoTheme.Palette.textTertiary)
+    // MARK: - Playback Preferences
+
+    private var playbackPreferencesCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("播放偏好", eyebrow: "PLAYBACK")
+
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    settingsIcon("hare")
+                    Text("长按倍速")
+                        .font(.system(size: 14))
+                        .foregroundStyle(PassportPalette.ink)
+                    Spacer()
+                    Picker("长按倍速", selection: $container.preferredHoldSpeed) {
+                        ForEach(holdSpeedOptions, id: \.self) { speed in
+                            Text(String(format: "%.1fx", speed)).tag(speed)
+                        }
                     }
+                    .pickerStyle(.menu)
+                    .tint(PassportPalette.cinnabar)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
+
+                rowDivider
+
+                toggleRow(icon: "pip.enter", title: "退后台自动画中画", isOn: $container.autoEnterPiP)
+                rowDivider
+                toggleRow(icon: "forward.end", title: "自动连播下一集", isOn: $container.autoPlayNextEpisode)
+                rowDivider
+                toggleRow(icon: "speedometer", title: "跨集记忆播放倍速", isOn: $container.rememberSpeedAcrossEpisodes)
+                rowDivider
+                toggleRow(icon: "iphone.radiowaves.left.and.right", title: "触感反馈", isOn: $container.hapticsEnabled)
+                rowDivider
+                settingsButtonRow(icon: "captions.bubble", title: "弹幕渲染参数", value: nil) {
+                    showingDanmuConfig = true
+                }
             }
-            ForEach(Array(items.enumerated().reversed()), id: \.element.id) { index, item in
-                KinoPosterImage(urlString: item.vodPic, cornerRadius: 8, placeholderIcon: "film", maxPixelSize: 200)
-                    .frame(width: 50, height: 72)
-                    .shadow(color: Color.black.opacity(0.18), radius: 4, x: 1, y: 2)
-                    .rotationEffect(.degrees(Double(index) * 4))
-                    .offset(x: step * CGFloat(index))
+            .passportCard()
+
+            sectionTitle("画质与补帧", eyebrow: "DISPLAY")
+                .padding(.top, 10)
+
+            VStack(spacing: 0) {
+                toggleRow(icon: "waveform.path.ecg", title: "120Hz ProMotion 高刷", isOn: $container.proMotion120HzEnabled)
+                rowDivider
+                toggleRow(icon: "sparkles.tv", title: "智能补帧（30/60fps 自适应）", isOn: $container.smartFrameInterpolation60FPS)
+                rowDivider
+                toggleRow(icon: "wand.and.stars", title: "原生画质增强 (超分/锐化)", isOn: $container.nativeQualityEnhancement)
+                rowDivider
+                HStack(spacing: 12) {
+                    settingsIcon("sun.max")
+                    Text("SDR 转 HLG HDR")
+                        .font(.system(size: 14))
+                        .foregroundStyle(PassportPalette.ink)
+                    Spacer()
+                    Picker(
+                        "SDR 转 HLG HDR",
+                        selection: Binding<VideoHDRStrength?>(
+                            get: { container.sdrToHDREnabled ? container.hdrEnhancementStrength : nil },
+                            set: { chosen in
+                                if let chosen {
+                                    container.hdrEnhancementStrength = chosen
+                                    container.sdrToHDREnabled = true
+                                } else {
+                                    container.sdrToHDREnabled = false
+                                }
+                            }
+                        )
+                    ) {
+                        Text("关闭").tag(VideoHDRStrength?.none)
+                        ForEach(VideoHDRStrength.allCases) { strength in
+                            Text("强度 · \(strength.title)").tag(Optional(strength))
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .tint(PassportPalette.cinnabar)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
             }
+            .passportCard()
+
+            Text("轻量补帧：24fps 补到 30fps（约等于 1.25 倍速的流畅度），只合成一半的帧，更省电不发热。需 iOS 26 及以上的受支持设备，建议同时关闭 SDR 转 HDR。")
+                .font(.system(size: 11.5))
+                .foregroundStyle(PassportPalette.inkFaint)
+                .padding(.horizontal, 4)
         }
-        .frame(width: width, height: 84, alignment: .leading)
     }
 
     // MARK: - Appearance
 
     private var appearanceSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("外观")
+            sectionTitle("外观", eyebrow: "APPEARANCE")
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
                     settingsIcon("circle.lefthalf.filled")
-                    Text("玻璃风格")
-                        .font(KinoTheme.Typography.body)
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    Text("界面材质")
+                        .font(.system(size: 14))
+                        .foregroundStyle(PassportPalette.ink)
                     Spacer(minLength: 8)
-                    Picker("玻璃风格", selection: Binding<KinoGlassTheme>(
+                    Picker("界面材质", selection: Binding<KinoGlassTheme>(
                         get: { container.glassTheme },
                         set: { theme in
                             KinoHaptics.shared.selection()
@@ -333,8 +813,8 @@ struct MoreHubView: View {
                 HStack(spacing: 12) {
                     settingsIcon("paintpalette")
                     Text("主题色")
-                        .font(KinoTheme.Typography.body)
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        .font(.system(size: 14))
+                        .foregroundStyle(PassportPalette.ink)
                     Spacer(minLength: 8)
                     HStack(spacing: 8) {
                         ForEach(KinoAccentPalette.allCases) { palette in
@@ -353,11 +833,11 @@ struct MoreHubView: View {
                                             endPoint: .bottomTrailing
                                         )
                                     )
-                                    .frame(width: 20, height: 20)
+                                    .frame(width: 19, height: 19)
                                     .padding(3)
                                     .overlay {
                                         Circle()
-                                            .strokeBorder(isSelected ? Color.white.opacity(0.92) : Color.clear, lineWidth: 1.6)
+                                            .strokeBorder(isSelected ? PassportPalette.ink : Color.clear, lineWidth: 1.4)
                                     }
                                     .contentShape(Circle())
                             }
@@ -369,31 +849,31 @@ struct MoreHubView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
             }
-            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.72)
+            .passportCard()
         }
     }
 
-    // MARK: - Navigation (startup page + 5-slot dock)
+    // MARK: - Navigation (startup page + resilient 4/5-slot dock customizer)
 
     private var dockCustomizerSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                sectionTitle("导航")
+            HStack(alignment: .firstTextBaseline) {
+                sectionTitle("导航", eyebrow: "NAVIGATION")
                 Spacer()
                 Button("恢复默认底栏") {
                     KinoHaptics.shared.tap()
                     container.resetDockTabs()
                 }
-                .font(KinoTheme.Typography.metaMedium)
-                .foregroundStyle(accentPalette.bright)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(PassportPalette.cinnabar)
             }
 
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
                     settingsIcon("house")
                     Text("启动页面")
-                        .font(KinoTheme.Typography.body)
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        .font(.system(size: 14))
+                        .foregroundStyle(PassportPalette.ink)
                     Spacer()
                     Picker("启动页面", selection: Binding<AppTab>(
                         get: { container.startupTab },
@@ -404,7 +884,7 @@ struct MoreHubView: View {
                         }
                     }
                     .pickerStyle(.menu)
-                    .tint(accentPalette.bright)
+                    .tint(PassportPalette.cinnabar)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
@@ -424,180 +904,51 @@ struct MoreHubView: View {
                         } label: {
                             VStack(spacing: 5) {
                                 Image(systemName: tab.selectedSystemImage)
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(accentPalette.bright)
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(PassportPalette.ink)
                                 Text(tab.title)
                                     .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                                    .foregroundStyle(PassportPalette.inkMuted)
                                     .lineLimit(1)
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
-                            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .background(PassportPalette.recessed.opacity(0.65), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(PassportPalette.hairline, lineWidth: 0.5)
+                            }
                         }
                     }
                 }
                 .padding(12)
 
-                Text("点按底栏任一位置，可替换为其他页面")
-                    .font(KinoTheme.Typography.meta)
-                    .foregroundStyle(KinoTheme.Palette.textTertiary)
+                Text("点按底栏任一位置，可替换为其他页面（当前 \(container.dockTabs.count) 槽位）")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(PassportPalette.inkFaint)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16)
                     .padding(.bottom, 12)
             }
-            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.72)
-        }
-    }
-
-    // MARK: - Sources & Configuration
-
-    private var managementCard: some View {
-        let siteCount = container.store.mergedSites(includeHidden: false).count
-        let mountedCount = container.store.cloudDriveConfig.totalMountedCount
-        let pluginCount = container.store.enabledAngelLivePlugins.count
-        let liveCount = container.store.liveSources.filter(\.enabled).count
-
-        return VStack(alignment: .leading, spacing: 12) {
-            Text("片源与同步")
-                .font(KinoTheme.Typography.sectionTitle)
-                .foregroundStyle(KinoTheme.Palette.textPrimary)
-
-            VStack(spacing: 0) {
-                settingsButtonRow(icon: "slider.horizontal.3", title: "配置中心", value: mountedCount > 0 ? "\(mountedCount)" : nil) {
-                    configCenterTab = .cloudDrives
-                    showingConfigCenter = true
-                }
-                rowDivider
-                settingsButtonRow(icon: "server.rack", title: "点播订阅与站点", value: siteCount > 0 ? "\(siteCount)" : nil) {
-                    showingSourceManager = true
-                }
-                rowDivider
-                settingsButtonRow(icon: "puzzlepiece.extension", title: "直播插件", value: pluginCount > 0 ? "\(pluginCount)" : nil) {
-                    showingAngelLiveConfig = true
-                }
-                rowDivider
-                settingsButtonRow(icon: "antenna.radiowaves.left.and.right", title: "IPTV 直播源", value: liveCount > 0 ? "\(liveCount)" : nil) {
-                    showingIPTVManager = true
-                }
-                rowDivider
-                settingsButtonRow(icon: "icloud.fill", title: "iCloud 同步与账号", value: container.iCloudSyncService.accountProfile?.displayName ?? container.iCloudSyncService.activeMode.shortBadge) {
-                    showingSyncCenter = true
-                }
-            }
-            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.72)
-        }
-    }
-
-    // MARK: - Playback Preferences
-
-    private var playbackPreferencesCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("播放偏好")
-                .font(KinoTheme.Typography.sectionTitle)
-                .foregroundStyle(KinoTheme.Palette.textPrimary)
-
-            VStack(spacing: 0) {
-                HStack(spacing: 12) {
-                    settingsIcon("hare")
-                    Text("长按倍速")
-                        .font(KinoTheme.Typography.body)
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    Spacer()
-                    Picker("长按倍速", selection: $container.preferredHoldSpeed) {
-                        ForEach(holdSpeedOptions, id: \.self) { speed in
-                            Text(String(format: "%.1fx", speed)).tag(speed)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .tint(accentPalette.bright)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-
-                rowDivider
-
-                toggleRow(icon: "pip.enter", title: "退后台自动画中画", isOn: $container.autoEnterPiP)
-                rowDivider
-                toggleRow(icon: "forward.end.fill", title: "自动连播下一集", isOn: $container.autoPlayNextEpisode)
-                rowDivider
-                toggleRow(icon: "speedometer", title: "跨集记忆播放倍速", isOn: $container.rememberSpeedAcrossEpisodes)
-                rowDivider
-                toggleRow(icon: "iphone.radiowaves.left.and.right", title: "触感反馈", isOn: $container.hapticsEnabled)
-                rowDivider
-                settingsButtonRow(icon: "captions.bubble", title: "弹幕渲染参数", value: nil) {
-                    showingDanmuConfig = true
-                }
-            }
-            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.72)
-
-            sectionTitle("画质与补帧")
-                .padding(.top, 10)
-
-            VStack(spacing: 0) {
-                toggleRow(icon: "waveform.path.ecg", title: "120Hz ProMotion 高刷", isOn: $container.proMotion120HzEnabled)
-                rowDivider
-                toggleRow(icon: "sparkles.tv", title: "智能补帧（30/60fps 自适应）", isOn: $container.smartFrameInterpolation60FPS)
-                rowDivider
-                toggleRow(icon: "wand.and.stars", title: "原生画质增强 (超分/锐化)", isOn: $container.nativeQualityEnhancement)
-                rowDivider
-                HStack(spacing: 12) {
-                    settingsIcon("sun.max.fill")
-                    Text("SDR 转 HLG HDR")
-                        .font(KinoTheme.Typography.body)
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    Spacer()
-                    Picker(
-                        "SDR 转 HLG HDR",
-                        selection: Binding<VideoHDRStrength?>(
-                            get: { container.sdrToHDREnabled ? container.hdrEnhancementStrength : nil },
-                            set: { chosen in
-                                if let chosen {
-                                    container.hdrEnhancementStrength = chosen
-                                    container.sdrToHDREnabled = true
-                                } else {
-                                    container.sdrToHDREnabled = false
-                                }
-                            }
-                        )
-                    ) {
-                        Text("关闭").tag(VideoHDRStrength?.none)
-                        ForEach(VideoHDRStrength.allCases) { strength in
-                            Text("强度 · \(strength.title)").tag(Optional(strength))
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .tint(accentPalette.bright)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-            }
-            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.72)
-
-            Text("轻量补帧：24fps 补到 30fps（约等于 1.25 倍速的流畅度），只合成一半的帧，更省电不发热。需 iOS 26 及以上的受支持设备，建议同时关闭 SDR 转 HDR。")
-                .font(KinoTheme.Typography.meta)
-                .foregroundStyle(KinoTheme.Palette.textTertiary)
-                .padding(.horizontal, 4)
+            .passportCard()
         }
     }
 
     // MARK: - Storage & Cache
 
     private var storageCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("存储与缓存")
-                .font(KinoTheme.Typography.sectionTitle)
-                .foregroundStyle(KinoTheme.Palette.textPrimary)
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("存储与缓存", eyebrow: "STORAGE")
 
             HStack(spacing: 12) {
                 settingsIcon("internaldrive")
                 VStack(alignment: .leading, spacing: 2) {
                     Text("海报与流媒体缓存")
-                        .font(KinoTheme.Typography.body)
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        .font(.system(size: 14))
+                        .foregroundStyle(PassportPalette.ink)
                     Text(cacheCleaned ? "已清理" : "磁盘占用 \(cacheSizeLabel)")
-                        .font(KinoTheme.Typography.meta)
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        .font(PassportType.mono(size: 11, weight: .regular))
+                        .foregroundStyle(PassportPalette.inkMuted)
                 }
                 Spacer()
                 Button {
@@ -607,25 +958,32 @@ struct MoreHubView: View {
                     cacheCleaned = true
                 } label: {
                     Text("一键清理")
-                        .font(KinoTheme.Typography.metaMedium)
-                        .foregroundStyle(.white)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color(hex: 0xFBF9F4))
                         .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(accentPalette.primary.opacity(0.85), in: Capsule(style: .continuous))
+                        .padding(.vertical, 7.5)
+                        .background(PassportPalette.cinnabar, in: Capsule(style: .continuous))
                 }
                 .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
             }
             .padding(16)
-            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.72)
+            .passportCard()
         }
     }
 
-    // MARK: - Shared Row Helpers
+    // MARK: - Shared Editorial Row Helpers (Monochromatic Warm-Charcoal Icons)
 
-    private func sectionTitle(_ text: String) -> some View {
-        Text(text)
-            .font(KinoTheme.Typography.sectionTitle)
-            .foregroundStyle(KinoTheme.Palette.textPrimary)
+    private func sectionTitle(_ text: String, eyebrow: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(text)
+                .font(.system(size: 15.5, weight: .semibold))
+                .foregroundStyle(PassportPalette.ink)
+            Text(eyebrow)
+                .font(PassportType.mono(size: 9.5, weight: .medium))
+                .tracking(1.0)
+                .foregroundStyle(PassportPalette.inkFaint)
+        }
+        .padding(.horizontal, 2)
     }
 
     private func settingsButtonRow(icon: String, title: String, value: String?, action: @escaping () -> Void) -> some View {
@@ -636,17 +994,18 @@ struct MoreHubView: View {
             HStack(spacing: 12) {
                 settingsIcon(icon)
                 Text(title)
-                    .font(KinoTheme.Typography.body)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    .font(.system(size: 14))
+                    .foregroundStyle(PassportPalette.ink)
                 Spacer()
                 if let value {
                     Text(value)
-                        .font(KinoTheme.Typography.telemetry)
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        .font(PassportType.mono(size: 11, weight: .regular))
+                        .foregroundStyle(PassportPalette.inkMuted)
+                        .lineLimit(1)
                 }
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(KinoTheme.Palette.textTertiary)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(PassportPalette.inkFaint)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 13)
@@ -659,29 +1018,29 @@ struct MoreHubView: View {
         HStack(spacing: 12) {
             settingsIcon(icon)
             Text(title)
-                .font(KinoTheme.Typography.body)
-                .foregroundStyle(KinoTheme.Palette.textPrimary)
+                .font(.system(size: 14))
+                .foregroundStyle(PassportPalette.ink)
             Spacer()
             Toggle("", isOn: isOn)
                 .labelsHidden()
-                .tint(accentPalette.primary)
+                .tint(PassportPalette.cinnabar)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
     }
 
+    /// Quiet luxury monochromatic icon — NO rainbow or filled accent square background.
     private func settingsIcon(_ systemName: String) -> some View {
         Image(systemName: systemName)
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(accentPalette.bright)
-            .frame(width: 28, height: 28)
-            .background(accentPalette.glow.opacity(0.8), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .font(.system(size: 14.5, weight: .regular))
+            .foregroundStyle(PassportPalette.ink.opacity(0.82))
+            .frame(width: 24, height: 24, alignment: .center)
     }
 
     private var rowDivider: some View {
         Rectangle()
-            .fill(KinoTheme.Palette.hairlineSubtle)
+            .fill(PassportPalette.hairlineSubtle)
             .frame(height: 0.5)
-            .padding(.leading, 56)
+            .padding(.leading, 52)
     }
 }

@@ -1,16 +1,198 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
-/// Live Center (直播):
-/// 1. Following (关注) — Cross-platform followed streamers with platform filter, live status refresh, and 1-tap watch.
-/// 2. Platforms (平台) — Angel Live platform plugins (Bilibili / Douyin / Douyu / Huya) with 1-tap follow on cards.
-/// 3. IPTV (IPTV) — M3U / M3U8 / TVBox TXT channels with favorites & EPG.
+// MARK: - Self-Contained Editorial Live Tokens & Helpers
+
+private enum LiveEditorialPalette {
+    /// Warm rice paper (light) / Obsidian darkroom (dark)
+    static let canvas = KinoDynamicColor.make(dark: 0x0F0E0D, light: 0xF5F1E8)
+    /// Archival ivory mat surface (light) / Elevated obsidian (dark)
+    static let matSurface = KinoDynamicColor.make(dark: 0x1A1816, light: 0xFBF9F4)
+    /// Recessed warm fill for subtle chips & skeletons
+    static let recessed = KinoDynamicColor.make(dark: 0x24211E, light: 0xEDE7DC)
+    /// Unified icon & primary ink: warm charcoal (light) / warm ivory (dark)
+    static let ink = KinoDynamicColor.make(dark: 0xF4F0E8, light: 0x1F1C19)
+    /// Muted ink: warm gray (light) / warm stone (dark)
+    static let inkMuted = KinoDynamicColor.make(dark: 0xA8A095, light: 0x7D756D)
+    /// Faint ink for placeholders & disabled states
+    static let inkFaint = KinoDynamicColor.make(dark: 0x6F6860, light: 0xA49B91)
+    /// Default soul accent: Cinnabar Terracotta
+    static let cinnabar = KinoDynamicColor.make(dark: 0xDC6B4E, light: 0xB84A32)
+    /// Soft cinnabar wash for micro-capsules
+    static let cinnabarWash = KinoDynamicColor.make(dark: 0xDC6B4E, darkOpacity: 0.16, light: 0xB84A32, lightOpacity: 0.10)
+    /// Subtle cinnabar stroke
+    static let cinnabarStroke = KinoDynamicColor.make(dark: 0xDC6B4E, darkOpacity: 0.36, light: 0xB84A32, lightOpacity: 0.28)
+    /// Crisp 0.5pt editorial hairline
+    static let hairline = KinoDynamicColor.make(dark: 0xF4F0E8, darkOpacity: 0.10, light: 0x1F1C19, lightOpacity: 0.10)
+    /// Stronger hairline for active outlines
+    static let hairlineStrong = KinoDynamicColor.make(dark: 0xF4F0E8, darkOpacity: 0.20, light: 0x1F1C19, lightOpacity: 0.18)
+    /// Subtle mat contact shadow
+    static let matShadow = KinoDynamicColor.make(dark: 0x000000, darkOpacity: 0.32, light: 0x1F1C19, lightOpacity: 0.06)
+    /// Matte charcoal badge scrim over thumbnails
+    static let badgeScrim = Color(hex: 0x141210, opacity: 0.68)
+    /// Restrained online dot
+    static let onlineMoss = Color(hex: 0x5BA37E)
+}
+
+private enum LiveEditorialType {
+    static func serifTitle(size: CGFloat) -> Font {
+        #if canImport(UIKit)
+        let candidates = ["STSongti-SC-Bold", "Songti SC", "SourceHanSerifSC-SemiBold", "NotoSerifSC-SemiBold"]
+        for name in candidates {
+            if UIFont(name: name, size: size) != nil {
+                return .custom(name, size: size)
+            }
+        }
+        #endif
+        return .system(size: size, weight: .semibold, design: .serif)
+    }
+
+    static func monoMeta(size: CGFloat, weight: Font.Weight = .medium) -> Font {
+        .system(size: size, weight: weight, design: .monospaced).monospacedDigit()
+    }
+}
+
+private enum LiveEditorialFormat {
+    /// Formats raw viewer counts like "662341", "12500", "66.2万", "1.2K", "66.20万" into crisp short strings ("66.2万", "65.1万").
+    static func viewerCount(_ raw: String?) -> String {
+        guard let raw else { return "" }
+        let cleaned = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: "")
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "人观看", with: "")
+            .replacingOccurrences(of: "人气", with: "")
+            .replacingOccurrences(of: "热度", with: "")
+            .replacingOccurrences(of: "人", with: "")
+
+        guard !cleaned.isEmpty else { return "" }
+
+        if cleaned.hasSuffix("亿") {
+            let numPart = String(cleaned.dropLast())
+            if let value = Double(numPart) {
+                return compactUnit(value, unit: "亿")
+            }
+            return cleaned
+        }
+
+        if cleaned.hasSuffix("万") {
+            let numPart = String(cleaned.dropLast())
+            if let value = Double(numPart) {
+                return compactUnit(value, unit: "万")
+            }
+            return cleaned
+        }
+
+        let upper = cleaned.uppercased()
+        if upper.hasSuffix("M"), let value = Double(String(upper.dropLast())) {
+            return compactUnit(value * 100.0, unit: "万")
+        }
+        if upper.hasSuffix("K"), let value = Double(String(upper.dropLast())) {
+            let count = value * 1_000.0
+            return count >= 10_000 ? compactUnit(count / 10_000.0, unit: "万") : "\(Int(count.rounded()))"
+        }
+
+        if let value = Double(cleaned) {
+            if value >= 100_000_000 {
+                return compactUnit(value / 100_000_000.0, unit: "亿")
+            } else if value >= 10_000 {
+                return compactUnit(value / 10_000.0, unit: "万")
+            } else if value >= 0 {
+                return "\(Int(value.rounded()))"
+            }
+        }
+
+        return cleaned
+    }
+
+    private static func compactUnit(_ value: Double, unit: String) -> String {
+        let rounded = (value * 10.0).rounded() / 10.0
+        if rounded == rounded.rounded() && rounded >= 100 {
+            return "\(Int(rounded))\(unit)"
+        }
+        let formatted = String(format: "%.1f", rounded)
+        if formatted.hasSuffix(".0") {
+            return "\(String(formatted.dropLast(2)))\(unit)"
+        }
+        return "\(formatted)\(unit)"
+    }
+}
+
+private struct LiveEditorialBackdrop: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            LiveEditorialPalette.canvas
+            RadialGradient(
+                colors: [
+                    (colorScheme == .dark
+                        ? Color(hex: 0xDC6B4E, opacity: 0.08)
+                        : Color(hex: 0xB84A32, opacity: 0.035)),
+                    Color.clear
+                ],
+                center: UnitPoint(x: 0.22, y: -0.05),
+                startRadius: 10,
+                endRadius: 420
+            )
+            .allowsHitTesting(false)
+        }
+        .ignoresSafeArea()
+    }
+}
+
+private struct LiveMattedFrame<Content: View>: View {
+    let cornerRadius: CGFloat
+    let innerCornerRadius: CGFloat
+    let isHighlighted: Bool
+    @ViewBuilder let content: () -> Content
+
+    init(
+        cornerRadius: CGFloat = 10,
+        innerCornerRadius: CGFloat = 6,
+        isHighlighted: Bool = false,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.cornerRadius = cornerRadius
+        self.innerCornerRadius = innerCornerRadius
+        self.isHighlighted = isHighlighted
+        self.content = content
+    }
+
+    var body: some View {
+        content()
+            .clipShape(RoundedRectangle(cornerRadius: innerCornerRadius, style: .continuous))
+            .padding(4)
+            .background {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(LiveEditorialPalette.matSurface)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(
+                        isHighlighted ? LiveEditorialPalette.cinnabarStroke : LiveEditorialPalette.hairline,
+                        lineWidth: isHighlighted ? 0.75 : 0.5
+                    )
+            }
+            .shadow(color: LiveEditorialPalette.matShadow, radius: 6, x: 0, y: 2)
+    }
+}
+
+// MARK: - LiveView
+
+/// Live Center (直播) — Editorial 2.5-layer compression:
+/// Layer 1: Serif title + micro-buttons (expandable search & plugin/IPTV config).
+/// Layer 2: Lightweight cinnabar underline tab strip (关注 / 平台广场 / IPTV).
+/// Layer 2.5: Single-line Smart Tuner Bar (platform/source Menu dropdown + horizontal categories with sub-category Menus).
 struct LiveView: View {
     @EnvironmentObject private var container: AppContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     enum LiveMode: String, CaseIterable, Identifiable {
         case following = "关注"
-        case platforms = "平台"
+        case platforms = "平台广场"
         case iptv = "IPTV"
         var id: String { rawValue }
     }
@@ -21,6 +203,7 @@ struct LiveView: View {
     @State private var selectedFollowPlatform: String = "__ALL__"
     @State private var followLiveStatus: [String: Bool] = [:]
     @State private var isRefreshingFollowed: Bool = false
+    @State private var followSearchKeyword: String = ""
 
     // Angel Live state
     @State private var selectedPluginKey: String = ""
@@ -47,6 +230,10 @@ struct LiveView: View {
     @State private var iptvSearchKeyword: String = ""
     @State private var iptvError: String?
 
+    // Expandable search bar
+    @State private var isSearchExpanded: Bool = false
+    @FocusState private var isSearchFieldFocused: Bool
+
     // Sheets
     @State private var showingAngelConfig: Bool = false
     @State private var showingIPTVManager: Bool = false
@@ -54,10 +241,7 @@ struct LiveView: View {
     @State private var viewportWidth: CGFloat = 393
     @State private var didSelectInitialMode: Bool = false
 
-    @Namespace private var modeNamespace
-    @Namespace private var platformNamespace
-    @Namespace private var followPlatformNamespace
-    @Namespace private var groupNamespace
+    @Namespace private var modeUnderlineNamespace
 
     private var enabledPlugins: [AngelLivePluginMeta] {
         container.store.enabledAngelLivePlugins
@@ -71,6 +255,10 @@ struct LiveView: View {
         container.store.liveSources.filter(\.enabled)
     }
 
+    private var activeIPTVSource: LiveSourceItem? {
+        enabledIPTVSources.first { $0.id == selectedIPTVSourceId } ?? enabledIPTVSources.first
+    }
+
     private var followedStreamers: [FollowedLiveStreamer] {
         container.store.followedLiveStreamers
     }
@@ -82,7 +270,7 @@ struct LiveView: View {
     private var roomGridColumns: [GridItem] {
         let hPad = KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular)
         let count = KinoLayoutMetrics.wideCardColumnCount(forWidth: max(280, viewportWidth - hPad * 2))
-        return KinoLayoutMetrics.gridColumns(count: count, spacing: 12)
+        return KinoLayoutMetrics.gridColumns(count: count, spacing: 14)
     }
 
     private var iptvGridColumns: [GridItem] {
@@ -91,11 +279,23 @@ struct LiveView: View {
         return KinoLayoutMetrics.gridColumns(count: count, spacing: 10)
     }
 
+    private var shouldShowSearchBar: Bool {
+        if isSearchExpanded { return true }
+        switch mode {
+        case .following:
+            return !followSearchKeyword.isEmpty
+        case .platforms:
+            return isAngelSearchActive || !angelSearchKeyword.isEmpty
+        case .iptv:
+            return !iptvSearchKeyword.isEmpty
+        }
+    }
+
     var body: some View {
         ZStack {
             ScrollView(showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
-                    headerAndModeSwitcher
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    editorialChromeHeader
 
                     switch mode {
                     case .following:
@@ -107,8 +307,8 @@ struct LiveView: View {
                     }
                 }
                 .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
-                .padding(.top, 10)
-                .kinoDockClearance(sidebar: 52, extra: 26)
+                .padding(.top, 12)
+                .kinoDockClearance(sidebar: 52, extra: 28)
             }
             .kinoSoftScrollEdge()
             .kinoPageEntrance(offsetY: 8)
@@ -128,22 +328,26 @@ struct LiveView: View {
                     }
                 }.value
             }
-            .background(ObsidianBackdrop(accentIntensity: 0.78))
+            .background(LiveEditorialBackdrop())
 
             if let resolvingTitle = resolvingRoomTitle {
                 VStack {
                     Spacer()
                     HStack(spacing: 10) {
                         KinoIrisLoader()
-                            .tint(KinoTheme.Palette.amber)
+                            .tint(LiveEditorialPalette.cinnabar)
                         Text("正在进入「\(resolvingTitle)」…")
                             .font(KinoTheme.Typography.metaMedium)
-                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                            .foregroundStyle(LiveEditorialPalette.ink)
                             .lineLimit(1)
                     }
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.84, highlighted: true)
+                    .padding(.vertical, 11)
+                    .background(LiveEditorialPalette.matSurface, in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(LiveEditorialPalette.cinnabarStroke, lineWidth: 0.7)
+                    }
+                    .shadow(color: LiveEditorialPalette.matShadow, radius: 10, x: 0, y: 4)
                     .padding(.bottom, horizontalSizeClass == .regular ? 34 : 114)
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -201,99 +405,254 @@ struct LiveView: View {
         }
     }
 
-    // MARK: - Minimal Header & Mode Switcher
+    // MARK: - Layer 1 + Layer 2: Editorial Header & Underline Tab Strip
 
-    private var headerAndModeSwitcher: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
+    private var editorialChromeHeader: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            // Layer 1: Serif Title + Micro-Buttons
+            HStack(alignment: .center, spacing: 8) {
                 Text("直播")
-                    .font(KinoTheme.Typography.pageTitle)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    .font(LiveEditorialType.serifTitle(size: 32))
+                    .foregroundStyle(LiveEditorialPalette.ink)
 
-                Spacer(minLength: 6)
+                Spacer(minLength: 8)
 
                 if mode == .following && !followedStreamers.isEmpty {
-                    Button {
-                        KinoHaptics.shared.tap()
+                    editorialMicroButton(
+                        isLoading: isRefreshingFollowed,
+                        systemImage: "arrow.clockwise",
+                        accessibilityLabel: "刷新开播状态"
+                    ) {
                         Task { await refreshFollowedLiveStatuses() }
-                    } label: {
-                        Group {
-                            if isRefreshingFollowed {
-                                KinoIrisLoader()
-                                    .scaleEffect(0.7)
-                                    .tint(KinoTheme.Palette.amber)
-                            } else {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(KinoTheme.Palette.amberBright)
-                            }
-                        }
-                        .frame(width: 34, height: 34)
-                        .kinoGlassCard(cornerRadius: 17, tintOpacity: 0.65)
                     }
-                    .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
                 }
 
-                Button {
-                    KinoHaptics.shared.tap()
+                editorialMicroButton(
+                    systemImage: isSearchExpanded ? "xmark" : "magnifyingglass",
+                    isActive: shouldShowSearchBar,
+                    accessibilityLabel: isSearchExpanded ? "收起搜索" : "搜索直播"
+                ) {
+                    toggleSearchBar()
+                }
+
+                editorialMicroButton(
+                    systemImage: mode == .iptv ? "antenna.radiowaves.left.and.right" : "slider.horizontal.3",
+                    accessibilityLabel: mode == .iptv ? "管理 IPTV 直播源" : "配置直播插件"
+                ) {
                     if mode == .iptv {
                         showingIPTVManager = true
                     } else {
                         showingAngelConfig = true
                     }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: mode == .iptv ? "antenna.radiowaves.left.and.right" : "slider.horizontal.3")
-                            .font(.system(size: 12.5, weight: .semibold))
-                        Text(mode == .iptv ? "直播源" : "插件")
-                            .font(KinoTheme.Typography.metaMedium)
-                    }
-                    .foregroundStyle(KinoTheme.Palette.amberBright)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.68, highlighted: true, liveBlur: false)
                 }
-                .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
             }
 
-            HStack(spacing: 4) {
-                ForEach(LiveMode.allCases) { item in
-                    let isSelected = mode == item
-                    Button {
-                        KinoHaptics.shared.selection()
-                        withAnimation(KinoTheme.Motion.pillGlide) {
-                            mode = item
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Text(item.rawValue)
-                                .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
-                            if item == .following && !followedStreamers.isEmpty {
-                                Text("\(followedStreamers.count)")
-                                    .font(KinoTheme.Typography.micro.monospacedDigit())
-                                    .foregroundStyle(isSelected ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textTertiary)
+            // Expandable Search Bar (hidden by default so Layer 1 stays quiet)
+            if shouldShowSearchBar {
+                expandableSearchBar
+                    .transition(.asymmetric(
+                        insertion: .opacity.combined(with: .move(edge: .top)),
+                        removal: .opacity
+                    ))
+            }
+
+            // Layer 2: Single-line Cinnabar Underline Tab Strip
+            VStack(spacing: 0) {
+                HStack(spacing: 24) {
+                    ForEach(LiveMode.allCases) { item in
+                        let isSelected = mode == item
+                        Button {
+                            KinoHaptics.shared.selection()
+                            withAnimation(KinoTheme.Motion.pillGlide) {
+                                mode = item
                             }
-                        }
-                        .foregroundStyle(isSelected ? KinoTheme.Palette.textPrimary : KinoTheme.Palette.textSecondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8.5)
-                        .background {
-                            if isSelected {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(KinoTheme.Palette.amberGlow.opacity(0.8))
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .strokeBorder(KinoTheme.Palette.amberStroke, lineWidth: 0.65)
+                        } label: {
+                            VStack(spacing: 8) {
+                                HStack(spacing: 4) {
+                                    Text(item.rawValue)
+                                        .font(.system(size: 14.5, weight: isSelected ? .semibold : .regular))
+                                    if item == .following && !followedStreamers.isEmpty {
+                                        Text("(\(followedStreamers.count))")
+                                            .font(LiveEditorialType.monoMeta(size: 11.5, weight: isSelected ? .semibold : .regular))
+                                            .foregroundStyle(isSelected ? LiveEditorialPalette.cinnabar : LiveEditorialPalette.inkMuted)
                                     }
-                                    .matchedGeometryEffect(id: "liveModeSwitch", in: modeNamespace)
+                                }
+                                .foregroundStyle(isSelected ? LiveEditorialPalette.ink : LiveEditorialPalette.inkMuted)
+
+                                ZStack {
+                                    Color.clear.frame(height: 2)
+                                    if isSelected {
+                                        Capsule()
+                                            .fill(LiveEditorialPalette.cinnabar)
+                                            .frame(height: 2)
+                                            .matchedGeometryEffect(id: "liveUnderline", in: modeUnderlineNamespace)
+                                    }
+                                }
                             }
+                            .fixedSize(horizontal: true, vertical: false)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                    Spacer(minLength: 0)
+                }
+
+                Rectangle()
+                    .fill(LiveEditorialPalette.hairline)
+                    .frame(height: 0.5)
+            }
+        }
+    }
+
+    private func editorialMicroButton(
+        isLoading: Bool = false,
+        systemImage: String,
+        isActive: Bool = false,
+        accessibilityLabel: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            KinoHaptics.shared.tap()
+            action()
+        } label: {
+            Group {
+                if isLoading {
+                    KinoIrisLoader()
+                        .scaleEffect(0.66)
+                        .tint(LiveEditorialPalette.cinnabar)
+                } else {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(isActive ? LiveEditorialPalette.cinnabar : LiveEditorialPalette.ink)
                 }
             }
-            .padding(4)
-            .kinoGlassCard(cornerRadius: 13, tintOpacity: 0.60)
+            .frame(width: 34, height: 34)
+            .background(LiveEditorialPalette.matSurface, in: Circle())
+            .overlay {
+                Circle().strokeBorder(
+                    isActive ? LiveEditorialPalette.cinnabarStroke : LiveEditorialPalette.hairline,
+                    lineWidth: 0.5
+                )
+            }
+        }
+        .buttonStyle(KinoPressButtonStyle(scale: 0.93, triggerHaptic: false))
+        .accessibilityLabel(accessibilityLabel)
+    }
+
+    private func toggleSearchBar() {
+        withAnimation(KinoTheme.Motion.standard) {
+            if isSearchExpanded {
+                isSearchExpanded = false
+                isSearchFieldFocused = false
+                switch mode {
+                case .following:
+                    followSearchKeyword = ""
+                case .platforms:
+                    if isAngelSearchActive || !angelSearchKeyword.isEmpty {
+                        angelSearchKeyword = ""
+                        isAngelSearchActive = false
+                        Task { await loadAngelRooms(page: 1, append: false) }
+                    }
+                case .iptv:
+                    iptvSearchKeyword = ""
+                }
+            } else {
+                isSearchExpanded = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    isSearchFieldFocused = true
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var expandableSearchBar: some View {
+        switch mode {
+        case .following:
+            editorialSearchField(
+                placeholder: "筛选已关注主播或房间…",
+                text: $followSearchKeyword,
+                onSubmit: {},
+                onClear: { followSearchKeyword = "" }
+            )
+        case .platforms:
+            editorialSearchField(
+                placeholder: "搜索 \(activePlugin?.platformName ?? "当前平台") 主播或直播间…",
+                text: $angelSearchKeyword,
+                showSubmitButton: true,
+                onSubmit: { Task { await executeAngelSearch() } },
+                onClear: {
+                    angelSearchKeyword = ""
+                    isAngelSearchActive = false
+                    Task { await loadAngelRooms(page: 1, append: false) }
+                }
+            )
+        case .iptv:
+            editorialSearchField(
+                placeholder: "筛选频道名称或分组…",
+                text: $iptvSearchKeyword,
+                onSubmit: {},
+                onClear: { iptvSearchKeyword = "" }
+            )
+        }
+    }
+
+    private func editorialSearchField(
+        placeholder: String,
+        text: Binding<String>,
+        showSubmitButton: Bool = false,
+        onSubmit: @escaping () -> Void,
+        onClear: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(LiveEditorialPalette.inkMuted)
+
+            TextField(placeholder, text: text)
+                .font(.system(size: 13.5))
+                .foregroundStyle(LiveEditorialPalette.ink)
+                .focused($isSearchFieldFocused)
+                .submitLabel(.search)
+                .onSubmit(onSubmit)
+
+            if !text.wrappedValue.isEmpty {
+                Button {
+                    KinoHaptics.shared.soft()
+                    onClear()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(LiveEditorialPalette.inkFaint)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if showSubmitButton && !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button {
+                    KinoHaptics.shared.tap()
+                    isSearchFieldFocused = false
+                    onSubmit()
+                } label: {
+                    Text("搜索")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(LiveEditorialPalette.cinnabar)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4.5)
+                        .background(LiveEditorialPalette.cinnabarWash, in: Capsule())
+                        .overlay {
+                            Capsule().strokeBorder(LiveEditorialPalette.cinnabarStroke, lineWidth: 0.5)
+                        }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(LiveEditorialPalette.matSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(LiveEditorialPalette.hairlineStrong, lineWidth: 0.5)
         }
     }
 
@@ -312,11 +671,22 @@ struct LiveView: View {
     }
 
     private var filteredFollowedStreamers: [FollowedLiveStreamer] {
-        let base: [FollowedLiveStreamer]
+        let byPlatform: [FollowedLiveStreamer]
         if selectedFollowPlatform == "__ALL__" {
-            base = followedStreamers
+            byPlatform = followedStreamers
         } else {
-            base = followedStreamers.filter { $0.platform.lowercased() == selectedFollowPlatform }
+            byPlatform = followedStreamers.filter { $0.platform.lowercased() == selectedFollowPlatform }
+        }
+        let query = followSearchKeyword.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let base: [FollowedLiveStreamer]
+        if query.isEmpty {
+            base = byPlatform
+        } else {
+            base = byPlatform.filter {
+                $0.userName.lowercased().contains(query)
+                    || $0.roomTitle.lowercased().contains(query)
+                    || $0.platformName.lowercased().contains(query)
+            }
         }
         return base.sorted { lhs, rhs in
             let lLive = followLiveStatus[lhs.id] == true
@@ -331,42 +701,58 @@ struct LiveView: View {
         if followedStreamers.isEmpty {
             VStack(spacing: 14) {
                 Image(systemName: "heart")
-                    .font(.system(size: 28, weight: .light))
-                    .foregroundStyle(KinoTheme.Palette.amber.opacity(0.85))
-                Text("暂无关注")
-                    .font(KinoTheme.Typography.sectionTitle)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
-                KinoAmberButton("浏览平台", icon: "dot.radiowaves.left.and.right") {
+                    .font(.system(size: 26, weight: .light))
+                    .foregroundStyle(LiveEditorialPalette.inkMuted)
+                Text("暂无关注主播")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(LiveEditorialPalette.ink)
+                Text("在平台广场长按任意直播间即可加入关注")
+                    .font(.system(size: 12))
+                    .foregroundStyle(LiveEditorialPalette.inkMuted)
+                Button {
+                    KinoHaptics.shared.tap()
                     withAnimation(KinoTheme.Motion.pillGlide) {
                         mode = .platforms
                     }
+                } label: {
+                    Text("浏览平台广场")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(LiveEditorialPalette.cinnabar)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .background(LiveEditorialPalette.cinnabarWash, in: Capsule())
+                        .overlay {
+                            Capsule().strokeBorder(LiveEditorialPalette.cinnabarStroke, lineWidth: 0.6)
+                        }
                 }
+                .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+                .padding(.top, 2)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 34)
+            .padding(.vertical, 42)
             .padding(.horizontal, 20)
-            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.65)
+            .background(LiveEditorialPalette.matSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(LiveEditorialPalette.hairline, lineWidth: 0.5)
+            }
         } else {
+            // Single-line compact platform filter when multiple platforms are followed
             if followedPlatforms.count > 1 {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        KinoFilterPill(
+                    HStack(spacing: 14) {
+                        tunerTextChip(
                             title: "全部",
-                            isSelected: selectedFollowPlatform == "__ALL__",
-                            namespace: followPlatformNamespace,
-                            matchID: "followPlatform"
+                            isSelected: selectedFollowPlatform == "__ALL__"
                         ) {
                             withAnimation(KinoTheme.Motion.pillGlide) {
                                 selectedFollowPlatform = "__ALL__"
                             }
                         }
                         ForEach(followedPlatforms, id: \.id) { plat in
-                            KinoFilterPill(
+                            tunerTextChip(
                                 title: plat.name,
-                                icon: platformIcon(for: plat.id),
-                                isSelected: selectedFollowPlatform == plat.id,
-                                namespace: followPlatformNamespace,
-                                matchID: "followPlatform"
+                                isSelected: selectedFollowPlatform == plat.id
                             ) {
                                 withAnimation(KinoTheme.Motion.pillGlide) {
                                     selectedFollowPlatform = plat.id
@@ -374,6 +760,7 @@ struct LiveView: View {
                             }
                         }
                     }
+                    .padding(.vertical, 2)
                 }
             }
 
@@ -381,9 +768,22 @@ struct LiveView: View {
                 angelErrorCard(err)
             }
 
-            LazyVGrid(columns: roomGridColumns, spacing: 12) {
-                ForEach(filteredFollowedStreamers) { streamer in
-                    followedStreamerCard(streamer)
+            if filteredFollowedStreamers.isEmpty {
+                Text("未找到匹配的关注主播")
+                    .font(.system(size: 13))
+                    .foregroundStyle(LiveEditorialPalette.inkMuted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(18)
+                    .background(LiveEditorialPalette.matSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(LiveEditorialPalette.hairline, lineWidth: 0.5)
+                    }
+            } else {
+                LazyVGrid(columns: roomGridColumns, spacing: 18) {
+                    ForEach(filteredFollowedStreamers) { streamer in
+                        followedStreamerCard(streamer)
+                    }
                 }
             }
         }
@@ -391,129 +791,121 @@ struct LiveView: View {
 
     private func followedStreamerCard(_ streamer: FollowedLiveStreamer) -> some View {
         let liveState = followLiveStatus[streamer.id]
-        return VStack(alignment: .leading, spacing: 7) {
+        return Button {
+            Task { await openFollowedStreamer(streamer) }
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                LiveMattedFrame(isHighlighted: liveState == true) {
+                    ZStack {
+                        KinoPosterImage(
+                            urlString: streamer.roomCover.isEmpty ? streamer.userHeadImg : streamer.roomCover,
+                            cornerRadius: 6,
+                            placeholderIcon: "play.tv",
+                            showBorder: false
+                        )
+                        .aspectRatio(16 / 9, contentMode: .fill)
+                        .clipped()
+
+                        VStack {
+                            HStack(spacing: 6) {
+                                HStack(spacing: 4) {
+                                    Circle()
+                                        .fill(liveState == false ? LiveEditorialPalette.inkFaint : LiveEditorialPalette.cinnabar)
+                                        .frame(width: 5, height: 5)
+                                    Text(streamer.platformName)
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundStyle(Color(hex: 0xF5F1E8))
+                                }
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 3)
+                                .background(LiveEditorialPalette.badgeScrim, in: Capsule())
+
+                                Spacer()
+
+                                HStack(spacing: 3.5) {
+                                    Image(systemName: "heart.fill")
+                                        .font(.system(size: 7.5, weight: .semibold))
+                                        .foregroundStyle(Color(hex: 0xDC6B4E))
+                                    if let liveState {
+                                        Text(liveState ? "直播中" : "未开播")
+                                            .font(LiveEditorialType.monoMeta(size: 9.5, weight: .medium))
+                                            .foregroundStyle(liveState ? LiveEditorialPalette.onlineMoss : Color(hex: 0xF5F1E8, opacity: 0.78))
+                                    }
+                                }
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 3)
+                                .background(LiveEditorialPalette.badgeScrim, in: Capsule())
+                            }
+                            .padding(6)
+                            Spacer()
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(streamer.roomTitle.isEmpty ? streamer.userName : streamer.roomTitle)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(LiveEditorialPalette.ink)
+                        .lineLimit(1)
+
+                    HStack(spacing: 5) {
+                        if !streamer.userHeadImg.isEmpty {
+                            KinoPosterImage(
+                                urlString: streamer.userHeadImg,
+                                cornerRadius: 8,
+                                placeholderIcon: "person.fill",
+                                maxPixelSize: 160,
+                                showBorder: false
+                            )
+                            .frame(width: 15, height: 15)
+                            .clipShape(Circle())
+                        }
+                        Text(streamer.userName)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(LiveEditorialPalette.inkMuted)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .buttonStyle(KinoPressButtonStyle(scale: 0.975, triggerHaptic: false))
+        .contextMenu {
             Button {
                 Task { await openFollowedStreamer(streamer) }
             } label: {
-                ZStack {
-                    KinoPosterImage(
-                        urlString: streamer.roomCover.isEmpty ? streamer.userHeadImg : streamer.roomCover,
-                        cornerRadius: KinoTheme.Radius.small,
-                        placeholderIcon: "play.tv"
-                    )
-                    .aspectRatio(16 / 9, contentMode: .fill)
-                    .clipped()
-
-                    VStack {
-                        HStack {
-                            HStack(spacing: 4) {
-                                Circle()
-                                    .fill(liveState == false ? KinoTheme.Palette.textTertiary : KinoTheme.Palette.liveRed)
-                                    .frame(width: 5.5, height: 5.5)
-                                Text(streamer.platformName)
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(Color.white)
-                            }
-                            .padding(.horizontal, 7.5)
-                            .padding(.vertical, 3.5)
-                            .background(Color.black.opacity(0.72), in: Capsule())
-                            .overlay {
-                                Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
-                            }
-
-                            Spacer()
-
-                            if let liveState {
-                                Text(liveState ? "直播中" : "未开播")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(liveState ? KinoTheme.Palette.onlineGreen : Color.white.opacity(0.84))
-                                    .padding(.horizontal, 7.5)
-                                    .padding(.vertical, 3.5)
-                                    .background(Color.black.opacity(0.72), in: Capsule())
-                                    .overlay {
-                                        Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
-                                    }
-                            }
-                        }
-                        .padding(7)
-                        Spacer()
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: KinoTheme.Radius.small, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: KinoTheme.Radius.small, style: .continuous)
-                        .strokeBorder(
-                            liveState == true ? KinoTheme.Palette.amberStroke : KinoTheme.Palette.hairline,
-                            lineWidth: liveState == true ? 0.8 : 0.5
-                        )
-                }
+                Label("进入直播间", systemImage: "play.fill")
             }
-            .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
 
-            HStack(spacing: 6) {
-                Button {
-                    Task { await openFollowedStreamer(streamer) }
-                } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(streamer.roomTitle.isEmpty ? streamer.userName : streamer.roomTitle)
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(KinoTheme.Palette.textPrimary)
-                            .lineLimit(1)
-
-                        HStack(spacing: 6) {
-                            if !streamer.userHeadImg.isEmpty {
-                                KinoPosterImage(
-                                    urlString: streamer.userHeadImg,
-                                    cornerRadius: 9,
-                                    placeholderIcon: "person.fill",
-                                    maxPixelSize: 160
-                                )
-                                .frame(width: 18, height: 18)
-                                .clipShape(Circle())
-                            }
-                            Text(streamer.userName)
-                                .font(KinoTheme.Typography.meta)
-                                .foregroundStyle(KinoTheme.Palette.textSecondary)
-                                .lineLimit(1)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            Button(role: .destructive) {
+                KinoHaptics.shared.soft()
+                withAnimation(KinoTheme.Motion.standard) {
+                    container.store.removeFollowedLiveStreamer(id: streamer.id)
                 }
-                .buttonStyle(.plain)
-
-                Button {
-                    KinoHaptics.shared.soft()
-                    withAnimation(KinoTheme.Motion.standard) {
-                        container.store.removeFollowedLiveStreamer(id: streamer.id)
-                    }
-                } label: {
-                    Image(systemName: "heart.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(KinoTheme.Palette.liveRed)
-                        .frame(width: 30, height: 30)
-                        .kinoGlassCard(cornerRadius: 15, tintOpacity: 0.55)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("取消关注")
+            } label: {
+                Label("取消关注", systemImage: "heart.slash")
             }
         }
     }
 
-    // MARK: - Mode 1: Angel Live Platform Plugins
+    // MARK: - Mode 1: Angel Live Platform Plugins (Layer 2.5 Smart Tuner Bar)
 
     @ViewBuilder
     private var angelLiveSection: some View {
         if enabledPlugins.isEmpty {
             angelLiveOnboardingCard
         } else {
-            angelPlatformPills
-            angelSearchBar
             if !isAngelSearchActive {
-                angelCategoryStrips
+                angelSmartTunerBar
+            } else {
+                activeSearchStatusStrip
             }
+
             if let err = angelError {
                 angelErrorCard(err)
             }
+
             angelRoomGridSection
         }
     }
@@ -521,186 +913,257 @@ struct LiveView: View {
     private var angelLiveOnboardingCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("尚未配置平台直播插件")
-                .font(KinoTheme.Typography.sectionTitle)
-                .foregroundStyle(KinoTheme.Palette.textPrimary)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(LiveEditorialPalette.ink)
 
             HStack(spacing: 10) {
-                KinoAmberButton("配置插件", icon: "puzzlepiece.extension.fill") {
+                Button {
+                    KinoHaptics.shared.tap()
                     showingAngelConfig = true
+                } label: {
+                    Label("配置插件", systemImage: "puzzlepiece.extension")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color(hex: 0xFBF9F4))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8.5)
+                        .background(LiveEditorialPalette.cinnabar, in: Capsule())
                 }
-                KinoGlassButton("同步备份", icon: "square.and.arrow.down") {
+                .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+
+                Button {
+                    KinoHaptics.shared.tap()
                     showingSyncBackup = true
+                } label: {
+                    Label("同步备份", systemImage: "square.and.arrow.down")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(LiveEditorialPalette.ink)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8.5)
+                        .background(LiveEditorialPalette.matSurface, in: Capsule())
+                        .overlay {
+                            Capsule().strokeBorder(LiveEditorialPalette.hairlineStrong, lineWidth: 0.5)
+                        }
                 }
+                .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
             }
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.68)
+        .background(LiveEditorialPalette.matSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(LiveEditorialPalette.hairline, lineWidth: 0.5)
+        }
     }
 
-    private var angelPlatformPills: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
+    /// Single horizontal line merging platform dropdown Menu + 0.5pt divider + concise scrollable categories with sub-category Menus.
+    private var angelSmartTunerBar: some View {
+        HStack(spacing: 10) {
+            // Far left: Cinnabar micro-capsule platform dropdown
+            Menu {
                 ForEach(enabledPlugins) { plugin in
-                    KinoFilterPill(
-                        title: plugin.platformName,
-                        icon: platformIcon(for: plugin.platform),
-                        isSelected: activePlugin?.key == plugin.key,
-                        namespace: platformNamespace,
-                        matchID: "angelPlatform"
-                    ) {
-                        guard selectedPluginKey != plugin.key else { return }
-                        KinoHaptics.shared.selection()
-                        selectedPluginKey = plugin.key
-                        isAngelSearchActive = false
-                        angelSearchKeyword = ""
-                        angelError = nil
-                        // React immediately: drop the previous platform's rooms; cached rooms of the new platform
-                        // appear as soon as its categories resolve (usually from cache, i.e. instantly).
-                        rooms = []
-                        categories = []
-                        isLoadingRooms = true
-                        Task { await reloadCurrentAngelPlugin(forceSyncCategories: false) }
+                    Button {
+                        switchAngelPlugin(to: plugin)
+                    } label: {
+                        if activePlugin?.key == plugin.key {
+                            Label(plugin.platformName, systemImage: "checkmark")
+                        } else {
+                            Label(plugin.platformName, systemImage: platformIcon(for: plugin.platform))
+                        }
                     }
                 }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(activePlugin?.platformName ?? "平台")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .bold))
+                }
+                .foregroundStyle(LiveEditorialPalette.cinnabar)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5.5)
+                .background(LiveEditorialPalette.cinnabarWash, in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(LiveEditorialPalette.cinnabarStroke, lineWidth: 0.6)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+            }
+
+            // Crisp 0.5pt vertical hairline separator
+            Rectangle()
+                .fill(LiveEditorialPalette.hairlineStrong)
+                .frame(width: 0.5, height: 16)
+
+            // Horizontally scrolling primary categories; categories with subList reveal sleek Menu dropdown
+            if isLoadingCategories && categories.isEmpty {
+                HStack(spacing: 6) {
+                    KinoIrisLoader()
+                        .tint(LiveEditorialPalette.cinnabar)
+                        .scaleEffect(0.68)
+                    Text("分区加载中…")
+                        .font(.system(size: 12))
+                        .foregroundStyle(LiveEditorialPalette.inkMuted)
+                }
+                Spacer(minLength: 0)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 14) {
+                        ForEach(categories) { cat in
+                            categoryTunerItem(cat)
+                        }
+                    }
+                    .padding(.vertical, 3)
+                    .padding(.trailing, 4)
+                }
             }
         }
-    }
-
-    private var angelSearchBar: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 13.5, weight: .medium))
-                .foregroundStyle(KinoTheme.Palette.textSecondary)
-
-            TextField("搜索 \(activePlugin?.platformName ?? "当前平台") 主播或直播间…", text: $angelSearchKeyword)
-                .font(KinoTheme.Typography.body)
-                .foregroundStyle(KinoTheme.Palette.textPrimary)
-                .submitLabel(.search)
-                .onSubmit {
-                    Task { await executeAngelSearch() }
-                }
-
-            if !angelSearchKeyword.isEmpty || isAngelSearchActive {
-                Button {
-                    KinoHaptics.shared.soft()
-                    angelSearchKeyword = ""
-                    isAngelSearchActive = false
-                    Task { await loadAngelRooms(page: 1, append: false) }
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 15))
-                        .foregroundStyle(KinoTheme.Palette.textTertiary)
-                }
-                .buttonStyle(.plain)
-            }
-
-            if !angelSearchKeyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Button {
-                    Task { await executeAngelSearch() }
-                } label: {
-                    Text("搜索")
-                        .font(KinoTheme.Typography.metaMedium)
-                        .foregroundStyle(KinoTheme.Palette.amberBright)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(KinoTheme.Palette.amberGlow, in: Capsule())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 10)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.64)
+        .frame(minHeight: 30)
     }
 
     @ViewBuilder
-    private var angelCategoryStrips: some View {
-        if isLoadingCategories && categories.isEmpty {
-            HStack(spacing: 8) {
-                KinoIrisLoader()
-                    .tint(KinoTheme.Palette.amber)
-                    .scaleEffect(0.85)
-                Text("加载分区…")
-                    .font(KinoTheme.Typography.meta)
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+    private func categoryTunerItem(_ cat: AngelLiveCategory) -> some View {
+        let isSelected = activeCategory?.id == cat.id
+        if cat.subList.count > 1 {
+            let activeSubTitle = isSelected
+                ? cat.subList.first(where: { $0.id == selectedSubCategoryId })?.title
+                : nil
+            let displayTitle: String = {
+                if let activeSubTitle, !activeSubTitle.isEmpty, activeSubTitle != cat.title {
+                    return activeSubTitle
+                }
+                return cat.title
+            }()
+            Menu {
+                ForEach(cat.subList) { sub in
+                    Button {
+                        KinoHaptics.shared.selection()
+                        selectedCategoryId = cat.id
+                        selectedSubCategoryId = sub.id
+                        Task { await loadAngelRooms(page: 1, append: false) }
+                    } label: {
+                        if isSelected && selectedSubCategoryId == sub.id {
+                            Label(sub.title, systemImage: "checkmark")
+                        } else {
+                            Text(sub.title)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Text(displayTitle)
+                        .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(isSelected ? LiveEditorialPalette.cinnabar : LiveEditorialPalette.inkFaint)
+                }
+                .foregroundStyle(isSelected ? LiveEditorialPalette.ink : LiveEditorialPalette.inkMuted)
+                .padding(.vertical, 4)
+                .overlay(alignment: .bottom) {
+                    if isSelected {
+                        Capsule()
+                            .fill(LiveEditorialPalette.cinnabar)
+                            .frame(width: 14, height: 1.5)
+                            .offset(y: 2)
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: false)
             }
-            .padding(.vertical, 4)
-        } else if !categories.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 7) {
-                        ForEach(categories) { cat in
-                            let isSelected = activeCategory?.id == cat.id
-                            Button {
-                                KinoHaptics.shared.selection()
-                                selectedCategoryId = cat.id
-                                selectedSubCategoryId = cat.subList.first?.id ?? cat.id
-                                Task { await loadAngelRooms(page: 1, append: false) }
-                            } label: {
-                                Text(cat.title)
-                                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
-                                    .foregroundStyle(isSelected ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary)
-                                    .padding(.horizontal, 11)
-                                    .padding(.vertical, 6)
-                                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.58, highlighted: isSelected)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-
-                if let subs = activeCategory?.subList, subs.count > 1 {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(subs) { sub in
-                                let isSubSelected = selectedSubCategoryId == sub.id
-                                Button {
-                                    KinoHaptics.shared.selection()
-                                    selectedSubCategoryId = sub.id
-                                    Task { await loadAngelRooms(page: 1, append: false) }
-                                } label: {
-                                    Text(sub.title)
-                                        .font(.system(size: 11.5, weight: isSubSelected ? .semibold : .regular))
-                                        .foregroundStyle(isSubSelected ? KinoTheme.Palette.textPrimary : KinoTheme.Palette.textTertiary)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background {
-                                            Capsule()
-                                                .fill(isSubSelected ? Color.white.opacity(0.10) : Color.clear)
-                                        }
-                                        .overlay {
-                                            Capsule()
-                                                .strokeBorder(isSubSelected ? KinoTheme.Palette.hairlineStrong : KinoTheme.Palette.hairline.opacity(0.6), lineWidth: 0.5)
-                                        }
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                }
+        } else {
+            tunerTextChip(title: cat.title, isSelected: isSelected) {
+                KinoHaptics.shared.selection()
+                selectedCategoryId = cat.id
+                selectedSubCategoryId = cat.subList.first?.id ?? cat.id
+                Task { await loadAngelRooms(page: 1, append: false) }
             }
         }
+    }
+
+    private func tunerTextChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                .foregroundStyle(isSelected ? LiveEditorialPalette.ink : LiveEditorialPalette.inkMuted)
+                .lineLimit(1)
+                .padding(.vertical, 4)
+                .overlay(alignment: .bottom) {
+                    if isSelected {
+                        Capsule()
+                            .fill(LiveEditorialPalette.cinnabar)
+                            .frame(width: 14, height: 1.5)
+                            .offset(y: 2)
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var activeSearchStatusStrip: some View {
+        HStack(spacing: 8) {
+            Text("搜索 · \(angelSearchKeyword)")
+                .font(LiveEditorialType.monoMeta(size: 11.5))
+                .foregroundStyle(LiveEditorialPalette.inkMuted)
+                .lineLimit(1)
+            Spacer()
+            Button {
+                KinoHaptics.shared.soft()
+                angelSearchKeyword = ""
+                isAngelSearchActive = false
+                isSearchExpanded = false
+                Task { await loadAngelRooms(page: 1, append: false) }
+            } label: {
+                Text("返回分区")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(LiveEditorialPalette.cinnabar)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func switchAngelPlugin(to plugin: AngelLivePluginMeta) {
+        guard selectedPluginKey != plugin.key else { return }
+        KinoHaptics.shared.selection()
+        selectedPluginKey = plugin.key
+        isAngelSearchActive = false
+        angelSearchKeyword = ""
+        angelError = nil
+        rooms = []
+        categories = []
+        isLoadingRooms = true
+        Task { await reloadCurrentAngelPlugin(forceSyncCategories: false) }
     }
 
     private func angelErrorCard(_ message: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(KinoTheme.Palette.amber)
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(LiveEditorialPalette.cinnabar)
                 Text(message)
-                    .font(KinoTheme.Typography.meta)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(LiveEditorialPalette.ink)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
             }
             HStack(spacing: 10) {
                 if message.contains("Cookie") || message.contains("登录") {
-                    KinoAmberButton("配置 Cookie", icon: "key.fill") {
+                    Button {
+                        KinoHaptics.shared.tap()
                         showingAngelConfig = true
+                    } label: {
+                        Text("配置 Cookie")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Color(hex: 0xFBF9F4))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(LiveEditorialPalette.cinnabar, in: Capsule())
                     }
+                    .buttonStyle(.plain)
                 }
-                KinoGlassButton("重试", icon: "arrow.clockwise") {
+                Button {
+                    KinoHaptics.shared.tap()
                     Task {
                         if mode == .following {
                             await refreshFollowedLiveStatuses()
@@ -708,54 +1171,65 @@ struct LiveView: View {
                             await reloadCurrentAngelPlugin(forceSyncCategories: false)
                         }
                     }
+                } label: {
+                    Text("重试")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(LiveEditorialPalette.ink)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(LiveEditorialPalette.recessed, in: Capsule())
                 }
+                .buttonStyle(.plain)
             }
         }
         .padding(14)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.72, highlighted: true)
+        .background(LiveEditorialPalette.matSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(LiveEditorialPalette.cinnabarStroke, lineWidth: 0.6)
+        }
     }
 
     private var angelRoomGridSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            let subTitle = activeCategory?.subList.first(where: { $0.id == selectedSubCategoryId })?.title
-            let sectionTitle = isAngelSearchActive
-                ? "搜索：\(angelSearchKeyword)"
-                : (subTitle ?? activePlugin?.platformName ?? "热门直播")
-
-            KinoSectionHeader(sectionTitle)
-
             if isLoadingRooms && rooms.isEmpty {
-                LazyVGrid(columns: roomGridColumns, spacing: 12) {
+                LazyVGrid(columns: roomGridColumns, spacing: 18) {
                     ForEach(0..<(horizontalSizeClass == .regular ? 6 : 4), id: \.self) { _ in
                         VStack(alignment: .leading, spacing: 8) {
-                            RoundedRectangle(cornerRadius: KinoTheme.Radius.small, style: .continuous)
-                                .fill(KinoTheme.Palette.surfaceElevated.opacity(0.65))
-                                .aspectRatio(16 / 9, contentMode: .fit)
+                            LiveMattedFrame {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(LiveEditorialPalette.recessed)
+                                    .aspectRatio(16 / 9, contentMode: .fit)
+                                    .kinoShimmer()
+                            }
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(LiveEditorialPalette.recessed)
+                                .frame(height: 13)
                                 .kinoShimmer()
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(Color.white.opacity(0.08))
-                                .frame(height: 14)
-                                .kinoShimmer()
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(Color.white.opacity(0.04))
-                                .frame(width: 90, height: 11)
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(LiveEditorialPalette.recessed.opacity(0.7))
+                                .frame(width: 84, height: 10)
                         }
                     }
                 }
             } else if rooms.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "tv.slash")
-                        .font(.system(size: 26, weight: .light))
-                        .foregroundStyle(KinoTheme.Palette.textTertiary)
+                        .font(.system(size: 24, weight: .light))
+                        .foregroundStyle(LiveEditorialPalette.inkFaint)
                     Text(isAngelSearchActive ? "未找到相关直播间" : "暂无开播房间")
-                        .font(KinoTheme.Typography.meta)
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        .font(.system(size: 13))
+                        .foregroundStyle(LiveEditorialPalette.inkMuted)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 36)
-                .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.62)
+                .padding(.vertical, 40)
+                .background(LiveEditorialPalette.matSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(LiveEditorialPalette.hairline, lineWidth: 0.5)
+                }
             } else {
-                LazyVGrid(columns: roomGridColumns, spacing: 12) {
+                LazyVGrid(columns: roomGridColumns, spacing: 18) {
                     ForEach(rooms) { room in
                         liveRoomCard(room)
                     }
@@ -764,12 +1238,31 @@ struct LiveView: View {
                 if hasMoreRooms && !isAngelSearchActive {
                     HStack {
                         Spacer()
-                        KinoGlassButton(
-                            isLoadingMoreRooms ? "加载中…" : "加载更多",
-                            icon: isLoadingMoreRooms ? "arrow.triangle.2.circlepath" : "chevron.down"
-                        ) {
+                        Button {
+                            KinoHaptics.shared.tap()
                             Task { await loadAngelRooms(page: roomPage + 1, append: true) }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if isLoadingMoreRooms {
+                                    KinoIrisLoader()
+                                        .scaleEffect(0.65)
+                                        .tint(LiveEditorialPalette.cinnabar)
+                                } else {
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                }
+                                Text(isLoadingMoreRooms ? "加载中…" : "加载更多")
+                                    .font(.system(size: 12.5, weight: .medium))
+                            }
+                            .foregroundStyle(LiveEditorialPalette.inkMuted)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 9)
+                            .background(LiveEditorialPalette.matSurface, in: Capsule())
+                            .overlay {
+                                Capsule().strokeBorder(LiveEditorialPalette.hairline, lineWidth: 0.5)
+                            }
                         }
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
                         .disabled(isLoadingMoreRooms)
                         Spacer()
                     }
@@ -781,147 +1274,146 @@ struct LiveView: View {
 
     private func liveRoomCard(_ room: AngelLiveRoom) -> some View {
         let isFollowed = container.store.isLiveStreamerFollowed(platform: room.platform, roomId: room.roomId)
-        return VStack(alignment: .leading, spacing: 7) {
+        let formattedCount = LiveEditorialFormat.viewerCount(room.liveWatchedCount)
+
+        return Button {
+            Task { await openAngelLiveRoom(room) }
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                LiveMattedFrame(isHighlighted: isFollowed) {
+                    ZStack {
+                        KinoPosterImage(
+                            urlString: room.roomCover,
+                            cornerRadius: 6,
+                            placeholderIcon: "play.tv",
+                            showBorder: false
+                        )
+                        .aspectRatio(16 / 9, contentMode: .fill)
+                        .clipped()
+
+                        VStack {
+                            HStack(spacing: 6) {
+                                // Restrained LIVE micro-badge
+                                HStack(spacing: 3.5) {
+                                    Circle()
+                                        .fill(LiveEditorialPalette.cinnabar)
+                                        .frame(width: 4.5, height: 4.5)
+                                    Text("LIVE")
+                                        .font(LiveEditorialType.monoMeta(size: 9, weight: .semibold))
+                                        .foregroundStyle(Color(hex: 0xF5F1E8))
+                                }
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 3)
+                                .background(LiveEditorialPalette.badgeScrim, in: Capsule())
+
+                                Spacer()
+
+                                // Viewer count + tiny restrained heart ONLY when already followed
+                                if !formattedCount.isEmpty || isFollowed {
+                                    HStack(spacing: 4) {
+                                        if isFollowed {
+                                            Image(systemName: "heart.fill")
+                                                .font(.system(size: 7.5, weight: .semibold))
+                                                .foregroundStyle(Color(hex: 0xDC6B4E))
+                                        }
+                                        if !formattedCount.isEmpty {
+                                            Text(formattedCount)
+                                                .font(LiveEditorialType.monoMeta(size: 9.5, weight: .medium))
+                                                .foregroundStyle(Color(hex: 0xF5F1E8))
+                                        }
+                                    }
+                                    .padding(.horizontal, 6.5)
+                                    .padding(.vertical, 3)
+                                    .background(LiveEditorialPalette.badgeScrim, in: Capsule())
+                                }
+                            }
+                            .padding(6)
+
+                            Spacer()
+                        }
+                    }
+                }
+
+                // Full-width clean caption without bulky heart button
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(room.roomTitle)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(LiveEditorialPalette.ink)
+                        .lineLimit(1)
+
+                    HStack(spacing: 5) {
+                        if !room.userHeadImg.isEmpty {
+                            KinoPosterImage(
+                                urlString: room.userHeadImg,
+                                cornerRadius: 8,
+                                placeholderIcon: "person.fill",
+                                maxPixelSize: 160,
+                                showBorder: false
+                            )
+                            .frame(width: 15, height: 15)
+                            .clipShape(Circle())
+                        } else {
+                            Circle()
+                                .fill(LiveEditorialPalette.recessed)
+                                .frame(width: 15, height: 15)
+                                .overlay {
+                                    Image(systemName: "person.fill")
+                                        .font(.system(size: 7.5))
+                                        .foregroundStyle(LiveEditorialPalette.inkFaint)
+                                }
+                        }
+
+                        Text(room.userName)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(LiveEditorialPalette.inkMuted)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .buttonStyle(KinoPressButtonStyle(scale: 0.975, triggerHaptic: false))
+        .contextMenu {
             Button {
                 Task { await openAngelLiveRoom(room) }
             } label: {
-                ZStack {
-                    KinoPosterImage(
-                        urlString: room.roomCover,
-                        cornerRadius: KinoTheme.Radius.small,
-                        placeholderIcon: "play.tv"
-                    )
-                    .aspectRatio(16 / 9, contentMode: .fill)
-                    .clipped()
-
-                    VStack {
-                        HStack {
-                            HStack(spacing: 4) {
-                                // Static crisp dot inside dense live-room grids (avoids 20+ concurrent infinite CoreAnimation loops during scroll).
-                                Circle()
-                                    .fill(KinoTheme.Palette.liveRed)
-                                    .frame(width: 5.5, height: 5.5)
-                                Text("LIVE")
-                                    .font(.system(size: 9.5, weight: .bold).monospacedDigit())
-                                    .foregroundStyle(Color.white)
-                            }
-                            .padding(.horizontal, 7.5)
-                            .padding(.vertical, 3.5)
-                            .background(Color.black.opacity(0.72), in: Capsule())
-                            .overlay {
-                                Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
-                            }
-
-                            Spacer()
-
-                            if let watched = room.liveWatchedCount, !watched.isEmpty {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "flame.fill")
-                                        .font(.system(size: 8.5))
-                                        .foregroundStyle(KinoTheme.Palette.amber)
-                                    Text(watched)
-                                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                                        .foregroundStyle(Color.white)
-                                }
-                                .padding(.horizontal, 7.5)
-                                .padding(.vertical, 3.5)
-                                .background(Color.black.opacity(0.72), in: Capsule())
-                                .overlay {
-                                    Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
-                                }
-                            }
-                        }
-                        .padding(7)
-
-                        Spacer()
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: KinoTheme.Radius.small, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: KinoTheme.Radius.small, style: .continuous)
-                        .strokeBorder(KinoTheme.Palette.hairline, lineWidth: 0.5)
-                }
+                Label("进入直播间", systemImage: "play.fill")
             }
-            .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
 
-            HStack(spacing: 6) {
-                Button {
-                    Task { await openAngelLiveRoom(room) }
-                } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(room.roomTitle)
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(KinoTheme.Palette.textPrimary)
-                            .lineLimit(1)
-
-                        HStack(spacing: 6) {
-                            if !room.userHeadImg.isEmpty {
-                                KinoPosterImage(
-                                    urlString: room.userHeadImg,
-                                    cornerRadius: 9,
-                                    placeholderIcon: "person.fill",
-                                    maxPixelSize: 160
-                                )
-                                .frame(width: 18, height: 18)
-                                .clipShape(Circle())
-                            } else {
-                                Circle()
-                                    .fill(KinoTheme.Palette.surfaceElevated)
-                                    .frame(width: 18, height: 18)
-                                    .overlay {
-                                        Image(systemName: "person.fill")
-                                            .font(.system(size: 9))
-                                            .foregroundStyle(KinoTheme.Palette.textTertiary)
-                                    }
-                            }
-
-                            Text(room.userName)
-                                .font(KinoTheme.Typography.meta)
-                                .foregroundStyle(KinoTheme.Palette.textSecondary)
-                                .lineLimit(1)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    KinoHaptics.shared.selection()
-                    _ = container.store.toggleFollowLiveStreamer(room)
-                } label: {
-                    Image(systemName: isFollowed ? "heart.fill" : "heart")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(isFollowed ? KinoTheme.Palette.liveRed : KinoTheme.Palette.textTertiary)
-                        .frame(width: 30, height: 30)
-                        .kinoGlassCard(cornerRadius: 15, tintOpacity: 0.52, highlighted: isFollowed)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(isFollowed ? "取消关注" : "关注主播")
+            Button {
+                KinoHaptics.shared.selection()
+                _ = container.store.toggleFollowLiveStreamer(room)
+            } label: {
+                Label(isFollowed ? "取消关注" : "关注主播", systemImage: isFollowed ? "heart.slash" : "heart")
             }
         }
     }
 
-    // MARK: - Mode 2: IPTV Channels
+    // MARK: - Mode 2: IPTV Channels (Compressed Smart Tuner Bar)
 
     @ViewBuilder
     private var iptvSection: some View {
         if enabledIPTVSources.isEmpty {
             iptvOnboardingCard
         } else {
-            iptvSourceStrip
-            iptvSearchBar
-            iptvGroupPills
+            iptvSmartTunerBar
             if let err = iptvError ?? container.iptvService.lastError {
                 HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(KinoTheme.Palette.amber)
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 13))
+                        .foregroundStyle(LiveEditorialPalette.cinnabar)
                     Text(err)
-                        .font(KinoTheme.Typography.meta)
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(LiveEditorialPalette.ink)
                     Spacer()
                 }
                 .padding(12)
-                .kinoGlassCard(cornerRadius: KinoTheme.Radius.small, tintOpacity: 0.72, highlighted: true)
+                .background(LiveEditorialPalette.matSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(LiveEditorialPalette.cinnabarStroke, lineWidth: 0.6)
+                }
             }
             iptvChannelListSection
         }
@@ -930,113 +1422,124 @@ struct LiveView: View {
     private var iptvOnboardingCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("尚未添加 IPTV 直播源")
-                .font(KinoTheme.Typography.sectionTitle)
-                .foregroundStyle(KinoTheme.Palette.textPrimary)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(LiveEditorialPalette.ink)
 
             HStack(spacing: 10) {
-                KinoAmberButton("添加直播源", icon: "plus.circle.fill") {
+                Button {
+                    KinoHaptics.shared.tap()
                     showingIPTVManager = true
+                } label: {
+                    Label("添加直播源", systemImage: "plus")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color(hex: 0xFBF9F4))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8.5)
+                        .background(LiveEditorialPalette.cinnabar, in: Capsule())
                 }
-                KinoGlassButton("同步备份", icon: "square.and.arrow.down") {
+                .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+
+                Button {
+                    KinoHaptics.shared.tap()
                     showingSyncBackup = true
+                } label: {
+                    Label("同步备份", systemImage: "square.and.arrow.down")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(LiveEditorialPalette.ink)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8.5)
+                        .background(LiveEditorialPalette.matSurface, in: Capsule())
+                        .overlay {
+                            Capsule().strokeBorder(LiveEditorialPalette.hairlineStrong, lineWidth: 0.5)
+                        }
                 }
+                .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
             }
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.68)
+        .background(LiveEditorialPalette.matSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(LiveEditorialPalette.hairline, lineWidth: 0.5)
+        }
     }
 
-    private var iptvSourceStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
+    /// Single horizontal line combining IPTV source Menu dropdown + hairline + group tabs.
+    private var iptvSmartTunerBar: some View {
+        let groups = container.iptvService.activeData?.groups ?? []
+        let favCount = container.store.liveFavorites.count
+
+        return HStack(spacing: 10) {
+            Menu {
                 ForEach(enabledIPTVSources) { src in
-                    let active = selectedIPTVSourceId == src.id
                     Button {
                         KinoHaptics.shared.selection()
                         selectedIPTVSourceId = src.id
                         selectedIPTVGroup = "__ALL__"
                         Task { await reloadActiveIPTVSource(force: false) }
                     } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: src.origin == .local ? "doc.text" : "dot.radiowaves.left.and.right")
-                                .font(.system(size: 11.5))
-                            Text(src.name)
-                                .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                        if selectedIPTVSourceId == src.id {
+                            Label(src.name, systemImage: "checkmark")
+                        } else {
+                            Label(src.name, systemImage: src.origin == .local ? "doc.text" : "dot.radiowaves.left.and.right")
                         }
-                        .foregroundStyle(active ? KinoTheme.Palette.textPrimary : KinoTheme.Palette.textSecondary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: active ? 0.76 : 0.58, highlighted: active)
                     }
-                    .buttonStyle(.plain)
                 }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(activeIPTVSource?.name ?? "直播源")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .bold))
+                }
+                .foregroundStyle(LiveEditorialPalette.cinnabar)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5.5)
+                .background(LiveEditorialPalette.cinnabarWash, in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(LiveEditorialPalette.cinnabarStroke, lineWidth: 0.6)
+                }
+                .fixedSize(horizontal: true, vertical: false)
             }
-        }
-    }
 
-    private var iptvSearchBar: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 13.5))
-                .foregroundStyle(KinoTheme.Palette.textSecondary)
+            Rectangle()
+                .fill(LiveEditorialPalette.hairlineStrong)
+                .frame(width: 0.5, height: 16)
 
-            TextField("筛选频道…", text: $iptvSearchKeyword)
-                .font(KinoTheme.Typography.body)
-                .foregroundStyle(KinoTheme.Palette.textPrimary)
-
-            if !iptvSearchKeyword.isEmpty {
-                Button {
-                    iptvSearchKeyword = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(KinoTheme.Palette.textTertiary)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 10)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.64)
-    }
-
-    private var iptvGroupPills: some View {
-        let groups = container.iptvService.activeData?.groups ?? []
-        let favCount = container.store.liveFavorites.count
-
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 7) {
-                KinoFilterPill(
-                    title: favCount > 0 ? "收藏 (\(favCount))" : "收藏",
-                    icon: "star.fill",
-                    isSelected: selectedIPTVGroup == "__FAV__",
-                    namespace: groupNamespace,
-                    matchID: "iptvGroup"
-                ) {
-                    selectedIPTVGroup = "__FAV__"
-                }
-
-                KinoFilterPill(
-                    title: "全部",
-                    isSelected: selectedIPTVGroup == "__ALL__",
-                    namespace: groupNamespace,
-                    matchID: "iptvGroup"
-                ) {
-                    selectedIPTVGroup = "__ALL__"
-                }
-
-                ForEach(groups, id: \.self) { group in
-                    KinoFilterPill(
-                        title: group,
-                        isSelected: selectedIPTVGroup == group,
-                        namespace: groupNamespace,
-                        matchID: "iptvGroup"
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 14) {
+                    tunerTextChip(
+                        title: favCount > 0 ? "收藏 (\(favCount))" : "收藏",
+                        isSelected: selectedIPTVGroup == "__FAV__"
                     ) {
-                        selectedIPTVGroup = group
+                        KinoHaptics.shared.selection()
+                        selectedIPTVGroup = "__FAV__"
+                    }
+
+                    tunerTextChip(
+                        title: "全部",
+                        isSelected: selectedIPTVGroup == "__ALL__"
+                    ) {
+                        KinoHaptics.shared.selection()
+                        selectedIPTVGroup = "__ALL__"
+                    }
+
+                    ForEach(groups, id: \.self) { group in
+                        tunerTextChip(
+                            title: group,
+                            isSelected: selectedIPTVGroup == group
+                        ) {
+                            KinoHaptics.shared.selection()
+                            selectedIPTVGroup = group
+                        }
                     }
                 }
+                .padding(.vertical, 3)
             }
         }
+        .frame(minHeight: 30)
     }
 
     private var filteredIPTVChannels: [LiveChannel] {
@@ -1072,26 +1575,26 @@ struct LiveView: View {
         let channels = filteredIPTVChannels
 
         return VStack(alignment: .leading, spacing: 10) {
-            KinoSectionHeader(
-                selectedIPTVGroup == "__FAV__" ? "收藏频道" : (selectedIPTVGroup == "__ALL__" ? "全部频道" : selectedIPTVGroup)
-            )
-
             if container.iptvService.isLoading && channels.isEmpty {
                 HStack(spacing: 10) {
-                    KinoIrisLoader().tint(KinoTheme.Palette.amber)
+                    KinoIrisLoader().tint(LiveEditorialPalette.cinnabar)
                     Text("加载频道中…")
-                        .font(KinoTheme.Typography.meta)
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(LiveEditorialPalette.inkMuted)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 32)
+                .padding(.vertical, 36)
             } else if channels.isEmpty {
                 Text(selectedIPTVGroup == "__FAV__" ? "暂无收藏频道" : "暂无匹配频道")
-                    .font(KinoTheme.Typography.meta)
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+                    .font(.system(size: 13))
+                    .foregroundStyle(LiveEditorialPalette.inkMuted)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(16)
-                    .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.62)
+                    .background(LiveEditorialPalette.matSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(LiveEditorialPalette.hairline, lineWidth: 0.5)
+                    }
             } else {
                 LazyVGrid(columns: iptvGridColumns, spacing: 10) {
                     ForEach(channels) { channel in
@@ -1114,53 +1617,64 @@ struct LiveView: View {
             } label: {
                 HStack(spacing: 12) {
                     if let logo = channel.logo, !logo.isEmpty {
-                        KinoPosterImage(urlString: logo, cornerRadius: 9, placeholderIcon: "tv", maxPixelSize: 160)
-                            .frame(width: 44, height: 44)
-                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        KinoPosterImage(urlString: logo, cornerRadius: 8, placeholderIcon: "tv", maxPixelSize: 160, showBorder: false)
+                            .frame(width: 42, height: 42)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(LiveEditorialPalette.hairline, lineWidth: 0.5)
+                            }
                     } else {
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(KinoTheme.Palette.surfaceElevated)
-                            .frame(width: 44, height: 44)
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(LiveEditorialPalette.recessed)
+                            .frame(width: 42, height: 42)
                             .overlay {
                                 Text(String(channel.name.prefix(2)))
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(KinoTheme.Palette.amberBright)
+                                    .font(LiveEditorialType.monoMeta(size: 12, weight: .semibold))
+                                    .foregroundStyle(LiveEditorialPalette.ink)
                             }
                             .overlay {
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .strokeBorder(KinoTheme.Palette.hairline, lineWidth: 0.5)
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(LiveEditorialPalette.hairline, lineWidth: 0.5)
                             }
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
                             Text(channel.name)
-                                .font(KinoTheme.Typography.cardTitle)
-                                .foregroundStyle(KinoTheme.Palette.textPrimary)
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundStyle(LiveEditorialPalette.ink)
                                 .lineLimit(1)
 
                             if channel.lines.count > 1 {
-                                KinoTelemetryBadge("\(channel.lines.count)线", tone: .amber)
+                                Text("\(channel.lines.count)线")
+                                    .font(LiveEditorialType.monoMeta(size: 9.5))
+                                    .foregroundStyle(LiveEditorialPalette.inkMuted)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .overlay {
+                                        Capsule().strokeBorder(LiveEditorialPalette.hairlineStrong, lineWidth: 0.5)
+                                    }
                             }
                         }
 
                         if let current = epg?.current {
                             let progress = min(1, max(0.03, current.progress(at: Date())))
                             Text(current.title)
-                                .font(KinoTheme.Typography.micro)
-                                .foregroundStyle(KinoTheme.Palette.amberBright)
+                                .font(.system(size: 11))
+                                .foregroundStyle(LiveEditorialPalette.cinnabar)
                                 .lineLimit(1)
                             ZStack(alignment: .leading) {
-                                Capsule().fill(KinoTheme.Palette.surfaceElevated)
+                                Capsule().fill(LiveEditorialPalette.recessed)
                                 Capsule()
-                                    .fill(KinoTheme.Palette.amber)
+                                    .fill(LiveEditorialPalette.cinnabar)
                                     .scaleEffect(x: progress, y: 1, anchor: .leading)
                             }
-                            .frame(height: 2.5)
+                            .frame(height: 2)
                         } else {
                             Text(channel.group)
-                                .font(KinoTheme.Typography.micro)
-                                .foregroundStyle(KinoTheme.Palette.textSecondary)
+                                .font(.system(size: 11))
+                                .foregroundStyle(LiveEditorialPalette.inkMuted)
                                 .lineLimit(1)
                         }
                     }
@@ -1179,15 +1693,20 @@ struct LiveView: View {
                 }
             } label: {
                 Image(systemName: isFav || selectedIPTVGroup == "__FAV__" ? "star.fill" : "star")
-                    .font(.system(size: 15))
-                    .foregroundStyle(isFav || selectedIPTVGroup == "__FAV__" ? KinoTheme.Palette.amber : KinoTheme.Palette.textTertiary)
-                    .frame(width: 34, height: 34)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(isFav || selectedIPTVGroup == "__FAV__" ? LiveEditorialPalette.cinnabar : LiveEditorialPalette.inkFaint)
+                    .frame(width: 32, height: 32)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(isFav || selectedIPTVGroup == "__FAV__" ? "取消收藏频道" : "收藏频道")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.65)
+        .background(LiveEditorialPalette.matSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(LiveEditorialPalette.hairline, lineWidth: 0.5)
+        }
     }
 
     // MARK: - Actions & Loaders
