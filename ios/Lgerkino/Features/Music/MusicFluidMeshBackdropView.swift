@@ -830,7 +830,7 @@ struct LuminousCinemaTransportBar: View {
     var body: some View {
         HStack(spacing: 0) {
             Button(action: onCycleMode) {
-                Image(systemName: playbackMode.systemImage)
+                Image(systemName: playbackMode.sfSymbol)
                     .font(.system(size: 16.5, weight: .medium))
                     .foregroundStyle(Color.white.opacity(0.60))
                     .frame(width: 44, height: 44)
