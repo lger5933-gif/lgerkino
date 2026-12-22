@@ -176,7 +176,7 @@ final class Phase10LiquidGlassAndPainterTests: XCTestCase {
         defer { suite.removePersistentDomain(forName: suiteName) }
 
         let container = AppContainer(userDefaults: suite, keychain: KeychainStore(service: suiteName))
-        XCTAssertEqual(container.accentPalette, .rosePink)
+        XCTAssertEqual(container.accentPalette, .terracotta)
         XCTAssertEqual(container.dockTabs, AppTab.defaultDockTabs)
 
         container.accentPalette = .ocean
