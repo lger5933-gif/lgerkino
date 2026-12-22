@@ -196,12 +196,15 @@ final class Phase10LiquidGlassAndPainterTests: XCTestCase {
         }
         defer { suite.removePersistentDomain(forName: suiteName) }
 
-        XCTAssertEqual(Set(AppTab.startupTabOptions), Set(AppTab.allCases))
-        XCTAssertEqual(AppTab.startupTabOptions.count, AppTab.allCases.count)
+        XCTAssertEqual(Set(AppTab.startupTabOptions), Set(AppTab.cinemaTabs))
+        XCTAssertEqual(AppTab.startupTabOptions.count, AppTab.cinemaTabs.count)
+        XCTAssertFalse(AppTab.startupTabOptions.contains(.music))
+        XCTAssertFalse(AppTab.defaultDockTabs.contains(.music))
         XCTAssertTrue(AppTab.startupTabOptions.contains(.discover))
         XCTAssertTrue(AppTab.startupTabOptions.contains(.live))
 
         let initial = AppContainer(userDefaults: suite, keychain: KeychainStore(service: suiteName))
+        XCTAssertEqual(initial.appMode, .cinema)
         XCTAssertEqual(initial.startupTab, .watchNow)
         XCTAssertEqual(initial.selectedTab, .watchNow)
 
@@ -214,6 +217,19 @@ final class Phase10LiquidGlassAndPainterTests: XCTestCase {
         let relaunchedLive = AppContainer(userDefaults: suite, keychain: KeychainStore(service: suiteName))
         XCTAssertEqual(relaunchedLive.startupTab, .live)
         XCTAssertEqual(relaunchedLive.selectedTab, .live)
+
+        // Switching to isolated Music mode persists across relaunch as the default software.
+        relaunchedLive.enterMusicMode()
+        XCTAssertEqual(relaunchedLive.appMode, .music)
+        let relaunchedMusic = AppContainer(userDefaults: suite, keychain: KeychainStore(service: suiteName))
+        XCTAssertEqual(relaunchedMusic.appMode, .music)
+        XCTAssertNotEqual(relaunchedMusic.selectedTab, .music)
+
+        // Switching back to Cinema mode persists Cinema as the default software.
+        relaunchedMusic.enterCinemaMode()
+        let relaunchedCinema = AppContainer(userDefaults: suite, keychain: KeychainStore(service: suiteName))
+        XCTAssertEqual(relaunchedCinema.appMode, .cinema)
+        XCTAssertEqual(relaunchedCinema.selectedTab, .live)
     }
 
     @MainActor
@@ -376,6 +392,34 @@ final class Phase10LiquidGlassAndPainterTests: XCTestCase {
         XCTAssertTrue(reloaded.sdrToHDREnabled)
         XCTAssertEqual(reloaded.hdrEnhancementStrength, .high)
         XCTAssertEqual(reloaded.videoEnhancementConfig.hdrStrength, .high)
+    }
+
+    @MainActor
+    func testMusicDynamicCoverConfigAndPreviewRenderer() throws {
+        XCTAssertTrue(MusicCustomizationConfig.default.drawerTools.contains(where: { $0.kind == .dynamicCover }))
+        XCTAssertFalse(MusicCustomizationConfig.default.isFullScreenDynamicCoverEnabled)
+
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lgerkino-music-dyn-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = MusicStore(baseDirectory: tmpDir)
+        XCTAssertFalse(store.config.isFullScreenDynamicCoverEnabled)
+        store.toggleFullScreenDynamicCover()
+        XCTAssertTrue(store.config.isFullScreenDynamicCoverEnabled)
+        store.toggleFullScreenDynamicCover()
+        XCTAssertFalse(store.config.isFullScreenDynamicCoverEnabled)
+
+        #if canImport(UIKit)
+        let cg = try makeSolidImage(red: 0.72, green: 0.30, blue: 0.22, width: 120, height: 120)
+        let src = UIImage(cgImage: cg)
+        let square = MusicAnimatedArtworkGenerator.renderPreviewImage(from: src, aspect: .square1x1, isDark: false)
+        let tall = MusicAnimatedArtworkGenerator.renderPreviewImage(from: src, aspect: .tall3x4, isDark: true)
+        XCTAssertEqual(Int(square.size.width), 480)
+        XCTAssertEqual(Int(square.size.height), 480)
+        XCTAssertEqual(Int(tall.size.width), 480)
+        XCTAssertEqual(Int(tall.size.height), 640)
+        #endif
     }
 
     // MARK: - Helpers

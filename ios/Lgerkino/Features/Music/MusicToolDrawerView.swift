@@ -225,7 +225,9 @@ struct MusicToolDrawerView: View {
 
     private func isToolActive(_ kind: MusicDrawerToolKind) -> Bool {
         switch kind {
+        case .dynamicCover: return coordinator.store.config.isFullScreenDynamicCoverEnabled
         case .queue: return activePanel == .queue
+        case .playMode: return false
         case .quality: return activePanel == .quality
         case .speed: return activePanel == .speed
         case .sleepTimer: return activePanel == .timer || coordinator.sleepTimerRemainingMinutes != nil
@@ -238,6 +240,10 @@ struct MusicToolDrawerView: View {
 
     private func toolSymbol(for kind: MusicDrawerToolKind) -> String {
         switch kind {
+        case .dynamicCover:
+            return coordinator.store.config.isFullScreenDynamicCoverEnabled
+                ? "sparkles.rectangle.stack.fill"
+                : "sparkles.rectangle.stack"
         case .playMode: return coordinator.playbackMode.sfSymbol
         case .download:
             if let t = coordinator.currentTrack, coordinator.store.isDownloaded(t) {
@@ -250,6 +256,8 @@ struct MusicToolDrawerView: View {
 
     private func toolLabel(for kind: MusicDrawerToolKind) -> String {
         switch kind {
+        case .dynamicCover:
+            return coordinator.store.config.isFullScreenDynamicCoverEnabled ? "动效已开" : "全屏动效"
         case .playMode: return coordinator.playbackMode.displayName
         case .speed: return String(format: "%.2gx 倍速", coordinator.playbackRate)
         case .quality: return coordinator.store.config.preferredQuality.shortBadge
@@ -263,6 +271,9 @@ struct MusicToolDrawerView: View {
     private func handleToolTap(_ kind: MusicDrawerToolKind) {
         KinoHaptics.shared.selection()
         switch kind {
+        case .dynamicCover:
+            coordinator.store.toggleFullScreenDynamicCover()
+            onDismiss()
         case .queue: togglePanel(.queue)
         case .playMode: coordinator.cyclePlaybackMode()
         case .quality: togglePanel(.quality)

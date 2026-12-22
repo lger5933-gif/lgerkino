@@ -7,6 +7,7 @@ struct BilibiliCreatorSpaceView: View {
     @EnvironmentObject private var bili: BilibiliClient
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.kinoAccentPalette) private var accentPalette
+    @Environment(\.dismiss) private var dismiss
 
     let mid: Int64
     let initialName: String
@@ -34,66 +35,99 @@ struct BilibiliCreatorSpaceView: View {
         ZStack(alignment: .top) {
             ObsidianBackdrop(accentIntensity: 0.78)
 
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 18) {
-                    creatorHeaderCard
-                    sortControlBar
-
-                    if isLoading && videos.isEmpty {
-                        HStack {
-                            Spacer()
-                            KinoBreathingDotsView(color: accentPalette.bright)
-                            Spacer()
-                        }
-                        .padding(.vertical, 48)
-                    } else if let errorMessage, videos.isEmpty {
-                        VStack(spacing: 10) {
-                            Text(errorMessage)
-                                .font(.system(size: 13.5))
-                                .foregroundStyle(KinoTheme.Palette.textSecondary)
-                            Button("重新加载") {
-                                Task { await loadVideos(reset: true) }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(accentPalette.primary)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 32)
-                    } else {
-                        LazyVGrid(columns: gridColumns, spacing: 14) {
-                            ForEach(videos) { card in
-                                videoCardCell(card)
-                            }
-                        }
-
-                        if hasMore {
-                            Button {
-                                Task { await loadVideos(reset: false) }
-                            } label: {
-                                HStack(spacing: 8) {
-                                    if isLoading { KinoIrisLoader().tint(accentPalette.bright) }
-                                    Text(isLoading ? "加载中…" : "加载更多投稿")
-                                        .font(.system(size: 13.5, weight: .semibold))
-                                        .foregroundStyle(accentPalette.bright)
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .kinoLiquidGlass(interactive: true, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(isLoading)
-                        }
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Button {
+                        KinoHaptics.shared.tap()
+                        dismiss()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                            .frame(width: 38, height: 38)
+                            .kinoLiquidGlass(interactive: true, in: Circle())
+                            .contentShape(Circle())
                     }
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
+                    .accessibilityLabel("返回")
+
+                    Spacer(minLength: 4)
+
+                    Text(creatorCard?.name ?? initialName)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 4)
+
+                    Color.clear
+                        .frame(width: 38, height: 38)
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 40)
-            }
-            .readViewportWidth($viewportWidth)
-            .refreshable {
-                await Task { @MainActor in
-                    await loadVideos(reset: true)
-                }.value
+                .padding(.top, 8)
+                .padding(.bottom, 6)
+
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        creatorHeaderCard
+                        sortControlBar
+
+                        if isLoading && videos.isEmpty {
+                            HStack {
+                                Spacer()
+                                KinoBreathingDotsView(color: accentPalette.bright)
+                                Spacer()
+                            }
+                            .padding(.vertical, 48)
+                        } else if let errorMessage, videos.isEmpty {
+                            VStack(spacing: 10) {
+                                Text(errorMessage)
+                                    .font(.system(size: 13.5))
+                                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+                                Button("重新加载") {
+                                    Task { await loadVideos(reset: true) }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(accentPalette.primary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 32)
+                        } else {
+                            LazyVGrid(columns: gridColumns, spacing: 14) {
+                                ForEach(videos) { card in
+                                    videoCardCell(card)
+                                }
+                            }
+
+                            if hasMore {
+                                Button {
+                                    Task { await loadVideos(reset: false) }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        if isLoading { KinoIrisLoader().tint(accentPalette.bright) }
+                                        Text(isLoading ? "加载中…" : "加载更多投稿")
+                                            .font(.system(size: 13.5, weight: .semibold))
+                                            .foregroundStyle(accentPalette.bright)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .kinoLiquidGlass(interactive: true, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(isLoading)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 40)
+                }
+                .readViewportWidth($viewportWidth)
+                .refreshable {
+                    await Task { @MainActor in
+                        await loadVideos(reset: true)
+                    }.value
+                }
             }
 
             if let toastText {
@@ -103,13 +137,11 @@ struct BilibiliCreatorSpaceView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .kinoLiquidGlass(tint: accentPalette.primary, interactive: false, in: Capsule(style: .continuous))
-                    .padding(.top, 10)
+                    .padding(.top, 56)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
-        .navigationTitle(creatorCard?.name ?? initialName)
-        .navigationBarTitleDisplayMode(.inline)
-        .kinoRestoreNavigationPop()
+        .kinoRestoreNavigationPop(showNavigationBar: false)
         .task(id: mid) {
             await loadCreatorAndVideos()
         }
@@ -209,8 +241,14 @@ struct BilibiliCreatorSpaceView: View {
                         .padding(.vertical, 6)
                         .background(
                             Capsule(style: .continuous)
-                                .fill(order == item ? accentPalette.primary : Color.white.opacity(0.08))
+                                .fill(order == item ? accentPalette.primary : KinoTheme.Palette.surfaceInteractive.opacity(0.82))
                         )
+                        .overlay {
+                            if order != item {
+                                Capsule(style: .continuous)
+                                    .strokeBorder(KinoTheme.Palette.hairline, lineWidth: 0.5)
+                            }
+                        }
                 }
                 .buttonStyle(.plain)
             }
@@ -223,25 +261,37 @@ struct BilibiliCreatorSpaceView: View {
             onSelectVideo?(.video(bvid: card.bvid, initialCard: card))
         } label: {
             VStack(alignment: .leading, spacing: 6) {
-                KinoPosterImage(
-                    urlString: card.cover,
-                    cornerRadius: 12,
-                    maxPixelSize: 420,
-                    showBorder: true
-                )
-                .aspectRatio(16 / 10, contentMode: .fit)
+                Color.clear
+                    .aspectRatio(16 / 10, contentMode: .fit)
+                    .overlay {
+                        KinoPosterImage(
+                            urlString: card.cover,
+                            cornerRadius: 0,
+                            maxPixelSize: 420,
+                            showBorder: false
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(KinoTheme.Palette.hairline, lineWidth: 0.5)
+                    }
 
                 Text(card.title)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, minHeight: 34, alignment: .topLeading)
 
                 Text("\(BiliCreatorCard.formatMetric(Int(card.viewCount))) 播放 · \(BiliCreatorCard.formatMetric(Int(card.danmuCount))) 弹幕")
                     .font(.system(size: 11, design: .rounded).monospacedDigit())
                     .foregroundStyle(KinoTheme.Palette.textSecondary)
                     .lineLimit(1)
             }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
     }

@@ -1063,6 +1063,7 @@ public struct MusicDiscoverSectionConfig: Identifiable, Codable, Equatable, Send
 }
 
 public enum MusicDrawerToolKind: String, Codable, CaseIterable, Identifiable, Sendable {
+    case dynamicCover
     case queue
     case playMode
     case quality
@@ -1079,6 +1080,7 @@ public enum MusicDrawerToolKind: String, Codable, CaseIterable, Identifiable, Se
 
     public var title: String {
         switch self {
+        case .dynamicCover: return "全屏动效"
         case .queue: return "播放队列"
         case .playMode: return "循环模式"
         case .quality: return "音质选择"
@@ -1095,6 +1097,7 @@ public enum MusicDrawerToolKind: String, Codable, CaseIterable, Identifiable, Se
 
     public var sfSymbol: String {
         switch self {
+        case .dynamicCover: return "sparkles.rectangle.stack"
         case .queue: return "list.bullet"
         case .playMode: return "repeat"
         case .quality: return "waveform"
@@ -1258,9 +1261,15 @@ public struct MusicCustomizationConfig: Codable, Equatable, Sendable {
     public var appleStorefront: String
     /// Apple Music-style crossfade duration in seconds (0 = disabled, default 4.0s).
     public var crossfadeSeconds: Double?
+    /// In-app full-screen dynamic motion cover mode (toggled via the swipe-down drawer button).
+    public var fullScreenDynamicCover: Bool?
 
     public var effectiveCrossfadeSeconds: TimeInterval {
         max(0, min(crossfadeSeconds ?? 4.0, 10.0))
+    }
+
+    public var isFullScreenDynamicCoverEnabled: Bool {
+        fullScreenDynamicCover ?? false
     }
 
     public static let `default` = MusicCustomizationConfig(
@@ -1274,6 +1283,7 @@ public struct MusicCustomizationConfig: Codable, Equatable, Sendable {
             MusicDiscoverSectionConfig(kind: .neteaseCharts, isVisible: true, style: .compactList)
         ],
         drawerTools: [
+            MusicDrawerToolConfig(kind: .dynamicCover),
             MusicDrawerToolConfig(kind: .queue),
             MusicDrawerToolConfig(kind: .playMode),
             MusicDrawerToolConfig(kind: .quality),
@@ -1287,6 +1297,7 @@ public struct MusicCustomizationConfig: Codable, Equatable, Sendable {
             MusicDrawerToolConfig(kind: .fmDislike)
         ],
         appleStorefront: "cn",
-        crossfadeSeconds: 4.0
+        crossfadeSeconds: 4.0,
+        fullScreenDynamicCover: false
     )
 }

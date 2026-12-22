@@ -1906,6 +1906,12 @@ public final class BilibiliClient: ObservableObject {
             "like": targetAction,
             "csrf": csrf
         ])
+        if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let code = Self.int(root["code"])
+            // 65006 = already liked, 65004 = already not liked (cancel failed because not liked): converge cleanly.
+            if code == 65006 { return true }
+            if code == 65004 { return false }
+        }
         try assertBiliSuccess(data)
         return !currentlyLiked
     }

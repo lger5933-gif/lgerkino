@@ -127,7 +127,7 @@ struct AdaptiveRootView: View {
 
     private func persistentTabStage(contentWidth: CGFloat? = nil) -> some View {
         ZStack {
-            ForEach(AppTab.allCases) { tab in
+            ForEach(AppTab.cinemaTabs) { tab in
                 if visitedTabs.contains(tab) || container.selectedTab == tab {
                     let isActive = container.selectedTab == tab
                     tabRootView(for: tab, popCounter: popToRootCounters[tab, default: 0])
@@ -178,10 +178,9 @@ struct AdaptiveRootView: View {
             ? min(420, max(260, windowWidth - 32))
             : max(260, windowWidth - horizontalInset * 2)
         let showDock = container.isRootTabBarVisible && !isKeyboardVisible
-        let showsMiniVinylReserve = showDock && container.selectedTab != .music && container.musicCoordinator.currentTrack != nil
-        // Generous clearance: dock (58) + bottom padding + optional 44pt micro-vinyl capsule + breathing room.
+        // Generous clearance: dock (58) + bottom padding + breathing room.
         let chromeInset: CGFloat = container.isRootTabBarVisible
-            ? 58 + dockBottomPadding + 38 + (showsMiniVinylReserve ? 52 : 0)
+            ? 58 + dockBottomPadding + 38
             : 0
         return ZStack(alignment: .bottom) {
             persistentTabStage()
@@ -194,75 +193,25 @@ struct AdaptiveRootView: View {
             }
 
             if showDock {
-                VStack(spacing: 8) {
-                    if let resumeTrack = container.musicResumePromptTrack {
-                        MusicResumeToast(
-                            track: resumeTrack,
-                            onResume: {
-                                withAnimation(KinoTheme.Motion.standard) {
-                                    container.resumeMusicAfterVideo()
-                                }
-                            },
-                            onDismiss: {
-                                withAnimation(KinoTheme.Motion.snappy) {
-                                    container.dismissMusicResumePrompt()
-                                }
-                            }
-                        )
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                FloatingGlassDock(
+                    tabs: container.dockTabs,
+                    selectedTab: container.selectedTab,
+                    accentPalette: container.accentPalette,
+                    namespace: dockNamespace,
+                    dockWidth: resolvedDockWidth,
+                    isWideIsland: isCenteredIsland,
+                    onSelect: { tab in
+                        selectOrPop(tab)
                     }
-
-                    if container.selectedTab != .music {
-                        MicroVinylCapsuleHost(
-                            coordinator: container.musicCoordinator,
-                            namespace: dockNamespace,
-                            onOpenMusic: {
-                                withAnimation(KinoTheme.Motion.standard) {
-                                    selectOrPop(.music)
-                                }
-                            }
-                        )
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-
-                    FloatingGlassDock(
-                        tabs: container.dockTabs,
-                        selectedTab: container.selectedTab,
-                        accentPalette: container.accentPalette,
-                        namespace: dockNamespace,
-                        dockWidth: resolvedDockWidth,
-                        isWideIsland: isCenteredIsland,
-                        onSelect: { tab in
-                            selectOrPop(tab)
-                        }
-                    )
-                }
+                )
                 .frame(maxWidth: isCenteredIsland ? 420 : .infinity)
                 .padding(.horizontal, horizontalInset)
                 .padding(.bottom, dockBottomPadding)
                 .ignoresSafeArea(.keyboard, edges: .bottom)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
-            } else if let resumeTrack = container.musicResumePromptTrack {
-                MusicResumeToast(
-                    track: resumeTrack,
-                    onResume: {
-                        withAnimation(KinoTheme.Motion.standard) {
-                            container.resumeMusicAfterVideo()
-                        }
-                    },
-                    onDismiss: {
-                        withAnimation(KinoTheme.Motion.snappy) {
-                            container.dismissMusicResumePrompt()
-                        }
-                    }
-                )
-                .padding(.horizontal, horizontalInset)
-                .padding(.bottom, max(16, bottomSafeArea + 8))
-                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .animation(KinoTheme.Motion.standard, value: showDock)
-        .animation(KinoTheme.Motion.standard, value: container.musicResumePromptTrack?.id)
         .animation(KinoTheme.Motion.standard, value: container.selectedTab)
         // Tab content follows the keyboard; the dock hides while typing instead of floating over it.
     }
@@ -288,30 +237,6 @@ struct AdaptiveRootView: View {
                     transaction.animation = nil
                 }
                 .zIndex(1)
-
-            if let resumeTrack = container.musicResumePromptTrack {
-                VStack {
-                    Spacer()
-                    MusicResumeToast(
-                        track: resumeTrack,
-                        onResume: {
-                            withAnimation(KinoTheme.Motion.standard) {
-                                container.resumeMusicAfterVideo()
-                            }
-                        },
-                        onDismiss: {
-                            withAnimation(KinoTheme.Motion.snappy) {
-                                container.dismissMusicResumePrompt()
-                            }
-                        }
-                    )
-                    .padding(.leading, sidebarWidth + 24)
-                    .padding(.trailing, 24)
-                    .padding(.bottom, 22)
-                }
-                .zIndex(4)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
 
             if isSidebarOrbMode {
                 VStack {
@@ -426,21 +351,6 @@ struct AdaptiveRootView: View {
             }
 
             Spacer(minLength: 10)
-
-            if !isSidebarCompactRail && container.selectedTab != .music {
-                MicroVinylCapsuleHost(
-                    coordinator: container.musicCoordinator,
-                    namespace: sidebarNamespace,
-                    onOpenMusic: {
-                        withAnimation(KinoTheme.Motion.standard) {
-                            selectOrPop(.music)
-                        }
-                    }
-                )
-                .padding(.horizontal, 10)
-                .padding(.bottom, 8)
-                .transition(.opacity)
-            }
 
             // Clean Theme Toggle (Dark Glass / Translucent Glass / Warm Paper)
             Button {

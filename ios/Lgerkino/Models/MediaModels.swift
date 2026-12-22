@@ -14,11 +14,14 @@ public enum AppTab: String, CaseIterable, Identifiable, Hashable, Codable, Senda
 
     public var id: String { rawValue }
 
-    /// Default 4-slot quiet-luxury floating dock layout: 发现 · 在看 · 声乐 · 片源
-    public static let defaultDockTabs: [AppTab] = [.discover, .watchNow, .music, .library]
+    /// Default 4-slot quiet-luxury Cinema floating dock layout: 发现 · 直播 · Bilibili · 片源 (Music is a fully isolated app mode).
+    public static let defaultDockTabs: [AppTab] = [.discover, .live, .bilibili, .library]
 
-    /// Ordered startup page choices surfaced in settings (includes every `AppTab` case).
-    public static let startupTabOptions: [AppTab] = [.discover, .watchNow, .music, .live, .cinema, .bilibili, .search, .library]
+    /// Cinema-only tabs eligible for the Cinema dock, sidebar, and startup tab picker (strictly excludes isolated `.music`).
+    public static let cinemaTabs: [AppTab] = [.discover, .watchNow, .live, .bilibili, .cinema, .search, .library]
+
+    /// Ordered Cinema startup page choices surfaced in settings.
+    public static let startupTabOptions: [AppTab] = cinemaTabs
 
     public var title: String {
         switch self {

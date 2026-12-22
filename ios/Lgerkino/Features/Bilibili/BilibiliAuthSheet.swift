@@ -293,7 +293,7 @@ struct BilibiliAuthSheet: View {
                 .scrollContentBackground(.hidden)
                 .frame(minHeight: 110)
                 .padding(10)
-                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: KinoTheme.Radius.medium, style: .continuous))
+                .background(KinoTheme.Palette.canvasRecessed.opacity(0.82), in: RoundedRectangle(cornerRadius: KinoTheme.Radius.medium, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: KinoTheme.Radius.medium, style: .continuous)
                         .strokeBorder(KinoTheme.Palette.hairline, lineWidth: 0.6)

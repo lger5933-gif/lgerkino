@@ -334,7 +334,8 @@ public final class AppContainer: ObservableObject {
         let storedDockRaw = userDefaults.stringArray(forKey: DefaultsKey.dockTabs) ?? []
         let parsedDock = storedDockRaw.compactMap(AppTab.init(rawValue:))
         let resolvedDock = Self.normalizedDockTabs(parsedDock)
-        let storedStartupTab = (userDefaults.string(forKey: DefaultsKey.startupTab)).flatMap(AppTab.init(rawValue:)) ?? .watchNow
+        let rawStartupTab = (userDefaults.string(forKey: DefaultsKey.startupTab)).flatMap(AppTab.init(rawValue:)) ?? .watchNow
+        let storedStartupTab: AppTab = rawStartupTab == .music ? .watchNow : rawStartupTab
         let storedAggregated = userDefaults.object(forKey: DefaultsKey.cinemaAggregatedMode) as? Bool ?? true
         let storedTMDBToken = Self.restoredSetting(
             keychain: keychain,
@@ -389,7 +390,7 @@ public final class AppContainer: ObservableObject {
         self.accentPalette = storedAccentPalette
         self.dockTabs = resolvedDock
         self.startupTab = storedStartupTab
-        self.selectedTab = storedAppMode == .music ? .music : storedStartupTab
+        self.selectedTab = storedStartupTab
         self.isCinemaAggregatedMode = storedAggregated
         self.tmdbToken = storedTMDBToken
         self.omdbApiKey = storedOMDbKey
@@ -397,7 +398,7 @@ public final class AppContainer: ObservableObject {
         self.tmdbCustomBaseURL = storedTMDBBase
         self.tmdbCustomImageBaseURL = storedTMDBImageBase
         self.discoverLayout = storedDiscoverLayout
-        self.appMode = .cinema
+        self.appMode = storedAppMode
         self.telemetry = DeviceTelemetry.current()
         self.activeSite = resolvedStore.preferredActiveSite()
 
@@ -472,6 +473,10 @@ public final class AppContainer: ObservableObject {
     }
 
     public func selectTab(_ tab: AppTab) {
+        if tab == .music {
+            enterMusicMode()
+            return
+        }
         guard selectedTab != tab else { return }
         KinoHaptics.shared.selection()
         detailPushDepth = 0
@@ -523,7 +528,7 @@ public final class AppContainer: ObservableObject {
     }
 
     public func replaceDockSlot(at index: Int, with tab: AppTab) {
-        guard dockTabs.indices.contains(index) else { return }
+        guard tab != .music, dockTabs.indices.contains(index) else { return }
         var updated = dockTabs
         if let existingIdx = updated.firstIndex(of: tab) {
             updated.swapAt(existingIdx, index)
@@ -540,17 +545,17 @@ public final class AppContainer: ObservableObject {
     }
 
     public func setStartupTab(_ tab: AppTab) {
-        guard startupTab != tab else { return }
+        guard tab != .music, startupTab != tab else { return }
         startupTab = tab
         KinoHaptics.shared.selection()
     }
 
     private static func normalizedDockTabs(_ candidates: [AppTab]) -> [AppTab] {
         var unique: [AppTab] = []
-        for tab in candidates where !unique.contains(tab) {
+        for tab in candidates where tab != .music && !unique.contains(tab) {
             unique.append(tab)
         }
-        // Migrate legacy 5-tab stored layouts cleanly to the new 4-tab quiet-luxury default.
+        // Migrate legacy 5-tab or music-containing stored layouts cleanly to the 4-tab Cinema default.
         guard unique.count == 4 else {
             return AppTab.defaultDockTabs
         }
@@ -585,18 +590,18 @@ public final class AppContainer: ObservableObject {
             activePlaybackRequest = nil
         }
         dismissMusicResumePrompt()
-        appMode = .cinema
         detailPushDepth = 0
-        selectedTab = .music
+        appMode = .music
     }
 
     public func enterCinemaMode() {
         KinoHaptics.shared.selection()
         musicCoordinator.pauseForCinemaMode()
-        appMode = .cinema
+        dismissMusicResumePrompt()
         if selectedTab == .music {
-            selectedTab = .discover
+            selectedTab = startupTab == .music ? .discover : startupTab
         }
+        appMode = .cinema
     }
 
     public func presentPlayer(request: PlaybackMediaRequest) {

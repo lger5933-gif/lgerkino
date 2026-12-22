@@ -690,7 +690,7 @@ private struct KinoInteractivePopRestorer: UIViewControllerRepresentable {
             // Never intercept touches inside the top-left back button / navigation bar hit zone.
             let loc = gestureRecognizer.location(in: nav.view)
             let safeTop = nav.view.safeAreaInsets.top
-            if loc.y < safeTop + 54 && loc.x < 96 {
+            if loc.y < safeTop + 64 && loc.x < 112 {
                 return false
             }
             return true

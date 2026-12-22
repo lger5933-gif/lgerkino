@@ -40,6 +40,7 @@ struct BilibiliSearchView: View {
     @EnvironmentObject private var bili: BilibiliClient
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.kinoAccentPalette) private var accentPalette
+    @Environment(\.dismiss) private var dismiss
 
     @ObservedObject var session: BilibiliSearchSession
     let onSelectTarget: (BiliDetailTarget) -> Void
@@ -68,6 +69,36 @@ struct BilibiliSearchView: View {
             ObsidianBackdrop(accentIntensity: 0.55)
 
             VStack(spacing: 12) {
+                HStack(spacing: 12) {
+                    Button {
+                        KinoHaptics.shared.tap()
+                        dismiss()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                            .frame(width: 38, height: 38)
+                            .kinoLiquidGlass(interactive: true, in: Circle())
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
+                    .accessibilityLabel("返回")
+
+                    Spacer(minLength: 4)
+
+                    Text("Bilibili 搜索")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 4)
+
+                    Color.clear
+                        .frame(width: 38, height: 38)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+
                 searchInputBar
                 scopeAndOrderBar
 
@@ -127,14 +158,12 @@ struct BilibiliSearchView: View {
                     .animation(KinoTheme.Motion.pageTransition, value: shouldShowHistory)
                 }
             }
-            .padding(.top, 10)
+            .padding(.top, 2)
             .opacity(didAppear ? 1 : 0)
             .offset(y: didAppear ? 0 : 8)
             .animation(KinoTheme.Motion.pageTransition, value: didAppear)
         }
-        .navigationTitle("Bilibili 搜索")
-        .navigationBarTitleDisplayMode(.inline)
-        .kinoRestoreNavigationPop()
+        .kinoRestoreNavigationPop(showNavigationBar: false)
         .sheet(item: $selectedCreator) { user in
             NavigationStack {
                 BilibiliCreatorSpaceView(
@@ -569,7 +598,7 @@ struct BilibiliBangumiGridCard: View {
                         if let score = card.score, !score.isEmpty {
                             Text("\(score)分")
                                 .font(.system(size: 10.5, weight: .bold).monospacedDigit())
-                                .foregroundStyle(KinoTheme.Palette.amberBright)
+                                .foregroundStyle(Color(hex: 0xF5B98E))
                                 .fixedSize()
                         }
                     }

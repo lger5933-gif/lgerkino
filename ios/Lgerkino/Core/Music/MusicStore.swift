@@ -112,6 +112,9 @@ public final class MusicStore: ObservableObject {
             decoded.historyTracks = decoded.historyTracks.map { $0.upgradingArtworkToHD() }
             decoded.downloadedTracks = decoded.downloadedTracks.map { $0.upgradingArtworkToHD() }
             decoded.lastQueue = decoded.lastQueue.map { $0.upgradingArtworkToHD() }
+            if !decoded.config.drawerTools.contains(where: { $0.kind == .dynamicCover }) {
+                decoded.config.drawerTools.insert(MusicDrawerToolConfig(kind: .dynamicCover, isVisible: true), at: 0)
+            }
             self.document = decoded
         } else {
             self.document = .empty
@@ -190,6 +193,12 @@ public final class MusicStore: ObservableObject {
     public func updateConfig(_ mutate: (inout MusicCustomizationConfig) -> Void) {
         mutate(&document.config)
         persist()
+    }
+
+    public func toggleFullScreenDynamicCover() {
+        updateConfig { cfg in
+            cfg.fullScreenDynamicCover = !cfg.isFullScreenDynamicCoverEnabled
+        }
     }
 
     // MARK: - Per-Track Lyric Sync Offset

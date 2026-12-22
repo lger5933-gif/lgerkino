@@ -128,8 +128,14 @@ struct BilibiliCommentsSheet: View {
                             .padding(.vertical, 5)
                             .background(
                                 Capsule(style: .continuous)
-                                    .fill(sortMode == mode ? accentPalette.primary : Color.white.opacity(0.08))
+                                    .fill(sortMode == mode ? accentPalette.primary : KinoTheme.Palette.surfaceInteractive.opacity(0.82))
                             )
+                            .overlay {
+                                if sortMode != mode {
+                                    Capsule(style: .continuous)
+                                        .strokeBorder(KinoTheme.Palette.hairline, lineWidth: 0.5)
+                                }
+                            }
                     }
                     .buttonStyle(.plain)
                 }
@@ -192,7 +198,11 @@ struct BilibiliCommentsSheet: View {
                         }
                         .padding(9)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .background(KinoTheme.Palette.canvasRecessed.opacity(0.82), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(KinoTheme.Palette.hairlineSubtle, lineWidth: 0.5)
+                        }
                         .padding(.top, 4)
                     }
                 }

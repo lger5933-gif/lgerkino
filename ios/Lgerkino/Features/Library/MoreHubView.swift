@@ -622,7 +622,7 @@ struct MoreHubView: View {
         return VStack(alignment: .leading, spacing: 10) {
             sectionTitle("内容馆藏", eyebrow: "COLLECTION")
             VStack(spacing: 0) {
-                settingsButtonRow(icon: "music.note", title: "声乐模式", value: "黑胶播放器") {
+                settingsButtonRow(icon: "music.note", title: "切换到音乐模式", value: "独立黑胶软件") {
                     container.enterMusicMode()
                 }
                 rowDivider
@@ -894,7 +894,7 @@ struct MoreHubView: View {
                 HStack(spacing: 8) {
                     ForEach(Array(container.dockTabs.enumerated()), id: \.offset) { index, tab in
                         Menu {
-                            ForEach(AppTab.allCases) { candidate in
+                            ForEach(AppTab.cinemaTabs) { candidate in
                                 Button {
                                     container.replaceDockSlot(at: index, with: candidate)
                                 } label: {

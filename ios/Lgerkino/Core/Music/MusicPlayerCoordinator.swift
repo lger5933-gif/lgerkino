@@ -138,6 +138,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private var cachedArtworkURL: String?
     #if canImport(UIKit)
     private var cachedNowPlayingArtwork: MPMediaItemArtwork?
+    private var cachedArtworkImage: UIImage?
+    private var animatedArtworkThemeIsDark: Bool = false
     #endif
     private var lastReportedNowPlayingDuration: TimeInterval = 0
 
@@ -1928,6 +1930,21 @@ public final class MusicPlayerCoordinator: ObservableObject {
         }
     }
 
+    /// Keeps iOS/iPadOS 26 Lock Screen animated artwork aligned with the active Paper / Obsidian theme.
+    public func syncLockScreenTheme(isDark: Bool) {
+        #if canImport(UIKit)
+        guard animatedArtworkThemeIsDark != isDark else { return }
+        animatedArtworkThemeIsDark = isDark
+        if let track = currentTrack, let image = cachedArtworkImage {
+            let key = "\(track.id)|\(track.artworkURL ?? "")"
+            Task(priority: .utility) {
+                await MusicAnimatedArtworkGenerator.shared.prewarm(source: image, cacheKey: key, isDark: isDark)
+            }
+            updateNowPlayingInfo()
+        }
+        #endif
+    }
+
     private func updateNowPlayingInfo() {
         guard let track = currentTrack else { return }
         let resolvedDuration = max(duration, track.duration)
@@ -1944,8 +1961,10 @@ public final class MusicPlayerCoordinator: ObservableObject {
         ]
 
         #if canImport(UIKit)
+        var activeSourceImage: UIImage?
         if cachedArtworkTrackID == track.id, let artwork = cachedNowPlayingArtwork {
             info[MPMediaItemPropertyArtwork] = artwork
+            activeSourceImage = cachedArtworkImage
         } else if let artStr = track.artworkURL, !artStr.isEmpty {
             let normalized = Self.normalizedHTTPSURLString(artStr)
             if let mem = KinoImageCache.shared.memoryCachedImage(for: normalized, maxPixelSize: 1024)
@@ -1956,7 +1975,58 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 cachedArtworkTrackID = track.id
                 cachedArtworkURL = track.artworkURL
                 cachedNowPlayingArtwork = artwork
+                cachedArtworkImage = mem
                 info[MPMediaItemPropertyArtwork] = artwork
+                activeSourceImage = mem
+            }
+        }
+
+        if #available(iOS 26.0, *), let sourceImage = activeSourceImage {
+            let supportedKeys = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
+            let themeIsDark = animatedArtworkThemeIsDark
+            let baseID = "lgerkino-anim-\(track.id)-\(themeIsDark ? "dark" : "paper")"
+            let cacheKey = "\(track.id)|\(track.artworkURL ?? "")"
+
+            if supportedKeys.contains(MPNowPlayingInfoProperty1x1AnimatedArtwork) {
+                info[MPNowPlayingInfoProperty1x1AnimatedArtwork] = MPMediaItemAnimatedArtwork(
+                    artworkID: "\(baseID)-1x1",
+                    previewImageRequestHandler: { _ in
+                        MusicAnimatedArtworkGenerator.renderPreviewImage(
+                            from: sourceImage,
+                            aspect: .square1x1,
+                            isDark: themeIsDark
+                        )
+                    },
+                    videoAssetFileURLRequestHandler: { _ in
+                        await MusicAnimatedArtworkGenerator.shared.videoURL(
+                            for: sourceImage,
+                            cacheKey: cacheKey,
+                            aspect: .square1x1,
+                            isDark: themeIsDark
+                        )
+                    }
+                )
+            }
+
+            if supportedKeys.contains(MPNowPlayingInfoProperty3x4AnimatedArtwork) {
+                info[MPNowPlayingInfoProperty3x4AnimatedArtwork] = MPMediaItemAnimatedArtwork(
+                    artworkID: "\(baseID)-3x4",
+                    previewImageRequestHandler: { _ in
+                        MusicAnimatedArtworkGenerator.renderPreviewImage(
+                            from: sourceImage,
+                            aspect: .tall3x4,
+                            isDark: themeIsDark
+                        )
+                    },
+                    videoAssetFileURLRequestHandler: { _ in
+                        await MusicAnimatedArtworkGenerator.shared.videoURL(
+                            for: sourceImage,
+                            cacheKey: cacheKey,
+                            aspect: .tall3x4,
+                            isDark: themeIsDark
+                        )
+                    }
+                )
             }
         }
         #endif
@@ -1978,15 +2048,24 @@ public final class MusicPlayerCoordinator: ObservableObject {
         cachedArtworkTrackID = track.id
         cachedArtworkURL = track.artworkURL
         cachedNowPlayingArtwork = nil
+        cachedArtworkImage = nil
 
         let rawURL = track.artworkURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let normalizedURL = Self.normalizedHTTPSURLString(rawURL)
+        let themeIsDark = animatedArtworkThemeIsDark
+        let cacheKey = "\(track.id)|\(track.artworkURL ?? "")"
 
         // Fast-path: synchronous memory hit using cached sleeve art, while upgrading to 1024px for Lock Screen full-screen cover.
         if !normalizedURL.isEmpty,
            let mem = KinoImageCache.shared.memoryCachedImage(for: normalizedURL, maxPixelSize: 1024) {
             cachedNowPlayingArtwork = Self.makeNowPlayingArtwork(from: mem)
+            cachedArtworkImage = mem
             updateNowPlayingInfo()
+            if #available(iOS 26.0, *) {
+                Task(priority: .utility) {
+                    await MusicAnimatedArtworkGenerator.shared.prewarm(source: mem, cacheKey: cacheKey, isDark: themeIsDark)
+                }
+            }
             return
         }
         if !normalizedURL.isEmpty,
@@ -1994,6 +2073,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
             ?? KinoImageCache.shared.memoryCachedImage(for: rawURL, maxPixelSize: 640)
             ?? KinoImageCache.shared.memoryCachedImage(for: normalizedURL, maxPixelSize: 480) {
             cachedNowPlayingArtwork = Self.makeNowPlayingArtwork(from: mem)
+            cachedArtworkImage = mem
             updateNowPlayingInfo()
         }
 
@@ -2010,7 +2090,12 @@ public final class MusicPlayerCoordinator: ObservableObject {
             self.cachedArtworkTrackID = targetTrackID
             self.cachedArtworkURL = self.currentTrack?.artworkURL
             self.cachedNowPlayingArtwork = artwork
+            self.cachedArtworkImage = loaded
             self.updateNowPlayingInfo()
+            if #available(iOS 26.0, *) {
+                let latestDark = self.animatedArtworkThemeIsDark
+                await MusicAnimatedArtworkGenerator.shared.prewarm(source: loaded, cacheKey: cacheKey, isDark: latestDark)
+            }
         }
         #endif
     }

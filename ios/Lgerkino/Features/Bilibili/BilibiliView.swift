@@ -313,15 +313,15 @@ struct BilibiliView: View {
                 ForEach(0..<6, id: \.self) { _ in
                     VStack(alignment: .leading, spacing: 8) {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(KinoTheme.Palette.surfaceElevated.opacity(0.65))
+                            .fill(KinoTheme.Palette.surfaceInteractive.opacity(0.70))
                             .aspectRatio(16 / 9, contentMode: .fit)
                             .kinoShimmer()
                         RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(Color.white.opacity(0.08))
+                            .fill(KinoTheme.Palette.surfaceInteractive.opacity(0.65))
                             .frame(height: 11)
                             .kinoShimmer()
                         RoundedRectangle(cornerRadius: 3, style: .continuous)
-                            .fill(Color.white.opacity(0.05))
+                            .fill(KinoTheme.Palette.surfaceInteractive.opacity(0.45))
                             .frame(width: 72, height: 9)
                     }
                 }
@@ -869,45 +869,52 @@ struct BilibiliView: View {
             openCard(card)
         } label: {
             VStack(alignment: .leading, spacing: 7) {
-                ZStack(alignment: .bottom) {
-                    KinoPosterImage(urlString: card.cover, cornerRadius: 11, placeholderIcon: "play.tv", maxPixelSize: 800)
-                        .aspectRatio(16 / 9, contentMode: .fill)
-                        .clipped()
-                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-
-                    HStack(spacing: 10) {
-                        if card.viewCount > 0 {
-                            Label(BiliNumberFormatter.compact(card.viewCount), systemImage: "play.square")
-                                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                        }
-                        if card.danmuCount > 0 {
-                            Label(BiliNumberFormatter.compact(card.danmuCount), systemImage: "text.bubble")
-                                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                        }
-                        Spacer()
-                        if !card.formattedDuration.isEmpty {
-                            Text(card.formattedDuration)
-                                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                        }
+                Color.clear
+                    .aspectRatio(16 / 9, contentMode: .fit)
+                    .overlay {
+                        KinoPosterImage(urlString: card.cover, cornerRadius: 0, placeholderIcon: "play.tv", maxPixelSize: 800, showBorder: false)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 6)
-                    .background(
-                        LinearGradient(
-                            colors: [Color.clear, Color.black.opacity(0.72)],
-                            startPoint: .top,
-                            endPoint: .bottom
+                    .overlay(alignment: .bottom) {
+                        HStack(spacing: 10) {
+                            if card.viewCount > 0 {
+                                Label(BiliNumberFormatter.compact(card.viewCount), systemImage: "play.square")
+                                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            }
+                            if card.danmuCount > 0 {
+                                Label(BiliNumberFormatter.compact(card.danmuCount), systemImage: "text.bubble")
+                                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            }
+                            Spacer()
+                            if !card.formattedDuration.isEmpty {
+                                Text(card.formattedDuration)
+                                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                            }
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(
+                            LinearGradient(
+                                colors: [Color.clear, Color.black.opacity(0.72)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
                         )
-                    )
+                    }
+                    .clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(KinoTheme.Palette.hairline, lineWidth: 0.5)
+                    }
 
                 Text(card.title)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
@@ -918,8 +925,12 @@ struct BilibiliView: View {
         let grid = Array(repeating: GridItem(.flexible(), spacing: 6), count: cols)
         return LazyVGrid(columns: grid, spacing: 6) {
             ForEach(Array(images.prefix(9).enumerated()), id: \.offset) { _, url in
-                KinoPosterImage(urlString: url, cornerRadius: 8, placeholderIcon: "photo", maxPixelSize: 640)
-                    .aspectRatio(images.count == 1 ? 16 / 10 : 1, contentMode: .fill)
+                Color.clear
+                    .aspectRatio(images.count == 1 ? 16 / 10 : 1, contentMode: .fit)
+                    .overlay {
+                        KinoPosterImage(urlString: url, cornerRadius: 0, placeholderIcon: "photo", maxPixelSize: 640, showBorder: false)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                     .clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }

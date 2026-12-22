@@ -24,10 +24,9 @@ struct MusicModeRootView: View {
     @State private var showingSettings: Bool = false
     @State private var showingShareCard: Bool = false
 
-    /// When mounted inside the 4-tab `声乐` shell (`appMode != .music`), respect parent safe areas
-    /// and leave generous clearance above the floating dock.
+    /// Music mode runs strictly as its own isolated standalone software (never embedded under Cinema's dock).
     private var isEmbeddedInTabShell: Bool {
-        container.appMode != .music
+        false
     }
 
     private var palette: MusicCanvasPalette {

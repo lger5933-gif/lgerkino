@@ -42,7 +42,10 @@ struct BilibiliDetailView: View {
     @State private var feedbackToast: String?
     @State private var showFullDescription = false
     @State private var showingAuthSheet = false
-    @State private var isPressingTriple = false
+    @GestureState private var isHoldingTriple = false
+    @State private var isTogglingLike = false
+    @State private var suppressNextLikeTap = false
+    @State private var baselineLiked = false
     @State private var didTrackDetailPush = false
 
     // Phase C Yingxia WatchPage State
@@ -99,74 +102,78 @@ struct BilibiliDetailView: View {
                 .ignoresSafeArea()
                 .animation(.easeInOut(duration: 0.36), value: coverPaint?.red)
 
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
-                    if horizontalSizeClass == .regular, !isLoading, errorMessage == nil, let detail {
-                        HStack(alignment: .top, spacing: 20) {
+            VStack(spacing: 0) {
+                detailTopNavigationBar
+
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
+                        if horizontalSizeClass == .regular, !isLoading, errorMessage == nil, let detail {
+                            HStack(alignment: .top, spacing: 20) {
+                                inlinePlayerOrHeroSection
+                                    .frame(maxWidth: 520)
+                                VStack(alignment: .leading, spacing: 12) {
+                                    titleAndOwnerCard(detail)
+                                    interactionBar(detail)
+                                    qualityPreferenceBar
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        } else {
                             inlinePlayerOrHeroSection
-                                .frame(maxWidth: 520)
-                            VStack(alignment: .leading, spacing: 12) {
+                        }
+
+                        if isLoading {
+                            HStack(spacing: 10) {
+                                KinoIrisLoader().tint(accentPalette.primary)
+                                Text("正在加载 Bilibili 详情…")
+                                    .font(KinoTheme.Typography.meta)
+                                    .foregroundStyle(secondaryInk)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 36)
+                        } else if let errorMessage {
+                            VStack(spacing: 12) {
+                                Image(systemName: "exclamationmark.triangle")
+                                    .font(.system(size: 24))
+                                    .foregroundStyle(accentPalette.primary)
+                                Text(errorMessage)
+                                    .font(KinoTheme.Typography.body)
+                                    .foregroundStyle(secondaryInk)
+                                    .multilineTextAlignment(.center)
+                                KinoGlassButton("重新加载", icon: "arrow.clockwise") {
+                                    Task { await loadTarget(currentTarget) }
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(22)
+                            .kinoLiquidGlass(interactive: false, in: RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous))
+                        } else if let detail {
+                            if horizontalSizeClass != .regular {
                                 titleAndOwnerCard(detail)
                                 interactionBar(detail)
                                 qualityPreferenceBar
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    } else {
-                        inlinePlayerOrHeroSection
-                    }
-
-                    if isLoading {
-                        HStack(spacing: 10) {
-                            KinoIrisLoader().tint(accentPalette.primary)
-                            Text("正在加载 Bilibili 详情…")
-                                .font(KinoTheme.Typography.meta)
-                                .foregroundStyle(secondaryInk)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 36)
-                    } else if let errorMessage {
-                        VStack(spacing: 12) {
-                            Image(systemName: "exclamationmark.triangle")
-                                .font(.system(size: 24))
-                                .foregroundStyle(accentPalette.primary)
-                            Text(errorMessage)
-                                .font(KinoTheme.Typography.body)
-                                .foregroundStyle(secondaryInk)
-                                .multilineTextAlignment(.center)
-                            KinoGlassButton("重新加载", icon: "arrow.clockwise") {
-                                Task { await loadTarget(currentTarget) }
+                            if detail.hasMultiParts {
+                                multiPartsSection(detail)
+                            }
+                            if detail.hasSeasonEpisodes {
+                                seasonEpisodesSection(detail)
+                            }
+                            commentsPreviewCard(detail)
+                            if !detail.desc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                descriptionCard(detail.desc)
+                            }
+                            if !relatedVideos.isEmpty {
+                                relatedVideosSection
                             }
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(22)
-                        .kinoLiquidGlass(interactive: false, in: RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous))
-                    } else if let detail {
-                        if horizontalSizeClass != .regular {
-                            titleAndOwnerCard(detail)
-                            interactionBar(detail)
-                            qualityPreferenceBar
-                        }
-                        if detail.hasMultiParts {
-                            multiPartsSection(detail)
-                        }
-                        if detail.hasSeasonEpisodes {
-                            seasonEpisodesSection(detail)
-                        }
-                        commentsPreviewCard(detail)
-                        if !detail.desc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            descriptionCard(detail.desc)
-                        }
-                        if !relatedVideos.isEmpty {
-                            relatedVideosSection
-                        }
                     }
+                    .frame(maxWidth: 1080, alignment: .leading)
+                    .padding(.horizontal, horizontalSizeClass == .regular ? 28 : 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 44)
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: 1080, alignment: .leading)
-                .padding(.horizontal, horizontalSizeClass == .regular ? 28 : 16)
-                .padding(.top, 12)
-                .padding(.bottom, 44)
-                .frame(maxWidth: .infinity)
             }
 
             if let feedbackToast {
@@ -176,39 +183,11 @@ struct BilibiliDetailView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .kinoLiquidGlass(tint: accentPalette.primary, interactive: false, in: Capsule(style: .continuous))
-                    .padding(.top, 10)
+                    .padding(.top, 56)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
-        .navigationTitle(detail?.isBangumi == true ? "番剧详情" : "视频详情")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if let detail, !detail.bvid.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button {
-                            Task { await handleAddToWatchLater(detail) }
-                        } label: {
-                            Label("加入稍后再看", systemImage: "clock.badge.plus")
-                        }
-                        Button {
-                            #if canImport(UIKit)
-                            UIPasteboard.general.string = "https://www.bilibili.com/video/\(detail.bvid)"
-                            #endif
-                            KinoHaptics.shared.tap()
-                            showToast("已复制视频链接")
-                        } label: {
-                            Label("复制视频链接", systemImage: "link")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(primaryInk)
-                    }
-                }
-            }
-        }
-        .kinoRestoreNavigationPop()
+        .kinoRestoreNavigationPop(showNavigationBar: false)
         .sheet(isPresented: $showingAuthSheet) {
             BilibiliAuthSheet()
                 .environmentObject(container)
@@ -264,6 +243,67 @@ struct BilibiliDetailView: View {
         }
     }
 
+    // MARK: - Stable Custom Navigation Bar (Immune to SwiftUI/iOS 26 NavBar Disappearance)
+
+    private var detailTopNavigationBar: some View {
+        HStack(spacing: 12) {
+            Button {
+                KinoHaptics.shared.tap()
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(primaryInk)
+                    .frame(width: 38, height: 38)
+                    .kinoLiquidGlass(interactive: true, in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
+            .accessibilityLabel("返回")
+
+            Spacer(minLength: 4)
+
+            Text(detail?.isBangumi == true ? "番剧详情" : "视频详情")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(primaryInk)
+                .lineLimit(1)
+
+            Spacer(minLength: 4)
+
+            if let detail, !detail.bvid.isEmpty {
+                Menu {
+                    Button {
+                        Task { await handleAddToWatchLater(detail) }
+                    } label: {
+                        Label("加入稍后再看", systemImage: "clock.badge.plus")
+                    }
+                    Button {
+                        #if canImport(UIKit)
+                        UIPasteboard.general.string = "https://www.bilibili.com/video/\(detail.bvid)"
+                        #endif
+                        KinoHaptics.shared.tap()
+                        showToast("已复制视频链接")
+                    } label: {
+                        Label("复制视频链接", systemImage: "link")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(primaryInk)
+                        .frame(width: 38, height: 38)
+                        .kinoLiquidGlass(interactive: true, in: Circle())
+                        .contentShape(Circle())
+                }
+            } else {
+                Color.clear
+                    .frame(width: 38, height: 38)
+            }
+        }
+        .padding(.horizontal, horizontalSizeClass == .regular ? 28 : 16)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+    }
+
     private var inlinePlayerOrHeroSection: some View {
         Group {
             if inlineSession.player != nil {
@@ -315,36 +355,52 @@ struct BilibiliDetailView: View {
 
     private var heroCoverSection: some View {
         ZStack(alignment: .bottomLeading) {
-            KinoPosterImage(urlString: heroCoverURL, cornerRadius: KinoTheme.Radius.large, placeholderIcon: "play.tv")
-                .aspectRatio(16 / 9, contentMode: .fill)
-                .frame(maxWidth: .infinity)
-                .clipped()
+            Color.clear
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .overlay {
+                    KinoPosterImage(urlString: heroCoverURL, cornerRadius: 0, placeholderIcon: "play.tv", maxPixelSize: 1080, showBorder: false)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
                 .overlay {
                     LinearGradient(
-                        colors: [Color.clear, Color.black.opacity(0.35), Color.black.opacity(0.86)],
+                        stops: [
+                            .init(color: Color.clear, location: 0.0),
+                            .init(color: Color.black.opacity(0.24), location: 0.45),
+                            .init(color: Color.black.opacity(0.76), location: 1.0)
+                        ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
+                    .allowsHitTesting(false)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    guard !isResolvingPlay else { return }
+                    Task { await launchPlayback(partIndex: selectedPartIndex) }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous)
                         .strokeBorder(KinoTheme.Palette.hairline, lineWidth: 0.6)
+                        .allowsHitTesting(false)
                 }
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    KinoTelemetryBadge(detail?.isBangumi == true ? "番剧" : "4K", tone: .amber, showDot: true)
+                    heroCoverBadge(
+                        detail?.isBangumi == true ? "番剧" : "4K",
+                        dotColor: Color(hex: 0xF08B6D),
+                        textColor: Color(hex: 0xFBF9F4)
+                    )
                     if let part = selectedPart, activeCollection.count > 1 {
-                        KinoTelemetryBadge(part.title, tone: .neutral)
+                        heroCoverBadge(
+                            part.title,
+                            dotColor: nil,
+                            textColor: Color(hex: 0xFBF9F4).opacity(0.92)
+                        )
                     }
                     Spacer()
                 }
-
-                Text(heroTitle)
-                    .font(KinoTheme.Typography.sectionTitle)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    .lineLimit(2)
 
                 HStack(spacing: 10) {
                     KinoAmberButton(
@@ -356,13 +412,52 @@ struct BilibiliDetailView: View {
                     }
 
                     if !bili.isAuthenticated {
-                        KinoGlassButton("登录解锁 4K", icon: "qrcode") {
+                        Button {
+                            KinoHaptics.shared.tap()
                             showingAuthSheet = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "qrcode")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                Text("登录解锁 4K")
+                                    .font(.system(size: 13, weight: .medium))
+                            }
+                            .foregroundStyle(Color(hex: 0xFBF9F4))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9.5)
+                            .background(Color.black.opacity(0.55), in: Capsule(style: .continuous))
+                            .overlay {
+                                Capsule(style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.6)
+                            }
                         }
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
                     }
                 }
             }
-            .padding(16)
+            .padding(14)
+        }
+    }
+
+    /// High-contrast pill badge explicitly designed to sit over dark video thumbnails in all themes.
+    private func heroCoverBadge(_ text: String, dotColor: Color?, textColor: Color) -> some View {
+        HStack(spacing: 5) {
+            if let dotColor {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 5.5, height: 5.5)
+            }
+            Text(text)
+                .font(KinoTheme.Typography.telemetry)
+                .foregroundStyle(textColor)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(Color.black.opacity(0.58), in: Capsule(style: .continuous))
+        .overlay {
+            Capsule(style: .continuous)
+                .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.5)
         }
     }
 
@@ -487,26 +582,38 @@ struct BilibiliDetailView: View {
 
     // MARK: - 5 Circular Liquid Glass Action Plates (Screenshot 1)
 
+    private func displayedLikeCount(_ detail: BiliVideoDetail) -> Int64 {
+        let delta: Int64 = (actionState.liked ? 1 : 0) - (baselineLiked ? 1 : 0)
+        return max(0, detail.likeCount + delta)
+    }
+
     private func interactionBar(_ detail: BiliVideoDetail) -> some View {
         KinoGlassGroup(spacing: 10) {
             HStack(spacing: 0) {
                 KinoWatchPlateButton(
                     systemImage: actionState.liked ? "hand.thumbsup.fill" : "hand.thumbsup",
-                    label: BiliNumberFormatter.compact(detail.likeCount + (actionState.liked ? 1 : 0)),
-                    isActive: actionState.liked || isPressingTriple,
+                    label: BiliNumberFormatter.compact(displayedLikeCount(detail)),
+                    isActive: actionState.liked || isHoldingTriple,
                     activeTint: accentPalette.primary,
                     inkColor: primaryInk
                 ) {
+                    if suppressNextLikeTap {
+                        suppressNextLikeTap = false
+                        return
+                    }
                     Task { await handleLike(detail) }
                 }
                 .simultaneousGesture(
                     LongPressGesture(minimumDuration: 0.55)
-                        .onChanged { _ in isPressingTriple = true }
+                        .updating($isHoldingTriple) { currentState, gestureState, _ in
+                            gestureState = currentState
+                        }
                         .onEnded { _ in
-                            isPressingTriple = false
+                            suppressNextLikeTap = true
                             Task { await handleTripleCombo(detail) }
                         }
                 )
+                .disabled(isTogglingLike)
                 .frame(maxWidth: .infinity)
 
                 KinoWatchPlateButton(
@@ -784,12 +891,16 @@ struct BilibiliDetailView: View {
 
             Text(desc)
                 .font(KinoTheme.Typography.body)
-                .foregroundStyle(KinoTheme.Palette.textSecondary)
+                .foregroundStyle(secondaryInk)
                 .lineLimit(showFullDescription ? nil : 3)
                 .lineSpacing(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
         .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.65)
+        .clipShape(RoundedRectangle(cornerRadius: KinoTheme.Radius.medium, style: .continuous))
     }
 
     // MARK: - Related Videos
@@ -849,7 +960,9 @@ struct BilibiliDetailView: View {
                 async let creatorFetch: BiliCreatorCard? = loaded.ownerMid > 0 ? (try? await bili.fetchCreatorCard(mid: loaded.ownerMid)) : nil
                 async let commentsFetch: BiliCommentsPage? = loaded.aid > 0 ? (try? await bili.fetchVideoComments(aid: loaded.aid, sortMode: .hot, cursor: 0)) : nil
 
-                self.actionState = await stateFetch
+                let loadedActionState = await stateFetch
+                self.actionState = loadedActionState
+                self.baselineLiked = loadedActionState.liked
                 self.relatedVideos = (try? await relatedFetch) ?? []
                 if let card = await creatorFetch {
                     self.creatorCard = card
@@ -1037,11 +1150,14 @@ struct BilibiliDetailView: View {
     // MARK: - Interaction Handlers
 
     private func handleLike(_ detail: BiliVideoDetail) async {
+        guard !isTogglingLike else { return }
         guard bili.isAuthenticated else {
             showingAuthSheet = true
             return
         }
         guard !detail.bvid.isEmpty else { return }
+        isTogglingLike = true
+        defer { isTogglingLike = false }
         do {
             let nextLiked = try await bili.toggleLike(bvid: detail.bvid, currentlyLiked: actionState.liked)
             actionState.liked = nextLiked
@@ -1137,72 +1253,78 @@ struct BilibiliVideoGridCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            ZStack(alignment: .bottom) {
-                KinoPosterImage(urlString: card.cover, cornerRadius: 12, placeholderIcon: "play.tv")
-                    .aspectRatio(16 / 10, contentMode: .fill)
-                    .clipped()
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .shadow(color: Color.black.opacity(0.16), radius: 8, x: 0, y: 4)
-
-                // Official Bilibili card bottom overlay: subtle scrim + views / danmu / duration
-                HStack(spacing: 8) {
-                    if card.viewCount > 0 {
-                        HStack(spacing: 3) {
-                            Image(systemName: "play.square")
-                                .font(.system(size: 9.5, weight: .medium))
-                            Text(BiliNumberFormatter.compact(card.viewCount))
-                                .font(.system(size: 10, weight: .medium).monospacedDigit())
-                        }
-                        .foregroundStyle(.white.opacity(0.92))
-                    }
-                    if card.danmuCount > 0 {
-                        HStack(spacing: 3) {
-                            Image(systemName: "text.bubble")
-                                .font(.system(size: 9, weight: .medium))
-                            Text(BiliNumberFormatter.compact(card.danmuCount))
-                                .font(.system(size: 10, weight: .medium).monospacedDigit())
-                        }
-                        .foregroundStyle(.white.opacity(0.86))
-                    }
-                    Spacer(minLength: 0)
-                    if !card.formattedDuration.isEmpty {
-                        Text(card.formattedDuration)
-                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(.white)
-                    }
+            Color.clear
+                .aspectRatio(16 / 10, contentMode: .fit)
+                .overlay {
+                    KinoPosterImage(urlString: card.cover, cornerRadius: 0, placeholderIcon: "play.tv", showBorder: false)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 5)
-                .background(
-                    LinearGradient(
-                        colors: [Color.clear, Color.black.opacity(0.68)],
-                        startPoint: .top,
-                        endPoint: .bottom
+                .overlay(alignment: .bottom) {
+                    // Official Bilibili card bottom overlay: subtle scrim + views / danmu / duration
+                    HStack(spacing: 8) {
+                        if card.viewCount > 0 {
+                            HStack(spacing: 3) {
+                                Image(systemName: "play.square")
+                                    .font(.system(size: 9.5, weight: .medium))
+                                Text(BiliNumberFormatter.compact(card.viewCount))
+                                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                            }
+                            .foregroundStyle(.white.opacity(0.94))
+                        }
+                        if card.danmuCount > 0 {
+                            HStack(spacing: 3) {
+                                Image(systemName: "text.bubble")
+                                    .font(.system(size: 9, weight: .medium))
+                                Text(BiliNumberFormatter.compact(card.danmuCount))
+                                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                            }
+                            .foregroundStyle(.white.opacity(0.88))
+                        }
+                        Spacer(minLength: 0)
+                        if !card.formattedDuration.isEmpty {
+                            Text(card.formattedDuration)
+                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 5)
+                    .background(
+                        LinearGradient(
+                            colors: [Color.clear, Color.black.opacity(0.72)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
                     )
-                )
-                .clipShape(RoundedRectangle(cornerRadius: KinoTheme.Radius.small, style: .continuous))
-            }
-            .overlay(alignment: .topLeading) {
-                if let badge = card.badge, !badge.isEmpty {
-                    Text(badge)
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(KinoTheme.Palette.amberBright)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2.5)
-                        .background(Color.black.opacity(0.72), in: Capsule())
-                        .overlay {
-                            Capsule().strokeBorder(KinoTheme.Palette.amberStroke, lineWidth: 0.5)
-                        }
-                        .padding(6)
                 }
-            }
+                .overlay(alignment: .topLeading) {
+                    if let badge = card.badge, !badge.isEmpty {
+                        Text(badge)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(Color(hex: 0xF5B98E))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2.5)
+                            .background(Color.black.opacity(0.72), in: Capsule())
+                            .overlay {
+                                Capsule().strokeBorder(Color(hex: 0xF5B98E).opacity(0.42), lineWidth: 0.5)
+                            }
+                            .padding(6)
+                    }
+                }
+                .clipped()
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(KinoTheme.Palette.hairline, lineWidth: 0.5)
+                }
+                .shadow(color: Color.black.opacity(0.14), radius: 7, x: 0, y: 3)
 
             Text(card.title)
                 .font(KinoTheme.Typography.cardTitle)
                 .foregroundStyle(KinoTheme.Palette.textPrimary)
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
-                .frame(minHeight: 36, alignment: .topLeading)
+                .frame(maxWidth: .infinity, minHeight: 36, alignment: .topLeading)
 
             HStack(spacing: 5) {
                 Text("UP")
@@ -1226,6 +1348,7 @@ struct BilibiliVideoGridCard: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 }
 
