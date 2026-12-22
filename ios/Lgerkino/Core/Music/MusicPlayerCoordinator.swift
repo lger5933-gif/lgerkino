@@ -46,6 +46,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
     @Published public private(set) var sleepTimerRemainingMinutes: Int?
     @Published public private(set) var isDownloadingCurrent: Bool = false
     @Published public private(set) var isNextTrackPreloaded: Bool = false
+    @Published public private(set) var recentlyPausedTrackForVideo: MusicTrack?
+    @Published public private(set) var recentlyPausedAt: Date?
+    @Published public private(set) var monthlyListeningSeconds: TimeInterval = 0
 
     // Persistent Discover Feed state (0ms instant reopen + progressive background SWR)
     @Published public private(set) var discoverDailyTracks: [MusicTrack] = []
@@ -111,6 +114,10 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private var prewarmTask: Task<Void, Never>?
     private var sleepTimerTask: Task<Void, Never>?
     private var bannerTask: Task<Void, Never>?
+    private var duckFadeTask: Task<Void, Never>?
+    private var lastListeningTickAt: Date?
+    private var unsavedListeningSeconds: TimeInterval = 0
+    private var trackedListeningMonthKey: String = ""
 
     // Precise seek synchronization state (prevents periodic observer snap-back during async AVPlayer seeks)
     private var seekGeneration: UInt64 = 0
@@ -229,6 +236,10 @@ public final class MusicPlayerCoordinator: ObservableObject {
         return store.isFavorite(track)
     }
 
+    public var monthlyListeningHours: Double {
+        monthlyListeningSeconds / 3600.0
+    }
+
     public init(keychain: KeychainStore) {
         let store = MusicStore()
         let netease = NeteaseMusicClient(keychain: keychain)
@@ -247,6 +258,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
         restoreSavedSnapshot()
         hydratePersistentCaches()
+        hydrateMonthlyListeningMetrics()
         netease.onPlaylistsUpdated = { [weak store] lists in
             store?.saveCachedNeteasePlaylists(lists)
         }
@@ -522,6 +534,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
     public func togglePlayPause() {
         KinoHaptics.shared.tap()
+        cancelDuckFadeAndRestoreVolume()
         if player == nil {
             if currentTrack != nil {
                 startCurrentTrack(autoplay: true, resumeAt: currentTime > 0.5 ? currentTime : 0)
@@ -538,14 +551,17 @@ public final class MusicPlayerCoordinator: ObservableObject {
         if isPlaying {
             pause()
         } else {
+            dismissVideoResumePrompt()
             activateAudioSession()
             player?.playImmediately(atRate: playbackRate)
             isPlaying = true
+            lastListeningTickAt = Date()
             updateNowPlayingInfo()
         }
     }
 
     public func pause() {
+        cancelDuckFadeAndRestoreVolume()
         wasPlayingBeforeInterruption = false
         interruptionResumeTask?.cancel()
         interruptionResumeTask = nil
@@ -554,6 +570,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
         startupWatchdogTask = nil
         player?.pause()
         isPlaying = false
+        lastListeningTickAt = nil
+        flushListeningMetrics()
         persistSnapshot()
         updateNowPlayingInfo()
     }
@@ -562,6 +580,153 @@ public final class MusicPlayerCoordinator: ObservableObject {
     public func pauseForCinemaMode() {
         guard isPlaying || player != nil else { return }
         pause()
+    }
+
+    /// Smoothly fades out audio volume over `duration` (default 400ms linear fade) before pausing,
+    /// recording the paused track so the shell can offer a subtle resume toast once video playback ends.
+    public func fadeOutAndPauseForVideo(duration: TimeInterval = 0.40) {
+        duckFadeTask?.cancel()
+        duckFadeTask = nil
+        wasPlayingBeforeInterruption = false
+        interruptionResumeTask?.cancel()
+        interruptionResumeTask = nil
+        cancelActiveCrossfade()
+        startupWatchdogTask?.cancel()
+        startupWatchdogTask = nil
+
+        let wasActivelyPlaying = isPlaying || (player?.timeControlStatus == .playing)
+        guard wasActivelyPlaying, let activePlayer = player, let track = currentTrack else {
+            if isPlaying {
+                pause()
+            }
+            return
+        }
+
+        recentlyPausedTrackForVideo = track
+        recentlyPausedAt = Date()
+        lastListeningTickAt = nil
+        flushListeningMetrics()
+
+        guard duration > 0.02 else {
+            activePlayer.pause()
+            activePlayer.volume = 1.0
+            isPlaying = false
+            persistSnapshot()
+            updateNowPlayingInfo()
+            return
+        }
+
+        let startVolume = max(0.05, min(1.0, activePlayer.volume))
+        let steps = max(8, Int((duration / 0.025).rounded()))
+        let stepNs = UInt64((duration / Double(steps)) * 1_000_000_000)
+
+        duckFadeTask = Task { [weak self, weak activePlayer] in
+            for step in 1...steps {
+                try? await Task.sleep(nanoseconds: stepNs)
+                if Task.isCancelled { return }
+                let fraction = Float(step) / Float(steps)
+                activePlayer?.volume = max(0.0, startVolume * (1.0 - fraction))
+            }
+            guard !Task.isCancelled else { return }
+            activePlayer?.pause()
+            activePlayer?.volume = 1.0
+            guard let self else { return }
+            self.isPlaying = false
+            self.duckFadeTask = nil
+            self.persistSnapshot()
+            self.updateNowPlayingInfo()
+        }
+    }
+
+    /// Clears the pending resume-after-video prompt state.
+    public func dismissVideoResumePrompt() {
+        recentlyPausedTrackForVideo = nil
+        recentlyPausedAt = nil
+    }
+
+    /// Resumes the track that was ducked/paused for video playback.
+    public func resumeAfterVideo() {
+        cancelDuckFadeAndRestoreVolume()
+        let resumeTarget = recentlyPausedTrackForVideo ?? currentTrack
+        dismissVideoResumePrompt()
+        guard resumeTarget != nil else { return }
+
+        if let target = resumeTarget, currentTrack?.id != target.id {
+            playSingle(target)
+            return
+        }
+
+        if player == nil {
+            startCurrentTrack(autoplay: true, resumeAt: currentTime > 0.5 ? currentTime : 0)
+        } else {
+            activateAudioSession()
+            player?.volume = 1.0
+            player?.playImmediately(atRate: playbackRate)
+            isPlaying = true
+            lastListeningTickAt = Date()
+            updateNowPlayingInfo()
+        }
+    }
+
+    private func cancelDuckFadeAndRestoreVolume() {
+        if duckFadeTask != nil {
+            duckFadeTask?.cancel()
+            duckFadeTask = nil
+            player?.volume = 1.0
+        }
+    }
+
+    /// Persists accumulated listening seconds for the current calendar month (`YYYY-MM`).
+    public func flushListeningMetrics() {
+        ensureCurrentListeningMonthKey()
+        guard unsavedListeningSeconds > 0 else { return }
+        monthlyListeningSeconds += unsavedListeningSeconds
+        unsavedListeningSeconds = 0
+        UserDefaults.standard.set(monthlyListeningSeconds, forKey: listeningDefaultsKey(for: trackedListeningMonthKey))
+    }
+
+    private func hydrateMonthlyListeningMetrics() {
+        let monthKey = Self.currentListeningMonthKey()
+        trackedListeningMonthKey = monthKey
+        monthlyListeningSeconds = UserDefaults.standard.double(forKey: listeningDefaultsKey(for: monthKey))
+    }
+
+    private func ensureCurrentListeningMonthKey() {
+        let key = Self.currentListeningMonthKey()
+        if trackedListeningMonthKey != key {
+            trackedListeningMonthKey = key
+            unsavedListeningSeconds = 0
+            monthlyListeningSeconds = UserDefaults.standard.double(forKey: listeningDefaultsKey(for: key))
+        }
+    }
+
+    private func listeningDefaultsKey(for monthKey: String) -> String {
+        "lgerkino.music.monthlyListeningSeconds.\(monthKey)"
+    }
+
+    private static func currentListeningMonthKey() -> String {
+        let components = Calendar.current.dateComponents([.year, .month], from: Date())
+        let year = components.year ?? 2026
+        let month = components.month ?? 1
+        return String(format: "%04d-%02d", year, month)
+    }
+
+    private func accumulateListeningTimeIfPlaying(_ nowPlaying: Bool) {
+        guard nowPlaying else {
+            lastListeningTickAt = nil
+            return
+        }
+        let now = Date()
+        if let prev = lastListeningTickAt {
+            let delta = now.timeIntervalSince(prev)
+            if delta > 0 && delta <= 2.0 {
+                unsavedListeningSeconds += delta
+                if unsavedListeningSeconds >= 5.0 {
+                    flushListeningMetrics()
+                }
+            }
+        }
+        lastListeningTickAt = now
     }
 
     public func nextTrack(userInitiated: Bool = true) {
@@ -955,6 +1120,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
     private func startCurrentTrack(autoplay: Bool, resumeAt: TimeInterval = 0) {
         guard let track = currentTrack else { return }
+        cancelDuckFadeAndRestoreVolume()
         cancelActiveCrossfade()
         resolveTask?.cancel()
         lyricTask?.cancel()
@@ -1381,11 +1547,12 @@ public final class MusicPlayerCoordinator: ObservableObject {
                     }
                 }
                 let nowPlaying = (self.player?.timeControlStatus == .playing)
+                self.accumulateListeningTimeIfPlaying(nowPlaying)
                 if nowPlaying && sec > 0.08 {
                     self.startupWatchdogTask?.cancel()
                     self.startupWatchdogTask = nil
                 }
-                if self.isPlaying != nowPlaying {
+                if self.isPlaying != nowPlaying && self.duckFadeTask == nil {
                     self.isPlaying = nowPlaying
                     self.updateNowPlayingInfo()
                 }

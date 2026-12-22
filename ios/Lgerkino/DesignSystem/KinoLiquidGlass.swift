@@ -45,31 +45,39 @@ public extension View {
                 ZStack {
                     shape.fill(.ultraThinMaterial)
                     if let tint {
-                        shape.fill(tint.opacity(clear ? 0.14 : 0.22))
+                        shape.fill(tint.opacity(clear ? 0.12 : 0.20))
                     } else if !clear {
-                        shape.fill(Color.black.opacity(0.10))
+                        shape.fill(
+                            KinoDynamicColor.make(
+                                dark: 0x1A1816,
+                                darkOpacity: 0.28,
+                                light: 0xFBF9F4,
+                                lightOpacity: 0.42
+                            )
+                        )
                     }
-                    shape.fill(
+                    // Double micro-border: inner top edge highlight (0.5pt white @ 65%)
+                    shape.inset(by: 0.5).strokeBorder(
                         LinearGradient(
                             colors: [
-                                Color.white.opacity(clear ? 0.22 : 0.15),
-                                Color.white.opacity(0.0)
+                                Color.white.opacity(clear ? 0.55 : 0.65),
+                                Color.white.opacity(0.08),
+                                Color.clear
                             ],
                             startPoint: .top,
-                            endPoint: UnitPoint(x: 0.5, y: 0.45)
-                        )
-                    )
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(clear ? 0.48 : 0.34),
-                                Color.white.opacity(0.10),
-                                Color.white.opacity(clear ? 0.28 : 0.18)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
+                            endPoint: .bottom
                         ),
-                        lineWidth: 0.65
+                        lineWidth: 0.5
+                    )
+                    // Outer micro-border: 0.5pt warm charcoal @ 8% on light / subtle light on dark
+                    shape.strokeBorder(
+                        KinoDynamicColor.make(
+                            dark: 0xF4F0E8,
+                            darkOpacity: 0.14,
+                            light: 0x1F1C19,
+                            lightOpacity: 0.08
+                        ),
+                        lineWidth: 0.5
                     )
                 }
             }
@@ -115,7 +123,7 @@ public struct KinoWatchPlateButton: View {
     public let systemImage: String
     public let label: String
     public var isActive: Bool = false
-    public var activeTint: Color = Color(hex: 0xFF4D88)
+    public var activeTint: Color = KinoTheme.Palette.vermilion
     public var inkColor: Color = .white
     public let action: () -> Void
 
@@ -123,7 +131,7 @@ public struct KinoWatchPlateButton: View {
         systemImage: String,
         label: String,
         isActive: Bool = false,
-        activeTint: Color = Color(hex: 0xFF4D88),
+        activeTint: Color = KinoTheme.Palette.vermilion,
         inkColor: Color = .white,
         action: @escaping () -> Void
     ) {

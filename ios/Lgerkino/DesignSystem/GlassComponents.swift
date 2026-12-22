@@ -1,4 +1,78 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
+
+// MARK: - Procedural Paper Grain Texture (GPU-Cached Deterministic Tile)
+
+/// Subtle 1.8% monochrome archival paper grain rendered once into a GPU-cached tile via deterministic PRNG.
+/// Zero runtime CPU draw cost after first frame and completely hit-test transparent.
+public struct KinoPaperGrainOverlay: View {
+    public var opacity: Double
+
+    public init(opacity: Double = 0.018) {
+        self.opacity = opacity
+    }
+
+    public var body: some View {
+        #if canImport(UIKit)
+        Image(uiImage: KinoPaperGrainCache.tile)
+            .resizable(resizingMode: .tile)
+            .opacity(opacity)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        #else
+        Color.clear.allowsHitTesting(false)
+        #endif
+    }
+}
+
+#if canImport(UIKit)
+private enum KinoPaperGrainCache {
+    static let tile: UIImage = makeTile(size: 128)
+
+    private static func makeTile(size: Int) -> UIImage {
+        let count = size * size
+        var pixels = [UInt8](repeating: 128, count: count)
+        // Deterministic SplitMix64 PRNG so texture never flickers across launches.
+        var state: UInt64 = 0x5EED_CAFE_F00D_1234
+        for i in 0..<count {
+            state = state &+ 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            z = z ^ (z >> 31)
+            // Soft centered noise around mid-gray with subtle fiber warmth
+            let sample = Int((z >> 56) & 0xFF)
+            let centered = 128 + ((sample - 128) * 3) / 4
+            pixels[i] = UInt8(max(0, min(255, centered)))
+        }
+
+        let colorSpace = CGColorSpaceCreateDeviceGray()
+        let data = Data(pixels)
+        guard let provider = CGDataProvider(data: data as CFData),
+              let cgImage = CGImage(
+                  width: size,
+                  height: size,
+                  bitsPerComponent: 8,
+                  bitsPerPixel: 8,
+                  bytesPerRow: size,
+                  space: colorSpace,
+                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+                  provider: provider,
+                  decode: nil,
+                  shouldInterpolate: false,
+                  intent: .defaultIntent
+              ) else {
+            return UIImage()
+        }
+        return UIImage(cgImage: cgImage, scale: 2.0, orientation: .up)
+    }
+}
+#endif
 
 // MARK: - Dual-Theme Atmospheric Glass Backdrop
 
@@ -33,12 +107,12 @@ public struct ObsidianBackdrop: View {
 
     private var obsidianBackdrop: some View {
         ZStack {
-            // Warm cinema charcoal canvas (rich, literary dark mode)
+            // Obsidian darkroom canvas (#0F0E0D, never pure #000000)
             LinearGradient(
                 colors: [
-                    Color(hex: 0x131210),
-                    Color(hex: 0x171512),
-                    Color(hex: 0x100F0D)
+                    Color(hex: 0x12110F),
+                    Color(hex: 0x0F0E0D),
+                    Color(hex: 0x131110)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -47,8 +121,8 @@ public struct ObsidianBackdrop: View {
             // Restrained warm taupe top-left depth
             RadialGradient(
                 colors: [
-                    Color(hex: 0x3A3026, opacity: 0.22 * accentIntensity),
-                    Color(hex: 0x241E18, opacity: 0.08 * accentIntensity),
+                    Color(hex: 0x2F2720, opacity: 0.18 * accentIntensity),
+                    Color(hex: 0x1D1915, opacity: 0.08 * accentIntensity),
                     Color.clear
                 ],
                 center: UnitPoint(x: 0.14, y: 0.04),
@@ -56,11 +130,11 @@ public struct ObsidianBackdrop: View {
                 endRadius: 460
             )
 
-            // Restrained warm cinema projector bloom tied to active accent palette (top-right)
+            // Restrained warm projector bloom tied to active accent palette (top-right)
             RadialGradient(
                 colors: [
-                    accentPalette.primary.opacity(0.16 * accentIntensity),
-                    Color(hex: 0xC96442, opacity: 0.09 * accentIntensity),
+                    accentPalette.primary.opacity(0.11 * accentIntensity),
+                    Color(hex: 0xDC6B4E, opacity: 0.06 * accentIntensity),
                     Color.clear
                 ],
                 center: UnitPoint(x: 0.88, y: 0.04),
@@ -68,17 +142,19 @@ public struct ObsidianBackdrop: View {
                 endRadius: 420
             )
 
-            // Soft atmospheric counter-bloom (bottom-left) for lively tonal movement
+            // Soft atmospheric counter-bloom (bottom-left)
             RadialGradient(
                 colors: [
-                    accentPalette.bright.opacity(0.08 * accentIntensity),
-                    Color(hex: 0x2D261F, opacity: 0.22 * accentIntensity),
+                    accentPalette.bright.opacity(0.06 * accentIntensity),
+                    Color(hex: 0x221E1A, opacity: 0.20 * accentIntensity),
                     Color.clear
                 ],
                 center: UnitPoint(x: 0.20, y: 0.96),
                 startRadius: 20,
                 endRadius: 480
             )
+
+            KinoPaperGrainOverlay(opacity: 0.015)
         }
     }
 
@@ -137,29 +213,33 @@ private struct DaylightAmbientBackdrop: View {
     var body: some View {
         let tone = ambient.tone
         ZStack {
+            // Daylight gallery warm rice paper canvas (#F5F1E8, never pure white)
             LinearGradient(
-                colors: [Color(hex: 0xF7F4EC), Color(hex: 0xF4F0E6), Color(hex: 0xEFEAE0)],
+                colors: [Color(hex: 0xF5F1E8), Color(hex: 0xF4EFE5), Color(hex: 0xEFEAE0)],
                 startPoint: .top,
                 endPoint: .bottom
             )
             RadialGradient(
-                colors: [(tone ?? Color(hex: 0xD9B99B)).opacity(0.11 * accentIntensity), Color.clear],
+                colors: [(tone ?? Color(hex: 0xC9B39B)).opacity(0.08 * accentIntensity), Color.clear],
                 center: UnitPoint(x: 0.12, y: 0.0),
                 startRadius: 16,
                 endRadius: 520
             )
             RadialGradient(
-                colors: [Color(hex: 0xD4A882).opacity(0.08 * accentIntensity), Color.clear],
+                colors: [Color(hex: 0xD2B094).opacity(0.06 * accentIntensity), Color.clear],
                 center: UnitPoint(x: 0.92, y: 0.18),
                 startRadius: 12,
                 endRadius: 420
             )
             RadialGradient(
-                colors: [Color(hex: 0xE2D3BC).opacity(0.14 * accentIntensity), Color.clear],
+                colors: [Color(hex: 0xDFD2BC).opacity(0.11 * accentIntensity), Color.clear],
                 center: UnitPoint(x: 0.5, y: 1.02),
                 startRadius: 20,
                 endRadius: 520
             )
+
+            // 1.8% deterministic archival paper grain overlay
+            KinoPaperGrainOverlay(opacity: 0.018)
         }
         .animation(.easeInOut(duration: 0.5), value: ambient.revision)
     }
@@ -218,13 +298,13 @@ public struct KinoGlassModifier: ViewModifier {
 
                     // Single unified multi-stop vertical gradient per theme (cuts per-card compositing passes by ~60%).
                     if glassTheme == .daylight {
-                        let baseOpacity = highlighted ? 0.96 : (liveBlur ? 0.72 : 0.90)
+                        let baseOpacity = highlighted ? 0.97 : (liveBlur ? 0.72 : 0.94)
                         shape.fill(
                             LinearGradient(
                                 stops: [
-                                    .init(color: (highlighted ? Color(hex: 0xFAF3EC) : Color(hex: 0xFFFDF9)).opacity(baseOpacity), location: 0.0),
-                                    .init(color: (highlighted ? Color(hex: 0xF7ECE2) : Color(hex: 0xFCFBF7)).opacity(baseOpacity), location: 0.52),
-                                    .init(color: (highlighted ? Color(hex: 0xF3E6DA) : Color(hex: 0xF5F1E9)).opacity(baseOpacity), location: 1.0)
+                                    .init(color: (highlighted ? Color(hex: 0xF8F0E8) : Color(hex: 0xFBF9F4)).opacity(baseOpacity), location: 0.0),
+                                    .init(color: (highlighted ? Color(hex: 0xF5EBE1) : Color(hex: 0xFBF9F4)).opacity(baseOpacity), location: 0.55),
+                                    .init(color: (highlighted ? Color(hex: 0xEFE3D7) : Color(hex: 0xF5F1E8)).opacity(baseOpacity), location: 1.0)
                                 ],
                                 startPoint: .top,
                                 endPoint: .bottom
@@ -246,19 +326,19 @@ public struct KinoGlassModifier: ViewModifier {
                             )
                         )
                     } else {
-                        let effectiveOpacity = liveBlur ? min(0.60, max(0.30, tintOpacity * 0.60)) : smokedOpacity
+                        let effectiveOpacity = liveBlur ? min(0.64, max(0.32, tintOpacity * 0.62)) : smokedOpacity
                         shape.fill(
                             LinearGradient(
                                 stops: highlighted
                                     ? [
-                                        .init(color: Color(hex: 0x352D26).opacity(effectiveOpacity), location: 0.0),
-                                        .init(color: Color(hex: 0x29231E).opacity(effectiveOpacity), location: 0.55),
-                                        .init(color: Color(hex: 0x1F1B17).opacity(effectiveOpacity), location: 1.0)
+                                        .init(color: Color(hex: 0x2A231E).opacity(effectiveOpacity), location: 0.0),
+                                        .init(color: Color(hex: 0x211D19).opacity(effectiveOpacity), location: 0.55),
+                                        .init(color: Color(hex: 0x1A1816).opacity(effectiveOpacity), location: 1.0)
                                     ]
                                     : [
-                                        .init(color: Color(hex: 0x262420).opacity(effectiveOpacity), location: 0.0),
-                                        .init(color: Color(hex: 0x1E1C18).opacity(effectiveOpacity), location: 0.52),
-                                        .init(color: Color(hex: 0x151311).opacity(effectiveOpacity), location: 1.0)
+                                        .init(color: Color(hex: 0x1F1D1A).opacity(effectiveOpacity), location: 0.0),
+                                        .init(color: Color(hex: 0x1A1816).opacity(effectiveOpacity), location: 0.55),
+                                        .init(color: Color(hex: 0x151312).opacity(effectiveOpacity), location: 1.0)
                                     ],
                                 startPoint: .top,
                                 endPoint: .bottom
@@ -274,21 +354,21 @@ public struct KinoGlassModifier: ViewModifier {
                             LinearGradient(
                                 colors: [
                                     KinoTheme.Palette.amberBright.opacity(isTranslucent ? 0.60 : 0.48),
-                                    KinoTheme.Palette.amber.opacity(0.18),
+                                    KinoTheme.Palette.amber.opacity(0.20),
                                     Color.white.opacity(isTranslucent ? 0.18 : 0.06)
                                 ],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
                         )
-                        : AnyShapeStyle(KinoTheme.Palette.glassRim(for: glassTheme).opacity(0.72)),
-                    lineWidth: highlighted ? 0.75 : (isTranslucent ? 0.55 : 0.45)
+                        : AnyShapeStyle(KinoTheme.Palette.glassRim(for: glassTheme).opacity(glassTheme == .daylight ? 0.90 : 0.72)),
+                    lineWidth: highlighted ? 0.75 : (glassTheme == .daylight ? 0.5 : (isTranslucent ? 0.55 : 0.45))
                 )
             }
             .clipShape(shape)
             .shadow(
                 color: glassTheme == .daylight
-                    ? Color(hex: 0x2C2218).opacity(highlighted ? 0.08 : 0.045)
+                    ? Color(hex: 0x1F1C19).opacity(highlighted ? 0.07 : 0.04)
                     : Color.black.opacity(highlighted ? 0.24 : 0.14),
                 radius: highlighted ? 12 : 7,
                 x: 0,
@@ -364,7 +444,7 @@ public struct KinoOrbitSpinner: View {
     public var body: some View {
         ZStack {
             Circle()
-                .stroke(Color.white.opacity(0.14), lineWidth: lineWidth)
+                .stroke(KinoTheme.Palette.hairlineStrong, lineWidth: lineWidth)
             Circle()
                 .trim(from: 0.08, to: 0.72)
                 .stroke(
@@ -592,7 +672,7 @@ public struct KinoAmberButton: View {
                 Text(title)
                     .font(.system(size: 13.5, weight: .semibold))
             }
-            .foregroundStyle(Color(hex: 0x0A0B0E))
+            .foregroundStyle(Color(hex: 0xFBF9F4))
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
             .background {
@@ -600,7 +680,7 @@ public struct KinoAmberButton: View {
                     .fill(KinoTheme.Palette.amberButtonGradient)
                     .overlay {
                         Capsule(style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.35), lineWidth: 0.6)
+                            .strokeBorder(Color.white.opacity(0.32), lineWidth: 0.5)
                     }
             }
         }
@@ -644,11 +724,11 @@ public struct KinoGlassButton: View {
                     .fill(
                         isTranslucent
                             ? KinoTheme.Palette.frost(0.14)
-                            : Color(hex: 0x151924).opacity(0.84)
+                            : Color(hex: 0x1A1816).opacity(0.86)
                     )
                     .overlay {
                         Capsule(style: .continuous)
-                            .strokeBorder(KinoTheme.Palette.glassRim(for: glassTheme), lineWidth: isTranslucent ? 0.75 : 0.65)
+                            .strokeBorder(KinoTheme.Palette.glassRim(for: glassTheme), lineWidth: glassTheme == .daylight ? 0.5 : (isTranslucent ? 0.70 : 0.55))
                     }
             }
         }
@@ -701,7 +781,7 @@ public struct KinoFilterPill: View {
                     .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                     .lineLimit(1)
             }
-            .foregroundStyle(isSelected ? Color(hex: 0x0A0B0E) : KinoTheme.Palette.ink.opacity(isTranslucent ? 0.88 : 0.74))
+            .foregroundStyle(isSelected ? Color(hex: 0xFBF9F4) : KinoTheme.Palette.ink.opacity(isTranslucent ? 0.84 : 0.74))
             .padding(.horizontal, 14)
             .padding(.vertical, 7.5)
             .background {
@@ -709,12 +789,12 @@ public struct KinoFilterPill: View {
                     selectedBackground
                 } else {
                     Capsule(style: .continuous)
-                        .fill(isTranslucent ? KinoTheme.Palette.frost(0.13) : Color(hex: 0x12151E).opacity(0.82))
+                        .fill(isTranslucent ? KinoTheme.Palette.frost(0.14) : Color(hex: 0x1A1816).opacity(0.84))
                         .overlay {
                             Capsule(style: .continuous)
                                 .strokeBorder(
-                                    isTranslucent ? KinoTheme.Palette.frostRim(0.16) : Color.white.opacity(0.08),
-                                    lineWidth: 0.55
+                                    isTranslucent ? KinoTheme.Palette.frostRim(0.14) : Color.white.opacity(0.08),
+                                    lineWidth: 0.5
                                 )
                         }
                 }
@@ -762,8 +842,8 @@ public struct KinoTelemetryBadge: View {
     private var foreground: Color {
         switch tone {
         case .neutral: return KinoTheme.Palette.textSecondary
-        case .amber: return KinoTheme.Palette.amberBright
-        case .live: return Color(hex: 0xFF8A8A)
+        case .amber: return KinoTheme.Palette.vermilion
+        case .live: return KinoTheme.Palette.liveRed
         case .online: return KinoTheme.Palette.onlineGreen
         }
     }
@@ -771,7 +851,7 @@ public struct KinoTelemetryBadge: View {
     private var dotColor: Color {
         switch tone {
         case .neutral: return KinoTheme.Palette.textTertiary
-        case .amber: return KinoTheme.Palette.amber
+        case .amber: return KinoTheme.Palette.vermilion
         case .live: return KinoTheme.Palette.liveRed
         case .online: return KinoTheme.Palette.onlineGreen
         }
@@ -779,10 +859,10 @@ public struct KinoTelemetryBadge: View {
 
     private var fillColor: Color {
         switch tone {
-        case .neutral: return Color.white.opacity(0.07)
+        case .neutral: return KinoTheme.Palette.frost(0.08)
         case .amber: return KinoTheme.Palette.amberGlow
-        case .live: return KinoTheme.Palette.liveRed.opacity(0.18)
-        case .online: return KinoTheme.Palette.onlineGreen.opacity(0.16)
+        case .live: return KinoTheme.Palette.liveRed.opacity(0.14)
+        case .online: return KinoTheme.Palette.onlineGreen.opacity(0.14)
         }
     }
 
@@ -962,8 +1042,8 @@ public struct KinoAmbientGlowCard<Content: View>: View {
                 ZStack(alignment: .topTrailing) {
                     Rectangle().fill(
                         glassTheme == .daylight
-                            ? Color.white.opacity(0.70)
-                            : (isTranslucent ? Color(hex: 0x162134).opacity(0.76) : Color(hex: 0x0E1119).opacity(0.86))
+                            ? Color(hex: 0xFBF9F4).opacity(0.92)
+                            : (isTranslucent ? Color(hex: 0x1A2230).opacity(0.76) : Color(hex: 0x1A1816).opacity(0.90))
                     )
                     RadialGradient(
                         colors: [accent.opacity(isTranslucent ? 0.22 : 0.16), Color.clear],
