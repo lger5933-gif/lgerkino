@@ -415,10 +415,10 @@ final class Phase10LiquidGlassAndPainterTests: XCTestCase {
         let src = UIImage(cgImage: cg)
         let square = MusicAnimatedArtworkGenerator.renderPreviewImage(from: src, aspect: .square1x1, isDark: false)
         let tall = MusicAnimatedArtworkGenerator.renderPreviewImage(from: src, aspect: .tall3x4, isDark: true)
-        XCTAssertEqual(Int(square.size.width), 480)
-        XCTAssertEqual(Int(square.size.height), 480)
-        XCTAssertEqual(Int(tall.size.width), 480)
-        XCTAssertEqual(Int(tall.size.height), 640)
+        XCTAssertEqual(Int(square.size.width), 640)
+        XCTAssertEqual(Int(square.size.height), 640)
+        XCTAssertEqual(Int(tall.size.width), 600)
+        XCTAssertEqual(Int(tall.size.height), 800)
         #endif
     }
 
