@@ -724,74 +724,115 @@ struct EditorialFilmReelPullIndicator: View {
 
     @State private var spinAngle: Double = 0
 
-    var body: some View {
-        let p = tracker.progress
-        let active = tracker.isRefreshing || p > 0.08
-        let displayProgress = tracker.isRefreshing ? 1.0 : min(1.0, p)
-        let frameCount = min(24, max(1, Int((displayProgress * 24).rounded())))
-        let accent = EditorialPalette.accent(for: theme)
-        let ink = EditorialPalette.secondaryInk(for: theme)
-
-        Group {
-            if active {
-                HStack(spacing: 8) {
-                    ZStack {
-                        Circle()
-                            .stroke(EditorialPalette.hairline(for: theme), lineWidth: 1.5)
-
-                        Circle()
-                            .trim(from: 0, to: tracker.isRefreshing ? 0.62 : displayProgress)
-                            .stroke(accent, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
-                            .rotationEffect(.degrees(tracker.isRefreshing ? spinAngle : -90))
-
-                        // Minimalist sprocket center dot
-                        Circle()
-                            .fill(p >= 1.0 || tracker.isRefreshing ? accent : ink.opacity(0.55))
-                            .frame(width: 3.5, height: 3.5)
-                    }
-                    .frame(width: 18, height: 18)
-
-                    Text(tracker.isRefreshing
-                         ? "装片刷新…"
-                         : (p >= 1.0 ? "松开换卷" : String(format: "FRM %02d", frameCount)))
-                        .font(EditorialTypography.monoMeta(size: 10.5, weight: .semibold))
-                        .tracking(0.5)
-                        .foregroundStyle(p >= 1.0 || tracker.isRefreshing ? EditorialPalette.primaryInk(for: theme) : ink)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(EditorialPalette.cardSurface(for: theme).opacity(0.95), in: Capsule(style: .continuous))
-                .overlay {
-                    Capsule(style: .continuous)
-                        .strokeBorder(EditorialPalette.hairline(for: theme), lineWidth: 0.5)
-                }
-                .shadow(color: EditorialPalette.ambientShadow(for: theme), radius: 8, x: 0, y: 3)
-                .opacity(tracker.isRefreshing ? 1.0 : Double(min(1.0, (p - 0.08) / 0.35)))
-                .scaleEffect(tracker.isRefreshing ? 1.0 : (0.90 + 0.10 * min(1.0, p)))
-                .transition(.opacity.combined(with: .scale(scale: 0.92)))
-                .onAppear {
-                    if tracker.isRefreshing {
-                        startSpin()
-                    }
-                }
-                .onChange(of: tracker.isRefreshing) { refreshing in
-                    if refreshing {
-                        startSpin()
-                    } else {
-                        spinAngle = 0
-                    }
-                }
-            }
-        }
-        .animation(.easeOut(duration: 0.18), value: active)
-        .allowsHitTesting(false)
-        .accessibilityHidden(!active)
+    private var pullProgress: CGFloat {
+        tracker.progress
     }
 
-    private func startSpin() {
-        spinAngle = 0
-        withAnimation(.linear(duration: 0.95).repeatForever(autoreverses: false)) {
-            spinAngle = 360
+    private var isActive: Bool {
+        tracker.isRefreshing || pullProgress > 0.08
+    }
+
+    private var displayProgress: CGFloat {
+        tracker.isRefreshing ? 1.0 : min(1.0, pullProgress)
+    }
+
+    private var isReady: Bool {
+        tracker.isRefreshing || pullProgress >= 1.0
+    }
+
+    private var statusText: String {
+        if tracker.isRefreshing {
+            return "装片刷新…"
+        }
+        if pullProgress >= 1.0 {
+            return "松开换卷"
+        }
+        let frameCount = min(24, max(1, Int((displayProgress * 24.0).rounded())))
+        return String(format: "FRM %02d", frameCount)
+    }
+
+    private var resolvedOpacity: Double {
+        if tracker.isRefreshing { return 1.0 }
+        let normalized = Double((pullProgress - 0.08) / 0.35)
+        return max(0.0, min(1.0, normalized))
+    }
+
+    private var resolvedScale: CGFloat {
+        if tracker.isRefreshing { return 1.0 }
+        return 0.90 + 0.10 * min(1.0, pullProgress)
+    }
+
+    var body: some View {
+        Group {
+            if isActive {
+                indicatorPill
+                    .opacity(resolvedOpacity)
+                    .scaleEffect(resolvedScale)
+                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                    .onAppear(perform: syncSpin)
+                    .onChange(of: tracker.isRefreshing) { _ in
+                        syncSpin()
+                    }
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: isActive)
+        .allowsHitTesting(false)
+        .accessibilityHidden(!isActive)
+    }
+
+    private var indicatorPill: some View {
+        let accent: Color = EditorialPalette.accent(for: theme)
+        let ink: Color = EditorialPalette.secondaryInk(for: theme)
+        let labelColor: Color = isReady ? EditorialPalette.primaryInk(for: theme) : ink
+        let surface: Color = EditorialPalette.cardSurface(for: theme).opacity(0.95)
+        let hairline: Color = EditorialPalette.hairline(for: theme)
+        let shadowColor: Color = EditorialPalette.ambientShadow(for: theme)
+        let capsule = Capsule(style: .continuous)
+
+        return HStack(spacing: 8) {
+            reelIcon(accent: accent, ink: ink, hairline: hairline)
+
+            Text(statusText)
+                .font(EditorialTypography.monoMeta(size: 10.5, weight: .semibold))
+                .tracking(0.5)
+                .foregroundStyle(labelColor)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(surface, in: capsule)
+        .overlay(capsule.strokeBorder(hairline, lineWidth: 0.5))
+        .shadow(color: shadowColor, radius: 8, x: 0, y: 3)
+    }
+
+    private func reelIcon(accent: Color, ink: Color, hairline: Color) -> some View {
+        let trimEnd: CGFloat = tracker.isRefreshing ? 0.62 : displayProgress
+        let rotationDeg: Double = tracker.isRefreshing ? spinAngle : -90.0
+        let dotColor: Color = isReady ? accent : ink.opacity(0.55)
+
+        return ZStack {
+            Circle()
+                .stroke(hairline, lineWidth: 1.5)
+
+            Circle()
+                .trim(from: 0, to: trimEnd)
+                .stroke(accent, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                .rotationEffect(.degrees(rotationDeg))
+
+            Circle()
+                .fill(dotColor)
+                .frame(width: 3.5, height: 3.5)
+        }
+        .frame(width: 18, height: 18)
+    }
+
+    private func syncSpin() {
+        if tracker.isRefreshing {
+            spinAngle = 0
+            withAnimation(.linear(duration: 0.95).repeatForever(autoreverses: false)) {
+                spinAngle = 360
+            }
+        } else {
+            spinAngle = 0
         }
     }
 }
