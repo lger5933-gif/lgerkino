@@ -71,6 +71,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     }
 
     public let store: MusicStore
+    public let checkpointStore: PlaybackCheckpointStore
     public let netease: NeteaseMusicClient
     public let appleCatalog: AppleMusicCatalogClient
     public let pluginRuntime: MusicPluginRuntime
@@ -102,6 +103,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private var audioInterruptionObserver: NSObjectProtocol?
     private var audioRouteChangeObserver: NSObjectProtocol?
     private var mediaServicesResetObserver: NSObjectProtocol?
+    private var lifecycleObservers: [NSObjectProtocol] = []
     private var wasPlayingBeforeInterruption: Bool = false
     private var interruptionBeganAt: Date?
     private var interruptionResumeTask: Task<Void, Never>?
@@ -139,7 +141,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
     #if canImport(UIKit)
     private var cachedNowPlayingArtwork: MPMediaItemArtwork?
     private var cachedArtworkImage: UIImage?
-    private var animatedArtworkThemeIsDark: Bool = false
+    private var cachedArtworkIsHD1024: Bool = false
+    private var animatedArtworkThemeIsDark: Bool = true
     #endif
     private var lastReportedNowPlayingDuration: TimeInterval = 0
 
@@ -242,12 +245,17 @@ public final class MusicPlayerCoordinator: ObservableObject {
         monthlyListeningSeconds / 3600.0
     }
 
-    public init(keychain: KeychainStore) {
-        let store = MusicStore()
+    public init(
+        keychain: KeychainStore,
+        store: MusicStore? = nil,
+        checkpointStore: PlaybackCheckpointStore = PlaybackCheckpointStore()
+    ) {
+        let resolvedStore = store ?? MusicStore()
         let netease = NeteaseMusicClient(keychain: keychain)
         let apple = AppleMusicCatalogClient()
         let runtime = MusicPluginRuntime()
-        self.store = store
+        self.store = resolvedStore
+        self.checkpointStore = checkpointStore
         self.netease = netease
         self.appleCatalog = apple
         self.pluginRuntime = runtime
@@ -255,17 +263,18 @@ public final class MusicPlayerCoordinator: ObservableObject {
             netease: netease,
             appleCatalog: apple,
             pluginRuntime: runtime,
-            store: store
+            store: resolvedStore
         )
 
         restoreSavedSnapshot()
         hydratePersistentCaches()
         hydrateMonthlyListeningMetrics()
-        netease.onPlaylistsUpdated = { [weak store] lists in
-            store?.saveCachedNeteasePlaylists(lists)
+        netease.onPlaylistsUpdated = { [weak resolvedStore] lists in
+            resolvedStore?.saveCachedNeteasePlaylists(lists)
         }
         configureRemoteCommands()
         configureAudioSessionObservers()
+        configureLifecycleCheckpointing()
     }
 
     private func hydratePersistentCaches() {
@@ -283,6 +292,25 @@ public final class MusicPlayerCoordinator: ObservableObject {
     }
 
     private func restoreSavedSnapshot() {
+        if let checkpoint = checkpointStore.load(), !checkpoint.queue.isEmpty {
+            self.queue = checkpoint.queue
+            self.currentIndex = checkpoint.resolvedTrackIndex()
+            self.currentTime = checkpoint.positionSeconds
+            self.duration = max(checkpoint.durationSeconds, currentTrack?.duration ?? 0)
+            self.playbackMode = checkpoint.playbackMode
+            self.isPrivateFM = checkpoint.isPrivateFM
+            syncUpcomingIndices(resetShuffleHistory: true)
+            if let track = currentTrack {
+                let storedOffset = store.lyricOffset(for: track.id)
+                self.lyricTimeOffset = abs(checkpoint.lyricOffset) > 0.001 ? checkpoint.lyricOffset : storedOffset
+                refreshNowPlayingArtwork(for: track)
+                enrichHDArtworkIfNeeded(for: track)
+                prewarmAdjacentArtwork()
+                updateNowPlayingInfo()
+            }
+            return
+        }
+
         let doc = store.document
         if !doc.lastQueue.isEmpty {
             self.queue = doc.lastQueue
@@ -296,6 +324,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 refreshNowPlayingArtwork(for: track)
                 enrichHDArtworkIfNeeded(for: track)
                 prewarmAdjacentArtwork()
+                updateNowPlayingInfo()
             }
         }
     }
@@ -474,6 +503,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         let next = max(-10.0, min(10.0, ((lyricTimeOffset + delta) * 100).rounded() / 100))
         lyricTimeOffset = next
         store.setLyricOffset(next, for: track.id)
+        persistSnapshot()
         KinoHaptics.shared.selection()
     }
 
@@ -481,6 +511,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         guard let track = currentTrack else { return }
         lyricTimeOffset = 0
         store.setLyricOffset(0, for: track.id)
+        persistSnapshot()
         KinoHaptics.shared.selection()
     }
 
@@ -825,6 +856,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
         guard let player else {
             pendingSeekTarget = nil
+            persistSnapshot()
             updateNowPlayingInfo()
             return
         }
@@ -843,9 +875,11 @@ public final class MusicPlayerCoordinator: ObservableObject {
                     }
                 }
                 self.clock.seekRevision &+= 1
+                self.persistSnapshot()
                 self.updateNowPlayingInfo()
             }
         }
+        persistSnapshot()
         updateNowPlayingInfo()
     }
 
@@ -863,6 +897,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         invalidatePreloadedNext()
         syncUpcomingIndices()
         prewarmAdjacentArtwork()
+        persistSnapshot()
         KinoHaptics.shared.selection()
         showBanner(playbackMode.displayName)
     }
@@ -1019,6 +1054,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         guard let track = currentTrack else { return }
         KinoHaptics.shared.tap()
         let nowLiked = store.toggleFavorite(track)
+        MPRemoteCommandCenter.shared().likeCommand.isActive = nowLiked
         objectWillChange.send()
         showBanner(nowLiked ? "已加入红心歌单" : "已移出红心歌单")
     }
@@ -1550,6 +1586,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 }
                 let nowPlaying = (self.player?.timeControlStatus == .playing)
                 self.accumulateListeningTimeIfPlaying(nowPlaying)
+                if nowPlaying {
+                    self.savePeriodicCheckpointIfDue()
+                }
                 if nowPlaying && sec > 0.08 {
                     self.startupWatchdogTask?.cancel()
                     self.startupWatchdogTask = nil
@@ -1879,6 +1918,44 @@ public final class MusicPlayerCoordinator: ObservableObject {
     }
     #endif
 
+    /// Re-establishes `.playback` audio session and Lock Screen remote controls after a video player
+    /// dismisses so video sessions never leave music background playback or Lock Screen cover dead.
+    public func restoreAudioSessionAfterVideo() {
+        #if os(iOS)
+        guard currentTrack != nil else { return }
+        _ = activateAudioSession()
+        updateNowPlayingInfo()
+        #endif
+    }
+
+    /// Synchronously flushes the current playback context (queue, ms position, mode, lyric offset)
+    /// to disk for `willResignActive`, `didEnterBackground`, and `willTerminate`.
+    public func flushCheckpointNow() {
+        flushListeningMetrics()
+        persistSnapshot()
+        if currentTrack != nil {
+            updateNowPlayingInfo()
+        }
+    }
+
+    private func configureLifecycleCheckpointing() {
+        #if canImport(UIKit)
+        let nc = NotificationCenter.default
+        let names: [NSNotification.Name] = [
+            UIApplication.willResignActiveNotification,
+            UIApplication.didEnterBackgroundNotification,
+            UIApplication.willTerminateNotification
+        ]
+        lifecycleObservers = names.map { name in
+            nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.flushCheckpointNow()
+                }
+            }
+        }
+        #endif
+    }
+
     private func configureRemoteCommands() {
         let center = MPRemoteCommandCenter.shared()
         center.playCommand.isEnabled = true
@@ -1887,10 +1964,23 @@ public final class MusicPlayerCoordinator: ObservableObject {
         center.nextTrackCommand.isEnabled = true
         center.previousTrackCommand.isEnabled = true
         center.changePlaybackPositionCommand.isEnabled = true
+        center.likeCommand.isEnabled = true
+        center.likeCommand.localizedTitle = "喜欢"
+        center.likeCommand.localizedShortTitle = "喜欢"
+        center.likeCommand.isActive = isCurrentTrackLiked
+
+        center.playCommand.removeTarget(nil)
+        center.pauseCommand.removeTarget(nil)
+        center.togglePlayPauseCommand.removeTarget(nil)
+        center.nextTrackCommand.removeTarget(nil)
+        center.previousTrackCommand.removeTarget(nil)
+        center.changePlaybackPositionCommand.removeTarget(nil)
+        center.likeCommand.removeTarget(nil)
 
         center.playCommand.addTarget { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
+                self.activateAudioSession()
                 if !self.isPlaying { self.togglePlayPause() }
             }
             return .success
@@ -1903,7 +1993,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
         }
         center.togglePlayPauseCommand.addTarget { [weak self] _ in
             Task { @MainActor in
-                self?.togglePlayPause()
+                guard let self else { return }
+                self.activateAudioSession()
+                self.togglePlayPause()
             }
             return .success
         }
@@ -1927,6 +2019,12 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 return .success
             }
             return .commandFailed
+        }
+        center.likeCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                self?.toggleLikeCurrentTrack()
+            }
+            return .success
         }
     }
 
@@ -2034,13 +2132,15 @@ public final class MusicPlayerCoordinator: ObservableObject {
         let center = MPNowPlayingInfoCenter.default()
         center.nowPlayingInfo = info
         center.playbackState = isPlaying ? .playing : .paused
+        MPRemoteCommandCenter.shared().likeCommand.isActive = isCurrentTrackLiked
     }
 
     private func refreshNowPlayingArtwork(for track: MusicTrack) {
         #if canImport(UIKit)
         if cachedArtworkTrackID == track.id,
            cachedArtworkURL == track.artworkURL,
-           cachedNowPlayingArtwork != nil {
+           cachedNowPlayingArtwork != nil,
+           cachedArtworkIsHD1024 {
             return
         }
 
@@ -2049,17 +2149,20 @@ public final class MusicPlayerCoordinator: ObservableObject {
         cachedArtworkURL = track.artworkURL
         cachedNowPlayingArtwork = nil
         cachedArtworkImage = nil
+        cachedArtworkIsHD1024 = false
 
         let rawURL = track.artworkURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let normalizedURL = Self.normalizedHTTPSURLString(rawURL)
-        let themeIsDark = animatedArtworkThemeIsDark
+        let themeIsDark = true
         let cacheKey = "\(track.id)|\(track.artworkURL ?? "")"
 
-        // Fast-path: synchronous memory hit using cached sleeve art, while upgrading to 1024px for Lock Screen full-screen cover.
+        // Fast-path: immediate 1024px memory hit for Lock Screen full-screen cover.
         if !normalizedURL.isEmpty,
-           let mem = KinoImageCache.shared.memoryCachedImage(for: normalizedURL, maxPixelSize: 1024) {
+           let mem = KinoImageCache.shared.memoryCachedImage(for: normalizedURL, maxPixelSize: 1024),
+           min(mem.size.width * mem.scale, mem.size.height * mem.scale) >= 900 {
             cachedNowPlayingArtwork = Self.makeNowPlayingArtwork(from: mem)
             cachedArtworkImage = mem
+            cachedArtworkIsHD1024 = true
             updateNowPlayingInfo()
             if #available(iOS 26.0, *) {
                 Task(priority: .utility) {
@@ -2069,7 +2172,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
             return
         }
         if !normalizedURL.isEmpty,
-           let mem = KinoImageCache.shared.memoryCachedImage(for: normalizedURL, maxPixelSize: 640)
+           let mem = KinoImageCache.shared.memoryCachedImage(for: normalizedURL, maxPixelSize: 1024)
+            ?? KinoImageCache.shared.memoryCachedImage(for: normalizedURL, maxPixelSize: 640)
             ?? KinoImageCache.shared.memoryCachedImage(for: rawURL, maxPixelSize: 640)
             ?? KinoImageCache.shared.memoryCachedImage(for: normalizedURL, maxPixelSize: 480) {
             cachedNowPlayingArtwork = Self.makeNowPlayingArtwork(from: mem)
@@ -2091,10 +2195,10 @@ public final class MusicPlayerCoordinator: ObservableObject {
             self.cachedArtworkURL = self.currentTrack?.artworkURL
             self.cachedNowPlayingArtwork = artwork
             self.cachedArtworkImage = loaded
+            self.cachedArtworkIsHD1024 = true
             self.updateNowPlayingInfo()
             if #available(iOS 26.0, *) {
-                let latestDark = self.animatedArtworkThemeIsDark
-                await MusicAnimatedArtworkGenerator.shared.prewarm(source: loaded, cacheKey: cacheKey, isDark: latestDark)
+                await MusicAnimatedArtworkGenerator.shared.prewarm(source: loaded, cacheKey: cacheKey, isDark: true)
             }
         }
         #endif
@@ -2225,17 +2329,29 @@ public final class MusicPlayerCoordinator: ObservableObject {
         return nil
     }
 
-    /// Renders a clean, opaque square sRGB UIImage (up to 1024×1024 @1x) so iOS Lock Screen
-    /// full-screen album artwork toggle and Dynamic Island display crisp HD covers without rejection.
+    /// Injects a guaranteed 1024×1024 @1x sRGB opaque `MPMediaItemArtwork` using an on-demand bounds
+    /// callback so iOS Lock Screen smoothly expands into Apple Music-style full-screen album artwork
+    /// without pre-allocating oversized buffers.
     nonisolated public static func makeNowPlayingArtwork(from image: UIImage) -> MPMediaItemArtwork {
-        let rawSide = min(image.size.width * image.scale, image.size.height * image.scale)
-        let side: CGFloat = min(1024, max(600, rawSide))
+        let canonicalSize = CGSize(width: 1024, height: 1024)
+        let master = renderSquareArtwork(from: image, side: 1024)
+        return MPMediaItemArtwork(boundsSize: canonicalSize) { requestedSize in
+            let maxRequested = max(requestedSize.width, requestedSize.height)
+            guard maxRequested.isFinite, maxRequested > 32, maxRequested < 960 else {
+                return master
+            }
+            let clampedSide = min(1024, max(128, maxRequested.rounded()))
+            return renderSquareArtwork(from: master, side: clampedSide)
+        }
+    }
+
+    nonisolated private static func renderSquareArtwork(from image: UIImage, side: CGFloat) -> UIImage {
         let targetSize = CGSize(width: side, height: side)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1.0
         format.opaque = true
         let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
-        let rendered = renderer.image { _ in
+        return renderer.image { _ in
             let srcW = max(1, image.size.width)
             let srcH = max(1, image.size.height)
             let scale = max(targetSize.width / srcW, targetSize.height / srcH)
@@ -2244,9 +2360,26 @@ public final class MusicPlayerCoordinator: ObservableObject {
             let origin = CGPoint(x: (targetSize.width - drawW) * 0.5, y: (targetSize.height - drawH) * 0.5)
             image.draw(in: CGRect(origin: origin, size: CGSize(width: drawW, height: drawH)))
         }
-        return MPMediaItemArtwork(boundsSize: targetSize) { _ in rendered }
     }
     #endif
+
+    private func makeCurrentCheckpoint() -> PlaybackCheckpoint {
+        PlaybackCheckpoint(
+            queue: queue,
+            currentTrackID: currentTrack?.id,
+            currentIndex: currentIndex,
+            positionSeconds: currentTime,
+            durationSeconds: max(duration, currentTrack?.duration ?? 0),
+            playbackMode: playbackMode,
+            isPrivateFM: isPrivateFM,
+            lyricOffset: lyricTimeOffset
+        )
+    }
+
+    private func savePeriodicCheckpointIfDue() {
+        guard !queue.isEmpty else { return }
+        checkpointStore.saveIfDue(makeCurrentCheckpoint(), interval: 5.0)
+    }
 
     private func persistSnapshot() {
         store.savePlaybackSnapshot(
@@ -2255,6 +2388,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
             position: currentTime,
             isFM: isPrivateFM
         )
+        if !queue.isEmpty {
+            checkpointStore.saveSync(makeCurrentCheckpoint())
+        }
     }
 
     public func showBanner(_ text: String) {

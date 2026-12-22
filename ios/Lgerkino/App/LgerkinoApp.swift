@@ -53,7 +53,9 @@ struct LgerkinoApp: App {
                 }
                 .onChange(of: scenePhase) { newPhase in
                     ProMotionDisplayPacer.shared.setAppActive(newPhase == .active)
-                    if newPhase == .background {
+                    if newPhase == .inactive {
+                        container.musicCoordinator.flushCheckpointNow()
+                    } else if newPhase == .background {
                         container.handleBackgroundTransition()
                     }
                 }

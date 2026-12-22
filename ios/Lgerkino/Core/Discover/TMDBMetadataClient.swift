@@ -265,6 +265,78 @@ public enum TMDBMetadataClient {
         return try decodeTMDBList(data: data, defaultMediaType: nil, imageBaseURL: imageBaseURL)
     }
 
+    /// Lightweight fetch of official transparent PNG ClearLogo via TMDB `/{movie|tv}/{id}/images`.
+    public static func fetchPreferredLogoURL(
+        tmdbId: Int,
+        mediaType: DiscoverMediaType,
+        token: String,
+        baseURL: String? = nil,
+        imageBaseURL: String? = nil,
+        session: URLSession = .shared
+    ) async -> String? {
+        let clean = sanitizeToken(token)
+        guard !clean.isEmpty else { return nil }
+        let kind = (mediaType == .movie) ? "movie" : "tv"
+        guard let data = try? await requestTMDB(
+            path: "/\(kind)/\(tmdbId)/images",
+            query: [
+                URLQueryItem(name: "include_image_language", value: "zh,en,ja,null")
+            ],
+            token: clean,
+            baseURL: baseURL,
+            session: session
+        ) else {
+            return nil
+        }
+        return decodePreferredLogoURL(data: data, imageBaseURL: imageBaseURL)
+    }
+
+    public static func decodePreferredLogoURL(
+        data: Data,
+        imageBaseURL: String? = nil
+    ) -> String? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rawLogos = root["logos"] as? [[String: Any]],
+              !rawLogos.isEmpty else {
+            return nil
+        }
+        // Prefer PNG over SVG (ImageIO renders PNGs crisply on iOS without WebKit)
+        let pngLogos = rawLogos.filter { row in
+            guard let path = row["file_path"] as? String, !path.isEmpty else { return false }
+            return !path.lowercased().hasSuffix(".svg")
+        }
+        let pool = pngLogos.isEmpty ? rawLogos : pngLogos
+
+        func rankLogo(_ row: [String: Any]) -> (Int, Double, Int) {
+            let lang = (row["iso_639_1"] as? String)?.lowercased() ?? ""
+            let langRank: Int
+            switch lang {
+            case "zh": langRank = 4
+            case "en": langRank = 3
+            case "ja": langRank = 2
+            case "": langRank = 1
+            default: langRank = 0
+            }
+            let vote = (row["vote_average"] as? NSNumber)?.doubleValue ?? 0
+            let width = (row["width"] as? NSNumber)?.intValue ?? 0
+            return (langRank, vote, width)
+        }
+
+        let best = pool.max { lhs, rhs in
+            let a = rankLogo(lhs)
+            let b = rankLogo(rhs)
+            if a.0 != b.0 { return a.0 < b.0 }
+            if a.1 != b.1 { return a.1 < b.1 }
+            return a.2 < b.2
+        }
+        let resolved = imageURL(
+            path: best?["file_path"] as? String,
+            size: "w500",
+            imageBaseURL: imageBaseURL
+        )
+        return resolved.isEmpty ? nil : resolved
+    }
+
     public static func fetchDetails(
         tmdbId: Int,
         mediaType: DiscoverMediaType,

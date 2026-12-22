@@ -634,6 +634,8 @@ public final class AppContainer: ObservableObject {
     }
 
     private func handleVideoPlayerDismissed() {
+        // Always restore `.playback` AVAudioSession & Lock Screen NowPlaying metadata after video exits.
+        musicCoordinator.restoreAudioSessionAfterVideo()
         guard let pausedTrack = musicCoordinator.recentlyPausedTrackForVideo else { return }
         guard !musicCoordinator.isPlaying else {
             musicCoordinator.dismissVideoResumePrompt()
@@ -651,7 +653,7 @@ public final class AppContainer: ObservableObject {
 
     /// Invoked when app transitions to `.background` to minimize memory footprint, thermal draw, and idle JS/socket wakeups.
     public func handleBackgroundTransition() {
-        musicCoordinator.flushListeningMetrics()
+        musicCoordinator.flushCheckpointNow()
         KinoImageCache.shared.purgeMemoryOnly()
         let hasActivePlayback = activePlaybackRequest != nil
         angelLiveManager.releaseIdleRuntimes(olderThan: hasActivePlayback ? 45 : 0)

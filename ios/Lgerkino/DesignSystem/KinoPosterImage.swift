@@ -142,6 +142,45 @@ public final class KinoImageCache: @unchecked Sendable {
         memoryCachedImage(for: urlString, maxPixelSize: 480)
     }
 
+    /// Low-priority lookahead pre-decoder (1.5-screen prefetch for 120Hz shelf scrolling).
+    /// Skips URLs already decoded in memory and runs bounded off-main-thread ImageIO downsampling.
+    public func prefetch(urls: [String], maxPixelSize: Int = 480) {
+        let bucket = Self.quantizedPixelBucket(maxPixelSize)
+        var pending: [String] = []
+        pending.reserveCapacity(min(urls.count, 16))
+        var seen = Set<String>()
+        for raw in urls {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            if memoryCachedImage(for: trimmed, maxPixelSize: bucket) == nil {
+                pending.append(trimmed)
+                if pending.count >= 16 { break }
+            }
+        }
+        guard !pending.isEmpty else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            guard let self else { return }
+            await withTaskGroup(of: Void.self) { group in
+                let maxParallel = min(3, pending.count)
+                var nextIdx = 0
+                for _ in 0..<maxParallel {
+                    let url = pending[nextIdx]
+                    nextIdx += 1
+                    group.addTask {
+                        _ = await self.loadImage(from: url, maxPixelSize: bucket)
+                    }
+                }
+                while await group.next() != nil, nextIdx < pending.count {
+                    let url = pending[nextIdx]
+                    nextIdx += 1
+                    group.addTask {
+                        _ = await self.loadImage(from: url, maxPixelSize: bucket)
+                    }
+                }
+            }
+        }
+    }
+
     /// Asynchronous cache + disk + network loader with off-main-thread `ImageIO` downsampling, concurrency throttling, and deduplication.
     public func loadImage(from urlString: String, maxPixelSize: Int = 480) async -> UIImage? {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)

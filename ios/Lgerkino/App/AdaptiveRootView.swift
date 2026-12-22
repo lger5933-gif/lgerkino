@@ -650,9 +650,10 @@ private struct FloatingGlassDock: View {
     }
 }
 
-// MARK: - Bottom 72pt Anti-Bleed Progressive Blur + Alpha Gradient Mask
+// MARK: - Bottom 72pt Zero-Offscreen-Blur Static Feather Scrim (120Hz ProMotion)
 
-/// Feathers scrolling text/posters smoothly before they enter the floating dock so typography never bleeds through.
+/// Feathers scrolling text/posters smoothly before they enter the floating dock using a pure
+/// multi-stop alpha gradient (zero per-frame `.ultraThinMaterial` + `.mask` offscreen compositing).
 private struct BottomProgressiveDockScrim: View {
     @Environment(\.kinoGlassTheme) private var rawGlassTheme
     @Environment(\.colorScheme) private var colorScheme
@@ -663,34 +664,19 @@ private struct BottomProgressiveDockScrim: View {
     var body: some View {
         let isDaylight = glassTheme == .daylight
         let canvasTint = isDaylight ? Color(hex: 0xF5F1E8) : Color(hex: 0x0F0E0D)
-        let totalHeight = 72 + max(0, bottomSafeArea)
+        let totalHeight = 76 + max(0, bottomSafeArea)
 
-        ZStack {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .mask {
-                    LinearGradient(
-                        stops: [
-                            .init(color: .clear, location: 0.0),
-                            .init(color: .black.opacity(0.45), location: 0.42),
-                            .init(color: .black.opacity(0.88), location: 0.78),
-                            .init(color: .black, location: 1.0)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                }
-
-            LinearGradient(
-                stops: [
-                    .init(color: canvasTint.opacity(0.0), location: 0.0),
-                    .init(color: canvasTint.opacity(isDaylight ? 0.48 : 0.40), location: 0.55),
-                    .init(color: canvasTint.opacity(isDaylight ? 0.86 : 0.80), location: 1.0)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
+        LinearGradient(
+            stops: [
+                .init(color: canvasTint.opacity(0.0), location: 0.0),
+                .init(color: canvasTint.opacity(isDaylight ? 0.28 : 0.24), location: 0.30),
+                .init(color: canvasTint.opacity(isDaylight ? 0.72 : 0.68), location: 0.62),
+                .init(color: canvasTint.opacity(isDaylight ? 0.94 : 0.92), location: 0.86),
+                .init(color: canvasTint.opacity(isDaylight ? 0.98 : 0.98), location: 1.0)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
         .frame(height: totalHeight)
         .frame(maxWidth: .infinity)
         .allowsHitTesting(false)

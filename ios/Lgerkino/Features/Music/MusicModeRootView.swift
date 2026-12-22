@@ -105,7 +105,14 @@ struct MusicModeRootView: View {
                 .zIndex(3)
             }
         }
-        .modifier(StandaloneColorSchemeModifier(isStandalone: !isEmbeddedInTabShell, scheme: palette.preferredColorScheme))
+        .modifier(
+            StandaloneColorSchemeModifier(
+                isStandalone: !isEmbeddedInTabShell,
+                scheme: (activeSpace == .player && store.config.isFullScreenDynamicCoverEnabled)
+                    ? .dark
+                    : palette.preferredColorScheme
+            )
+        )
         .sheet(isPresented: $showingDrawer) {
             MusicToolDrawerView(
                 coordinator: coordinator,

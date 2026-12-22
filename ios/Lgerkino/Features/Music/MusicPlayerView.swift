@@ -17,9 +17,15 @@ struct MusicPlayerView: View {
     let onOpenPlaylist: () -> Void
     let onOpenDiscover: () -> Void
 
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showingLyrics: Bool = false
     @State private var showingSignalChain: Bool = false
     @State private var ambientWashTint: MusicAmbientWashTint = .warmParchmentFallback
+    @State private var fluidMeshColors: FluidMeshColorQuad = .obsidianCinemaFallback
+    @StateObject private var gyroObserver = FluidCoverGyroObserver()
+    #if canImport(UIKit)
+    @State private var dynamicArtworkImage: UIImage?
+    #endif
 
     init(
         coordinator: MusicPlayerCoordinator,
@@ -59,11 +65,11 @@ struct MusicPlayerView: View {
 
             ZStack {
                 if isFullScreenDynamicMode {
-                    FullScreenDynamicCoverBackdrop(
-                        artworkURL: normalizedCurrentArtworkURL,
-                        palette: palette,
-                        ambientColor: ambientWashColor,
-                        isPlaying: coordinator.isPlaying
+                    MusicFluidMeshBackdropView(
+                        colors: fluidMeshColors,
+                        isPlaying: coordinator.isPlaying && scenePhase == .active,
+                        tiltX: gyroObserver.tiltX,
+                        tiltY: gyroObserver.tiltY
                     )
                     .transition(.opacity)
                 } else {
@@ -94,15 +100,16 @@ struct MusicPlayerView: View {
 
                 // Restrained transient editorial status pill
                 if let banner = coordinator.statusBanner {
+                    let bannerPalette = isFullScreenDynamicMode ? MusicCanvasPalette(isDark: true) : palette
                     VStack {
                         Text(banner)
                             .font(.system(size: 12.5, weight: .medium, design: .serif))
-                            .foregroundStyle(palette.textPrimary)
+                            .foregroundStyle(bannerPalette.textPrimary)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 7)
-                            .background(palette.surface, in: Capsule())
-                            .overlay(Capsule().stroke(palette.hairline, lineWidth: 0.5))
-                            .shadow(color: palette.warmShadow.opacity(0.6), radius: 8, x: 0, y: 4)
+                            .background(bannerPalette.surface.opacity(isFullScreenDynamicMode ? 0.78 : 1.0), in: Capsule())
+                            .overlay(Capsule().stroke(bannerPalette.hairline, lineWidth: 0.5))
+                            .shadow(color: bannerPalette.warmShadow.opacity(0.6), radius: 8, x: 0, y: 4)
                             .padding(.top, 52)
                         Spacer()
                     }
@@ -115,31 +122,51 @@ struct MusicPlayerView: View {
             .onAppear {
                 typography.ensureSystemCJKFontsAvailable()
                 syncCachedAmbientWash()
-                coordinator.syncLockScreenTheme(isDark: palette.isDark)
+                coordinator.syncLockScreenTheme(isDark: true)
+                syncGyroLifecycle()
+            }
+            .onDisappear {
+                gyroObserver.stop()
+            }
+            .onChange(of: isFullScreenDynamicMode) { _ in
+                syncGyroLifecycle()
+            }
+            .onChange(of: scenePhase) { _ in
+                syncGyroLifecycle()
             }
             .onChange(of: normalizedCurrentArtworkURL) { _ in
                 syncCachedAmbientWash()
             }
-            .onChange(of: palette.isDark) { newIsDark in
-                coordinator.syncLockScreenTheme(isDark: newIsDark)
+            .onChange(of: palette.isDark) { _ in
+                coordinator.syncLockScreenTheme(isDark: true)
             }
             .fullScreenCover(isPresented: $showingLyrics) {
+                let activePalette = isFullScreenDynamicMode ? MusicCanvasPalette(isDark: true) : palette
                 MusicLyricView(
                     coordinator: coordinator,
                     clock: coordinator.clock,
-                    palette: palette,
+                    palette: activePalette,
                     ambientColor: ambientWashColor,
                     onDismiss: { showingLyrics = false }
                 )
             }
             .sheet(isPresented: $showingSignalChain) {
+                let activePalette = isFullScreenDynamicMode ? MusicCanvasPalette(isDark: true) : palette
                 MusicSignalChainSheet(
                     coordinator: coordinator,
-                    palette: palette
+                    palette: activePalette
                 )
                 .presentationDetents([.height(380), .medium])
                 .presentationDragIndicator(.visible)
             }
+        }
+    }
+
+    private func syncGyroLifecycle() {
+        if isFullScreenDynamicMode && scenePhase == .active {
+            gyroObserver.start()
+        } else {
+            gyroObserver.stop()
         }
     }
 
@@ -148,20 +175,23 @@ struct MusicPlayerView: View {
         guard !key.isEmpty else {
             withAnimation(.easeInOut(duration: 0.55)) {
                 ambientWashTint = .warmParchmentFallback
+                fluidMeshColors = .obsidianCinemaFallback
             }
             return
         }
-        if let cached = MusicVinylTintExtractor.shared.cachedAmbientWash(for: key) {
+        if let cached = MusicVinylTintExtractor.shared.cachedPalette(for: key) {
             withAnimation(.easeInOut(duration: 0.55)) {
-                ambientWashTint = cached
+                ambientWashTint = cached.ambientWash
+                fluidMeshColors = cached.fluidMesh
             }
         }
     }
 
     private func handleExtractedPalette(_ extracted: MusicExtractedPalette) {
-        if extracted.ambientWash != ambientWashTint {
+        if extracted.ambientWash != ambientWashTint || extracted.fluidMesh != fluidMeshColors {
             withAnimation(.easeInOut(duration: 0.55)) {
                 ambientWashTint = extracted.ambientWash
+                fluidMeshColors = extracted.fluidMesh
             }
         }
     }
@@ -751,7 +781,7 @@ struct MusicPlayerView: View {
         .padding(.leading, 12)
     }
 
-    // MARK: - Full-Screen Dynamic Motion Cover Stage (iPhone & iPad, Theme-Adapted)
+    // MARK: - Fluid Mesh Cinema · Dark Luminous Dynamic Cover Stage (iPhone & iPad)
 
     private func fullScreenDynamicStage(
         size: CGSize,
@@ -759,71 +789,123 @@ struct MusicPlayerView: View {
         isCompactLandscape: Bool,
         isPadPortrait: Bool
     ) -> some View {
+        let luminousPalette = MusicCanvasPalette(isDark: true)
         let titleText = coordinator.currentTrack?.title ?? "轻点播放开始听歌"
         let subtitleText = artistSubtitle
         let horizontalPad: CGFloat = isPadPortrait ? 40 : (isWideLandscape ? 44 : 26)
         let consoleMaxWidth: CGFloat = isWideLandscape ? min(size.width * 0.44, 460) : (isPadPortrait ? min(size.width - 80, 540) : .infinity)
         let titleSize: CGFloat = isPadPortrait || isWideLandscape ? 26 : (isCompactLandscape ? 20 : 23.5)
-        let subtitleSize: CGFloat = isPadPortrait || isWideLandscape ? 13.5 : (isCompactLandscape ? 12 : 13)
-        let lyricLines: Int = isCompactLandscape ? 2 : (isWideLandscape ? 5 : (isPadPortrait ? 4 : 3))
-        let lyricHeight: CGFloat = isCompactLandscape ? 64 : (isWideLandscape ? min(200, size.height * 0.28) : (isPadPortrait ? 148 : 106))
+        let subtitleSize: CGFloat = isPadPortrait || isWideLandscape ? 13.5 : (isCompactLandscape ? 12 : 13.5)
+        let lyricLines: Int = isCompactLandscape ? 2 : (isWideLandscape ? 5 : (isPadPortrait ? 4 : 2))
+        let lyricHeight: CGFloat = isCompactLandscape ? 56 : (isWideLandscape ? min(192, size.height * 0.26) : (isPadPortrait ? 132 : 76))
         let playSize: CGFloat = isCompactLandscape ? 52 : (isPadPortrait ? 66 : 62)
 
-        let coverGestureZone = Color.clear
-            .contentShape(Rectangle())
-            .onTapGesture {
-                KinoHaptics.shared.selection()
-                showingLyrics = true
-            }
-            .onLongPressGesture(minimumDuration: 0.42) {
-                KinoHaptics.shared.tap()
-                onOpenDrawer()
-            }
-            .gesture(
-                DragGesture(minimumDistance: 22)
-                    .onEnded { val in
-                        let dx = val.translation.width
-                        let dy = val.translation.height
-                        if abs(dx) > abs(dy) * 1.15 {
-                            if dx < -46 {
-                                KinoHaptics.shared.selection()
-                                coordinator.nextTrack(userInitiated: true)
-                            } else if dx > 46 {
-                                KinoHaptics.shared.selection()
-                                coordinator.previousTrack()
-                            }
-                        } else if abs(dy) > abs(dx) * 1.15 {
-                            if dy > 42 {
-                                KinoHaptics.shared.selection()
-                                onOpenDrawer()
-                            } else if dy < -42 {
-                                KinoHaptics.shared.selection()
-                                onOpenPlaylist()
-                            }
-                        }
+        #if canImport(UIKit)
+        let isTallPortraitArt: Bool = {
+            guard let img = dynamicArtworkImage, img.size.height > 1 else { return false }
+            return (img.size.width / img.size.height) < 0.85
+        }()
+        #else
+        let isTallPortraitArt = false
+        #endif
+
+        let resolvedQuality: String = {
+            let active = coordinator.activeQualityLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !active.isEmpty { return active }
+            let tag = (coordinator.currentTrack?.qualityTag ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tag.isEmpty { return tag }
+            return coordinator.store.config.preferredQuality.shortBadge
+        }()
+        let resolvedSource: String = {
+            let active = coordinator.activeSourceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+            return active.isEmpty ? (coordinator.currentTrack?.sourceLabel ?? "") : active
+        }()
+
+        let coverSwipeGesture = DragGesture(minimumDistance: 22)
+            .onEnded { val in
+                let dx = val.translation.width
+                let dy = val.translation.height
+                if abs(dx) > abs(dy) * 1.15 {
+                    if dx < -46 {
+                        KinoHaptics.shared.selection()
+                        coordinator.nextTrack(userInitiated: true)
+                    } else if dx > 46 {
+                        KinoHaptics.shared.selection()
+                        coordinator.previousTrack()
                     }
-            )
+                } else if abs(dy) > abs(dx) * 1.15 {
+                    if dy > 42 {
+                        KinoHaptics.shared.selection()
+                        onOpenDrawer()
+                    } else if dy < -42 {
+                        KinoHaptics.shared.selection()
+                        onOpenPlaylist()
+                    }
+                }
+            }
+
+        let coverInteractiveStage = ZStack {
+            if !isTallPortraitArt {
+                #if canImport(UIKit)
+                FluidCinemaCoverStageView(
+                    artworkImage: dynamicArtworkImage,
+                    artworkURL: normalizedCurrentArtworkURL,
+                    fluidColors: fluidMeshColors,
+                    isPlaying: coordinator.isPlaying,
+                    tiltX: gyroObserver.tiltX,
+                    tiltY: gyroObserver.tiltY,
+                    containerSize: size,
+                    isWideLandscape: isWideLandscape,
+                    isCompactLandscape: isCompactLandscape,
+                    isPadPortrait: isPadPortrait
+                )
+                #else
+                FluidCinemaCoverStageView(
+                    artworkURL: normalizedCurrentArtworkURL,
+                    fluidColors: fluidMeshColors,
+                    isPlaying: coordinator.isPlaying,
+                    tiltX: gyroObserver.tiltX,
+                    tiltY: gyroObserver.tiltY,
+                    containerSize: size,
+                    isWideLandscape: isWideLandscape,
+                    isCompactLandscape: isCompactLandscape,
+                    isPadPortrait: isPadPortrait
+                )
+                #endif
+            } else {
+                Color.clear
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            KinoHaptics.shared.selection()
+            showingLyrics = true
+        }
+        .onLongPressGesture(minimumDuration: 0.42) {
+            KinoHaptics.shared.tap()
+            onOpenDrawer()
+        }
+        .gesture(coverSwipeGesture)
 
         let consoleBlock = VStack(spacing: 0) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(titleText)
                         .font(typography.font(for: .songTitle, size: titleSize))
                         .tracking(MusicTypographyRegistry.tracking(for: .songTitle, size: titleSize, text: titleText))
-                        .foregroundStyle(palette.titleInk)
+                        .foregroundStyle(Color(hex: 0xFAF8F4))
                         .lineLimit(isWideLandscape ? 2 : 1)
                     Text(subtitleText)
                         .font(typography.font(for: .subtitle, size: subtitleSize))
                         .tracking(MusicTypographyRegistry.tracking(for: .subtitle, size: subtitleSize, text: subtitleText))
-                        .foregroundStyle(palette.subtitleInk)
+                        .foregroundStyle(Color.white.opacity(0.68))
+                        .blendMode(.plusLighter)
                         .lineLimit(1)
-                    archivalFormatBadge
-                        .padding(.top, 2)
                 }
                 Spacer(minLength: 8)
                 HandDrawnHeartButton(
                     isLiked: coordinator.currentTrack.map { store.isFavorite($0) } ?? false,
-                    palette: palette
+                    palette: luminousPalette
                 ) {
                     coordinator.toggleLikeCurrentTrack()
                 }
@@ -833,31 +915,36 @@ struct MusicPlayerView: View {
                 lyrics: coordinator.lyrics,
                 lyricOffset: coordinator.lyricTimeOffset,
                 clock: coordinator.clock,
-                palette: palette,
+                palette: luminousPalette,
                 alignment: .leading,
                 maxLinesCount: lyricLines,
                 stageHeight: lyricHeight,
                 activeFontSize: isPadPortrait || isWideLandscape ? 16.0 : 15.0,
-                secondaryFontSize: isPadPortrait || isWideLandscape ? 15.0 : 14.0
+                secondaryFontSize: isPadPortrait || isWideLandscape ? 14.5 : 13.5
             ) {
                 KinoHaptics.shared.selection()
                 showingLyrics = true
             }
-            .padding(.top, isCompactLandscape ? 8 : 14)
-
-            VernierProgressBarView(
-                clock: coordinator.clock,
-                palette: palette,
-                waveformSeed: coordinator.currentTrack?.id ?? "",
-                onSeek: { coordinator.seek(to: $0) }
-            )
             .padding(.top, isCompactLandscape ? 6 : 12)
 
-            MusicGoldenTransportBar(
+            LuminousVibrancyProgressBar(
+                clock: coordinator.clock,
+                onSeek: { coordinator.seek(to: $0) }
+            )
+            .padding(.top, isCompactLandscape ? 6 : 14)
+
+            LuminousLosslessCaptionButton(
+                qualityLabel: resolvedQuality,
+                sourceLabel: resolvedSource
+            ) {
+                showingSignalChain = true
+            }
+            .padding(.top, 2)
+
+            LuminousCinemaTransportBar(
                 playbackMode: coordinator.playbackMode,
                 isPlaying: coordinator.isPlaying,
                 isBuffering: coordinator.isBuffering,
-                palette: palette,
                 playSize: playSize,
                 onCycleMode: { coordinator.cyclePlaybackMode() },
                 onPrevious: { coordinator.previousTrack() },
@@ -865,22 +952,41 @@ struct MusicPlayerView: View {
                 onNext: { coordinator.nextTrack(userInitiated: true) },
                 onQueue: onOpenPlaylist
             )
-            .padding(.top, isCompactLandscape ? 6 : 10)
+            .padding(.top, isCompactLandscape ? 4 : 10)
 
             Capsule()
-                .fill(palette.hairline.opacity(1.35))
+                .fill(Color.white.opacity(0.26))
                 .frame(width: 36, height: 2.5)
-                .padding(.top, isCompactLandscape ? 8 : 14)
+                .blendMode(.plusLighter)
+                .padding(.top, isCompactLandscape ? 6 : 12)
                 .padding(.bottom, 8)
         }
         .frame(maxWidth: consoleMaxWidth)
         .contentShape(Rectangle())
         .gesture(playerAreaNavigationGesture)
 
-        return Group {
+        return ZStack {
+            // Case A: Tall 3:4 portrait artwork fills edge-to-edge behind the console
+            if isTallPortraitArt {
+                #if canImport(UIKit)
+                FluidCinemaCoverStageView(
+                    artworkImage: dynamicArtworkImage,
+                    artworkURL: normalizedCurrentArtworkURL,
+                    fluidColors: fluidMeshColors,
+                    isPlaying: coordinator.isPlaying,
+                    tiltX: gyroObserver.tiltX,
+                    tiltY: gyroObserver.tiltY,
+                    containerSize: size,
+                    isWideLandscape: isWideLandscape,
+                    isCompactLandscape: isCompactLandscape,
+                    isPadPortrait: isPadPortrait
+                )
+                #endif
+            }
+
             if isWideLandscape {
                 HStack(alignment: .center, spacing: 32) {
-                    coverGestureZone
+                    coverInteractiveStage
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     consoleBlock
                         .padding(.vertical, 24)
@@ -889,22 +995,37 @@ struct MusicPlayerView: View {
             } else {
                 VStack(spacing: 0) {
                     broadsheetTopTrim(height: 12)
-                    coverGestureZone
+                    coverInteractiveStage
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     consoleBlock
                         .padding(.horizontal, isPadPortrait ? 0 : horizontalPad)
                 }
             }
         }
+        .preferredColorScheme(.dark)
         .task(id: normalizedCurrentArtworkURL) {
             let key = normalizedCurrentArtworkURL
-            guard !key.isEmpty else { return }
-            if let cached = MusicVinylTintExtractor.shared.cachedPalette(for: key) {
-                handleExtractedPalette(cached)
+            #if canImport(UIKit)
+            guard !key.isEmpty else {
+                dynamicArtworkImage = nil
+                fluidMeshColors = .obsidianCinemaFallback
                 return
             }
-            #if canImport(UIKit)
-            if let image = await KinoImageCache.shared.loadImage(from: key, maxPixelSize: 640) {
+            if let cached = KinoImageCache.shared.memoryCachedImage(for: key, maxPixelSize: 1024) {
+                dynamicArtworkImage = cached
+                if let pal = MusicVinylTintExtractor.shared.cachedPalette(for: key) {
+                    handleExtractedPalette(pal)
+                } else {
+                    let extracted = await MusicVinylTintExtractor.shared.extractPalette(for: key, image: cached)
+                    if !Task.isCancelled {
+                        handleExtractedPalette(extracted)
+                    }
+                }
+                return
+            }
+            if let image = await KinoImageCache.shared.loadImage(from: key, maxPixelSize: 1024) {
+                guard !Task.isCancelled else { return }
+                dynamicArtworkImage = image
                 let extracted = await MusicVinylTintExtractor.shared.extractPalette(for: key, image: image)
                 if !Task.isCancelled {
                     handleExtractedPalette(extracted)
@@ -922,110 +1043,6 @@ struct MusicPlayerView: View {
             return "\(track.artistDisplay) · \(track.album)"
         }
         return track.artistDisplay
-    }
-}
-
-// MARK: - Full-Screen Dynamic Motion Cover Backdrop (Pure Local Unified Aesthetic, Theme-Adapted)
-
-private struct FullScreenDynamicCoverBackdrop: View {
-    let artworkURL: String
-    let palette: MusicCanvasPalette
-    let ambientColor: Color
-    let isPlaying: Bool
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying)) { timeline in
-            let elapsed = timeline.date.timeIntervalSinceReferenceDate
-            let phase = elapsed * 0.42
-            let sinP = sin(phase)
-            let cosP = cos(phase)
-            let scale = 1.12 + 0.055 * sinP
-            let offsetX = 16.0 * sinP
-            let offsetY = 12.0 * cosP
-            let tilt = 1.4 * sin(phase * 0.7)
-
-            GeometryReader { geo in
-                ZStack {
-                    palette.canvas
-
-                    // 1. Full-bleed breathing HD album cover with slow organic drift
-                    if !artworkURL.isEmpty {
-                        KinoPosterImage(
-                            urlString: artworkURL,
-                            cornerRadius: 0,
-                            placeholderIcon: "music.note",
-                            maxPixelSize: 1024,
-                            showBorder: false
-                        )
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .scaleEffect(scale)
-                        .offset(x: offsetX, y: offsetY)
-                        .rotationEffect(.degrees(tilt))
-                        .blur(radius: palette.isDark ? 1.5 : 3.0)
-                        .opacity(palette.isDark ? 0.76 : 0.54)
-                        .clipped()
-                    }
-
-                    // 2. Orbiting fluid ambient color wash matched to album cover & active theme
-                    RadialGradient(
-                        colors: [
-                            ambientColor.opacity(palette.isDark ? 0.42 : 0.34),
-                            Color.clear
-                        ],
-                        center: UnitPoint(x: 0.28 + 0.18 * cosP, y: 0.22 + 0.14 * sinP),
-                        startRadius: 12,
-                        endRadius: max(geo.size.width, geo.size.height) * 0.68
-                    )
-                    .blendMode(palette.isDark ? .screen : .normal)
-
-                    RadialGradient(
-                        colors: [
-                            palette.vermilion.opacity(palette.isDark ? 0.24 : 0.14),
-                            Color.clear
-                        ],
-                        center: UnitPoint(x: 0.74 - 0.16 * sinP, y: 0.72 - 0.14 * cosP),
-                        startRadius: 10,
-                        endRadius: max(geo.size.width, geo.size.height) * 0.60
-                    )
-
-                    // 3. Slow optical specular sheen sweep
-                    LinearGradient(
-                        colors: [
-                            Color.clear,
-                            Color.white.opacity(palette.isDark ? 0.06 : 0.14),
-                            Color.clear
-                        ],
-                        startPoint: UnitPoint(x: -0.2 + 0.3 * sinP, y: 0.0),
-                        endPoint: UnitPoint(x: 1.0 + 0.3 * sinP, y: 1.0)
-                    )
-
-                    // 4. Theme-adapted atmospheric readability scrim (keeps Warm Paper charcoal ink & Obsidian ivory ink crisp)
-                    LinearGradient(
-                        stops: palette.isDark
-                            ? [
-                                .init(color: Color(hex: 0x0F0E0D, opacity: 0.34), location: 0.0),
-                                .init(color: Color(hex: 0x0F0E0D, opacity: 0.16), location: 0.30),
-                                .init(color: Color(hex: 0x0F0E0D, opacity: 0.52), location: 0.56),
-                                .init(color: Color(hex: 0x0F0E0D, opacity: 0.88), location: 0.78),
-                                .init(color: Color(hex: 0x0F0E0D, opacity: 0.96), location: 1.0)
-                            ]
-                            : [
-                                .init(color: Color(hex: 0xF5F1E8, opacity: 0.38), location: 0.0),
-                                .init(color: Color(hex: 0xF5F1E8, opacity: 0.14), location: 0.28),
-                                .init(color: Color(hex: 0xF5F1E8, opacity: 0.56), location: 0.54),
-                                .init(color: Color(hex: 0xF5F1E8, opacity: 0.88), location: 0.76),
-                                .init(color: Color(hex: 0xF5F1E8, opacity: 0.97), location: 1.0)
-                            ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-
-                    KinoPaperGrainOverlay(opacity: 0.018)
-                }
-            }
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
     }
 }
 

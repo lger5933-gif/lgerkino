@@ -233,7 +233,8 @@ public final class DiscoverCatalogService: ObservableObject {
                 self.persistFastSnapshot(tokenFingerprint: tokenFingerprint)
             }
 
-            // Low-priority background hero rating enrichment (never blocks Discover first paint or scroll)
+            // Low-priority background hero rating & official TMDB transparent ClearLogo enrichment
+            // (never blocks Discover first paint or 120Hz scrolling).
             let needsEnrich = !omdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !mdblistApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !cleanToken.isEmpty
@@ -245,31 +246,54 @@ public final class DiscoverCatalogService: ObservableObject {
                     var changed = false
                     for index in itemsSnapshot.indices {
                         guard !Task.isCancelled else { return }
-                        let current = itemsSnapshot[index]
-                        if current.tmdbId != nil,
-                           current.backdropURL != nil,
-                           current.ratings?.tmdb != nil,
-                           omdbApiKey.isEmpty,
-                           mdblistApiKey.isEmpty {
-                            continue
+                        var current = itemsSnapshot[index]
+                        let needsRatingEnrich = !(current.tmdbId != nil
+                            && current.backdropURL != nil
+                            && current.ratings?.tmdb != nil
+                            && omdbApiKey.isEmpty
+                            && mdblistApiKey.isEmpty)
+                        if needsRatingEnrich {
+                            let enriched = await MultiPlatformRatingsAggregator.shared.enrich(
+                                item: current,
+                                tmdbToken: cleanToken,
+                                omdbKey: omdbApiKey,
+                                mdblistKey: mdblistApiKey,
+                                baseURL: baseURL,
+                                imageBaseURL: imageBaseURL
+                            )
+                            if enriched != current {
+                                current = enriched
+                                changed = true
+                            }
                         }
-                        let value = await MultiPlatformRatingsAggregator.shared.enrich(
-                            item: current,
-                            tmdbToken: cleanToken,
-                            omdbKey: omdbApiKey,
-                            mdblistKey: mdblistApiKey,
-                            baseURL: baseURL,
-                            imageBaseURL: imageBaseURL
-                        )
-                        if value != current {
-                            updated[index] = value
-                            changed = true
+
+                        // Fetch official transparent PNG ClearLogo from TMDB `images -> logos` for Hero posters.
+                        if (current.logoURL ?? "").isEmpty,
+                           !cleanToken.isEmpty,
+                           let tmdbId = current.tmdbId {
+                            if let logo = await TMDBMetadataClient.fetchPreferredLogoURL(
+                                tmdbId: tmdbId,
+                                mediaType: current.mediaType,
+                                token: cleanToken,
+                                baseURL: effectiveBase,
+                                imageBaseURL: effectiveImageBase,
+                                session: urlSession
+                            ), !logo.isEmpty {
+                                current = current.replacing(logoURL: logo)
+                                changed = true
+                                #if canImport(UIKit)
+                                KinoImageCache.shared.prefetch(urls: [logo], maxPixelSize: 720)
+                                #endif
+                            }
                         }
+
+                        updated[index] = current
                     }
                     guard changed, !Task.isCancelled else { return }
                     await MainActor.run {
                         guard self.loadGeneration == generation else { return }
                         self.heroItems = updated
+                        self.persistFastSnapshot(tokenFingerprint: tokenFingerprint)
                     }
                 }
             }

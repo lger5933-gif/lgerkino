@@ -91,13 +91,34 @@ struct MusicAmbientWashTint: Equatable, Sendable {
     }
 }
 
+struct FluidMeshColorQuad: Equatable, Sendable {
+    let c0: (r: Double, g: Double, b: Double)
+    let c1: (r: Double, g: Double, b: Double)
+    let c2: (r: Double, g: Double, b: Double)
+    let c3: (r: Double, g: Double, b: Double)
+
+    static func == (lhs: FluidMeshColorQuad, rhs: FluidMeshColorQuad) -> Bool {
+        lhs.c0 == rhs.c0 && lhs.c1 == rhs.c1 && lhs.c2 == rhs.c2 && lhs.c3 == rhs.c3
+    }
+
+    /// Deep nocturnal cinema fallback when artwork is absent or near-achromatic.
+    static let obsidianCinemaFallback = FluidMeshColorQuad(
+        c0: (0.17, 0.12, 0.14),
+        c1: (0.11, 0.15, 0.21),
+        c2: (0.24, 0.14, 0.11),
+        c3: (0.08, 0.09, 0.12)
+    )
+}
+
 struct MusicExtractedPalette: Equatable, Sendable {
     let vinyl: SmokyVinylTint
     let ambientWash: MusicAmbientWashTint
+    let fluidMesh: FluidMeshColorQuad
 
     static let fallback = MusicExtractedPalette(
         vinyl: .warmCharcoalFallback,
-        ambientWash: .warmParchmentFallback
+        ambientWash: .warmParchmentFallback,
+        fluidMesh: .obsidianCinemaFallback
     )
 }
 
@@ -115,6 +136,10 @@ final class MusicVinylTintExtractor: @unchecked Sendable {
 
     func cachedAmbientWash(for key: String) -> MusicAmbientWashTint? {
         cachedPalette(for: key)?.ambientWash
+    }
+
+    func cachedFluidMesh(for key: String) -> FluidMeshColorQuad? {
+        cachedPalette(for: key)?.fluidMesh
     }
 
     func cachedPalette(for key: String) -> MusicExtractedPalette? {
@@ -222,7 +247,9 @@ final class MusicVinylTintExtractor: @unchecked Sendable {
             return .fallback
         }
 
-        let dominantRGB = runLightweightKMeans(samples: samples, k: 4, iterations: 6)
+        let clusterResult = runLightweightKMeans(samples: samples, k: 4, iterations: 6)
+        let dominantRGB = clusterResult.dominant
+        let fluidMesh = buildFluidMeshQuad(from: clusterResult.orderedCenters)
 
         var h: CGFloat = 0
         var s: CGFloat = 0
@@ -233,7 +260,11 @@ final class MusicVinylTintExtractor: @unchecked Sendable {
 
         // Near-grayscale cover -> warm smoky charcoal vinyl + warm parchment wash fallback
         if s < 0.07 {
-            return .fallback
+            return MusicExtractedPalette(
+                vinyl: .warmCharcoalFallback,
+                ambientWash: .warmParchmentFallback,
+                fluidMesh: fluidMesh
+            )
         }
 
         // 1. Smoky translucent colored vinyl tint
@@ -270,12 +301,50 @@ final class MusicVinylTintExtractor: @unchecked Sendable {
             isAchromaticFallback: false
         )
 
-        return MusicExtractedPalette(vinyl: vinylTint, ambientWash: ambientTint)
+        return MusicExtractedPalette(vinyl: vinylTint, ambientWash: ambientTint, fluidMesh: fluidMesh)
+    }
+
+    /// Deepens luminance and purifies hue/saturation across 4 dominant clusters for the Metal 3x3 Fluid Mesh.
+    private static func buildFluidMeshQuad(from centers: [(r: Double, g: Double, b: Double)]) -> FluidMeshColorQuad {
+        guard !centers.isEmpty else { return .obsidianCinemaFallback }
+
+        func purify(_ rgb: (r: Double, g: Double, b: Double), brightnessRange: ClosedRange<Double>, minSat: Double) -> (r: Double, g: Double, b: Double) {
+            var h: CGFloat = 0
+            var s: CGFloat = 0
+            var v: CGFloat = 0
+            var a: CGFloat = 0
+            UIColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: 1.0)
+                .getHue(&h, saturation: &s, brightness: &v, alpha: &a)
+            let sat: CGFloat = s < 0.06
+                ? 0.14
+                : CGFloat(min(0.84, max(minSat, Double(s) * 1.18)))
+            let bri = CGFloat(min(brightnessRange.upperBound, max(brightnessRange.lowerBound, Double(v) * 0.44 + brightnessRange.lowerBound * 0.55)))
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
+            UIColor(hue: h, saturation: sat, brightness: bri, alpha: 1.0)
+                .getRed(&r, green: &g, blue: &b, alpha: &a)
+            return (Double(r), Double(g), Double(b))
+        }
+
+        let c0Raw = centers[0]
+        let c1Raw = centers.count > 1 ? centers[1] : centers[0]
+        let c2Raw = centers.count > 2 ? centers[2] : c1Raw
+        let c3Raw = centers.count > 3 ? centers[3] : c0Raw
+
+        return FluidMeshColorQuad(
+            c0: purify(c0Raw, brightnessRange: 0.22...0.40, minSat: 0.44),
+            c1: purify(c1Raw, brightnessRange: 0.16...0.34, minSat: 0.38),
+            c2: purify(c2Raw, brightnessRange: 0.20...0.36, minSat: 0.42),
+            c3: purify(c3Raw, brightnessRange: 0.09...0.20, minSat: 0.28)
+        )
     }
 
     /// Deterministic lightweight K-Means clustering over weighted RGB samples.
-    /// Returns the dominant cluster centroid weighted by cluster mass × mild chroma preference.
-    private static func runLightweightKMeans(samples: [RGBSample], k: Int, iterations: Int) -> (r: Double, g: Double, b: Double) {
+    /// Returns the winning dominant cluster plus all clusters ranked by mass × chromatic richness.
+    private static func runLightweightKMeans(
+        samples: [RGBSample],
+        k: Int,
+        iterations: Int
+    ) -> (dominant: (r: Double, g: Double, b: Double), orderedCenters: [(r: Double, g: Double, b: Double)]) {
         let clusterCount = max(1, min(k, samples.count))
         var centers: [ClusterCenter] = []
         centers.reserveCapacity(clusterCount)
@@ -328,9 +397,9 @@ final class MusicVinylTintExtractor: @unchecked Sendable {
             }
         }
 
-        // Select winning cluster balancing coverage mass and gentle chromatic richness
-        var bestScore = -1.0
-        var bestCenter = centers[0]
+        // Rank clusters balancing coverage mass and chromatic richness
+        var scored: [(score: Double, center: (r: Double, g: Double, b: Double))] = []
+        scored.reserveCapacity(clusterCount)
         for i in 0..<clusterCount where sumW[i] > 0.0001 {
             let c = centers[i]
             let maxC = max(c.r, max(c.g, c.b))
@@ -339,13 +408,12 @@ final class MusicVinylTintExtractor: @unchecked Sendable {
             let luma = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b
             let balanceFactor = 1.0 - abs(luma - 0.50) * 0.45
             let score = sumW[i] * (0.62 + sat * 1.15) * max(0.35, balanceFactor)
-            if score > bestScore {
-                bestScore = score
-                bestCenter = c
-            }
+            scored.append((score, (c.r, c.g, c.b)))
         }
-
-        return (bestCenter.r, bestCenter.g, bestCenter.b)
+        scored.sort { $0.score > $1.score }
+        let ordered = scored.map(\.center)
+        let dominant = ordered.first ?? (centers[0].r, centers[0].g, centers[0].b)
+        return (dominant, ordered)
     }
     #endif
 }
