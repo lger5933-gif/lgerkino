@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - Music Mode Root Container (Player-First + 3 Orthogonal Gesture Spaces)
+// MARK: - Music Mode Root Container (Embeddable Inside `声乐` Tab or Standalone Music Mode)
 
 struct MusicModeRootView: View {
     @EnvironmentObject private var container: AppContainer
@@ -24,18 +24,27 @@ struct MusicModeRootView: View {
     @State private var showingSettings: Bool = false
     @State private var showingShareCard: Bool = false
 
+    /// When mounted inside the 4-tab `声乐` shell (`appMode != .music`), respect parent safe areas
+    /// and leave generous clearance above the floating dock.
+    private var isEmbeddedInTabShell: Bool {
+        container.appMode != .music
+    }
+
     private var palette: MusicCanvasPalette {
         MusicCanvasPalette.resolve(store.config.appearanceMode, appGlassTheme: appGlassTheme)
     }
 
     var body: some View {
+        let dockClearance: CGFloat = isEmbeddedInTabShell ? 86 : 0
+
         ZStack {
             palette.canvas.ignoresSafeArea()
 
-            // Space 1: Unified Full-Screen Hand-Drawn Physical-Album Player (Default Entry)
+            // Space 1: Physical-Turntable Listening Room Player
             MusicPlayerView(
                 coordinator: coordinator,
                 palette: palette,
+                bottomDockClearance: dockClearance,
                 onOpenDrawer: { showingDrawer = true },
                 onOpenPlaylist: {
                     withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
@@ -49,7 +58,6 @@ struct MusicModeRootView: View {
                 }
             )
             .overlay(alignment: .trailing) {
-                // Generous right-edge strip to swipe left cleanly into Discover without colliding with center album swipe
                 Color.clear
                     .frame(width: 34)
                     .contentShape(Rectangle())
@@ -66,7 +74,7 @@ struct MusicModeRootView: View {
                     )
             }
 
-            // Space 2: V2 Swipe-Up Tactile Vinyl Playlist Space (NO Local/Cloud tab)
+            // Space 2: Swipe-Up Tactile Vinyl Playlist Space
             if activeSpace == .playlist {
                 MusicLibraryView(
                     coordinator: coordinator,
@@ -77,6 +85,7 @@ struct MusicModeRootView: View {
                         }
                     }
                 )
+                .padding(.bottom, dockClearance)
                 .transition(.move(edge: .bottom))
                 .zIndex(2)
             }
@@ -92,11 +101,12 @@ struct MusicModeRootView: View {
                         }
                     }
                 )
+                .padding(.bottom, dockClearance)
                 .transition(.move(edge: .trailing))
                 .zIndex(3)
             }
         }
-        .preferredColorScheme(palette.preferredColorScheme)
+        .modifier(StandaloneColorSchemeModifier(isStandalone: !isEmbeddedInTabShell, scheme: palette.preferredColorScheme))
         .sheet(isPresented: $showingDrawer) {
             MusicToolDrawerView(
                 coordinator: coordinator,
@@ -140,6 +150,20 @@ struct MusicModeRootView: View {
         }
         .task {
             await coordinator.ensureStarterQueueIfEmpty()
+        }
+    }
+}
+
+/// Only overrides parent color scheme when launched in standalone Music mode so embedded tab mode respects the app theme.
+private struct StandaloneColorSchemeModifier: ViewModifier {
+    let isStandalone: Bool
+    let scheme: ColorScheme
+
+    func body(content: Content) -> some View {
+        if isStandalone {
+            content.preferredColorScheme(scheme)
+        } else {
+            content
         }
     }
 }
