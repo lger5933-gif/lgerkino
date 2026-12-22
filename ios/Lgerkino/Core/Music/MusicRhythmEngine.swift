@@ -201,14 +201,14 @@ public final class MusicRhythmEngine: @unchecked Sendable {
                 }
             )
 
-            var tapOut: Unmanaged<MTAudioProcessingTap>?
+            var tapOut: MTAudioProcessingTap?
             let err = MTAudioProcessingTapCreate(
                 kCFAllocatorDefault,
                 &callbacks,
                 kMTAudioProcessingTapCreationFlag_PostEffects,
                 &tapOut
             )
-            guard err == noErr, let tap = tapOut?.takeRetainedValue() else {
+            guard err == noErr, let tap = tapOut else {
                 // Release retained clientInfo if creation failed before init/finalize could own it
                 if let ptr = callbacks.clientInfo {
                     Unmanaged<TapCookie>.fromOpaque(ptr).release()
