@@ -81,9 +81,12 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private struct PreloadedNextSlot {
         let track: MusicTrack
         let resolution: MusicStreamResolution
-        let player: AVPlayer
-        let item: AVPlayerItem
         var lyrics: MusicLyricDocument
+        let resolvedAt: Date
+
+        var isFresh: Bool {
+            resolution.url.isFileURL || Date().timeIntervalSince(resolvedAt) < 180
+        }
     }
 
     private var player: AVPlayer?
@@ -96,11 +99,13 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private var failedStreamURLsForCurrentTrack: Set<String> = []
     private var failoverAttemptsForCurrentTrack: Int = 0
     private var fmPrefetchTask: Task<Void, Never>?
+    private var playGeneration: UInt64 = 0
 
     private var timeObserverToken: Any?
     private var endObserver: NSObjectProtocol?
     private var failedToEndObserver: NSObjectProtocol?
     private var itemStatusObserver: NSKeyValueObservation?
+    private var timeControlStatusObserver: NSKeyValueObservation?
     private var audioInterruptionObserver: NSObjectProtocol?
     private var audioRouteChangeObserver: NSObjectProtocol?
     private var mediaServicesResetObserver: NSObjectProtocol?
@@ -110,6 +115,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private var interruptionResumeTask: Task<Void, Never>?
     private var startupWatchdogTask: Task<Void, Never>?
     private var resolveTask: Task<Void, Never>?
+    private var resolveTimeoutTask: Task<Void, Never>?
     private var lyricTask: Task<Void, Never>?
     private var cacheTask: Task<Void, Never>?
     private var artworkTask: Task<Void, Never>?
@@ -824,18 +830,20 @@ public final class MusicPlayerCoordinator: ObservableObject {
         advanceToIndex(prevIdx, microCrossfade: true)
     }
 
-    /// Jumps to `targetIdx`, promoting the pre-buffered standby AVPlayer at 0ms latency whenever it matches!
+    /// Jumps to `targetIdx`, promoting the pre-resolved standby slot at 0ms search latency whenever fresh!
     private func advanceToIndex(_ targetIdx: Int, microCrossfade: Bool) {
         guard queue.indices.contains(targetIdx) else { return }
         let targetTrack = queue[targetIdx]
         currentIndex = targetIdx
         syncUpcomingIndices()
 
-        if let slot = preloadedNextSlot, slot.track.id == targetTrack.id {
+        if let slot = preloadedNextSlot, slot.track.id == targetTrack.id, slot.isFresh {
             preloadedNextSlot = nil
             preloadedForTrackID = nil
             isNextTrackPreloaded = false
-            promotePreloadedSlot(slot, crossfadeDuration: microCrossfade ? 0.22 : 0.0)
+            // Manual switches reuse the single primary AVPlayer (zero CoreAudio/AVPlayer churn);
+            // only auto-crossfade at track finale uses dual-player equal-power blending.
+            promotePreloadedSlot(slot, crossfadeDuration: 0.0)
             return
         }
         invalidatePreloadedNext()
@@ -1167,12 +1175,17 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
     private func startCurrentTrack(autoplay: Bool, resumeAt: TimeInterval = 0) {
         guard let track = currentTrack else { return }
+        playGeneration &+= 1
         cancelDuckFadeAndRestoreVolume()
         cancelActiveCrossfade()
         resolveTask?.cancel()
+        resolveTask = nil
+        resolveTimeoutTask?.cancel()
+        resolveTimeoutTask = nil
         lyricTask?.cancel()
         cacheTask?.cancel()
         artworkEnrichTask?.cancel()
+        store.cancelBackgroundAutoCache()
         invalidatePreloadedNext()
 
         seekGeneration &+= 1
@@ -1206,7 +1219,21 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
     private func resolveAndMountTrack(_ track: MusicTrack, autoplay: Bool, resumeAt: TimeInterval) {
         resolveTask?.cancel()
+        resolveTimeoutTask?.cancel()
+        let gen = playGeneration
         let excluded = failedStreamURLsForCurrentTrack
+
+        // Hard 12s upper bound so a hung plugin or dead network can never leave the spinner stuck forever.
+        resolveTimeoutTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            guard !Task.isCancelled, let self, self.playGeneration == gen else { return }
+            self.resolveTask?.cancel()
+            self.resolveTask = nil
+            self.isBuffering = false
+            self.isPlaying = false
+            self.showBanner("音源解析超时，下滑抽屉可手动换源")
+        }
+
         resolveTask = Task { [weak self] in
             guard let self else { return }
             let resolved = await self.router.resolvePlayableStream(
@@ -1214,7 +1241,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 quality: self.store.config.preferredQuality,
                 excludingURLs: excluded
             )
-            if Task.isCancelled { return }
+            if Task.isCancelled || self.playGeneration != gen { return }
+            self.resolveTimeoutTask?.cancel()
+            self.resolveTimeoutTask = nil
 
             guard let resolved else {
                 self.isBuffering = false
@@ -1246,15 +1275,18 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
             self.mountAVPlayer(url: resolved.url, headers: resolved.headers, autoplay: autoplay, resumeAt: resumeAt)
 
-            // Defer background auto-cache + early next-track pre-buffering so initial playback starts instantaneously
+            // Defer background auto-cache + next-track metadata pre-resolution until playback settles,
+            // so rapid track skipping never piles up network requests or saturates bandwidth.
             self.cacheTask?.cancel()
             self.cacheTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-                guard !Task.isCancelled, let self else { return }
+                try? await Task.sleep(nanoseconds: 6_500_000_000)
+                guard !Task.isCancelled, let self, self.playGeneration == gen else { return }
+                self.prepareNextTrackIfNeeded()
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard !Task.isCancelled, self.playGeneration == gen, self.isPlaying else { return }
                 if !resolved.isTrial && !resolved.url.isFileURL {
                     self.store.cacheStreamInBackground(track: track, url: resolved.url, headers: resolved.headers)
                 }
-                self.prepareNextTrackIfNeeded()
             }
         }
     }
@@ -1268,7 +1300,6 @@ public final class MusicPlayerCoordinator: ObservableObject {
         let asset = AVURLAsset(url: url, options: options)
         let item = AVPlayerItem(asset: asset)
         item.preferredForwardBufferDuration = bufferDuration
-        MusicRhythmEngine.shared.attachAudioTap(to: item)
         return item
     }
 
@@ -1314,45 +1345,42 @@ public final class MusicPlayerCoordinator: ObservableObject {
         if autoplay {
             player?.playImmediately(atRate: playbackRate)
             isPlaying = true
+            isBuffering = !url.isFileURL && (player?.timeControlStatus != .playing)
             if !url.isFileURL {
                 armStartupWatchdog(for: item, expectedTrackID: currentTrack?.id, expectedURL: url)
             }
         } else {
             isPlaying = false
+            isBuffering = false
         }
-        isBuffering = false
         updateNowPlayingInfo()
     }
 
-    /// Fails over automatically if a remote CDN URL stalls silently for > 6.5s without starting playback.
+    /// Fails over automatically if a remote CDN URL stalls silently for > 7.5s without advancing.
     private func armStartupWatchdog(for item: AVPlayerItem, expectedTrackID: String?, expectedURL: URL) {
         startupWatchdogTask?.cancel()
+        let gen = playGeneration
+        let startTimeAtArm = currentTime
         startupWatchdogTask = Task { [weak self, weak item] in
-            try? await Task.sleep(nanoseconds: 6_500_000_000)
-            guard !Task.isCancelled, let self, let item else { return }
+            try? await Task.sleep(nanoseconds: 7_500_000_000)
+            guard !Task.isCancelled, let self, let item, self.playGeneration == gen else { return }
             guard self.currentTrack?.id == expectedTrackID,
                   self.player?.currentItem === item,
                   self.currentResolution?.url == expectedURL else { return }
-            let playingAndAdvancing = (self.player?.timeControlStatus == .playing && self.currentTime > 0.08)
-            if !playingAndAdvancing && item.status != .readyToPlay {
-                self.handleCurrentItemFailure()
-            } else if !playingAndAdvancing && self.player?.timeControlStatus == .waitingToPlayAtSpecifiedRate && self.currentTime < 0.08 {
+            let playingAndAdvancing = (self.player?.timeControlStatus == .playing && self.currentTime > startTimeAtArm + 0.08)
+            if !playingAndAdvancing {
                 self.handleCurrentItemFailure()
             }
         }
     }
 
-    // MARK: - Next-Track Pre-Cache & Standby Pre-Buffer
+    // MARK: - Next-Track Pre-Resolution (Zero Standby AVPlayer Leak)
 
     private func invalidatePreloadedNext() {
         preloadNextTask?.cancel()
         preloadNextTask = nil
         preloadedForTrackID = nil
-        if let slot = preloadedNextSlot {
-            slot.player.pause()
-            slot.player.replaceCurrentItem(with: nil)
-            preloadedNextSlot = nil
-        }
+        preloadedNextSlot = nil
         isNextTrackPreloaded = false
     }
 
@@ -1361,7 +1389,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
               let nextTrack = nextPreviewTrack,
               nextTrack.id != currentTrack?.id else { return }
 
-        if preloadedNextSlot?.track.id == nextTrack.id {
+        if let existing = preloadedNextSlot, existing.track.id == nextTrack.id, existing.isFresh {
             isNextTrackPreloaded = true
             return
         }
@@ -1388,26 +1416,14 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 return
             }
 
-            // Cache next song's audio bytes to disk in background so repeat / swipe plays offline
-            if !resolved.isTrial && !resolved.url.isFileURL {
-                self.store.cacheStreamInBackground(track: targetTrack, url: resolved.url, headers: resolved.headers)
-            }
-
             let fetchedLyrics = await lyricsTask
             guard !Task.isCancelled, self.nextPreviewTrack?.id == targetTrack.id else { return }
-
-            let item = self.makePlayerItem(url: resolved.url, headers: resolved.headers, bufferDuration: 5.0)
-            let standby = AVPlayer(playerItem: item)
-            standby.automaticallyWaitsToMinimizeStalling = false
-            standby.volume = 0.0
-            standby.pause()
 
             self.preloadedNextSlot = PreloadedNextSlot(
                 track: targetTrack,
                 resolution: resolved,
-                player: standby,
-                item: item,
-                lyrics: fetchedLyrics
+                lyrics: fetchedLyrics,
+                resolvedAt: Date()
             )
             self.isNextTrackPreloaded = true
         }
@@ -1427,7 +1443,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
               let targetIdx = upcomingNextIndex,
               queue.indices.contains(targetIdx),
               let slot = preloadedNextSlot,
-              slot.track.id == queue[targetIdx].id else {
+              slot.track.id == queue[targetIdx].id,
+              slot.isFresh else {
             return
         }
 
@@ -1449,18 +1466,17 @@ public final class MusicPlayerCoordinator: ObservableObject {
     }
 
     private func promotePreloadedSlot(_ slot: PreloadedNextSlot, crossfadeDuration: TimeInterval) {
+        playGeneration &+= 1
+        let gen = playGeneration
+        cancelDuckFadeAndRestoreVolume()
         cancelActiveCrossfade()
         resolveTask?.cancel()
+        resolveTask = nil
+        resolveTimeoutTask?.cancel()
+        resolveTimeoutTask = nil
         lyricTask?.cancel()
         cacheTask?.cancel()
-
-        let outgoingPlayer = self.player
-        teardownObservers()
-        activateAudioSession()
-
-        let incomingPlayer = slot.player
-        incomingPlayer.automaticallyWaitsToMinimizeStalling = true
-        self.player = incomingPlayer
+        store.cancelBackgroundAutoCache()
 
         failedStreamURLsForCurrentTrack.removeAll()
         failoverAttemptsForCurrentTrack = 0
@@ -1473,8 +1489,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         pendingSeekTarget = nil
         clock.scrubbingTime = nil
         currentTime = 0
-        let itemDur = CMTimeGetSeconds(slot.item.duration)
-        duration = (itemDur.isFinite && itemDur > 0) ? itemDur : track.duration
+        duration = track.duration
         lastReportedNowPlayingDuration = duration
         lyricTimeOffset = store.lyricOffset(for: track.id)
 
@@ -1501,15 +1516,26 @@ public final class MusicPlayerCoordinator: ObservableObject {
         store.recordHistory(track)
         persistSnapshot()
 
-        attachObservers(to: slot.item)
+        if let outgoingPlayer = self.player, crossfadeDuration >= 0.15 {
+            teardownObservers()
+            activateAudioSession()
 
-        if let outgoingPlayer, crossfadeDuration >= 0.15 {
+            let incomingItem = makePlayerItem(url: slot.resolution.url, headers: slot.resolution.headers, bufferDuration: 3.0)
+            let incomingPlayer = AVPlayer(playerItem: incomingItem)
+            incomingPlayer.automaticallyWaitsToMinimizeStalling = true
+            self.player = incomingPlayer
+
+            attachObservers(to: incomingItem)
+
             isCrossfading = true
             fadingOutPlayer = outgoingPlayer
             incomingPlayer.volume = 0.0
             incomingPlayer.playImmediately(atRate: playbackRate)
             isPlaying = true
-            isBuffering = false
+            isBuffering = !slot.resolution.url.isFileURL && (incomingPlayer.timeControlStatus != .playing)
+            if !slot.resolution.url.isFileURL {
+                armStartupWatchdog(for: incomingItem, expectedTrackID: track.id, expectedURL: slot.resolution.url)
+            }
             updateNowPlayingInfo()
 
             let steps = max(8, Int((crossfadeDuration * 30.0).rounded()))
@@ -1520,7 +1546,6 @@ public final class MusicPlayerCoordinator: ObservableObject {
                     try? await Task.sleep(nanoseconds: stepNs)
                     if Task.isCancelled { return }
                     let progress = Double(step) / Double(steps)
-                    // Equal-power cosine/sine curve preserves perceived loudness cleanly like Apple Music
                     let outGain = Float(cos(progress * .pi * 0.5))
                     let inGain = Float(sin(progress * .pi * 0.5))
                     outgoingPlayer?.volume = outGain
@@ -1535,20 +1560,21 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 }
             }
         } else {
-            outgoingPlayer?.pause()
-            outgoingPlayer?.replaceCurrentItem(with: nil)
-            incomingPlayer.volume = 1.0
-            incomingPlayer.playImmediately(atRate: playbackRate)
-            isPlaying = true
-            isBuffering = false
-            updateNowPlayingInfo()
+            // Reuse the single primary AVPlayer with full watchdog & observer coverage (0ms search latency, zero player leaks).
+            mountAVPlayer(url: slot.resolution.url, headers: slot.resolution.headers, autoplay: true, resumeAt: 0)
         }
 
-        // Schedule next pre-cache cleanly after transition settles
+        // Schedule next pre-resolution + optional current-track cache after playback settles
+        let resolved = slot.resolution
         cacheTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 5_000_000_000)
-            guard !Task.isCancelled, let self else { return }
+            try? await Task.sleep(nanoseconds: 6_500_000_000)
+            guard !Task.isCancelled, let self, self.playGeneration == gen else { return }
             self.prepareNextTrackIfNeeded()
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, self.playGeneration == gen, self.isPlaying else { return }
+            if !resolved.isTrial && !resolved.url.isFileURL {
+                self.store.cacheStreamInBackground(track: track, url: resolved.url, headers: resolved.headers)
+            }
         }
     }
 
@@ -1643,11 +1669,47 @@ public final class MusicPlayerCoordinator: ObservableObject {
             }
         }
 
-        itemStatusObserver = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
-            if observedItem.status == .failed {
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
+        itemStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] observedItem, _ in
+            let status = observedItem.status
+            Task { @MainActor [weak self, weak observedItem] in
+                guard let self, let observedItem, self.player?.currentItem === observedItem else { return }
+                switch status {
+                case .readyToPlay:
+                    // Attach audio rhythm tap ONLY after AVPlayer has loaded tracks (zero competing HTTP requests).
+                    MusicRhythmEngine.shared.attachAudioTap(to: observedItem)
+                case .failed:
                     self.handleCurrentItemFailure()
+                default:
+                    break
+                }
+            }
+        }
+
+        timeControlStatusObserver = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] observedPlayer, _ in
+            let controlStatus = observedPlayer.timeControlStatus
+            Task { @MainActor [weak self, weak observedPlayer] in
+                guard let self, let observedPlayer, self.player === observedPlayer else { return }
+                switch controlStatus {
+                case .playing:
+                    self.isBuffering = false
+                    self.startupWatchdogTask?.cancel()
+                    self.startupWatchdogTask = nil
+                case .paused:
+                    if self.resolveTask == nil {
+                        self.isBuffering = false
+                    }
+                case .waitingToPlayAtSpecifiedRate:
+                    if self.isPlaying {
+                        self.isBuffering = true
+                        if self.startupWatchdogTask == nil,
+                           let currentItem = observedPlayer.currentItem,
+                           let url = self.currentResolution?.url,
+                           !url.isFileURL {
+                            self.armStartupWatchdog(for: currentItem, expectedTrackID: self.currentTrack?.id, expectedURL: url)
+                        }
+                    }
+                @unknown default:
+                    break
                 }
             }
         }
@@ -1721,6 +1783,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
         }
         itemStatusObserver?.invalidate()
         itemStatusObserver = nil
+        timeControlStatusObserver?.invalidate()
+        timeControlStatusObserver = nil
     }
 
     private func loadLyrics(for track: MusicTrack, matchedNeteaseID: String?, matchedTrack: MusicTrack? = nil) {

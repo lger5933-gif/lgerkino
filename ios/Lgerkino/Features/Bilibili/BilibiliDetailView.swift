@@ -29,6 +29,7 @@ struct BilibiliDetailView: View {
     @Environment(\.kinoAccentPalette) private var accentPalette
 
     let initialTarget: BiliDetailTarget
+    let onBack: (() -> Void)?
 
     @State private var currentTarget: BiliDetailTarget
     @State private var detail: BiliVideoDetail?
@@ -82,9 +83,19 @@ struct BilibiliDetailView: View {
         (64, "720P")
     ]
 
-    init(target: BiliDetailTarget) {
+    init(target: BiliDetailTarget, onBack: (() -> Void)? = nil) {
         self.initialTarget = target
+        self.onBack = onBack
         self._currentTarget = State(initialValue: target)
+    }
+
+    private func navigateBack() {
+        KinoHaptics.shared.tap()
+        if let onBack {
+            onBack()
+        } else {
+            dismiss()
+        }
     }
 
     private var activeCollection: [BiliVideoPart] {
@@ -104,6 +115,7 @@ struct BilibiliDetailView: View {
 
             VStack(spacing: 0) {
                 detailTopNavigationBar
+                    .zIndex(20)
 
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
@@ -248,8 +260,7 @@ struct BilibiliDetailView: View {
     private var detailTopNavigationBar: some View {
         HStack(spacing: 12) {
             Button {
-                KinoHaptics.shared.tap()
-                dismiss()
+                navigateBack()
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 16, weight: .semibold))
@@ -311,7 +322,7 @@ struct BilibiliDetailView: View {
                     session: inlineSession,
                     posterURL: heroCoverURL,
                     title: heroTitle,
-                    onBack: { dismiss() },
+                    onBack: { navigateBack() },
                     onExpandFullscreen: { resumeSec in
                         Task { await launchPlayback(partIndex: selectedPartIndex, startPosition: resumeSec) }
                     },

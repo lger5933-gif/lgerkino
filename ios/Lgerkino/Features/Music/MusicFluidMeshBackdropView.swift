@@ -49,33 +49,34 @@ struct MusicFluidMeshBackdropView: View {
             let snap = MusicRhythmEngine.shared.sample(isPlaying: isPlaying)
             let beat = Double(snap.beatPulse)
             ZStack {
-                Color(red: 0.036, green: 0.034, blue: 0.048)
+                Color(red: 0.032, green: 0.030, blue: 0.042)
                 RadialGradient(
                     colors: [
-                        Color(red: min(1, colors.c0.r * 1.9), green: min(1, colors.c0.g * 1.9), blue: min(1, colors.c0.b * 1.9)).opacity(0.88),
+                        Color(red: min(0.62, colors.c0.r * 1.15), green: min(0.62, colors.c0.g * 1.15), blue: min(0.62, colors.c0.b * 1.15)).opacity(0.52),
                         Color.clear
                     ],
-                    center: UnitPoint(x: 0.28 + 0.24 * sin(t * 0.9), y: 0.25 + 0.18 * cos(t * 0.75)),
-                    startRadius: 12,
-                    endRadius: 420 + CGFloat(beat * 90)
+                    center: UnitPoint(x: 0.28 + 0.16 * sin(t * 0.55), y: 0.24 + 0.12 * cos(t * 0.45)),
+                    startRadius: 20,
+                    endRadius: 380 + CGFloat(beat * 40)
                 )
                 RadialGradient(
                     colors: [
-                        Color(red: min(1, colors.c1.r * 1.9), green: min(1, colors.c1.g * 1.9), blue: min(1, colors.c1.b * 1.9)).opacity(0.80),
+                        Color(red: min(0.58, colors.c1.r * 1.10), green: min(0.58, colors.c1.g * 1.10), blue: min(0.58, colors.c1.b * 1.10)).opacity(0.44),
                         Color.clear
                     ],
-                    center: UnitPoint(x: 0.74 + 0.22 * cos(t * 0.8), y: 0.48 + 0.22 * sin(t * 0.85)),
-                    startRadius: 12,
-                    endRadius: 400 + CGFloat(beat * 80)
+                    center: UnitPoint(x: 0.72 + 0.14 * cos(t * 0.50), y: 0.42 + 0.14 * sin(t * 0.52)),
+                    startRadius: 20,
+                    endRadius: 360 + CGFloat(beat * 36)
                 )
-                RadialGradient(
-                    colors: [
-                        Color(red: min(1, colors.c2.r * 1.9), green: min(1, colors.c2.g * 1.9), blue: min(1, colors.c2.b * 1.9)).opacity(0.75),
-                        Color.clear
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.black.opacity(0.10), location: 0.0),
+                        .init(color: Color.black.opacity(0.32), location: 0.48),
+                        .init(color: Color.black.opacity(0.72), location: 0.78),
+                        .init(color: Color.black.opacity(0.86), location: 1.0)
                     ],
-                    center: UnitPoint(x: 0.42 + 0.26 * sin(t * 0.65 + 1.5), y: 0.78 + 0.16 * cos(t * 0.7)),
-                    startRadius: 12,
-                    endRadius: 430
+                    startPoint: .top,
+                    endPoint: .bottom
                 )
             }
         }
@@ -135,53 +136,60 @@ private enum FluidMeshShaderSource {
         return x * x * (3.0 - 2.0 * x);
     }
 
-    // Amplify deep extracted pigments into rich luminous stage colors without blowing out to white
-    static inline float3 vividStageColor(float3 c, float boost) {
+    // Refine extracted pigments into deep, rich velvet-silk tones with a strict luminance ceiling
+    // so the ambient canvas never washes out lyrics or causes glare.
+    static inline float3 deepVelvetColor(float3 c, float boost) {
         float luma = dot(c, float3(0.299, 0.587, 0.114));
-        float3 sat = mix(float3(luma), c, 1.55);
-        return clamp(sat * boost + float3(0.025, 0.020, 0.032), 0.0, 1.0);
+        float3 sat = mix(float3(luma), c, 1.24);
+        float3 lifted = max(sat * boost, float3(0.024, 0.022, 0.032));
+        float newLuma = dot(lifted, float3(0.299, 0.587, 0.114));
+        float maxLuma = 0.34;
+        if (newLuma > maxLuma) {
+            lifted *= (maxLuma / newLuma);
+        }
+        return clamp(lifted, 0.0, 0.58);
     }
 
     fragment float4 fluid_mesh_fragment(VertexOut in [[stage_in]], constant Uniforms &u [[buffer(0)]]) {
         float2 uv = in.uv;
-        float t = u.time;
+        float t = u.time * 0.58;
         float bass = u.audio.x;
         float mid  = u.audio.y;
         float high = u.audio.z;
         float beat = u.audio.w;
 
-        // Pronounced gyro parallax + dual-stage energetic liquid domain warp driven by rhythm
-        float2 p = uv + u.tilt * 0.065;
-        float warpAmp = 0.16 + bass * 0.13 + beat * 0.09;
+        // Calm gyro parallax + slow, silky liquid domain warp
+        float2 p = uv + u.tilt * 0.042;
+        float warpAmp = 0.11 + bass * 0.055 + beat * 0.030;
         float2 warp1 = float2(
-            sin(p.y * 3.2 + t * 1.15) * warpAmp + cos(p.x * 2.4 - t * 0.88) * (warpAmp * 0.65),
-            cos(p.x * 3.0 - t * 0.96) * warpAmp + sin(p.y * 2.7 + t * 0.82) * (warpAmp * 0.62)
+            sin(p.y * 2.6 + t * 0.82) * warpAmp + cos(p.x * 2.1 - t * 0.64) * (warpAmp * 0.55),
+            cos(p.x * 2.5 - t * 0.72) * warpAmp + sin(p.y * 2.3 + t * 0.60) * (warpAmp * 0.52)
         );
         float2 q = p + warp1;
         float2 warp2 = float2(
-            sin(q.y * 5.2 - t * 1.55 + mid * 2.1) * (0.065 + mid * 0.055),
-            cos(q.x * 4.8 + t * 1.35 + high * 1.8) * (0.065 + high * 0.055)
+            sin(q.y * 4.0 - t * 0.95 + mid * 0.9) * (0.042 + mid * 0.024),
+            cos(q.x * 3.8 + t * 0.85 + high * 0.8) * (0.042 + high * 0.024)
         );
         float2 wp = clamp(q + warp2, 0.0, 1.0);
 
-        float3 anchor = float3(0.030, 0.028, 0.040);
-        float3 col0 = vividStageColor(u.c0.rgb, 1.85 + beat * 0.45);
-        float3 col1 = vividStageColor(u.c1.rgb, 1.80 + mid * 0.38);
-        float3 col2 = vividStageColor(u.c2.rgb, 1.95 + high * 0.42);
-        float3 col3 = vividStageColor(u.c3.rgb, 1.50 + bass * 0.35);
+        float3 anchor = float3(0.028, 0.027, 0.036);
+        float3 col0 = deepVelvetColor(u.c0.rgb, 1.05 + beat * 0.12);
+        float3 col1 = deepVelvetColor(u.c1.rgb, 1.00 + mid * 0.10);
+        float3 col2 = deepVelvetColor(u.c2.rgb, 1.08 + high * 0.10);
+        float3 col3 = deepVelvetColor(u.c3.rgb, 0.82 + bass * 0.08);
 
-        // Dynamic 3x3 control lattice with vivid rhythm color cross-flow
-        float3 g00 = mix(col0, col1, 0.35 + 0.35 * sin(t * 0.92));
-        float3 g10 = mix(col1, col2, 0.40 + 0.35 * cos(t * 0.78));
-        float3 g20 = mix(col2, col0, 0.38 + 0.34 * sin(t * 0.85 + 1.4));
+        // Smooth 3x3 velvet control lattice
+        float3 g00 = mix(col0, col1, 0.35 + 0.25 * sin(t * 0.62));
+        float3 g10 = mix(col1, col2, 0.38 + 0.25 * cos(t * 0.54));
+        float3 g20 = mix(col2, anchor, 0.36 + 0.20 * sin(t * 0.58 + 1.2));
 
-        float3 g01 = mix(col2, col1, 0.42 + 0.32 * cos(t * 0.74 + 0.7));
-        float3 g11 = mix(col0, col2, 0.50 + 0.38 * sin(t * 0.68 + 2.1)) * (1.16 + beat * 0.28);
-        float3 g21 = mix(col1, col3, 0.40 + 0.32 * cos(t * 0.84 + 1.6));
+        float3 g01 = mix(col2, col1, 0.40 + 0.22 * cos(t * 0.52 + 0.7));
+        float3 g11 = mix(col0, col2, 0.48 + 0.24 * sin(t * 0.48 + 1.9)) * (1.04 + beat * 0.08);
+        float3 g21 = mix(col1, col3, 0.44 + 0.20 * cos(t * 0.58 + 1.5));
 
-        float3 g02 = mix(col3, col0, 0.32 + 0.25 * sin(t * 0.70));
-        float3 g12 = mix(col2, anchor, 0.36 + 0.16 * sin(t * 0.62));
-        float3 g22 = mix(col3, anchor, 0.46);
+        float3 g02 = mix(col3, anchor, 0.52);
+        float3 g12 = mix(col3, anchor, 0.64);
+        float3 g22 = anchor;
 
         float u0 = (1.0 - wp.x) * (1.0 - wp.x);
         float u1 = 2.0 * wp.x * (1.0 - wp.x);
@@ -196,52 +204,36 @@ private enum FluidMeshShaderSource {
         float3 row2 = g02 * u0 + g12 * u1 + g22 * u2;
         float3 meshColor = row0 * v0 + row1 * v1 + row2 * v2;
 
-        // Aspect-normalized coordinates for crisp circular orbs & shockwaves on both iPhone & iPad
+        // Aspect-normalized coordinates for soft atmospheric pools (no harsh rings or glare)
         float2 aspectScale = u.aspect >= 1.0 ? float2(1.0, u.aspect) : float2(1.0 / max(0.35, u.aspect), 1.0);
 
-        // 4 bold high-energy orbiting caustic light orbs
-        float2 orbA = float2(0.24 + 0.32 * sin(t * 1.05), 0.24 + 0.22 * cos(t * 0.88));
-        float2 orbB = float2(0.76 + 0.28 * cos(t * 0.92), 0.38 + 0.26 * sin(t * 1.08));
-        float2 orbC = float2(0.46 + 0.34 * sin(t * 0.76 + 1.9), 0.68 + 0.20 * cos(t * 0.86));
-        float2 orbD = float2(0.50 + 0.26 * cos(t * 1.24 + 0.8), 0.34 + 0.24 * sin(t * 1.18 + 2.4));
+        float2 poolA = float2(0.28 + 0.20 * sin(t * 0.65), 0.26 + 0.14 * cos(t * 0.55));
+        float2 poolB = float2(0.72 + 0.18 * cos(t * 0.58), 0.36 + 0.16 * sin(t * 0.62));
+        float dA = length((uv - poolA) * aspectScale);
+        float dB = length((uv - poolB) * aspectScale);
 
-        float dA = length((uv - orbA) * aspectScale);
-        float dB = length((uv - orbB) * aspectScale);
-        float dC = length((uv - orbC) * aspectScale);
-        float dD = length((uv - orbD) * aspectScale);
+        meshColor += col0 * exp(-dA * dA * 2.8) * (0.20 + bass * 0.10);
+        meshColor += col1 * exp(-dB * dB * 3.0) * (0.16 + mid * 0.08);
 
-        meshColor += col0 * exp(-dA * dA * (3.2 - beat * 1.1)) * (0.56 + bass * 0.42);
-        meshColor += col1 * exp(-dB * dB * (3.4 - mid * 0.9))  * (0.50 + mid * 0.38);
-        meshColor += col2 * exp(-dC * dC * (3.6 - high * 0.9)) * (0.44 + high * 0.36);
-        meshColor += col2 * exp(-dD * dD * 5.2) * (0.28 + beat * 0.45);
+        // Deep legibility floor for lyrics & transport controls (portrait bottom / landscape right)
+        if (u.aspect >= 1.0) {
+            float bottomScrim = smoothBasis((uv.y - 0.42) / 0.48);
+            meshColor = mix(meshColor, anchor * 0.92 + col3 * 0.10, bottomScrim * 0.78);
+        } else {
+            float rightScrim = smoothBasis((uv.x - 0.42) / 0.45);
+            meshColor = mix(meshColor, anchor * 0.92 + col3 * 0.10, rightScrim * 0.74);
+        }
 
-        // Flowing aurora silk ribbon sweeping diagonally across the canvas
-        float ribbonCoord = uv.y - (0.34 + 0.16 * sin(uv.x * 4.2 + t * 1.45) + 0.08 * cos(uv.x * 7.5 - t * 1.9));
-        float ribbonGlow = exp(-ribbonCoord * ribbonCoord * (38.0 - bass * 16.0));
-        meshColor += mix(col0, col2, 0.5 + 0.5 * sin(uv.x * 3.0 + t)) * ribbonGlow * (0.32 + beat * 0.42);
-
-        // Expanding radial beat shockwave ring centered around artwork stage
-        float2 stageCenter = u.aspect < 1.0 ? float2(0.28, 0.50) : float2(0.50, 0.34);
-        float radialDist = length((uv - stageCenter) * aspectScale);
-        float wavePos = fract(t * 0.52);
-        float ringDelta = radialDist - (0.14 + wavePos * 0.68);
-        float shockRing = exp(-ringDelta * ringDelta * 140.0) * (1.0 - wavePos);
-        meshColor += mix(col1, float3(1.0, 0.96, 0.92), 0.35) * shockRing * (0.18 + beat * 0.55);
-
-        // Balanced lower contrast floor so lyrics and transport buttons remain crisp and readable
-        float bottomVeil = smoothBasis((uv.y - 0.54) / 0.46);
-        meshColor = mix(meshColor, anchor * 0.85 + col3 * 0.28, bottomVeil * 0.56);
-
-        // Gentle radial vignette
-        float2 centered = (uv - 0.5) * float2(1.12, 1.0);
-        float vig = 1.0 - dot(centered, centered) * 0.42;
-        meshColor *= clamp(vig, 0.62, 1.08);
+        // Soft cinema vignette
+        float2 centered = (uv - 0.5) * float2(1.10, 1.0);
+        float vig = 1.0 - dot(centered, centered) * 0.46;
+        meshColor *= clamp(vig, 0.54, 1.02);
 
         // Micro triangular dither to eliminate 8-bit OLED banding
         float dither = fract(sin(dot(in.position.xy, float2(12.9898, 78.233))) * 43758.5453) - 0.5;
         meshColor += dither / 255.0;
 
-        return float4(clamp(meshColor, 0.0, 1.0), 1.0);
+        return float4(clamp(meshColor, 0.0, 0.68), 1.0);
     }
     """
 }
@@ -618,82 +610,46 @@ struct FluidCinemaCoverStageView: View {
         let phase = rhythm.swayPhase
 
         let c0 = Color(
-            red: min(1.0, fluidColors.c0.r * 2.1 + 0.14),
-            green: min(1.0, fluidColors.c0.g * 2.1 + 0.12),
-            blue: min(1.0, fluidColors.c0.b * 2.1 + 0.16)
+            red: min(0.76, fluidColors.c0.r * 1.25 + 0.08),
+            green: min(0.76, fluidColors.c0.g * 1.25 + 0.08),
+            blue: min(0.76, fluidColors.c0.b * 1.25 + 0.10)
         )
         let c1 = Color(
-            red: min(1.0, fluidColors.c1.r * 2.1 + 0.12),
-            green: min(1.0, fluidColors.c1.g * 2.1 + 0.14),
-            blue: min(1.0, fluidColors.c1.b * 2.1 + 0.18)
+            red: min(0.76, fluidColors.c1.r * 1.25 + 0.08),
+            green: min(0.76, fluidColors.c1.g * 1.25 + 0.08),
+            blue: min(0.76, fluidColors.c1.b * 1.25 + 0.10)
         )
         let c2 = Color(
-            red: min(1.0, fluidColors.c2.r * 2.2 + 0.16),
-            green: min(1.0, fluidColors.c2.g * 2.2 + 0.14),
-            blue: min(1.0, fluidColors.c2.b * 2.2 + 0.12)
+            red: min(0.78, fluidColors.c2.r * 1.28 + 0.10),
+            green: min(0.78, fluidColors.c2.g * 1.28 + 0.08),
+            blue: min(0.78, fluidColors.c2.b * 1.28 + 0.08)
         )
 
-        // Unmistakable rhythmic groove sway, beat bounce, and 3D rocking
-        let grooveScale: CGFloat = isPlaying ? (0.985 + beat * 0.082 + bass * 0.032) : 0.93
-        let grooveX: CGFloat = isPlaying ? CGFloat(sin(phase)) * (side * 0.034) : 0
-        let grooveY: CGFloat = isPlaying ? (CGFloat(cos(phase * 1.45)) * (side * 0.026) - beat * 8.0) : 0
-        let rockZ: Double = isPlaying ? (sin(phase) * 3.6 + sin(phase * 2.0) * Double(beat) * 1.8) : 0
-        let tilt3DY: Double = (tiltX * 9.5) + (isPlaying ? sin(phase * 0.9) * (6.5 + Double(mid) * 5.0) : 0) + Double(dragOffsetX / 18.0)
-        let tilt3DX: Double = (-tiltY * 8.5) + (isPlaying ? cos(phase * 1.1) * (5.0 + Double(bass) * 5.5) : 0)
+        // Refined, calm acoustic breathing & subtle 3D gyro parallax (zero strobing or jitter)
+        let grooveScale: CGFloat = isPlaying ? (0.992 + bass * 0.026 + beat * 0.018) : 0.94
+        let grooveX: CGFloat = isPlaying ? CGFloat(sin(phase * 0.48)) * (side * 0.010) : 0
+        let grooveY: CGFloat = isPlaying ? (CGFloat(cos(phase * 0.56)) * (side * 0.009) - beat * 2.2) : 0
+        let rockZ: Double = isPlaying ? sin(phase * 0.45) * 0.85 : 0
+        let tilt3DY: Double = (tiltX * 7.5) + (isPlaying ? sin(phase * 0.42) * 2.2 : 0) + Double(dragOffsetX / 20.0)
+        let tilt3DX: Double = (-tiltY * 6.5) + (isPlaying ? cos(phase * 0.48) * 1.8 : 0)
 
-        let ringCycle1 = CGFloat((phase * 0.38).truncatingRemainder(dividingBy: 1.0))
-        let ringCycle2 = CGFloat(((phase * 0.38) + 0.5).truncatingRemainder(dividingBy: 1.0))
-
-        return VStack(spacing: isCompactLandscape ? 10 : (isWideLandscape || isPadPortrait ? 24 : 18)) {
+        return VStack(spacing: isCompactLandscape ? 10 : (isWideLandscape || isPadPortrait ? 22 : 16)) {
             ZStack {
-                // 1. Expanding concentric beat shockwave rings behind the dancing album jacket
-                if isPlaying {
-                    shape
-                        .stroke(
-                            AngularGradient(
-                                colors: [c0, c1, c2, c0],
-                                center: .center,
-                                angle: .radians(phase * 0.8)
-                            ),
-                            lineWidth: 2.2 + beat * 2.8
-                        )
-                        .frame(width: side, height: side)
-                        .scaleEffect(1.02 + ringCycle1 * (0.28 + bass * 0.14))
-                        .opacity(Double(max(0, (1.0 - ringCycle1) * (0.34 + beat * 0.42))))
-                        .blur(radius: 1.2 + ringCycle1 * 5.0)
-                        .blendMode(.plusLighter)
-
-                    shape
-                        .stroke(
-                            AngularGradient(
-                                colors: [c2, c0, c1, c2],
-                                center: .center,
-                                angle: .radians(-phase * 0.6)
-                            ),
-                            lineWidth: 1.8 + mid * 2.2
-                        )
-                        .frame(width: side, height: side)
-                        .scaleEffect(1.02 + ringCycle2 * (0.26 + mid * 0.12))
-                        .opacity(Double(max(0, (1.0 - ringCycle2) * (0.28 + mid * 0.32))))
-                        .blur(radius: 1.0 + ringCycle2 * 4.0)
-                        .blendMode(.plusLighter)
-                }
-
-                // 2. Pulsing chromatic aura halo that swells powerfully on every bass kick
+                // 1. Soft, low-glare ambient color bloom behind the album jacket
                 shape
                     .fill(
                         AngularGradient(
                             colors: [c0, c1, c2, c0],
                             center: .center,
-                            angle: .radians(phase * 0.9)
+                            angle: .radians(phase * 0.35)
                         )
                     )
-                    .frame(width: side * (0.94 + beat * 0.14), height: side * (0.94 + beat * 0.14))
-                    .blur(radius: 34 + beat * 20)
-                    .opacity(isPlaying ? Double(0.55 + beat * 0.35) : 0.26)
-                    .offset(x: grooveX * 0.6 - CGFloat(tiltX * 14), y: 16 + grooveY * 0.5 - CGFloat(tiltY * 10))
+                    .frame(width: side * (0.92 + beat * 0.04), height: side * (0.92 + beat * 0.04))
+                    .blur(radius: 36 + bass * 8)
+                    .opacity(isPlaying ? Double(0.24 + beat * 0.10) : 0.14)
+                    .offset(x: grooveX * 0.5 - CGFloat(tiltX * 10), y: 14 + grooveY * 0.4 - CGFloat(tiltY * 8))
 
-                // 3. Complete, uncropped 1:1 album cover dancing in 3D with the rhythm
+                // 2. Complete, uncropped 1:1 album cover with gentle acoustic breathing
                 ZStack {
                     #if canImport(UIKit)
                     if let img = artworkImage {
@@ -714,70 +670,51 @@ struct FluidCinemaCoverStageView: View {
                     emptyCoverPlaceholder
                     #endif
 
-                    // Dynamic sweeping holographic light sheen synced to groove + gyro
+                    // Subtle diagonal glass specular reflection responding gently to gyro tilt
                     LinearGradient(
                         stops: [
                             .init(color: Color.white.opacity(0.0), location: 0.0),
-                            .init(color: Color.white.opacity(isPlaying ? Double(0.14 + beat * 0.18 + high * 0.10) : 0.06), location: 0.48),
+                            .init(color: Color.white.opacity(isPlaying ? Double(0.05 + high * 0.04) : 0.03), location: 0.48),
                             .init(color: Color.white.opacity(0.0), location: 1.0)
                         ],
-                        startPoint: UnitPoint(
-                            x: 0.10 + tiltX * 0.30 + (isPlaying ? sin(phase * 0.95) * 0.42 : 0),
-                            y: 0.0 + tiltY * 0.25
-                        ),
-                        endPoint: UnitPoint(
-                            x: 0.90 + tiltX * 0.30 + (isPlaying ? sin(phase * 0.95) * 0.42 : 0),
-                            y: 1.0 + tiltY * 0.25
-                        )
+                        startPoint: UnitPoint(x: 0.12 + tiltX * 0.25, y: 0.0 + tiltY * 0.20),
+                        endPoint: UnitPoint(x: 0.88 + tiltX * 0.25, y: 1.0 + tiltY * 0.20)
                     )
-                    .blendMode(.plusLighter)
                     .allowsHitTesting(false)
                 }
                 .frame(width: side, height: side)
                 .clipShape(shape)
                 .overlay {
-                    // Rotating chromatic luminous glass border reacting to beat energy
                     shape.strokeBorder(
-                        AngularGradient(
-                            colors: [
-                                Color.white.opacity(0.45 + Double(beat) * 0.40),
-                                c0.opacity(0.55 + Double(bass) * 0.35),
-                                Color.white.opacity(0.18),
-                                c2.opacity(0.50 + Double(high) * 0.35),
-                                Color.white.opacity(0.45 + Double(beat) * 0.40)
-                            ],
-                            center: .center,
-                            angle: .radians(phase * 1.1)
-                        ),
-                        lineWidth: isPlaying ? (1.2 + beat * 1.4) : 0.7
+                        Color.white.opacity(isPlaying ? (0.16 + Double(beat) * 0.08) : 0.10),
+                        lineWidth: 0.75
                     )
                 }
-                .shadow(color: c0.opacity(isPlaying ? Double(0.38 + beat * 0.28) : 0.18), radius: 26 + beat * 14, x: CGFloat(-tiltX * 10), y: 14)
-                .shadow(color: Color.black.opacity(0.48), radius: 22, x: 0, y: 14)
+                .shadow(color: Color.black.opacity(0.52), radius: 26, x: 0, y: 16)
                 .scaleEffect(grooveScale)
-                .rotationEffect(.degrees(rockZ + Double(dragOffsetX / 42.0)))
+                .rotationEffect(.degrees(rockZ + Double(dragOffsetX / 44.0)))
                 .rotation3DEffect(
                     .degrees(tilt3DY),
                     axis: (x: 0, y: 1, z: 0),
-                    perspective: 0.52
+                    perspective: 0.56
                 )
                 .rotation3DEffect(
                     .degrees(tilt3DX),
                     axis: (x: 1, y: 0, z: 0),
-                    perspective: 0.52
+                    perspective: 0.56
                 )
                 .offset(x: grooveX + dragOffsetX, y: grooveY)
             }
-            .frame(width: side * 1.18, height: side * 1.14)
+            .frame(width: side * 1.08, height: side * 1.06)
 
-            // 4. Live multi-band kinetic rhythm equalizer dancing beneath the artwork (iPhone & iPad)
+            // 3. Restrained, low-glare acoustic equalizer bar beneath the cover
             if !isCompactLandscape {
                 KineticRhythmSpectrumBar(
                     rhythm: rhythm,
                     isPlaying: isPlaying,
-                    barCount: (isWideLandscape || isPadPortrait) ? 29 : 21,
-                    width: min(side * 0.94, isWideLandscape || isPadPortrait ? 360 : 250),
-                    maxHeight: (isWideLandscape || isPadPortrait) ? 30 : 24,
+                    barCount: (isWideLandscape || isPadPortrait) ? 25 : 19,
+                    width: min(side * 0.84, isWideLandscape || isPadPortrait ? 320 : 220),
+                    maxHeight: (isWideLandscape || isPadPortrait) ? 22 : 18,
                     c0: c0,
                     c1: c1,
                     c2: c2
@@ -848,12 +785,12 @@ private struct KineticRhythmSpectrumBar: View {
                 let path = Path(roundedRect: rect, cornerRadius: barW * 0.5)
 
                 let barColor: Color = norm < 0.35 ? c0 : (norm < 0.68 ? c1 : c2)
-                let alpha = isPlaying ? (0.48 + dynamicRatio * 0.48) : 0.22
-                ctx.fill(path, with: .color(barColor.opacity(alpha)))
+                let alpha = isPlaying ? (0.26 + dynamicRatio * 0.34) : 0.16
+                ctx.fill(path, with: .color(Color.white.opacity(alpha * 0.55)))
+                ctx.fill(path, with: .color(barColor.opacity(alpha * 0.65)))
             }
         }
         .frame(width: width, height: maxHeight)
-        .blendMode(.plusLighter)
         .allowsHitTesting(false)
     }
 }

@@ -733,8 +733,8 @@ struct MusicPlayerView: View {
         let consoleMaxWidth: CGFloat = isWideLandscape ? min(size.width * 0.44, 460) : (isPadPortrait ? min(size.width - 80, 540) : .infinity)
         let titleSize: CGFloat = isPadPortrait || isWideLandscape ? 26 : (isCompactLandscape ? 20 : 23.5)
         let subtitleSize: CGFloat = isPadPortrait || isWideLandscape ? 13.5 : (isCompactLandscape ? 12 : 13.5)
-        let lyricLines: Int = isCompactLandscape ? 2 : (isWideLandscape ? 5 : (isPadPortrait ? 4 : 2))
-        let lyricHeight: CGFloat = isCompactLandscape ? 56 : (isWideLandscape ? min(192, size.height * 0.26) : (isPadPortrait ? 132 : 76))
+        let lyricLines: Int = isCompactLandscape ? 2 : (isWideLandscape ? 5 : (isPadPortrait ? 4 : 3))
+        let lyricHeight: CGFloat = isCompactLandscape ? 56 : (isWideLandscape ? min(204, size.height * 0.28) : (isPadPortrait ? 140 : 102))
         let playSize: CGFloat = isCompactLandscape ? 52 : (isPadPortrait ? 66 : 62)
 
         #if canImport(UIKit)
@@ -851,8 +851,7 @@ struct MusicPlayerView: View {
                     Text(subtitleText)
                         .font(typography.font(for: .subtitle, size: subtitleSize))
                         .tracking(MusicTypographyRegistry.tracking(for: .subtitle, size: subtitleSize, text: subtitleText))
-                        .foregroundStyle(Color.white.opacity(0.68))
-                        .blendMode(.plusLighter)
+                        .foregroundStyle(Color.white.opacity(0.76))
                         .lineLimit(1)
                 }
                 Spacer(minLength: 8)
@@ -872,12 +871,13 @@ struct MusicPlayerView: View {
                 alignment: .leading,
                 maxLinesCount: lyricLines,
                 stageHeight: lyricHeight,
-                activeFontSize: isPadPortrait || isWideLandscape ? 16.5 : 15.0,
-                secondaryFontSize: isPadPortrait || isWideLandscape ? 15.0 : 13.5
+                activeFontSize: isPadPortrait || isWideLandscape ? 17.0 : 15.5,
+                secondaryFontSize: isPadPortrait || isWideLandscape ? 15.0 : 13.8
             ) {
                 KinoHaptics.shared.selection()
                 showingLyrics = true
             }
+            .shadow(color: Color.black.opacity(0.55), radius: 6, x: 0, y: 1.5)
             .padding(.top, isCompactLandscape ? 6 : 12)
 
             LuminousVibrancyProgressBar(

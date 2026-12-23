@@ -71,6 +71,16 @@ public final class MusicStore: ObservableObject {
     private let downloadsDirectory: URL
     private let localImportsDirectory: URL
     private let autoCacheDirectory: URL
+    private let autoCacheSession: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 60
+        cfg.httpMaximumConnectionsPerHost = 2
+        cfg.waitsForConnectivity = false
+        return URLSession(configuration: cfg)
+    }()
+    private var activeAutoCacheTask: Task<Void, Never>?
+    private var activeAutoCacheTrackID: String?
     private let feedCacheDirectory: URL
     private let fm = FileManager.default
     private let persistQueue = DispatchQueue(label: "com.lgerkino.music.store.io", qos: .utility)
@@ -692,17 +702,44 @@ public final class MusicStore: ObservableObject {
         persist()
     }
 
+    public func cancelBackgroundAutoCache() {
+        activeAutoCacheTask?.cancel()
+        activeAutoCacheTask = nil
+        activeAutoCacheTrackID = nil
+    }
+
     public func cacheStreamInBackground(track: MusicTrack, url: URL, headers: [String: String]) {
         let limitMB = document.config.autoCacheLimitMB
         guard limitMB > 0, !url.isFileURL else { return }
         guard existingValidAutoCacheURL(for: track) == nil else { return }
+        if activeAutoCacheTrackID == track.id, activeAutoCacheTask != nil {
+            return
+        }
+        activeAutoCacheTask?.cancel()
+        activeAutoCacheTrackID = track.id
+
         let cacheDir = autoCacheDirectory
         let stem = Self.stableHash(track.id)
+        let session = autoCacheSession
+        let targetTrackID = track.id
 
-        Task.detached(priority: .utility) {
-            var req = URLRequest(url: url, timeoutInterval: 45)
+        activeAutoCacheTask = Task.detached(priority: .utility) { [weak self] in
+            defer {
+                Task { @MainActor [weak self] in
+                    if self?.activeAutoCacheTrackID == targetTrackID {
+                        self?.activeAutoCacheTask = nil
+                        self?.activeAutoCacheTrackID = nil
+                    }
+                }
+            }
+            if Task.isCancelled { return }
+            var req = URLRequest(url: url, timeoutInterval: 35)
             headers.forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
-            guard let (tmp, resp) = try? await URLSession.shared.download(for: req) else { return }
+            guard let (tmp, resp) = try? await session.download(for: req) else { return }
+            if Task.isCancelled {
+                try? FileManager.default.removeItem(at: tmp)
+                return
+            }
             let localFM = FileManager.default
             defer {
                 if localFM.fileExists(atPath: tmp.path) {

@@ -314,7 +314,7 @@ final class Phase3AngelLiveAndDanmuTests: XCTestCase {
     }
 
     @MainActor
-    func testAngelLiveManagerFiltersOutSlowWebRouteWhenFLVRoutesExist() async throws {
+    func testAngelLiveManagerPreservesHighBitrateWebRouteAlongsideFLVRoutes() async throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("lgerkino-angellive-webfilter-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -352,7 +352,7 @@ final class Phase3AngelLiveAndDanmuTests: XCTestCase {
         let saved = try await manager.saveSource(name: "Test", url: "https://repo.test/manifest.json")
         let plugin = try XCTUnwrap(saved.plugins?.first)
         let routes = try await manager.getPlayback(pluginKey: plugin.key, roomId: "12345")
-        XCTAssertEqual(routes.count, 3)
-        XCTAssertEqual(routes.map(\.cdn), ["FLV-TX", "FLV-HS", "FLV-AL"])
+        XCTAssertEqual(routes.count, 4)
+        XCTAssertEqual(routes.map(\.cdn), ["HLS-WEB", "FLV-TX", "FLV-HS", "FLV-AL"])
     }
 }

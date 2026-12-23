@@ -690,8 +690,14 @@ private struct KinoInteractivePopRestorer: UIViewControllerRepresentable {
             guard let nav = navigationController else { return false }
             guard nav.viewControllers.count > 1 && nav.transitionCoordinator == nil else { return false }
 
+            let loc = gestureRecognizer.location(in: nav.view)
+            let safeTop = nav.view.safeAreaInsets.top
+            // Never intercept touches inside the top-left back button / navigation bar hit zone.
+            if loc.y < safeTop + 72 && loc.x < 120 {
+                return false
+            }
+
             if gestureRecognizer === fullWidthPanGesture, let pan = gestureRecognizer as? UIPanGestureRecognizer {
-                let loc = pan.location(in: nav.view)
                 // Let UIKit's native interactivePopGestureRecognizer own the far-left edge strip.
                 if loc.x < 28 { return false }
                 let vel = pan.velocity(in: nav.view)
@@ -720,13 +726,6 @@ private struct KinoInteractivePopRestorer: UIViewControllerRepresentable {
                 return true
             }
 
-            // Native interactivePopGestureRecognizer delegate path:
-            // Never intercept touches inside the top-left back button / navigation bar hit zone.
-            let loc = gestureRecognizer.location(in: nav.view)
-            let safeTop = nav.view.safeAreaInsets.top
-            if loc.y < safeTop + 64 && loc.x < 112 {
-                return false
-            }
             return true
         }
 
@@ -869,7 +868,7 @@ private struct KinoInteractivePopRestorer: UIViewControllerRepresentable {
                 if installedPanTargetView !== topView {
                     uninstallFullWidthPan()
                     let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleFullWidthSwipeBack(_:)))
-                    pan.cancelsTouchesInView = true
+                    pan.cancelsTouchesInView = false
                     pan.maximumNumberOfTouches = 1
                     pan.delegate = coordinator
                     if let edgePop = nav.interactivePopGestureRecognizer {

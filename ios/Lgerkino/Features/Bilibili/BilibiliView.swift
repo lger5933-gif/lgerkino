@@ -88,7 +88,11 @@ struct BilibiliView: View {
                                     navPath.append(.detail(target))
                                 }
                             case .detail(let target):
-                                BilibiliDetailView(target: target)
+                                BilibiliDetailView(target: target) {
+                                    if !navPath.isEmpty {
+                                        navPath.removeLast()
+                                    }
+                                }
                             case .creatorSpace(let mid, let name, let face):
                                 BilibiliCreatorSpaceView(
                                     mid: mid,

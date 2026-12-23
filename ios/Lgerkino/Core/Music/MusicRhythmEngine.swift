@@ -94,134 +94,131 @@ public final class MusicRhythmEngine: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// Attaches a non-destructive pass-through `MTAudioProcessingTap` to an `AVPlayerItem`.
-    /// Safe for remote HTTP/FLAC/MP3/M4A & local files; gracefully no-ops for unsupported tracks.
+    /// Attaches a non-destructive pass-through `MTAudioProcessingTap` to a ready `AVPlayerItem`.
+    /// Uses tracks already loaded by `AVPlayer` (zero extra network requests) so rapid track
+    /// switches never compete with stream startup or exhaust CDN connection limits.
     @MainActor
     public func attachAudioTap(to item: AVPlayerItem) {
-        let asset = item.asset
-        Task(priority: .utility) { [weak item] in
-            guard let tracks = try? await asset.loadTracks(withMediaType: .audio),
-                  let audioTrack = tracks.first else {
-                return
-            }
-            guard let item else { return }
-
-            let state = TapCookie()
-            var callbacks = MTAudioProcessingTapCallbacks(
-                version: kMTAudioProcessingTapCallbacksVersion_0,
-                clientInfo: Unmanaged.passRetained(state).toOpaque(),
-                init: { _, clientInfo, tapStorageOut in
-                    tapStorageOut.pointee = clientInfo
-                },
-                finalize: { tap in
-                    let storage = MTAudioProcessingTapGetStorage(tap)
-                    Unmanaged<TapCookie>.fromOpaque(storage).release()
-                },
-                prepare: { tap, _, processingFormat in
-                    let storage = MTAudioProcessingTapGetStorage(tap)
-                    let cookie = Unmanaged<TapCookie>.fromOpaque(storage).takeUnretainedValue()
-                    cookie.sampleRate = Float(processingFormat.pointee.mSampleRate)
-                    cookie.isFloat = (processingFormat.pointee.mFormatFlags & kAudioFormatFlagIsFloat) != 0
-                },
-                unprepare: { _ in },
-                process: { tap, numberFrames, _, bufferListInOut, numberFramesOut, flagsOut in
-                    let status = MTAudioProcessingTapGetSourceAudio(
-                        tap,
-                        numberFrames,
-                        bufferListInOut,
-                        flagsOut,
-                        nil,
-                        numberFramesOut
-                    )
-                    guard status == noErr, numberFramesOut.pointee > 0 else { return }
-
-                    let storage = MTAudioProcessingTapGetStorage(tap)
-                    let cookie = Unmanaged<TapCookie>.fromOpaque(storage).takeUnretainedValue()
-                    guard cookie.isFloat else { return }
-
-                    let buffers = UnsafeMutableAudioBufferListPointer(bufferListInOut)
-                    guard let firstBuf = buffers.first,
-                          let rawData = firstBuf.mData else {
-                        return
-                    }
-
-                    let sampleCount = min(Int(numberFramesOut.pointee), Int(firstBuf.mDataByteSize) / MemoryLayout<Float>.size)
-                    guard sampleCount >= 16 else { return }
-
-                    let ptr = rawData.assumingMemoryBound(to: Float.self)
-
-                    // Compute fast overall RMS with Accelerate vDSP
-                    var rms: Float = 0
-                    vDSP_rmsqv(ptr, 1, &rms, vDSP_Length(sampleCount))
-
-                    // Fast 1-pole low-pass (~160Hz) and high-pass (~2200Hz) band estimators (zero heap allocs)
-                    let sr = max(22_050.0, cookie.sampleRate)
-                    let lpAlpha = min(0.35, max(0.01, (2.0 * Float.pi * 165.0) / sr))
-                    let hpAlpha: Float = 0.72
-                    var lp = cookie.lpState
-                    var prevSample = cookie.prevSample
-                    var hp = cookie.hpState
-
-                    var bassAcc: Float = 0
-                    var highAcc: Float = 0
-                    var midAcc: Float = 0
-                    let strideStep = sampleCount > 512 ? 2 : 1
-                    var counted: Float = 0
-
-                    var i = 0
-                    while i < sampleCount {
-                        let x = ptr[i]
-                        lp += lpAlpha * (x - lp)
-                        hp = hpAlpha * (hp + x - prevSample)
-                        prevSample = x
-                        let mid = x - lp - hp * 0.65
-
-                        bassAcc += lp * lp
-                        midAcc += mid * mid
-                        highAcc += hp * hp
-                        counted += 1
-                        i += strideStep
-                    }
-
-                    cookie.lpState = lp
-                    cookie.hpState = hp
-                    cookie.prevSample = prevSample
-
-                    guard counted > 0 else { return }
-                    let bassRMS = sqrtf(bassAcc / counted)
-                    let midRMS = sqrtf(midAcc / counted)
-                    let highRMS = sqrtf(highAcc / counted)
-
-                    MusicRhythmEngine.shared.ingestAudioFrame(
-                        bass: min(1.0, bassRMS * 4.4),
-                        mid: min(1.0, midRMS * 4.8),
-                        high: min(1.0, highRMS * 6.2),
-                        energy: min(1.0, rms * 3.8)
-                    )
-                }
-            )
-
-            var tapOut: MTAudioProcessingTap?
-            let err = MTAudioProcessingTapCreate(
-                kCFAllocatorDefault,
-                &callbacks,
-                kMTAudioProcessingTapCreationFlag_PostEffects,
-                &tapOut
-            )
-            guard err == noErr, let tap = tapOut else {
-                // Release retained clientInfo if creation failed before init/finalize could own it
-                if let ptr = callbacks.clientInfo {
-                    Unmanaged<TapCookie>.fromOpaque(ptr).release()
-                }
-                return
-            }
-
-            let params = AVMutableAudioMixInputParameters(track: audioTrack)
-            params.audioTapProcessor = tap
-            let mix = AVMutableAudioMix()
-            mix.inputParameters = [params]
-            item.audioMix = mix
+        guard item.status == .readyToPlay, item.audioMix == nil else { return }
+        guard let audioTrack = item.tracks.compactMap(\.assetTrack).first(where: { $0.mediaType == .audio }) else {
+            return
         }
+
+        let state = TapCookie()
+        var callbacks = MTAudioProcessingTapCallbacks(
+            version: kMTAudioProcessingTapCallbacksVersion_0,
+            clientInfo: Unmanaged.passRetained(state).toOpaque(),
+            init: { _, clientInfo, tapStorageOut in
+                tapStorageOut.pointee = clientInfo
+            },
+            finalize: { tap in
+                let storage = MTAudioProcessingTapGetStorage(tap)
+                Unmanaged<TapCookie>.fromOpaque(storage).release()
+            },
+            prepare: { tap, _, processingFormat in
+                let storage = MTAudioProcessingTapGetStorage(tap)
+                let cookie = Unmanaged<TapCookie>.fromOpaque(storage).takeUnretainedValue()
+                cookie.sampleRate = Float(processingFormat.pointee.mSampleRate)
+                cookie.isFloat = (processingFormat.pointee.mFormatFlags & kAudioFormatFlagIsFloat) != 0
+            },
+            unprepare: { _ in },
+            process: { tap, numberFrames, _, bufferListInOut, numberFramesOut, flagsOut in
+                let status = MTAudioProcessingTapGetSourceAudio(
+                    tap,
+                    numberFrames,
+                    bufferListInOut,
+                    flagsOut,
+                    nil,
+                    numberFramesOut
+                )
+                guard status == noErr, numberFramesOut.pointee > 0 else { return }
+
+                let storage = MTAudioProcessingTapGetStorage(tap)
+                let cookie = Unmanaged<TapCookie>.fromOpaque(storage).takeUnretainedValue()
+                guard cookie.isFloat else { return }
+
+                let buffers = UnsafeMutableAudioBufferListPointer(bufferListInOut)
+                guard let firstBuf = buffers.first,
+                      let rawData = firstBuf.mData else {
+                    return
+                }
+
+                let sampleCount = min(Int(numberFramesOut.pointee), Int(firstBuf.mDataByteSize) / MemoryLayout<Float>.size)
+                guard sampleCount >= 16 else { return }
+
+                let ptr = rawData.assumingMemoryBound(to: Float.self)
+
+                // Compute fast overall RMS with Accelerate vDSP
+                var rms: Float = 0
+                vDSP_rmsqv(ptr, 1, &rms, vDSP_Length(sampleCount))
+
+                // Fast 1-pole low-pass (~160Hz) and high-pass (~2200Hz) band estimators (zero heap allocs)
+                let sr = max(22_050.0, cookie.sampleRate)
+                let lpAlpha = min(0.35, max(0.01, (2.0 * Float.pi * 165.0) / sr))
+                let hpAlpha: Float = 0.72
+                var lp = cookie.lpState
+                var prevSample = cookie.prevSample
+                var hp = cookie.hpState
+
+                var bassAcc: Float = 0
+                var highAcc: Float = 0
+                var midAcc: Float = 0
+                let strideStep = sampleCount > 512 ? 2 : 1
+                var counted: Float = 0
+
+                var i = 0
+                while i < sampleCount {
+                    let x = ptr[i]
+                    lp += lpAlpha * (x - lp)
+                    hp = hpAlpha * (hp + x - prevSample)
+                    prevSample = x
+                    let mid = x - lp - hp * 0.65
+
+                    bassAcc += lp * lp
+                    midAcc += mid * mid
+                    highAcc += hp * hp
+                    counted += 1
+                    i += strideStep
+                }
+
+                cookie.lpState = lp
+                cookie.hpState = hp
+                cookie.prevSample = prevSample
+
+                guard counted > 0 else { return }
+                let bassRMS = sqrtf(bassAcc / counted)
+                let midRMS = sqrtf(midAcc / counted)
+                let highRMS = sqrtf(highAcc / counted)
+
+                MusicRhythmEngine.shared.ingestAudioFrame(
+                    bass: min(1.0, bassRMS * 4.4),
+                    mid: min(1.0, midRMS * 4.8),
+                    high: min(1.0, highRMS * 6.2),
+                    energy: min(1.0, rms * 3.8)
+                )
+            }
+        )
+
+        var tapOut: MTAudioProcessingTap?
+        let err = MTAudioProcessingTapCreate(
+            kCFAllocatorDefault,
+            &callbacks,
+            kMTAudioProcessingTapCreationFlag_PostEffects,
+            &tapOut
+        )
+        guard err == noErr, let tap = tapOut else {
+            // Release retained clientInfo if creation failed before init/finalize could own it
+            if let ptr = callbacks.clientInfo {
+                Unmanaged<TapCookie>.fromOpaque(ptr).release()
+            }
+            return
+        }
+
+        let params = AVMutableAudioMixInputParameters(track: audioTrack)
+        params.audioTapProcessor = tap
+        let mix = AVMutableAudioMix()
+        mix.inputParameters = [params]
+        item.audioMix = mix
     }
 
     fileprivate func ingestAudioFrame(bass: Float, mid: Float, high: Float, energy: Float) {
