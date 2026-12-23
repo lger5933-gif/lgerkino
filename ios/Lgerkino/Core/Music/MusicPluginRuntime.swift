@@ -2124,7 +2124,7 @@ public final class MusicSourceRouter {
 
         // 3. Direct NetEase track -> native lossless (<= 2.2s); if trial/miss, race GD NetEase + all LX unlockers concurrently with 3.0s budget
         if track.sourceKind == .netease {
-            let nativeRes = await Self.withBudget(seconds: 2.2) {
+            let nativeRes: MusicStreamResolution? = await Self.withBudget(seconds: 2.2) {
                 try? await ncmClient.resolveStreamURL(songID: track.sourceID, quality: quality)
             }
             if Task.isCancelled { return nil }
@@ -2138,8 +2138,8 @@ public final class MusicSourceRouter {
             if plan.neteaseVIPUnlock != nil || !plan.lxUnlockers.isEmpty {
                 let gdNetease = plan.neteaseVIPUnlock
                 let lxUnlockers = plan.lxUnlockers
-                let unlocked = await Self.withBudget(seconds: 3.0) {
-                    await withTaskGroup(of: MusicStreamResolution?.self) { group in
+                let unlocked: MusicStreamResolution? = await Self.withBudget(seconds: 3.0) {
+                    await withTaskGroup(of: MusicStreamResolution?.self) { group -> MusicStreamResolution? in
                         if let gdNetease {
                             group.addTask {
                                 guard let res = await runtime.unlockNeteaseDirect(songID: track.sourceID, quality: quality, plugin: gdNetease),
@@ -2395,7 +2395,7 @@ public final class MusicSourceRouter {
         if Task.isCancelled { return nil }
         let storefront = store.config.appleStorefront
         let appleClient = self.appleCatalog
-        if let previewRes = await Self.withBudget(seconds: 2.0, operation: {
+        if let previewRes: MusicStreamResolution = await Self.withBudget(seconds: 2.0, operation: { () async -> MusicStreamResolution? in
             guard let itunesMatches = try? await appleClient.searchTracks(keyword: query, country: storefront, limit: 5),
                   let best = Self.pickBestMatch(for: track, in: itunesMatches),
                   let preview = best.previewURL, let url = URL(string: preview),
