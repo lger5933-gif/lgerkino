@@ -267,16 +267,20 @@ struct LiveView: View {
         categories.first { $0.id == selectedCategoryId } ?? categories.first
     }
 
-    private var roomGridColumns: [GridItem] {
+    private var effectiveContentWidth: CGFloat {
         let hPad = KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular)
-        let count = KinoLayoutMetrics.wideCardColumnCount(forWidth: max(280, viewportWidth - hPad * 2))
-        return KinoLayoutMetrics.gridColumns(count: count, spacing: 14)
+        let capped = horizontalSizeClass == .regular ? min(viewportWidth, 1320) : viewportWidth
+        return max(280, capped - hPad * 2)
+    }
+
+    private var roomGridColumns: [GridItem] {
+        let count = KinoLayoutMetrics.wideCardColumnCount(forWidth: effectiveContentWidth)
+        return KinoLayoutMetrics.gridColumns(count: count, spacing: horizontalSizeClass == .regular ? 16 : 14)
     }
 
     private var iptvGridColumns: [GridItem] {
-        let hPad = KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular)
-        let count = KinoLayoutMetrics.listColumnCount(forWidth: max(280, viewportWidth - hPad * 2))
-        return KinoLayoutMetrics.gridColumns(count: count, spacing: 10)
+        let count = KinoLayoutMetrics.listColumnCount(forWidth: effectiveContentWidth)
+        return KinoLayoutMetrics.gridColumns(count: count, spacing: horizontalSizeClass == .regular ? 12 : 10)
     }
 
     private var shouldShowSearchBar: Bool {
@@ -306,9 +310,11 @@ struct LiveView: View {
                         iptvSection
                     }
                 }
+                .frame(maxWidth: 1320, alignment: .leading)
                 .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
                 .padding(.top, 12)
                 .kinoDockClearance(sidebar: 52, extra: 28)
+                .frame(maxWidth: .infinity)
             }
             .kinoSoftScrollEdge()
             .kinoPageEntrance(offsetY: 8)
@@ -447,9 +453,10 @@ struct LiveView: View {
                 }
             }
 
-            // Expandable Search Bar (hidden by default so Layer 1 stays quiet)
+            // Expandable Search Bar (hidden by default so Layer 1 stays quiet; capped cleanly on iPad)
             if shouldShowSearchBar {
                 expandableSearchBar
+                    .frame(maxWidth: horizontalSizeClass == .regular ? 460 : .infinity, alignment: .leading)
                     .transition(.asymmetric(
                         insertion: .opacity.combined(with: .move(edge: .top)),
                         removal: .opacity
@@ -728,7 +735,7 @@ struct LiveView: View {
                 .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
                 .padding(.top, 2)
             }
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: horizontalSizeClass == .regular ? 560 : .infinity)
             .padding(.vertical, 42)
             .padding(.horizontal, 20)
             .background(LiveEditorialPalette.matSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -736,6 +743,7 @@ struct LiveView: View {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(LiveEditorialPalette.hairline, lineWidth: 0.5)
             }
+            .frame(maxWidth: .infinity, alignment: horizontalSizeClass == .regular ? .leading : .center)
         } else {
             // Single-line compact platform filter when multiple platforms are followed
             if followedPlatforms.count > 1 {
@@ -948,7 +956,7 @@ struct LiveView: View {
             }
         }
         .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: horizontalSizeClass == .regular ? 560 : .infinity, alignment: .leading)
         .background(LiveEditorialPalette.matSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -1457,7 +1465,7 @@ struct LiveView: View {
             }
         }
         .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: horizontalSizeClass == .regular ? 560 : .infinity, alignment: .leading)
         .background(LiveEditorialPalette.matSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 14, style: .continuous)

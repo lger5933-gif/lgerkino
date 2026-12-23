@@ -275,14 +275,18 @@ public final class VodSourceAggregator: ObservableObject {
         return entry.items
     }
 
-    /// Concurrently searches all reachable searchable VOD sites for matching sources of `item`,
-    /// streaming updates to `onUpdate` as fast sites respond.
+    /// Concurrently searches prioritized searchable VOD sites within a strict time & site budget,
+    /// streaming updates to `onUpdate` as fast sites respond and exiting early once enough sources are found.
     public func discoverSources(
         for item: VodItem,
         initialAlternatives: [VodItem] = [],
         allSites: [SiteConfig],
         excludedSourceIds: Set<String> = [],
         forceRefresh: Bool = false,
+        maxSites: Int = 10,
+        perSiteTimeoutSeconds: TimeInterval = 3.5,
+        totalBudgetSeconds: TimeInterval = 5.5,
+        earlyStopMatchCount: Int = 6,
         onUpdate: @escaping @MainActor ([VodItem]) -> Void
     ) async -> [VodItem] {
         let normKey = Self.normalizeTitle(item.vodName)
@@ -313,7 +317,7 @@ public final class VodSourceAggregator: ObservableObject {
 
         onUpdate(order.compactMap { bySiteId[$0] })
 
-        guard !keyword.isEmpty else {
+        guard !keyword.isEmpty, !Task.isCancelled else {
             return order.compactMap { bySiteId[$0] }
         }
 
@@ -321,7 +325,7 @@ public final class VodSourceAggregator: ObservableObject {
             from: allSites,
             excludedSourceIds: excludedSourceIds,
             excludingSiteIds: Set(bySiteId.keys),
-            limit: 20
+            limit: max(1, maxSites)
         )
 
         guard !searchableSites.isEmpty else {
@@ -335,52 +339,87 @@ public final class VodSourceAggregator: ObservableObject {
         let client = self.tvboxClient
         let targetTitle = item.vodName
         let targetYear = item.vodYear
+        let siteTimeout = max(1.0, perSiteTimeoutSeconds)
+        let budget = max(1.5, totalBudgetSeconds)
+        let targetMatchCap = max(2, earlyStopMatchCount)
+        let deadline = Date().addingTimeInterval(budget)
 
-        await withTaskGroup(of: VodItem?.self) { group in
-            let maxConcurrency = 5
+        enum DiscoverEvent: Sendable {
+            case siteResult(VodItem?)
+            case budgetExpired
+        }
+
+        await withTaskGroup(of: DiscoverEvent.self) { group in
+            let maxConcurrency = 4
             var nextIdx = 0
+            var activeSiteTasks = 0
+
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(budget * 1_000_000_000))
+                return .budgetExpired
+            }
 
             while nextIdx < min(maxConcurrency, searchableSites.count) {
                 let site = searchableSites[nextIdx]
                 nextIdx += 1
+                activeSiteTasks += 1
                 group.addTask {
-                    await Self.searchSingleSiteMatch(
+                    let hit = await Self.searchSingleSiteMatch(
                         client: client,
                         site: site,
                         keyword: keyword,
                         targetTitle: targetTitle,
-                        targetYear: targetYear
+                        targetYear: targetYear,
+                        timeoutSeconds: siteTimeout
                     )
+                    return .siteResult(hit)
                 }
             }
 
-            while let matched = await group.next() {
+            while let event = await group.next() {
                 if Task.isCancelled {
                     group.cancelAll()
                     break
                 }
-                if let matched {
-                    appendIfNew(matched)
-                    onUpdate(order.compactMap { bySiteId[$0] })
-                }
-                if nextIdx < searchableSites.count {
-                    let site = searchableSites[nextIdx]
-                    nextIdx += 1
-                    group.addTask {
-                        await Self.searchSingleSiteMatch(
-                            client: client,
-                            site: site,
-                            keyword: keyword,
-                            targetTitle: targetTitle,
-                            targetYear: targetYear
-                        )
+                switch event {
+                case .budgetExpired:
+                    group.cancelAll()
+                    return
+                case .siteResult(let matched):
+                    activeSiteTasks -= 1
+                    if let matched {
+                        appendIfNew(matched)
+                        onUpdate(order.compactMap { bySiteId[$0] })
+                        if order.count >= targetMatchCap {
+                            group.cancelAll()
+                            return
+                        }
+                    }
+                    if nextIdx < searchableSites.count && Date() < deadline {
+                        let site = searchableSites[nextIdx]
+                        nextIdx += 1
+                        activeSiteTasks += 1
+                        group.addTask {
+                            let hit = await Self.searchSingleSiteMatch(
+                                client: client,
+                                site: site,
+                                keyword: keyword,
+                                targetTitle: targetTitle,
+                                targetYear: targetYear,
+                                timeoutSeconds: siteTimeout
+                            )
+                            return .siteResult(hit)
+                        }
+                    } else if activeSiteTasks <= 0 {
+                        group.cancelAll()
+                        return
                     }
                 }
             }
         }
 
         let final = order.compactMap { bySiteId[$0] }
-        if !normKey.isEmpty {
+        if !Task.isCancelled && !normKey.isEmpty {
             matchCache[normKey] = CachedMatches(items: final, expiresAt: Date().addingTimeInterval(cacheTTL))
         }
         return final
@@ -415,10 +454,12 @@ public final class VodSourceAggregator: ObservableObject {
         site: SiteConfig,
         keyword: String,
         targetTitle: String,
-        targetYear: String?
+        targetYear: String?,
+        timeoutSeconds: TimeInterval = 3.5
     ) async -> VodItem? {
+        if Task.isCancelled { return nil }
         do {
-            let hits = try await SearchQueryHelpers.withTimeout(seconds: 6.5) {
+            let hits = try await SearchQueryHelpers.withTimeout(seconds: timeoutSeconds) {
                 try await client.search(site: site, keyword: keyword, page: 1)
             }
             let scored = hits.compactMap { cand -> (VodItem, Int)? in

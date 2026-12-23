@@ -69,10 +69,15 @@ struct CinemaView: View {
         container.isCinemaAggregatedMode && prioritizedSites.count > 1
     }
 
-    private var gridColumns: [GridItem] {
+    private var effectiveContentWidth: CGFloat {
         let hPad = KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular)
-        let count = KinoLayoutMetrics.posterColumnCount(forWidth: max(280, viewportWidth - hPad * 2))
-        return KinoLayoutMetrics.gridColumns(count: count, spacing: 12)
+        let capped = horizontalSizeClass == .regular ? min(viewportWidth, 1320) : viewportWidth
+        return max(280, capped - hPad * 2)
+    }
+
+    private var gridColumns: [GridItem] {
+        let count = KinoLayoutMetrics.posterColumnCount(forWidth: effectiveContentWidth)
+        return KinoLayoutMetrics.gridColumns(count: count, spacing: horizontalSizeClass == .regular ? 14 : 12)
     }
 
     private var displayedSingleSiteItems: [VodItem] {
@@ -241,9 +246,11 @@ struct CinemaView: View {
                     }
                 }
             }
+            .frame(maxWidth: 1320, alignment: .leading)
             .padding(.horizontal, hPad)
             .padding(.top, 10)
             .kinoDockClearance(sidebar: 52, extra: 26)
+            .frame(maxWidth: .infinity)
         }
         .kinoSoftScrollEdge()
         .kinoPageEntrance(offsetY: 8)
@@ -361,12 +368,15 @@ struct CinemaView: View {
 
     private var heroSpotlightCarousel: some View {
         let candidates = heroCandidates
-        let cardHeight: CGFloat = horizontalSizeClass == .regular ? 368 : 326
+        let isRegularWide = horizontalSizeClass == .regular && effectiveContentWidth >= 600
+        let cardHeight: CGFloat = isRegularWide
+            ? min(376, max(276, (effectiveContentWidth * 0.31).rounded()))
+            : 326
 
         return VStack(spacing: 10) {
             TabView(selection: $heroIndex) {
                 ForEach(Array(candidates.enumerated()), id: \.element.item.id) { idx, route in
-                    premiereHeroSlide(route: route, height: cardHeight)
+                    premiereHeroSlide(route: route, height: cardHeight, isRegularWide: isRegularWide)
                         .tag(idx)
                 }
             }
@@ -412,130 +422,257 @@ struct CinemaView: View {
         }
     }
 
-    private func premiereHeroSlide(route: VodDetailRoute, height: CGFloat) -> some View {
+    @ViewBuilder
+    private func premiereHeroSlide(route: VodDetailRoute, height: CGFloat, isRegularWide: Bool) -> some View {
         let item = route.item
         let isConfigEntry = !isAggregatedActive
             && (container.activeSite.map(CatPawBundleHelper.isConfigCenterSite) == true
                 || item.vodId.lowercased().contains("config-center"))
 
-        return ZStack(alignment: .bottomLeading) {
-            // Crisp full-bleed movie artwork (downsampled to 960px off-main-thread — zero live blur jank!)
-            KinoPosterImage(
-                urlString: item.vodPic,
-                cornerRadius: 0,
-                maxPixelSize: 960,
-                showBorder: false
-            )
-            .frame(maxWidth: .infinity, maxHeight: height)
+        if isRegularWide {
+            // iPad widescreen split premiere showcase: blurred ambient backdrop + crisp 2:3 framed poster + editorial copy
+            let posterHeight = max(190, height - 44)
+            let posterWidth = (posterHeight * 2 / 3).rounded()
+            ZStack(alignment: .leading) {
+                KinoAmbientArtwork(urlString: item.vodPic, blurRadius: 26, opacity: 0.72)
+                    .frame(maxWidth: .infinity, maxHeight: height)
 
-            // Cinematic top + bottom editorial scrim blending seamlessly into Obsidian canvas
-            LinearGradient(
-                stops: [
-                    .init(color: Color(hex: 0x050608).opacity(0.32), location: 0.0),
-                    .init(color: Color.clear, location: 0.28),
-                    .init(color: Color(hex: 0x050608).opacity(0.55), location: 0.58),
-                    .init(color: Color(hex: 0x050608).opacity(0.95), location: 1.0)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .allowsHitTesting(false)
+                LinearGradient(
+                    stops: [
+                        .init(color: Color(hex: 0x050608).opacity(0.68), location: 0.0),
+                        .init(color: Color(hex: 0x050608).opacity(0.46), location: 0.45),
+                        .init(color: Color(hex: 0x050608).opacity(0.86), location: 1.0)
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .allowsHitTesting(false)
 
-            // Subtle warm projector rim glow at bottom-left corner
-            RadialGradient(
-                colors: [KinoTheme.Palette.amber.opacity(0.14), Color.clear],
-                center: .bottomLeading,
-                startRadius: 10,
-                endRadius: 240
-            )
-            .allowsHitTesting(false)
+                HStack(alignment: .center, spacing: 26) {
+                    KinoPosterImage(
+                        urlString: item.vodPic,
+                        cornerRadius: 14,
+                        maxPixelSize: 640,
+                        showBorder: true
+                    )
+                    .frame(width: posterWidth, height: posterHeight)
+                    .shadow(color: Color.black.opacity(0.48), radius: 18, x: 0, y: 10)
 
-            // Top-left floating editorial badges
-            VStack {
-                HStack(spacing: 6) {
-                    if route.initialAlternatives.count > 1 {
-                        Text("\(route.initialAlternatives.count) 源")
-                            .font(.system(size: 10.5, weight: .bold).monospacedDigit())
-                            .foregroundStyle(Color(hex: 0x0A0B0E))
-                            .padding(.horizontal, 8.5)
-                            .padding(.vertical, 4)
-                            .background(KinoTheme.Palette.amberButtonGradient, in: Capsule(style: .continuous))
-                    }
-                    if let remarks = item.vodRemarks, !remarks.isEmpty {
-                        Text(remarks)
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(Color.white)
-                            .lineLimit(1)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(Color.black.opacity(0.68), in: Capsule(style: .continuous))
-                            .overlay {
-                                Capsule(style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 6) {
+                            if route.initialAlternatives.count > 1 {
+                                Text("\(route.initialAlternatives.count) 源")
+                                    .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                                    .foregroundStyle(Color(hex: 0x0A0B0E))
+                                    .padding(.horizontal, 8.5)
+                                    .padding(.vertical, 4)
+                                    .background(KinoTheme.Palette.amberButtonGradient, in: Capsule(style: .continuous))
                             }
+                            if let remarks = item.vodRemarks, !remarks.isEmpty {
+                                Text(remarks)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(Color.white)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(Color.black.opacity(0.64), in: Capsule(style: .continuous))
+                                    .overlay {
+                                        Capsule(style: .continuous)
+                                            .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
+                                    }
+                            }
+                            if let year = item.vodYear, !year.isEmpty {
+                                Text(year)
+                                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(Color.white.opacity(0.90))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color.black.opacity(0.60), in: Capsule(style: .continuous))
+                            }
+                        }
+
+                        Text(item.vodName)
+                            .font(.system(size: 28, weight: .bold))
+                            .tracking(-0.2)
+                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                            .lineLimit(2)
+
+                        if let subtitle = heroMetaLine(item) {
+                            Text(subtitle)
+                                .font(.system(size: 13, weight: .regular))
+                                .foregroundStyle(KinoTheme.Palette.textSecondary)
+                                .lineLimit(1)
+                        }
+
+                        if let blurb = item.vodContent?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !blurb.isEmpty,
+                           blurb != "暂无剧情简介" {
+                            Text(blurb)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(KinoTheme.Palette.textSecondary.opacity(0.86))
+                                .lineLimit(2)
+                                .lineSpacing(3)
+                        }
+
+                        HStack(spacing: 10) {
+                            KinoAmberButton(
+                                isConfigEntry ? "打开配置" : "立即观看",
+                                icon: "play.fill"
+                            ) {
+                                openVodOrConfig(item, alternatives: route.initialAlternatives)
+                            }
+
+                            Button {
+                                KinoHaptics.shared.tap()
+                                openVodOrConfig(item, alternatives: route.initialAlternatives)
+                            } label: {
+                                Text("查看详情")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 10)
+                                    .background(Color.white.opacity(0.12), in: Capsule(style: .continuous))
+                                    .overlay {
+                                        Capsule(style: .continuous)
+                                            .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.6)
+                                    }
+                            }
+                            .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
+                        }
+                        .padding(.top, 4)
                     }
-                    if let year = item.vodYear, !year.isEmpty {
-                        Text(year)
-                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                            .foregroundStyle(Color.white.opacity(0.90))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.black.opacity(0.64), in: Capsule(style: .continuous))
+                    .frame(maxWidth: 560, alignment: .leading)
+
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 26)
+                .padding(.vertical, 22)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                KinoHaptics.shared.tap()
+                openVodOrConfig(item, alternatives: route.initialAlternatives)
+            }
+        } else {
+            ZStack(alignment: .bottomLeading) {
+                // Crisp full-bleed movie artwork (downsampled to 960px off-main-thread — zero live blur jank!)
+                KinoPosterImage(
+                    urlString: item.vodPic,
+                    cornerRadius: 0,
+                    maxPixelSize: 960,
+                    showBorder: false
+                )
+                .frame(maxWidth: .infinity, maxHeight: height)
+
+                // Cinematic top + bottom editorial scrim blending seamlessly into Obsidian canvas
+                LinearGradient(
+                    stops: [
+                        .init(color: Color(hex: 0x050608).opacity(0.32), location: 0.0),
+                        .init(color: Color.clear, location: 0.28),
+                        .init(color: Color(hex: 0x050608).opacity(0.55), location: 0.58),
+                        .init(color: Color(hex: 0x050608).opacity(0.95), location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .allowsHitTesting(false)
+
+                // Subtle warm projector rim glow at bottom-left corner
+                RadialGradient(
+                    colors: [KinoTheme.Palette.amber.opacity(0.14), Color.clear],
+                    center: .bottomLeading,
+                    startRadius: 10,
+                    endRadius: 240
+                )
+                .allowsHitTesting(false)
+
+                // Top-left floating editorial badges
+                VStack {
+                    HStack(spacing: 6) {
+                        if route.initialAlternatives.count > 1 {
+                            Text("\(route.initialAlternatives.count) 源")
+                                .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                                .foregroundStyle(Color(hex: 0x0A0B0E))
+                                .padding(.horizontal, 8.5)
+                                .padding(.vertical, 4)
+                                .background(KinoTheme.Palette.amberButtonGradient, in: Capsule(style: .continuous))
+                        }
+                        if let remarks = item.vodRemarks, !remarks.isEmpty {
+                            Text(remarks)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(Color.white)
+                                .lineLimit(1)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(Color.black.opacity(0.68), in: Capsule(style: .continuous))
+                                .overlay {
+                                    Capsule(style: .continuous)
+                                        .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
+                                }
+                        }
+                        if let year = item.vodYear, !year.isEmpty {
+                            Text(year)
+                                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                                .foregroundStyle(Color.white.opacity(0.90))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.black.opacity(0.64), in: Capsule(style: .continuous))
+                        }
+                        Spacer()
                     }
+                    .padding(16)
                     Spacer()
                 }
-                .padding(16)
-                Spacer()
-            }
-            .allowsHitTesting(false)
+                .allowsHitTesting(false)
 
-            // Bottom editorial title & primary CTA
-            VStack(alignment: .leading, spacing: 8) {
-                Text(item.vodName)
-                    .font(.system(size: horizontalSizeClass == .regular ? 28 : 23, weight: .bold))
-                    .tracking(-0.2)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    .lineLimit(2)
+                // Bottom editorial title & primary CTA
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(item.vodName)
+                        .font(.system(size: 23, weight: .bold))
+                        .tracking(-0.2)
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        .lineLimit(2)
 
-                if let subtitle = heroMetaLine(item) {
-                    Text(subtitle)
-                        .font(.system(size: 12.5, weight: .regular))
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-                        .lineLimit(1)
-                }
-
-                HStack(spacing: 10) {
-                    KinoAmberButton(
-                        isConfigEntry ? "打开配置" : "立即观看",
-                        icon: "play.fill"
-                    ) {
-                        openVodOrConfig(item, alternatives: route.initialAlternatives)
+                    if let subtitle = heroMetaLine(item) {
+                        Text(subtitle)
+                            .font(.system(size: 12.5, weight: .regular))
+                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                            .lineLimit(1)
                     }
 
-                    Button {
-                        KinoHaptics.shared.tap()
-                        openVodOrConfig(item, alternatives: route.initialAlternatives)
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(KinoTheme.Palette.textPrimary)
-                            .frame(width: 38, height: 38)
-                            .background(Color.white.opacity(0.12), in: Circle())
-                            .overlay {
-                                Circle().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.6)
-                            }
+                    HStack(spacing: 10) {
+                        KinoAmberButton(
+                            isConfigEntry ? "打开配置" : "立即观看",
+                            icon: "play.fill"
+                        ) {
+                            openVodOrConfig(item, alternatives: route.initialAlternatives)
+                        }
+
+                        Button {
+                            KinoHaptics.shared.tap()
+                            openVodOrConfig(item, alternatives: route.initialAlternatives)
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(KinoTheme.Palette.textPrimary)
+                                .frame(width: 38, height: 38)
+                                .background(Color.white.opacity(0.12), in: Circle())
+                                .overlay {
+                                    Circle().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.6)
+                                }
+                        }
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
                     }
-                    .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
+                    .padding(.top, 4)
                 }
-                .padding(.top, 4)
+                .padding(.horizontal, 18)
+                .padding(.bottom, 18)
             }
-            .padding(.horizontal, 18)
-            .padding(.bottom, 18)
-        }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            KinoHaptics.shared.tap()
-            openVodOrConfig(item, alternatives: route.initialAlternatives)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                KinoHaptics.shared.tap()
+                openVodOrConfig(item, alternatives: route.initialAlternatives)
+            }
         }
     }
 
@@ -595,8 +732,12 @@ struct CinemaView: View {
     }
 
     private func continueWatchingCard(_ hist: WatchHistoryItem) -> some View {
-        let cardWidth: CGFloat = horizontalSizeClass == .regular ? 236 : 212
-        let cardHeight: CGFloat = horizontalSizeClass == .regular ? 134 : 122
+        let cardWidth: CGFloat = horizontalSizeClass == .regular
+            ? min(308, max(232, ((effectiveContentWidth - 24) / 3.35).rounded()))
+            : 212
+        let cardHeight: CGFloat = horizontalSizeClass == .regular
+            ? (cardWidth * 9 / 16).rounded()
+            : 122
 
         return Button {
             KinoHaptics.shared.tap()

@@ -11,7 +11,8 @@ public actor MusicPluginRuntime {
     private var lyricCache: [String: (expiresAt: Date, doc: MusicLyricDocument)] = [:]
     private var sourceCooldownUntil: [String: Date] = [:]
     private var pluginFailureStreak: [String: Int] = [:]
-    private var gdStudioGlobalCooldownUntil: Date?
+    private var gdStudioCooldownUntilBySource: [String: Date] = [:]
+    private var gdStudioRateLimitStreakBySource: [String: Int] = [:]
     private var lastGDStudioRequestAt: Date?
     private var cachedBiliCookie: String?
     private var cachedBiliWbiKeys: (imgKey: String, subKey: String, fetchedAt: Date)?
@@ -45,26 +46,39 @@ public actor MusicPluginRuntime {
         }
     }
 
-    private func isGDStudioCoolingDown() -> Bool {
-        if let until = gdStudioGlobalCooldownUntil, until > Date() {
+    private func isGDStudioCoolingDown(source: String) -> Bool {
+        if let until = gdStudioCooldownUntilBySource[source], until > Date() {
             return true
         }
         return false
     }
 
-    private func markGDStudioCooldown(seconds: TimeInterval) {
-        gdStudioGlobalCooldownUntil = Date().addingTimeInterval(seconds)
+    private func markGDStudioCooldown(source: String, statusCode: Int) {
+        if statusCode == 429 {
+            let streak = (gdStudioRateLimitStreakBySource[source] ?? 0) + 1
+            gdStudioRateLimitStreakBySource[source] = streak
+            // Scoped per sub-source with short bounded backoff (6s -> 12s max) instead of a 25s global lockout.
+            let seconds = min(12.0, 6.0 * Double(streak))
+            gdStudioCooldownUntilBySource[source] = Date().addingTimeInterval(seconds)
+        } else if statusCode >= 500 {
+            gdStudioCooldownUntilBySource[source] = Date().addingTimeInterval(4.0)
+        }
     }
 
-    /// Global request pacing gate for GDStudio to prevent burst-triggered HTTP 429 bans.
-    private func fetchGDStudioData(url: URL, timeout: TimeInterval = 3.5) async -> (data: Data, statusCode: Int)? {
-        guard !isGDStudioCoolingDown() else { return nil }
+    private func clearGDStudioCooldown(source: String) {
+        gdStudioRateLimitStreakBySource[source] = 0
+        gdStudioCooldownUntilBySource.removeValue(forKey: source)
+    }
+
+    /// Scoped request pacing gate for GDStudio to prevent burst-triggered HTTP 429 without starving sibling sources.
+    private func fetchGDStudioData(url: URL, source: String, timeout: TimeInterval = 2.5) async -> (data: Data, statusCode: Int)? {
+        guard !isGDStudioCoolingDown(source: source), !Task.isCancelled else { return nil }
         if let last = lastGDStudioRequestAt {
             let elapsed = Date().timeIntervalSince(last)
-            let minGap: TimeInterval = 0.28
+            let minGap: TimeInterval = 0.18
             if elapsed < minGap {
                 try? await Task.sleep(nanoseconds: UInt64((minGap - elapsed) * 1_000_000_000))
-                if Task.isCancelled || isGDStudioCoolingDown() { return nil }
+                if Task.isCancelled || isGDStudioCoolingDown(source: source) { return nil }
             }
         }
         lastGDStudioRequestAt = Date()
@@ -75,21 +89,19 @@ public actor MusicPluginRuntime {
             do {
                 let (data, resp) = try await session.data(for: req)
                 let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                if code == 429 {
-                    markGDStudioCooldown(seconds: 25)
+                if code == 429 || code >= 500 {
+                    markGDStudioCooldown(source: source, statusCode: code)
                     return nil
                 }
-                if code >= 500 {
-                    markGDStudioCooldown(seconds: 15)
-                    return nil
+                if code == 200 {
+                    clearGDStudioCooldown(source: source)
                 }
                 return (data, code)
             } catch {
                 if Task.isCancelled { return nil }
                 if attempt == 0 {
-                    // Single calm retry on transient TLS/network drop.
-                    try? await Task.sleep(nanoseconds: 250_000_000)
-                    if Task.isCancelled || isGDStudioCoolingDown() { return nil }
+                    try? await Task.sleep(nanoseconds: 180_000_000)
+                    if Task.isCancelled || isGDStudioCoolingDown(source: source) { return nil }
                     lastGDStudioRequestAt = Date()
                     continue
                 }
@@ -357,12 +369,7 @@ public actor MusicPluginRuntime {
                 tracks = await searchBilibiliAudio(keyword: trimmed, plugin: plugin)
             }
         } else if !plugin.isLXFormat {
-            tracks = await withCheckedContinuation { continuation in
-                DispatchQueue.global(qos: .userInitiated).async {
-                    let found = Self.runMusicFreeSearch(keyword: trimmed, plugin: plugin)
-                    continuation.resume(returning: found)
-                }
-            }
+            tracks = await Self.runMusicFreeSearch(keyword: trimmed, plugin: plugin, urlSession: session)
         } else {
             tracks = []
         }
@@ -406,19 +413,9 @@ public actor MusicPluginRuntime {
                 resolved = await resolveBilibiliAudioStream(bvid: track.sourceID, sourceLabel: plugin.name, matchedTrack: track)
             }
         } else if plugin.isLXFormat {
-            resolved = await withCheckedContinuation { continuation in
-                DispatchQueue.global(qos: .userInitiated).async {
-                    let res = Self.runLXMediaSource(track: track, quality: quality, plugin: plugin)
-                    continuation.resume(returning: res)
-                }
-            }
+            resolved = await Self.runLXMediaSource(track: track, quality: quality, plugin: plugin, urlSession: session)
         } else {
-            resolved = await withCheckedContinuation { continuation in
-                DispatchQueue.global(qos: .userInitiated).async {
-                    let res = Self.runMusicFreeMediaSource(track: track, quality: quality, plugin: plugin)
-                    continuation.resume(returning: res)
-                }
-            }
+            resolved = await Self.runMusicFreeMediaSource(track: track, quality: quality, plugin: plugin, urlSession: session)
         }
 
         if let resolved {
@@ -550,8 +547,8 @@ public actor MusicPluginRuntime {
             URLQueryItem(name: "source", value: source),
             URLQueryItem(name: "id", value: track.sourceID)
         ]
-        guard !isGDStudioCoolingDown(), let url = comps?.url,
-              let (data, code) = await fetchGDStudioData(url: url, timeout: 6.0),
+        guard !isGDStudioCoolingDown(source: source), let url = comps?.url,
+              let (data, code) = await fetchGDStudioData(url: url, source: source, timeout: 4.0),
               code == 200,
               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
@@ -584,7 +581,7 @@ public actor MusicPluginRuntime {
     }
 
     private func searchGDStudio(keyword: String, source: String, plugin: MusicPluginRecord, count: Int) async -> [MusicTrack] {
-        guard !isGDStudioCoolingDown() else { return [] }
+        guard !isGDStudioCoolingDown(source: source) else { return [] }
         var comps = URLComponents(string: Self.gdStudioEndpoint)
         comps?.queryItems = [
             URLQueryItem(name: "types", value: "search"),
@@ -594,7 +591,7 @@ public actor MusicPluginRuntime {
             URLQueryItem(name: "pages", value: "1")
         ]
         guard let url = comps?.url,
-              let (data, code) = await fetchGDStudioData(url: url, timeout: 3.5),
+              let (data, code) = await fetchGDStudioData(url: url, source: source, timeout: 2.5),
               code == 200,
               let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
             return []
@@ -645,7 +642,7 @@ public actor MusicPluginRuntime {
         sourceLabel: String,
         matchedTrack: MusicTrack?
     ) async -> MusicStreamResolution? {
-        guard !isGDStudioCoolingDown() else { return nil }
+        guard !isGDStudioCoolingDown(source: source) else { return nil }
         // At most 2 bitrate attempts (never burn 4 requests per track against GDStudio's rate limit).
         let bitrateLadder: [Int]
         switch quality {
@@ -658,7 +655,7 @@ public actor MusicPluginRuntime {
         }
 
         for br in bitrateLadder {
-            guard !isGDStudioCoolingDown() else { return nil }
+            guard !isGDStudioCoolingDown(source: source), !Task.isCancelled else { return nil }
             var comps = URLComponents(string: Self.gdStudioEndpoint)
             comps?.queryItems = [
                 URLQueryItem(name: "types", value: "url"),
@@ -667,7 +664,7 @@ public actor MusicPluginRuntime {
                 URLQueryItem(name: "br", value: "\(br)")
             ]
             guard let reqURL = comps?.url,
-                  let (data, code) = await fetchGDStudioData(url: reqURL, timeout: 3.5) else {
+                  let (data, code) = await fetchGDStudioData(url: reqURL, source: source, timeout: 2.5) else {
                 return nil
             }
             guard code == 200,
@@ -1149,18 +1146,140 @@ public actor MusicPluginRuntime {
         return nil
     }
 
-    // MARK: - JavaScriptCore Sandbox (MusicFree & LX Music Protocol)
+    // MARK: - JavaScriptCore Sandbox (Non-Blocking Async HTTP Bridge · Zero DispatchSemaphore Deadlock)
 
-    private static func buildSandboxContext() -> JSContext? {
+    private final class JSPluginExecutionSession: @unchecked Sendable {
+        private let jsQueue = DispatchQueue(label: "com.lgerkino.music.js-sandbox", qos: .userInitiated)
+        private let lock = NSLock()
+        private var activeDataTasks: [URLSessionDataTask] = []
+        private var isFinished = false
+        private var completion: ((String?) -> Void)?
+        private var timeoutItem: DispatchWorkItem?
+        private var retainedContext: JSContext?
+
+        var hasFinished: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return isFinished
+        }
+
+        func setCompletion(_ block: @escaping (String?) -> Void) {
+            lock.lock()
+            completion = block
+            lock.unlock()
+        }
+
+        func retainContext(_ ctx: JSContext) {
+            lock.lock()
+            if !isFinished {
+                retainedContext = ctx
+            }
+            lock.unlock()
+        }
+
+        func track(_ task: URLSessionDataTask) {
+            lock.lock()
+            if isFinished {
+                lock.unlock()
+                task.cancel()
+                return
+            }
+            activeDataTasks.append(task)
+            lock.unlock()
+        }
+
+        func scheduleTimeout(seconds: TimeInterval) {
+            let item = DispatchWorkItem { [weak self] in
+                self?.finish(with: nil)
+            }
+            lock.lock()
+            timeoutItem = item
+            lock.unlock()
+            jsQueue.asyncAfter(deadline: .now() + max(0.25, seconds), execute: item)
+        }
+
+        func runOnJSQueue(_ block: @escaping () -> Void) {
+            jsQueue.async { [weak self] in
+                guard let self, !self.hasFinished else { return }
+                block()
+            }
+        }
+
+        func finish(with value: String?) {
+            lock.lock()
+            guard !isFinished else {
+                lock.unlock()
+                return
+            }
+            isFinished = true
+            let tasks = activeDataTasks
+            activeDataTasks.removeAll()
+            let cb = completion
+            completion = nil
+            let tItem = timeoutItem
+            timeoutItem = nil
+            let ctxToRelease = retainedContext
+            retainedContext = nil
+            lock.unlock()
+
+            tItem?.cancel()
+            tasks.forEach { $0.cancel() }
+            if ctxToRelease != nil {
+                jsQueue.async {
+                    _ = ctxToRelease
+                }
+            }
+            cb?(value)
+        }
+
+        func cancelAll() {
+            finish(with: nil)
+        }
+    }
+
+    private static func executeJSAsync(
+        urlSession: URLSession,
+        timeoutSeconds: TimeInterval = 4.0,
+        scriptSetup: @escaping @Sendable (JSContext, JSPluginExecutionSession) -> Void
+    ) async -> String? {
+        if Task.isCancelled { return nil }
+        let execSession = JSPluginExecutionSession()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                execSession.setCompletion { value in
+                    continuation.resume(returning: value)
+                }
+                execSession.scheduleTimeout(seconds: timeoutSeconds)
+                execSession.runOnJSQueue {
+                    guard !execSession.hasFinished else { return }
+                    guard let ctx = buildSandboxContext(session: execSession, urlSession: urlSession) else {
+                        execSession.finish(with: nil)
+                        return
+                    }
+                    execSession.retainContext(ctx)
+                    scriptSetup(ctx, execSession)
+                }
+            }
+        } onCancel: {
+            execSession.cancelAll()
+        }
+    }
+
+    private static func buildSandboxContext(session: JSPluginExecutionSession, urlSession: URLSession) -> JSContext? {
         guard let ctx = JSContext() else { return nil }
         ctx.evaluateScript("var module = { exports: {} }; var exports = module.exports; var global = this; var globalThis = this; var window = this;")
 
-        // Synchronous HTTP bridge for MusicFree `axios` / `fetch` and LX `lx.request`
-        let httpSync: @convention(block) (String, String, [String: Any]?, String?) -> [String: Any] = { method, urlString, headers, body in
+        // Non-blocking async HTTP bridge with short timeout & cancellation tracking (zero DispatchSemaphore.wait)
+        let httpAsync: @convention(block) (String, String, [String: Any]?, String?, JSValue?) -> Void = { method, urlString, headers, body, callback in
+            guard !session.hasFinished else { return }
             guard let url = URL(string: urlString) else {
-                return ["status": 0, "data": "", "headers": [:]]
+                session.runOnJSQueue {
+                    _ = callback?.call(withArguments: [["status": 0, "data": "", "headers": [:]]])
+                    _ = callback?.context?.evaluateScript("__flushTimers();")
+                }
+                return
             }
-            var req = URLRequest(url: url, timeoutInterval: 10)
+            var req = URLRequest(url: url, timeoutInterval: 3.0)
             req.httpMethod = method.isEmpty ? "GET" : method.uppercased()
             req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
             headers?.forEach { key, val in
@@ -1172,9 +1291,7 @@ public actor MusicPluginRuntime {
             if let body, !body.isEmpty {
                 req.httpBody = body.data(using: .utf8)
             }
-            let sema = DispatchSemaphore(value: 0)
-            var resultDict: [String: Any] = ["status": 0, "data": "", "headers": [:]]
-            URLSession.shared.dataTask(with: req) { data, resp, _ in
+            let task = urlSession.dataTask(with: req) { data, resp, _ in
                 let httpResp = resp as? HTTPURLResponse
                 let code = httpResp?.statusCode ?? 0
                 let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
@@ -1182,13 +1299,17 @@ public actor MusicPluginRuntime {
                 httpResp?.allHeaderFields.forEach { k, v in
                     respHeaders["\(k)".lowercased()] = "\(v)"
                 }
-                resultDict = ["status": code, "data": text, "headers": respHeaders]
-                sema.signal()
-            }.resume()
-            _ = sema.wait(timeout: .now() + 10)
-            return resultDict
+                let resultDict: [String: Any] = ["status": code, "data": text, "headers": respHeaders]
+                session.runOnJSQueue {
+                    guard !session.hasFinished else { return }
+                    _ = callback?.call(withArguments: [resultDict])
+                    _ = callback?.context?.evaluateScript("__flushTimers();")
+                }
+            }
+            session.track(task)
+            task.resume()
         }
-        ctx.setObject(httpSync, forKeyedSubscript: "__lgerHttpSync" as NSString)
+        ctx.setObject(httpAsync, forKeyedSubscript: "__lgerHttpAsync" as NSString)
 
         // Native crypto helpers for `crypto-js` shim
         let md5Fn: @convention(block) (String) -> String = { input in
@@ -1299,9 +1420,13 @@ public actor MusicPluginRuntime {
                     }
                 }
             }
-            var resp = __lgerHttpSync(method, url, headers, body);
-            var parsed = cfg.responseType === 'text' ? resp.data : __parseMaybeJSON(resp.data);
-            return Promise.resolve({ status: resp.status, data: parsed, headers: resp.headers || {} });
+            return new Promise(function(resolve) {
+                __lgerHttpAsync(method, url, headers, body, function(resp) {
+                    resp = resp || { status: 0, data: '', headers: {} };
+                    var parsed = cfg.responseType === 'text' ? resp.data : __parseMaybeJSON(resp.data);
+                    resolve({ status: resp.status, data: parsed, headers: resp.headers || {} });
+                });
+            });
         }
         var axios = function(cfg) { return __axiosCall(cfg); };
         axios.request = function(cfg) { return __axiosCall(cfg); };
@@ -1320,13 +1445,17 @@ public actor MusicPluginRuntime {
 
         function fetch(url, opts) {
             opts = opts || {};
-            var resp = __lgerHttpSync(opts.method || 'GET', String(url || ''), opts.headers || {}, opts.body ? String(opts.body) : '');
-            return Promise.resolve({
-                ok: resp.status >= 200 && resp.status < 300,
-                status: resp.status,
-                headers: resp.headers || {},
-                text: function() { return Promise.resolve(String(resp.data || '')); },
-                json: function() { return Promise.resolve(__parseMaybeJSON(resp.data)); }
+            return new Promise(function(resolve) {
+                __lgerHttpAsync(opts.method || 'GET', String(url || ''), opts.headers || {}, opts.body ? String(opts.body) : '', function(resp) {
+                    resp = resp || { status: 0, data: '', headers: {} };
+                    resolve({
+                        ok: resp.status >= 200 && resp.status < 300,
+                        status: resp.status,
+                        headers: resp.headers || {},
+                        text: function() { return Promise.resolve(String(resp.data || '')); },
+                        json: function() { return Promise.resolve(__parseMaybeJSON(resp.data)); }
+                    });
+                });
             });
         }
 
@@ -1409,11 +1538,13 @@ public actor MusicPluginRuntime {
                 } else if (options.form != null) {
                     body = __buildQuery(options.form);
                 }
-                var resp = __lgerHttpSync(options.method || 'GET', String(url || ''), options.headers || {}, body);
-                var parsed = __parseMaybeJSON(resp.data);
-                if (typeof callback === 'function') {
-                    callback(null, { statusCode: resp.status, headers: resp.headers || {}, body: parsed }, parsed);
-                }
+                __lgerHttpAsync(options.method || 'GET', String(url || ''), options.headers || {}, body, function(resp) {
+                    resp = resp || { status: 0, data: '', headers: {} };
+                    var parsed = __parseMaybeJSON(resp.data);
+                    if (typeof callback === 'function') {
+                        callback(null, { statusCode: resp.status, headers: resp.headers || {}, body: parsed }, parsed);
+                    }
+                });
                 return function() {};
             },
             utils: {
@@ -1428,51 +1559,49 @@ public actor MusicPluginRuntime {
         return ctx
     }
 
-    private static func runMusicFreeSearch(keyword: String, plugin: MusicPluginRecord) -> [MusicTrack] {
-        guard let ctx = buildSandboxContext() else { return [] }
-        ctx.evaluateScript(plugin.scriptBody)
-
-        var resolvedJSON: String?
-        let resolveBlock: @convention(block) (String) -> Void = { json in
-            resolvedJSON = json
-        }
-        ctx.setObject(resolveBlock, forKeyedSubscript: "__lgerResolve" as NSString)
-
+    private static func runMusicFreeSearch(keyword: String, plugin: MusicPluginRecord, urlSession: URLSession) async -> [MusicTrack] {
         let escaped = keyword
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
             .replacingOccurrences(of: "\n", with: " ")
 
-        let driver = """
-        (function() {
-            try {
-                var exp = module.exports && module.exports.default ? module.exports.default : module.exports;
-                if (exp && typeof exp.search === 'function') {
-                    var p = exp.search("\(escaped)", 1, "music");
-                    if (p && typeof p.then === 'function') {
-                        p.then(function(res) {
-                            var list = (res && Array.isArray(res.data)) ? res.data : (Array.isArray(res) ? res : []);
+        let resolvedJSON = await executeJSAsync(urlSession: urlSession, timeoutSeconds: 3.5) { ctx, execSession in
+            ctx.evaluateScript(plugin.scriptBody)
+            let resolveBlock: @convention(block) (String) -> Void = { json in
+                execSession.finish(with: json)
+            }
+            ctx.setObject(resolveBlock, forKeyedSubscript: "__lgerResolve" as NSString)
+
+            let driver = """
+            (function() {
+                try {
+                    var exp = module.exports && module.exports.default ? module.exports.default : module.exports;
+                    if (exp && typeof exp.search === 'function') {
+                        var p = exp.search("\(escaped)", 1, "music");
+                        if (p && typeof p.then === 'function') {
+                            p.then(function(res) {
+                                var list = (res && Array.isArray(res.data)) ? res.data : (Array.isArray(res) ? res : []);
+                                __lgerResolve(JSON.stringify(list));
+                            }).catch(function() {
+                                __lgerResolve("[]");
+                            });
+                        } else {
+                            var list = (p && Array.isArray(p.data)) ? p.data : (Array.isArray(p) ? p : []);
                             __lgerResolve(JSON.stringify(list));
-                        }).catch(function() {
-                            __lgerResolve("[]");
-                        });
+                        }
                     } else {
-                        var list = (p && Array.isArray(p.data)) ? p.data : (Array.isArray(p) ? p : []);
-                        __lgerResolve(JSON.stringify(list));
+                        __lgerResolve("[]");
                     }
-                } else {
+                } catch (e) {
                     __lgerResolve("[]");
                 }
-            } catch (e) {
-                __lgerResolve("[]");
+            })();
+            __flushTimers();
+            """
+            ctx.evaluateScript(driver)
+            if !execSession.hasFinished {
+                ctx.evaluateScript("__flushTimers();")
             }
-        })();
-        __flushTimers();
-        """
-        ctx.evaluateScript(driver)
-        // Second evaluation guarantees JavaScriptCore has drained all microtasks & queued callbacks.
-        if resolvedJSON == nil {
-            ctx.evaluateScript("__flushTimers();")
         }
 
         guard let jsonStr = resolvedJSON,
@@ -1512,12 +1641,10 @@ public actor MusicPluginRuntime {
         }
     }
 
-    private static func runMusicFreeMediaSource(track: MusicTrack, quality: MusicAudioQuality, plugin: MusicPluginRecord) -> MusicStreamResolution? {
+    private static func runMusicFreeMediaSource(track: MusicTrack, quality: MusicAudioQuality, plugin: MusicPluginRecord, urlSession: URLSession) async -> MusicStreamResolution? {
         if let direct = track.streamURL, !direct.isEmpty, let url = URL(string: direct) {
             return MusicStreamResolution(url: url, qualityLabel: quality.shortBadge, sourceLabel: plugin.name, matchedTrack: track)
         }
-        guard let ctx = buildSandboxContext() else { return nil }
-        ctx.evaluateScript(plugin.scriptBody)
 
         let itemJSON: String
         if let raw = track.pluginExtraJSON, !raw.isEmpty {
@@ -1537,9 +1664,9 @@ public actor MusicPluginRuntime {
         let musicFreeQualities: [String]
         switch quality {
         case .hires, .lossless:
-            musicFreeQualities = ["super", "high", "standard", "low"]
+            musicFreeQualities = ["super", "high", "standard"]
         case .exhigh:
-            musicFreeQualities = ["high", "standard", "low"]
+            musicFreeQualities = ["high", "standard"]
         case .higher:
             musicFreeQualities = ["standard", "low"]
         case .standard:
@@ -1547,39 +1674,42 @@ public actor MusicPluginRuntime {
         }
 
         for q in musicFreeQualities {
-            var resolvedJSON: String?
-            let resolveBlock: @convention(block) (String) -> Void = { json in
-                resolvedJSON = json
-            }
-            ctx.setObject(resolveBlock, forKeyedSubscript: "__lgerResolve" as NSString)
+            if Task.isCancelled { return nil }
+            let resolvedJSON = await executeJSAsync(urlSession: urlSession, timeoutSeconds: 2.5) { ctx, execSession in
+                ctx.evaluateScript(plugin.scriptBody)
+                let resolveBlock: @convention(block) (String) -> Void = { json in
+                    execSession.finish(with: json)
+                }
+                ctx.setObject(resolveBlock, forKeyedSubscript: "__lgerResolve" as NSString)
 
-            let driver = """
-            (function() {
-                try {
-                    var exp = module.exports && module.exports.default ? module.exports.default : module.exports;
-                    if (exp && typeof exp.getMediaSource === 'function') {
-                        var p = exp.getMediaSource(\(itemJSON), "\(q)");
-                        if (p && typeof p.then === 'function') {
-                            p.then(function(res) {
-                                __lgerResolve(JSON.stringify(res || {}));
-                            }).catch(function() {
-                                __lgerResolve("{}");
-                            });
+                let driver = """
+                (function() {
+                    try {
+                        var exp = module.exports && module.exports.default ? module.exports.default : module.exports;
+                        if (exp && typeof exp.getMediaSource === 'function') {
+                            var p = exp.getMediaSource(\(itemJSON), "\(q)");
+                            if (p && typeof p.then === 'function') {
+                                p.then(function(res) {
+                                    __lgerResolve(JSON.stringify(res || {}));
+                                }).catch(function() {
+                                    __lgerResolve("{}");
+                                });
+                            } else {
+                                __lgerResolve(JSON.stringify(p || {}));
+                            }
                         } else {
-                            __lgerResolve(JSON.stringify(p || {}));
+                            __lgerResolve("{}");
                         }
-                    } else {
+                    } catch (e) {
                         __lgerResolve("{}");
                     }
-                } catch (e) {
-                    __lgerResolve("{}");
+                })();
+                __flushTimers();
+                """
+                ctx.evaluateScript(driver)
+                if !execSession.hasFinished {
+                    ctx.evaluateScript("__flushTimers();")
                 }
-            })();
-            __flushTimers();
-            """
-            ctx.evaluateScript(driver)
-            if resolvedJSON == nil {
-                ctx.evaluateScript("__flushTimers();")
             }
 
             guard let jsonStr = resolvedJSON,
@@ -1603,11 +1733,7 @@ public actor MusicPluginRuntime {
         return nil
     }
 
-    private static func runLXMediaSource(track: MusicTrack, quality: MusicAudioQuality, plugin: MusicPluginRecord) -> MusicStreamResolution? {
-        guard let ctx = buildSandboxContext() else { return nil }
-        ctx.evaluateScript(plugin.scriptBody)
-        ctx.evaluateScript("__flushTimers();")
-
+    private static func runLXMediaSource(track: MusicTrack, quality: MusicAudioQuality, plugin: MusicPluginRecord, urlSession: URLSession) async -> MusicStreamResolution? {
         let lxSource: String
         switch track.sourceKind {
         case .netease: lxSource = "wy"
@@ -1616,7 +1742,7 @@ public actor MusicPluginRuntime {
 
         let lxQualities: [String]
         switch quality {
-        case .hires, .lossless: lxQualities = ["flac", "320k", "128k"]
+        case .hires, .lossless: lxQualities = ["flac", "320k"]
         case .exhigh: lxQualities = ["320k", "128k"]
         case .higher, .standard: lxQualities = ["128k"]
         }
@@ -1633,43 +1759,47 @@ public actor MusicPluginRuntime {
               let infoJSON = String(data: infoData, encoding: .utf8) else { return nil }
 
         for lxQ in lxQualities {
-            var resolvedURL: String?
-            let resolveBlock: @convention(block) (String) -> Void = { urlStr in
-                resolvedURL = urlStr
-            }
-            ctx.setObject(resolveBlock, forKeyedSubscript: "__lgerResolve" as NSString)
+            if Task.isCancelled { return nil }
+            let resolvedURL = await executeJSAsync(urlSession: urlSession, timeoutSeconds: 2.5) { ctx, execSession in
+                ctx.evaluateScript(plugin.scriptBody)
+                ctx.evaluateScript("__flushTimers();")
+                let resolveBlock: @convention(block) (String) -> Void = { urlStr in
+                    execSession.finish(with: urlStr)
+                }
+                ctx.setObject(resolveBlock, forKeyedSubscript: "__lgerResolve" as NSString)
 
-            let driver = """
-            (function() {
-                try {
-                    var fn = __lxHandlers['request'];
-                    if (typeof fn === 'function') {
-                        var p = fn({
-                            source: "\(lxSource)",
-                            action: "musicUrl",
-                            info: { type: "\(lxQ)", musicInfo: \(infoJSON) }
-                        });
-                        if (p && typeof p.then === 'function') {
-                            p.then(function(res) {
-                                var u = (typeof res === 'string') ? res : (res && res.url ? res.url : '');
+                let driver = """
+                (function() {
+                    try {
+                        var fn = __lxHandlers['request'];
+                        if (typeof fn === 'function') {
+                            var p = fn({
+                                source: "\(lxSource)",
+                                action: "musicUrl",
+                                info: { type: "\(lxQ)", musicInfo: \(infoJSON) }
+                            });
+                            if (p && typeof p.then === 'function') {
+                                p.then(function(res) {
+                                    var u = (typeof res === 'string') ? res : (res && res.url ? res.url : '');
+                                    __lgerResolve(String(u || ''));
+                                }).catch(function() { __lgerResolve(''); });
+                            } else {
+                                var u = (typeof p === 'string') ? p : (p && p.url ? p.url : '');
                                 __lgerResolve(String(u || ''));
-                            }).catch(function() { __lgerResolve(''); });
+                            }
                         } else {
-                            var u = (typeof p === 'string') ? p : (p && p.url ? p.url : '');
-                            __lgerResolve(String(u || ''));
+                            __lgerResolve('');
                         }
-                    } else {
+                    } catch (e) {
                         __lgerResolve('');
                     }
-                } catch (e) {
-                    __lgerResolve('');
+                })();
+                __flushTimers();
+                """
+                ctx.evaluateScript(driver)
+                if !execSession.hasFinished {
+                    ctx.evaluateScript("__flushTimers();")
                 }
-            })();
-            __flushTimers();
-            """
-            ctx.evaluateScript(driver)
-            if resolvedURL == nil {
-                ctx.evaluateScript("__flushTimers();")
             }
 
             if let raw = resolvedURL?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1906,11 +2036,31 @@ public final class MusicSourceRouter {
     /// 6. Stage 2 — 1–2 Reliable Fallbacks ONLY if Stage 1 missed (e.g. Kuwo Direct FLAC/320K, GD NetEase VIP)
     ///    Useless / noisy / excess sources are blocked and never queried.
     /// 7. Last-resort preview fallback (30s NetEase / Apple preview)
+    nonisolated private static func withBudget<T: Sendable>(
+        seconds: TimeInterval,
+        operation: @escaping @Sendable () async -> T?
+    ) async -> T? {
+        if Task.isCancelled { return nil }
+        return await withTaskGroup(of: T?.self) { group in
+            group.addTask {
+                await operation()
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(max(0.15, seconds) * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
     public func resolvePlayableStream(
         for track: MusicTrack,
         quality: MusicAudioQuality,
         excludingURLs: Set<String> = []
     ) async -> MusicStreamResolution? {
+        if Task.isCancelled { return nil }
         func isAllowed(_ res: MusicStreamResolution) -> Bool {
             !excludingURLs.contains(res.url.absoluteString)
         }
@@ -1936,16 +2086,27 @@ public final class MusicSourceRouter {
         }
 
         let plan = MusicSourceFilter.selectRoutingPlan(from: store.plugins)
+        let runtime = self.pluginRuntime
+        let ncmClient = self.netease
+        let allPlugins = store.plugins
         var trialFallback: MusicStreamResolution?
 
-        // 2.5. Fast-path: Remembered Source Choice (0 search requests; replays last verified or manually chosen source)
+        // 2.5. Fast-path: Remembered Source Choice with <= 2.2s hard budget (never stalls fast skips)
         if let remembered = store.rememberedSource(for: track) {
-            if let rememberedRes = await resolveRememberedTrack(
-                remembered.matchedTrack,
-                quality: quality,
-                plan: plan,
-                excludingURLs: excludingURLs
-            ) {
+            let matchedRemembered = remembered.matchedTrack
+            let rememberedRes = await Self.withBudget(seconds: 2.2) {
+                await Self.resolveRememberedTrack(
+                    matchedRemembered,
+                    quality: quality,
+                    plan: plan,
+                    plugins: allPlugins,
+                    netease: ncmClient,
+                    pluginRuntime: runtime,
+                    excludingURLs: excludingURLs
+                )
+            }
+            if Task.isCancelled { return nil }
+            if let rememberedRes {
                 return MusicStreamResolution(
                     url: rememberedRes.url,
                     headers: rememberedRes.headers,
@@ -1961,45 +2122,78 @@ public final class MusicSourceRouter {
             }
         }
 
-        // 3. Direct NetEase track -> try native lossless first; unlock VIP via GD NetEase / LX if trial
+        // 3. Direct NetEase track -> native lossless (<= 2.2s); if trial/miss, race GD NetEase + all LX unlockers concurrently with 3.0s budget
         if track.sourceKind == .netease {
-            if let res = try? await netease.resolveStreamURL(songID: track.sourceID, quality: quality), isAllowed(res) {
+            let nativeRes = await Self.withBudget(seconds: 2.2) {
+                try? await ncmClient.resolveStreamURL(songID: track.sourceID, quality: quality)
+            }
+            if Task.isCancelled { return nil }
+            if let res = nativeRes, isAllowed(res) {
                 if !res.isTrial {
                     return res
                 }
                 trialFallback = res
-                if let gdNetease = plan.neteaseVIPUnlock,
-                   let unlocked = await pluginRuntime.unlockNeteaseDirect(songID: track.sourceID, quality: quality, plugin: gdNetease),
-                   isAllowed(unlocked) {
+            }
+
+            if plan.neteaseVIPUnlock != nil || !plan.lxUnlockers.isEmpty {
+                let gdNetease = plan.neteaseVIPUnlock
+                let lxUnlockers = plan.lxUnlockers
+                let unlocked = await Self.withBudget(seconds: 3.0) {
+                    await withTaskGroup(of: MusicStreamResolution?.self) { group in
+                        if let gdNetease {
+                            group.addTask {
+                                guard let res = await runtime.unlockNeteaseDirect(songID: track.sourceID, quality: quality, plugin: gdNetease),
+                                      !excludingURLs.contains(res.url.absoluteString) else {
+                                    return nil
+                                }
+                                return res
+                            }
+                        }
+                        for lxPlugin in lxUnlockers {
+                            group.addTask {
+                                guard let res = await runtime.resolveMediaURL(track: track, quality: quality, plugin: lxPlugin),
+                                      !excludingURLs.contains(res.url.absoluteString) else {
+                                    return nil
+                                }
+                                return res
+                            }
+                        }
+                        for await candidate in group {
+                            if let candidate {
+                                group.cancelAll()
+                                return candidate
+                            }
+                        }
+                        return nil
+                    }
+                }
+                if Task.isCancelled { return nil }
+                if let unlocked, isAllowed(unlocked) {
                     store.saveRememberedSource(for: track, matchedTrack: unlocked.matchedTrack ?? track, qualityLabel: unlocked.qualityLabel, sourceLabel: unlocked.sourceLabel, isManual: false)
                     return unlocked
                 }
             }
-            for lxPlugin in plan.lxUnlockers {
-                if let res = await pluginRuntime.resolveMediaURL(track: track, quality: quality, plugin: lxPlugin),
-                   isAllowed(res) {
-                    return res
-                }
-            }
         }
 
-        // 4. Direct Plugin / Built-in source track (match by stable id OR legacy name; respect enabled status)
+        // 4. Direct Plugin / Built-in source track with <= 2.4s budget
         if track.sourceKind == .plugin,
-           let plugin = store.plugins.first(where: { $0.isEnabled && ($0.id == track.pluginID || $0.name == track.pluginID) }) {
+           let plugin = allPlugins.first(where: { $0.isEnabled && ($0.id == track.pluginID || $0.name == track.pluginID) }) {
             if !excludingURLs.isEmpty {
-                await pluginRuntime.invalidateCachedURL(for: track, pluginID: plugin.id)
+                await runtime.invalidateCachedURL(for: track, pluginID: plugin.id)
             }
-            if let res = await pluginRuntime.resolveMediaURL(track: track, quality: quality, plugin: plugin),
-               isAllowed(res) {
+            let directPluginRes = await Self.withBudget(seconds: 2.4) {
+                await runtime.resolveMediaURL(track: track, quality: quality, plugin: plugin)
+            }
+            if Task.isCancelled { return nil }
+            if let res = directPluginRes, isAllowed(res) {
                 return res
             }
         }
 
+        if Task.isCancelled { return nil }
         let queries = Self.cleanSearchQueries(for: track)
         let query = queries.primary
         let fallbackTitleQuery = queries.titleOnly
-        let runtime = self.pluginRuntime
-        let ncmClient = self.netease
         let shouldRaceNetease = (track.sourceKind != .netease)
         let preferLossless = (quality == .lossless || quality == .hires)
         let gdNeteasePlugin = plan.neteaseVIPUnlock
@@ -2009,13 +2203,14 @@ public final class MusicSourceRouter {
             case trial(MusicStreamResolution, matchedNeteaseID: String?)
             case miss
             case losslessGraceExpired
+            case raceBudgetExpired
         }
 
-        // 5. Unified Concurrent Race:
-        //    - NetEase Native + Immediate GD NetEase VIP Unlock (no waiting for Stage 2!)
+        // 5. Unified Concurrent Race with hard 4.5s total budget:
+        //    - NetEase Native + Immediate GD NetEase VIP Unlock
         //    - Lossless Primary plugins (e.g. JOOX FLAC)
-        //    - Reliable Fallbacks (e.g. Kuwo Direct FLAC/320K) running concurrently so non-NetEase tracks never stall 10-20s!
-        //    Lossless primary sources get a 1.0s grace window if a lossy fallback returns first, preserving FLAC priority.
+        //    - Reliable Fallbacks (e.g. Kuwo Direct FLAC/320K)
+        //    Lossless primary sources get a 0.85s grace window if a lossy fallback returns first.
         let race: (best: MusicStreamResolution?, trial: MusicStreamResolution?) = await withTaskGroup(of: StageOutcome.self) { group in
             var pendingCount = 0
 
@@ -2028,7 +2223,7 @@ public final class MusicSourceRouter {
                         let extra = (try? await ncmClient.searchTracks(keyword: altQ, limit: 8)) ?? []
                         candidates.append(contentsOf: extra)
                     }
-                    guard let best = Self.pickBestMatch(for: track, in: candidates) else {
+                    guard !Task.isCancelled, let best = Self.pickBestMatch(for: track, in: candidates) else {
                         return .miss
                     }
                     if let res = try? await ncmClient.resolveStreamURL(songID: best.sourceID, quality: quality) {
@@ -2045,7 +2240,6 @@ public final class MusicSourceRouter {
                                 return .resolved(resolved, isLossless: MusicSourceFilter.isLosslessQualityLabel(res.qualityLabel), isPrimaryTier: true)
                             }
                         }
-                        // Immediately unlock VIP NetEase match without waiting for a separate stage!
                         if let gdNeteasePlugin,
                            let unlocked = await runtime.unlockNeteaseDirect(songID: best.sourceID, quality: quality, plugin: gdNeteasePlugin),
                            !excludingURLs.contains(unlocked.url.absoluteString) {
@@ -2121,6 +2315,12 @@ public final class MusicSourceRouter {
 
             guard pendingCount > 0 else { return (nil, nil) }
 
+            // Hard 4.5s overall budget so slow/dead sources never stretch resolution into a 10-20s stall
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 4_500_000_000)
+                return .raceBudgetExpired
+            }
+
             var bestFallback: MusicStreamResolution?
             var stageTrial: MusicStreamResolution?
             var graceStarted = false
@@ -2129,7 +2329,6 @@ public final class MusicSourceRouter {
                 switch outcome {
                 case .resolved(let res, let isLossless, let isPrimaryTier):
                     pendingCount -= 1
-                    // Immediate win if lossless OR user doesn't require lossless OR nothing else is pending
                     if isLossless || !preferLossless || pendingCount <= 0 {
                         group.cancelAll()
                         return (res, stageTrial)
@@ -2137,11 +2336,10 @@ public final class MusicSourceRouter {
                     if bestFallback == nil || isPrimaryTier {
                         bestFallback = res
                     }
-                    // Give sibling lossless sources a brief 1.0s grace window so FLAC beats 320K without stalling playback.
                     if !graceStarted {
                         graceStarted = true
                         group.addTask {
-                            try? await Task.sleep(nanoseconds: 1_000_000_000)
+                            try? await Task.sleep(nanoseconds: 850_000_000)
                             return .losslessGraceExpired
                         }
                     }
@@ -2150,18 +2348,21 @@ public final class MusicSourceRouter {
                         group.cancelAll()
                         return (fb, stageTrial)
                     }
+                case .raceBudgetExpired:
+                    group.cancelAll()
+                    return (bestFallback, stageTrial)
                 case .trial(let res, _):
                     pendingCount -= 1
                     stageTrial = stageTrial ?? res
-                    if pendingCount <= 0, let fb = bestFallback {
+                    if pendingCount <= 0 {
                         group.cancelAll()
-                        return (fb, stageTrial)
+                        return (bestFallback, stageTrial)
                     }
                 case .miss:
                     pendingCount -= 1
-                    if pendingCount <= 0, let fb = bestFallback {
+                    if pendingCount <= 0 {
                         group.cancelAll()
-                        return (fb, stageTrial)
+                        return (bestFallback, stageTrial)
                     }
                 }
             }
@@ -2191,19 +2392,30 @@ public final class MusicSourceRouter {
         if let preview = track.previewURL, let url = URL(string: preview), !excludingURLs.contains(url.absoluteString) {
             return MusicStreamResolution(url: url, qualityLabel: "试听", sourceLabel: "Apple 试听", isTrial: true)
         }
-        if let itunesMatches = try? await appleCatalog.searchTracks(keyword: query, country: store.config.appleStorefront, limit: 5),
-           let best = Self.pickBestMatch(for: track, in: itunesMatches),
-           let preview = best.previewURL, let url = URL(string: preview),
-           !excludingURLs.contains(url.absoluteString) {
+        if Task.isCancelled { return nil }
+        let storefront = store.config.appleStorefront
+        let appleClient = self.appleCatalog
+        if let previewRes = await Self.withBudget(seconds: 2.0, operation: {
+            guard let itunesMatches = try? await appleClient.searchTracks(keyword: query, country: storefront, limit: 5),
+                  let best = Self.pickBestMatch(for: track, in: itunesMatches),
+                  let preview = best.previewURL, let url = URL(string: preview),
+                  !excludingURLs.contains(url.absoluteString) else {
+                return nil
+            }
             return MusicStreamResolution(url: url, qualityLabel: "试听", sourceLabel: "Apple 试听", isTrial: true)
+        }) {
+            return previewRes
         }
         return nil
     }
 
-    private func resolveRememberedTrack(
+    nonisolated private static func resolveRememberedTrack(
         _ matched: MusicTrack,
         quality: MusicAudioQuality,
         plan: MusicSourceFilter.RoutingPlan,
+        plugins: [MusicPluginRecord],
+        netease: NeteaseMusicClient,
+        pluginRuntime: MusicPluginRuntime,
         excludingURLs: Set<String>
     ) async -> MusicStreamResolution? {
         if matched.sourceKind == .netease {
@@ -2236,7 +2448,7 @@ public final class MusicSourceRouter {
         }
 
         if matched.sourceKind == .plugin,
-           let plugin = store.plugins.first(where: { $0.id == matched.pluginID || $0.name == matched.pluginID }) {
+           let plugin = plugins.first(where: { $0.id == matched.pluginID || $0.name == matched.pluginID }) {
             if !excludingURLs.isEmpty {
                 await pluginRuntime.invalidateCachedURL(for: matched, pluginID: plugin.id)
             }
@@ -2268,7 +2480,7 @@ public final class MusicSourceRouter {
         excludingURLs: Set<String>,
         runtime: MusicPluginRuntime
     ) async -> MusicStreamResolution? {
-        for cand in ranked.prefix(3) {
+        for cand in ranked.prefix(2) {
             if Task.isCancelled { return nil }
             if !excludingURLs.isEmpty {
                 await runtime.invalidateCachedURL(for: cand, pluginID: plugin.id)

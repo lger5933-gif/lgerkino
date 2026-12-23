@@ -292,22 +292,48 @@ public actor EmbeddedCatPawRuntime {
     private var cachedBundleByURL: [String: CachedBundleFiles] = [:]
     private var lastWebsiteURLByBundle: [String: URL] = [:]
     private var mostRecentBundleURL: URL?
+    private var localHostCooldownUntil: Date?
+    private var consecutiveLocalFailures: Int = 0
 
     private let session: URLSession
     private let downloadSession: URLSession
 
     public init() {
         let localCfg = URLSessionConfiguration.ephemeral
-        localCfg.timeoutIntervalForRequest = 30
-        localCfg.timeoutIntervalForResource = 45
+        localCfg.timeoutIntervalForRequest = 8
+        localCfg.timeoutIntervalForResource = 12
+        localCfg.waitsForConnectivity = false
         localCfg.httpMaximumConnectionsPerHost = 12
         self.session = URLSession(configuration: localCfg)
 
         let dlCfg = URLSessionConfiguration.default
-        dlCfg.timeoutIntervalForRequest = 25
-        dlCfg.timeoutIntervalForResource = 75
+        dlCfg.timeoutIntervalForRequest = 15
+        dlCfg.timeoutIntervalForResource = 40
         dlCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         self.downloadSession = URLSession(configuration: dlCfg)
+    }
+
+    private func ensureLocalHostAvailable() throws {
+        if let until = localHostCooldownUntil, until > Date() {
+            throw EmbeddedCatPawError.runtimeUnavailable("猫源本地服务暂不可达，已快速降级（稍后自动重试）")
+        }
+    }
+
+    private func recordLocalHostSuccess() {
+        consecutiveLocalFailures = 0
+        localHostCooldownUntil = nil
+    }
+
+    private func recordLocalHostFailure(hard: Bool) {
+        if hard {
+            consecutiveLocalFailures = 2
+            localHostCooldownUntil = Date().addingTimeInterval(8.0)
+        } else {
+            consecutiveLocalFailures += 1
+            if consecutiveLocalFailures >= 2 {
+                localHostCooldownUntil = Date().addingTimeInterval(8.0)
+            }
+        }
     }
 
     public static var isFrameworkPresent: Bool {
@@ -365,6 +391,10 @@ public actor EmbeddedCatPawRuntime {
         subscription: SubscriptionItem,
         forceRedownload: Bool = false
     ) async throws -> SubscriptionRefreshResult {
+        if forceRedownload {
+            localHostCooldownUntil = nil
+            consecutiveLocalFailures = 0
+        }
         let (cached, didRedownload) = try await ensureBundleDownloaded(from: subscriptionURL, forceRedownload: forceRedownload)
         mostRecentBundleURL = subscriptionURL
 
@@ -379,7 +409,7 @@ public actor EmbeddedCatPawRuntime {
             "bundlePath": cached.bundlePath,
             "configPath": cached.configPath ?? "",
             "reload": didRedownload
-        ])
+        ], timeout: 12)
 
         if let port = response["port"] as? Int, port > 0 {
             workerPortByBundleKey[cached.bundleKey] = port
@@ -401,14 +431,16 @@ public actor EmbeddedCatPawRuntime {
     }
 
     /// Direct zero-hop HTTP call straight to the bundle Worker's Fastify server (`http://127.0.0.1:<port>`).
-    /// Automatic per-spider `/init` is handled in-process inside `worker.mjs` so only 1 HTTP round-trip is needed.
+    /// Tight local worker timeout (default 8s) with fast-fail degradation when the loopback worker is unreachable.
     public func spiderCall(
         bundleURL: URL,
         route: String,
         method: String,
         body: [String: Any],
-        timeout: TimeInterval = 25
+        timeout: TimeInterval = 8
     ) async throws -> SpiderCallOutput {
+        try ensureLocalHostAvailable()
+        let effectiveTimeout = min(max(2.0, timeout), 12.0)
         let (cached, _) = try await ensureBundleDownloaded(from: bundleURL, forceRedownload: false)
         mostRecentBundleURL = bundleURL
         let cleanRoute = route.hasPrefix("/") ? route : "/\(route)"
@@ -416,12 +448,14 @@ public actor EmbeddedCatPawRuntime {
 
         let port = try await ensureWorkerPort(for: cached, bundleURL: bundleURL)
         do {
-            return try await performDirectWorkerPost(
+            let out = try await performDirectWorkerPost(
                 port: port,
                 path: "\(cleanRoute)/\(method)",
                 body: payloadData,
-                timeout: timeout
+                timeout: effectiveTimeout
             )
+            recordLocalHostSuccess()
+            return out
         } catch let urlErr as URLError where urlErr.code == .cannotConnectToHost || urlErr.code == .networkConnectionLost || urlErr.code == .cannotFindHost {
             // iOS reclaimed listening sockets while backgrounded: relisten and retry once on the new direct port
             workerPortByBundleKey.removeValue(forKey: cached.bundleKey)
@@ -429,13 +463,23 @@ public actor EmbeddedCatPawRuntime {
             if let staleControl = control {
                 _ = try? await triggerRelisten(after: staleControl)
             }
-            let freshPort = try await ensureWorkerPort(for: cached, bundleURL: bundleURL)
-            return try await performDirectWorkerPost(
-                port: freshPort,
-                path: "\(cleanRoute)/\(method)",
-                body: payloadData,
-                timeout: timeout
-            )
+            do {
+                let freshPort = try await ensureWorkerPort(for: cached, bundleURL: bundleURL)
+                let out = try await performDirectWorkerPost(
+                    port: freshPort,
+                    path: "\(cleanRoute)/\(method)",
+                    body: payloadData,
+                    timeout: min(effectiveTimeout, 6.0)
+                )
+                recordLocalHostSuccess()
+                return out
+            } catch {
+                recordLocalHostFailure(hard: true)
+                throw error
+            }
+        } catch let urlErr as URLError where urlErr.code == .timedOut {
+            recordLocalHostFailure(hard: false)
+            throw urlErr
         }
     }
 
@@ -685,26 +729,42 @@ public actor EmbeddedCatPawRuntime {
 
     // MARK: - Control Channel & NodeMobile Launch / Socket Recovery
 
-    private func sendControlCall(_ payload: [String: Any]) async throws -> [String: Any] {
-        let activeControl = try await ensureNodeStarted()
+    private func sendControlCall(_ payload: [String: Any], timeout: TimeInterval = 8) async throws -> [String: Any] {
+        try ensureLocalHostAvailable()
+        let activeControl: ControlFilePayload
+        do {
+            activeControl = try await ensureNodeStarted()
+        } catch {
+            recordLocalHostFailure(hard: true)
+            throw error
+        }
         let bodyData = try JSONSerialization.data(withJSONObject: payload)
 
         do {
-            return try await performHTTPControlPost(body: bodyData, control: activeControl)
+            let res = try await performHTTPControlPost(body: bodyData, control: activeControl, timeout: timeout)
+            recordLocalHostSuccess()
+            return res
         } catch let urlErr as URLError where urlErr.code == .cannotConnectToHost || urlErr.code == .networkConnectionLost || urlErr.code == .timedOut {
             // iOS reclaims listening sockets when the app is suspended; trigger Node to re-bind on fresh ports
-            let freshControl = try await triggerRelisten(after: activeControl)
-            return try await performHTTPControlPost(body: bodyData, control: freshControl)
+            do {
+                let freshControl = try await triggerRelisten(after: activeControl)
+                let res = try await performHTTPControlPost(body: bodyData, control: freshControl, timeout: min(timeout, 6))
+                recordLocalHostSuccess()
+                return res
+            } catch {
+                recordLocalHostFailure(hard: true)
+                throw error
+            }
         }
     }
 
-    private func performHTTPControlPost(body: Data, control: ControlFilePayload) async throws -> [String: Any] {
+    private func performHTTPControlPost(body: Data, control: ControlFilePayload, timeout: TimeInterval = 8) async throws -> [String: Any] {
         guard let port = control.port, let token = control.token,
               let url = URL(string: "http://127.0.0.1:\(port)/call") else {
             throw EmbeddedCatPawError.runtimeUnavailable(control.error ?? "Node 控制服务未就绪")
         }
 
-        var req = URLRequest(url: url, timeoutInterval: 45)
+        var req = URLRequest(url: url, timeoutInterval: max(2.0, timeout))
         req.httpMethod = "POST"
         req.setValue(token, forHTTPHeaderField: "x-lgerkino-token")
         req.setValue("application/json", forHTTPHeaderField: "content-type")
@@ -774,7 +834,7 @@ public actor EmbeddedCatPawRuntime {
             try? handle.close()
         }
 
-        let deadline = Date().addingTimeInterval(6.0)
+        let deadline = Date().addingTimeInterval(3.5)
         while Date() < deadline {
             try await Task.sleep(nanoseconds: 80_000_000)
             if let data = try? Data(contentsOf: controlFileURL),
@@ -836,7 +896,7 @@ public actor EmbeddedCatPawRuntime {
         nodeThread.stackSize = 2 * 1024 * 1024
         nodeThread.start()
 
-        let deadline = Date().addingTimeInterval(30.0)
+        let deadline = Date().addingTimeInterval(12.0)
         while Date() < deadline {
             if let data = try? Data(contentsOf: ctrlURL),
                let parsed = try? JSONDecoder().decode(ControlFilePayload.self, from: data) {
@@ -850,7 +910,7 @@ public actor EmbeddedCatPawRuntime {
             try await Task.sleep(nanoseconds: 100_000_000)
         }
 
-        throw EmbeddedCatPawError.runtimeUnavailable("内置 Node 运行时启动超时（30s）")
+        throw EmbeddedCatPawError.runtimeUnavailable("内置 Node 运行时启动超时（12s）")
         #else
         throw EmbeddedCatPawError.runtimeUnavailable("当前平台不支持 NodeMobile")
         #endif

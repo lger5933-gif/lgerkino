@@ -51,6 +51,8 @@ struct VodDetailView: View {
     @State private var catPawWebsiteURL: IdentifiedURL?
     @State private var didTrackDetailPush: Bool = false
     @State private var favoritePop: Bool = false
+    @State private var tmdbTask: Task<Void, Never>?
+    @State private var discoverTask: Task<Void, Never>?
     @Namespace private var routeNamespace
 
     init(
@@ -105,8 +107,14 @@ struct VodDetailView: View {
     }
 
     private var episodeColumns: [GridItem] {
-        let count = horizontalSizeClass == .regular ? 6 : 4
-        return Array(repeating: GridItem(.flexible(), spacing: 9), count: count)
+        if horizontalSizeClass == .regular {
+            return [GridItem(.adaptive(minimum: 102, maximum: 148), spacing: 9)]
+        }
+        return Array(repeating: GridItem(.flexible(), spacing: 9), count: 4)
+    }
+
+    private var tmdbStillGridColumns: [GridItem] {
+        [GridItem(.adaptive(minimum: 236, maximum: 268), spacing: 14)]
     }
 
     var body: some View {
@@ -118,22 +126,48 @@ struct VodDetailView: View {
                     heroHeader
 
                     VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
-                        primaryActionRow
-                        multiSourceSwitcherSection
-                        routesAndEpisodesSection
-                        if let people = tmdbMetadata?.cast, !people.isEmpty {
-                            KinoPeopleCarouselSection(title: "演员", people: people)
+                        if horizontalSizeClass == .regular {
+                            HStack(alignment: .top, spacing: 24) {
+                                VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
+                                    multiSourceSwitcherSection
+                                    routesAndEpisodesSection
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                                VStack(alignment: .leading, spacing: KinoTheme.Spacing.md) {
+                                    synopsisCard
+                                    if let metadata = tmdbMetadata {
+                                        KinoStudioCardsSection(
+                                            networks: metadata.networks,
+                                            productionCompanies: metadata.productionCompanies
+                                        )
+                                        KinoGenreChipsSection(genres: metadata.genres)
+                                    }
+                                }
+                                .frame(width: 316, alignment: .leading)
+                            }
+
+                            if let people = tmdbMetadata?.cast, !people.isEmpty {
+                                KinoPeopleCarouselSection(title: "演员", people: people)
+                            }
+                        } else {
+                            primaryActionRow
+                            multiSourceSwitcherSection
+                            routesAndEpisodesSection
+                            if let people = tmdbMetadata?.cast, !people.isEmpty {
+                                KinoPeopleCarouselSection(title: "演员", people: people)
+                            }
+                            if let metadata = tmdbMetadata {
+                                KinoStudioCardsSection(
+                                    networks: metadata.networks,
+                                    productionCompanies: metadata.productionCompanies
+                                )
+                                KinoGenreChipsSection(genres: metadata.genres)
+                            }
+                            synopsisCard
                         }
-                        if let metadata = tmdbMetadata {
-                            KinoStudioCardsSection(
-                                networks: metadata.networks,
-                                productionCompanies: metadata.productionCompanies
-                            )
-                            KinoGenreChipsSection(genres: metadata.genres)
-                        }
-                        synopsisCard
                     }
-                    .frame(maxWidth: 1080, alignment: .leading)
+                    .frame(maxWidth: 1160, alignment: .leading)
                     .padding(.horizontal, horizontalSizeClass == .regular ? 28 : 16)
                     .padding(.bottom, 48)
                     .frame(maxWidth: .infinity)
@@ -192,7 +226,7 @@ struct VodDetailView: View {
             await loadDetail(forceRefresh: false)
         }
         .task(id: "discover::\(item.id)") {
-            await discoverAlternativeSources(forceRefresh: false)
+            startDiscoverAlternativeSources(forceRefresh: false)
         }
         .onAppear {
             if !didTrackDetailPush {
@@ -201,6 +235,11 @@ struct VodDetailView: View {
             }
         }
         .onDisappear {
+            tmdbTask?.cancel()
+            tmdbTask = nil
+            discoverTask?.cancel()
+            discoverTask = nil
+            isDiscoveringSources = false
             if didTrackDetailPush {
                 didTrackDetailPush = false
                 container.popDetailView()
@@ -227,7 +266,7 @@ struct VodDetailView: View {
             // Pre-downsampled GPU-rasterized atmospheric poster backdrop seamlessly melting into canvas
             KinoAmbientArtwork(urlString: activePic, blurRadius: 22, opacity: 0.65)
                 .frame(maxWidth: .infinity)
-                .frame(height: horizontalSizeClass == .regular ? 344 : 306)
+                .frame(height: horizontalSizeClass == .regular ? 364 : 306)
 
             LinearGradient(
                 stops: [
@@ -241,11 +280,11 @@ struct VodDetailView: View {
             )
             .allowsHitTesting(false)
 
-            HStack(alignment: .bottom, spacing: 16) {
+            HStack(alignment: .bottom, spacing: horizontalSizeClass == .regular ? 24 : 16) {
                 KinoPosterImage(urlString: activePic, cornerRadius: 12, maxPixelSize: 520)
                     .frame(
-                        width: horizontalSizeClass == .regular ? 132 : 106,
-                        height: horizontalSizeClass == .regular ? 194 : 156
+                        width: horizontalSizeClass == .regular ? 148 : 106,
+                        height: horizontalSizeClass == .regular ? 218 : 156
                     )
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -257,7 +296,7 @@ struct VodDetailView: View {
                     }
 
                     Text(activeName)
-                        .font(.system(size: horizontalSizeClass == .regular ? 26 : 21, weight: .bold))
+                        .font(.system(size: horizontalSizeClass == .regular ? 28 : 21, weight: .bold))
                         .tracking(-0.2)
                         .foregroundStyle(KinoTheme.Palette.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -282,15 +321,21 @@ struct VodDetailView: View {
                             .foregroundStyle(KinoTheme.Palette.textTertiary)
                             .lineLimit(2)
                     }
+
+                    if horizontalSizeClass == .regular {
+                        primaryActionRow
+                            .frame(maxWidth: 520, alignment: .leading)
+                            .padding(.top, 6)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: 1080, alignment: .leading)
+            .frame(maxWidth: 1160, alignment: .leading)
             .padding(.horizontal, hPad)
-            .padding(.bottom, 10)
+            .padding(.bottom, 12)
             .frame(maxWidth: .infinity)
         }
-        .frame(height: horizontalSizeClass == .regular ? 344 : 306, alignment: .bottom)
+        .frame(height: horizontalSizeClass == .regular ? 364 : 306, alignment: .bottom)
     }
 
     // MARK: - Primary Action Bar
@@ -447,7 +492,7 @@ struct VodDetailView: View {
                     if !isDiscoveringSources {
                         Button {
                             KinoHaptics.shared.tap()
-                            Task { await discoverAlternativeSources(forceRefresh: true) }
+                            startDiscoverAlternativeSources(forceRefresh: true)
                         } label: {
                             Image(systemName: "arrow.clockwise")
                                 .font(.system(size: 12, weight: .semibold))
@@ -735,8 +780,8 @@ struct VodDetailView: View {
             }
 
             if !tmdbEpisodes.isEmpty && showsTMDBStills && route.episodes.count > 1 {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: 12) {
+                if horizontalSizeClass == .regular {
+                    LazyVGrid(columns: tmdbStillGridColumns, alignment: .leading, spacing: 14) {
                         ForEach(slice) { ep in
                             let info = episodeMetadata(for: ep)
                             KinoEpisodeStillCard(
@@ -749,6 +794,25 @@ struct VodDetailView: View {
                                 progress: episodeProgress(for: ep)
                             ) {
                                 startPlayback(routeIndex: selectedRouteIndex, episodeIndex: ep.index)
+                            }
+                        }
+                    }
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(alignment: .top, spacing: 12) {
+                            ForEach(slice) { ep in
+                                let info = episodeMetadata(for: ep)
+                                KinoEpisodeStillCard(
+                                    index: ep.index,
+                                    title: info?.name ?? KinoEpisodeTitle.clean(ep.name),
+                                    overview: info?.overview ?? "",
+                                    stillURL: info?.stillURL,
+                                    fallbackURL: detail?.vodPic ?? currentItem.vodPic,
+                                    durationText: info?.runtimeMinutes.map { "\($0) 分钟" },
+                                    progress: episodeProgress(for: ep)
+                                ) {
+                                    startPlayback(routeIndex: selectedRouteIndex, episodeIndex: ep.index)
+                                }
                             }
                         }
                     }
@@ -826,27 +890,42 @@ struct VodDetailView: View {
 
     // MARK: - Detail Loading, Cross-Source Discovery & Stream Resolution
 
+    private func startDiscoverAlternativeSources(forceRefresh: Bool) {
+        discoverTask?.cancel()
+        discoverTask = Task {
+            await discoverAlternativeSources(forceRefresh: forceRefresh)
+        }
+    }
+
     private func discoverAlternativeSources(forceRefresh: Bool) async {
         let allSites = container.store.mergedSites(includeHidden: false)
         guard allSites.count > 1 else { return }
         isDiscoveringSources = true
+        defer { isDiscoveringSources = false }
         let results = await container.vodSourceAggregator.discoverSources(
             for: item,
             initialAlternatives: initialAlternatives,
             allSites: allSites,
             excludedSourceIds: container.searchAggregator.excludedSourceIds,
-            forceRefresh: forceRefresh
+            forceRefresh: forceRefresh,
+            maxSites: 10,
+            perSiteTimeoutSeconds: 3.5,
+            totalBudgetSeconds: 5.5,
+            earlyStopMatchCount: 6
         ) { partial in
+            guard !Task.isCancelled else { return }
             withAnimation(KinoTheme.Motion.standard) {
                 matchedSources = partial
             }
         }
+        guard !Task.isCancelled else { return }
         matchedSources = results
-        isDiscoveringSources = false
     }
 
     private func loadDetail(forceRefresh: Bool) async {
         let targetItem = currentItem
+        tmdbTask?.cancel()
+        tmdbTask = nil
         guard let site = container.store.site(for: targetItem.siteId) ?? container.activeSite else {
             isLoadingDetail = false
             detailError = "未找到对应站点（\(targetItem.siteName)）"
@@ -863,10 +942,9 @@ struct VodDetailView: View {
                 fallbackItem: targetItem,
                 forceRefresh: forceRefresh
             )
-            guard currentItem.id == targetItem.id else { return }
+            guard !Task.isCancelled, currentItem.id == targetItem.id else { return }
             detail = fetched
             isLoadingDetail = false
-            await loadTMDBMetadata(for: fetched, target: targetItem)
 
             if let hist = container.store.historyItem(for: targetItem.id) {
                 if fetched.routes.indices.contains(hist.routeIndex) {
@@ -875,6 +953,12 @@ struct VodDetailView: View {
                     selectedRouteIndex = idx
                 }
             }
+
+            // Async non-blocking TMDB metadata & episode stills backfill (never delays detail render or playback).
+            tmdbTask = Task {
+                await loadTMDBMetadata(for: fetched, target: targetItem)
+            }
+
             if let initialEpisodeIndex,
                !fetched.routes.isEmpty,
                fetched.routes[0].episodes.indices.contains(initialEpisodeIndex) {
@@ -882,13 +966,14 @@ struct VodDetailView: View {
                 startPlayback(routeIndex: 0, episodeIndex: initialEpisodeIndex)
             }
         } catch {
-            guard currentItem.id == targetItem.id else { return }
+            guard !Task.isCancelled, currentItem.id == targetItem.id else { return }
             isLoadingDetail = false
             detailError = error.localizedDescription
         }
     }
 
     private func loadTMDBMetadata(for fetched: VodDetail, target: VodItem) async {
+        guard !Task.isCancelled else { return }
         guard !container.tmdbToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             tmdbMetadata = nil
             tmdbEpisodes = []
@@ -919,7 +1004,7 @@ struct VodDetailView: View {
         ) else {
             return
         }
-        guard currentItem.id == target.id else { return }
+        guard !Task.isCancelled, currentItem.id == target.id else { return }
         tmdbMetadata = metadata
 
         let parts = metadata.itemId.split(separator: ":")
@@ -929,13 +1014,15 @@ struct VodDetailView: View {
             tmdbEpisodes = []
             return
         }
-        tmdbEpisodes = (try? await TMDBMetadataClient.fetchSeasonEpisodes(
+        let episodes = (try? await TMDBMetadataClient.fetchSeasonEpisodes(
             tmdbId: tmdbId,
             seasonNumber: 1,
             token: container.tmdbToken,
             baseURL: container.tmdbCustomBaseURL.isEmpty ? nil : container.tmdbCustomBaseURL,
             imageBaseURL: container.tmdbCustomImageBaseURL.isEmpty ? nil : container.tmdbCustomImageBaseURL
         )) ?? []
+        guard !Task.isCancelled, currentItem.id == target.id else { return }
+        tmdbEpisodes = episodes
     }
 
     private func playPrimaryAction() {

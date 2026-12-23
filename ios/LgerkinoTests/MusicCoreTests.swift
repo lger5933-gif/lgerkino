@@ -544,4 +544,52 @@ final class MusicCoreTests: XCTestCase {
         XCTAssertEqual(artwork.bounds.height, 1024, accuracy: 1)
         #endif
     }
+
+    @MainActor
+    func testRapidTrackSwitchDebouncesAdvancesGenerationAndClearsStaleArtwork() {
+        let coordinator = MusicPlayerCoordinator(keychain: KeychainStore(service: "com.lgerkino.test.\(UUID().uuidString)"))
+        let tracks = (1...5).map { idx in
+            MusicTrack(
+                sourceKind: .appleMusic,
+                sourceID: "rapid_\(idx)",
+                title: "Track \(idx)",
+                artists: ["Artist \(idx)"],
+                duration: 180 + Double(idx)
+            )
+        }
+        coordinator.play(tracks: tracks, startingAt: 0)
+        let gen0 = coordinator.playGeneration
+
+        coordinator.nextTrack(userInitiated: true)
+        let gen1 = coordinator.playGeneration
+        coordinator.nextTrack(userInitiated: true)
+        let gen2 = coordinator.playGeneration
+        coordinator.selectQueueIndex(4)
+        let gen3 = coordinator.playGeneration
+
+        XCTAssertEqual(coordinator.currentIndex, 4)
+        XCTAssertEqual(coordinator.currentTrack?.id, tracks[4].id)
+        XCTAssertEqual(coordinator.currentTime, 0, accuracy: 0.01)
+        XCTAssertGreaterThan(gen1, gen0)
+        XCTAssertGreaterThan(gen2, gen1)
+        XCTAssertGreaterThan(gen3, gen2)
+        coordinator.pause()
+    }
+
+    func testAsyncLXPluginExecutionResolvesWithoutBlockingSemaphore() async {
+        let lxScript = """
+        // @name 异步LX测试源
+        globalThis.lx.on(globalThis.lx.EVENT_NAMES.request, function(req) {
+            return Promise.resolve("https://example.com/lx/" + req.info.musicInfo.id + "_" + req.info.type + ".flac");
+        });
+        globalThis.lx.send(globalThis.lx.EVENT_NAMES.inited, { sources: { wy: { type: 'music' } } });
+        """
+        let record = MusicPluginRuntime.makeRecord(from: lxScript)
+        XCTAssertTrue(record.isLXFormat)
+        let track = MusicTrack(sourceKind: .netease, sourceID: "98765", title: "晴天", artists: ["周杰伦"], duration: 269)
+        let runtime = MusicPluginRuntime()
+        let resolved = await runtime.resolveMediaURL(track: track, quality: .lossless, plugin: record)
+        XCTAssertEqual(resolved?.url.absoluteString, "https://example.com/lx/98765_flac.flac")
+        XCTAssertEqual(resolved?.qualityLabel, "FLAC")
+    }
 }

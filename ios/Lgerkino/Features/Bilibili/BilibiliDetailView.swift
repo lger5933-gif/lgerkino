@@ -31,11 +31,20 @@ struct BilibiliDetailView: View {
     let initialTarget: BiliDetailTarget
     let onBack: (() -> Void)?
 
+    private struct BiliPlayingPartIdentity: Equatable {
+        let bvid: String
+        let cid: Int64
+        let epId: Int64?
+    }
+
     @State private var currentTarget: BiliDetailTarget
     @State private var detail: BiliVideoDetail?
     @State private var actionState = BiliUserActionState()
     @State private var relatedVideos: [BiliVideoCard] = []
     @State private var selectedPartIndex: Int = 0
+    @State private var playingPartIdentity: BiliPlayingPartIdentity?
+    @State private var episodeScrollTrigger: Int = 0
+    @State private var wasPresentingFullScreenPlayer: Bool = false
     @State private var preferredQn: Int = 120 // 4K -> auto-negotiates highest permitted
     @State private var isLoading = true
     @State private var isResolvingPlay = false
@@ -107,6 +116,50 @@ struct BilibiliDetailView: View {
         return activeCollection[selectedPartIndex]
     }
 
+    private func activePlayingIdentity(for detail: BiliVideoDetail) -> BiliPlayingPartIdentity {
+        if let identity = playingPartIdentity {
+            return identity
+        }
+        if let sel = selectedPart {
+            return BiliPlayingPartIdentity(bvid: sel.bvid, cid: sel.cid, epId: sel.epId)
+        }
+        return BiliPlayingPartIdentity(bvid: detail.bvid, cid: detail.cid, epId: nil)
+    }
+
+    private func isCurrentPlayingPart(_ part: BiliVideoPart, in detail: BiliVideoDetail, isSeasonList: Bool) -> Bool {
+        let active = activePlayingIdentity(for: detail)
+        if let activeEp = active.epId, activeEp > 0, let partEp = part.epId, partEp > 0 {
+            return activeEp == partEp
+        }
+        if !active.bvid.isEmpty && !part.bvid.isEmpty {
+            guard active.bvid == part.bvid else { return false }
+            if isSeasonList && detail.hasMultiParts && !detail.isBangumi {
+                return true
+            }
+            if active.cid > 0 && part.cid > 0 {
+                return active.cid == part.cid
+            }
+            return true
+        }
+        if active.cid > 0 && part.cid > 0 {
+            return active.cid == part.cid
+        }
+        return false
+    }
+
+    private func currentPartID(in parts: [BiliVideoPart], detail: BiliVideoDetail, isSeasonList: Bool) -> String? {
+        parts.first(where: { isCurrentPlayingPart($0, in: detail, isSeasonList: isSeasonList) })?.id
+    }
+
+    private func syncPlayingIdentity(to part: BiliVideoPart?, detail: BiliVideoDetail) {
+        if let part {
+            playingPartIdentity = BiliPlayingPartIdentity(bvid: part.bvid, cid: part.cid, epId: part.epId)
+        } else {
+            playingPartIdentity = BiliPlayingPartIdentity(bvid: detail.bvid, cid: detail.cid, epId: nil)
+        }
+        episodeScrollTrigger &+= 1
+    }
+
     var body: some View {
         ZStack(alignment: .top) {
             canvasColor
@@ -120,10 +173,10 @@ struct BilibiliDetailView: View {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
                         if horizontalSizeClass == .regular, !isLoading, errorMessage == nil, let detail {
-                            HStack(alignment: .top, spacing: 20) {
+                            HStack(alignment: .top, spacing: 24) {
                                 inlinePlayerOrHeroSection
-                                    .frame(maxWidth: 520)
-                                VStack(alignment: .leading, spacing: 12) {
+                                    .frame(maxWidth: 560)
+                                VStack(alignment: .leading, spacing: 14) {
                                     titleAndOwnerCard(detail)
                                     interactionBar(detail)
                                     qualityPreferenceBar
@@ -171,16 +224,26 @@ struct BilibiliDetailView: View {
                             if detail.hasSeasonEpisodes {
                                 seasonEpisodesSection(detail)
                             }
-                            commentsPreviewCard(detail)
-                            if !detail.desc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                descriptionCard(detail.desc)
+                            let cleanDesc = detail.desc.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if horizontalSizeClass == .regular && !cleanDesc.isEmpty {
+                                HStack(alignment: .top, spacing: 16) {
+                                    commentsPreviewCard(detail)
+                                        .frame(maxWidth: .infinity)
+                                    descriptionCard(detail.desc)
+                                        .frame(maxWidth: .infinity)
+                                }
+                            } else {
+                                commentsPreviewCard(detail)
+                                if !cleanDesc.isEmpty {
+                                    descriptionCard(detail.desc)
+                                }
                             }
                             if !relatedVideos.isEmpty {
                                 relatedVideosSection
                             }
                         }
                     }
-                    .frame(maxWidth: 1080, alignment: .leading)
+                    .frame(maxWidth: 1160, alignment: .leading)
                     .padding(.horizontal, horizontalSizeClass == .regular ? 28 : 16)
                     .padding(.top, 8)
                     .padding(.bottom, 44)
@@ -240,10 +303,24 @@ struct BilibiliDetailView: View {
         .task(id: currentTarget.id) {
             await loadTarget(currentTarget)
         }
+        .onChange(of: container.activePlaybackRequest?.id) { newReqID in
+            if newReqID != nil {
+                if let biliCtx = container.activePlaybackRequest?.bilibiliContext {
+                    wasPresentingFullScreenPlayer = true
+                    playingPartIdentity = BiliPlayingPartIdentity(bvid: biliCtx.bvid, cid: biliCtx.cid, epId: biliCtx.epId)
+                }
+            } else if wasPresentingFullScreenPlayer {
+                wasPresentingFullScreenPlayer = false
+                episodeScrollTrigger &+= 1
+            }
+        }
         .onAppear {
             if !didTrackDetailPush {
                 didTrackDetailPush = true
                 container.pushDetailView()
+            }
+            if detail != nil {
+                episodeScrollTrigger &+= 1
             }
         }
         .onDisappear {
@@ -763,54 +840,149 @@ struct BilibiliDetailView: View {
 
     // MARK: - 分P 选集（多段视频独立选择）
 
+    private func playingBadgePill() -> some View {
+        HStack(spacing: 4) {
+            KinoPlayingWaveView(height: 8.5)
+            Text("播放中")
+                .font(.system(size: 9.5, weight: .bold))
+        }
+        .foregroundStyle(Color(hex: 0x0B0C10))
+        .padding(.horizontal, 6.5)
+        .padding(.vertical, 2.5)
+        .background(KinoTheme.Palette.amberButtonGradient, in: Capsule(style: .continuous))
+    }
+
+    private func scrollToActivePart(
+        proxy: ScrollViewProxy,
+        parts: [BiliVideoPart],
+        detail: BiliVideoDetail,
+        isSeasonList: Bool,
+        animated: Bool
+    ) {
+        guard let targetID = currentPartID(in: parts, detail: detail, isSeasonList: isSeasonList) else { return }
+        DispatchQueue.main.async {
+            if animated {
+                withAnimation(.easeInOut(duration: 0.28)) {
+                    proxy.scrollTo(targetID, anchor: .center)
+                }
+            } else {
+                proxy.scrollTo(targetID, anchor: .center)
+            }
+        }
+    }
+
+    private var regularEpisodeGridColumns: [GridItem] {
+        [GridItem(.adaptive(minimum: 185, maximum: 260), spacing: 10)]
+    }
+
+    private func episodePartCardLabel(
+        indexLabel: String,
+        part: BiliVideoPart,
+        isSelected: Bool,
+        fillWidth: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(indexLabel)
+                    .font(KinoTheme.Typography.telemetry)
+                    .foregroundStyle(isSelected ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textTertiary)
+                if isSelected {
+                    playingBadgePill()
+                } else if let badge = part.badge, !badge.isEmpty {
+                    Text(badge)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(KinoTheme.Palette.amberBright)
+                }
+                Spacer(minLength: 4)
+                if part.durationSeconds > 0 {
+                    Text(PlayerTimeFormatter.format(TimeInterval(part.durationSeconds)))
+                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .foregroundStyle(KinoTheme.Palette.textTertiary)
+                }
+            }
+            Text(part.title)
+                .font(KinoTheme.Typography.metaMedium)
+                .foregroundStyle(isSelected ? KinoTheme.Palette.textPrimary : KinoTheme.Palette.textSecondary)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+        }
+        .frame(width: fillWidth ? nil : 168, alignment: .leading)
+        .frame(maxWidth: fillWidth ? .infinity : nil, alignment: .leading)
+        .padding(11)
+        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: isSelected ? 0.84 : 0.72, highlighted: isSelected)
+    }
+
     private func multiPartsSection(_ detail: BiliVideoDetail) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let isRegular = horizontalSizeClass == .regular
+        return VStack(alignment: .leading, spacing: 10) {
             KinoSectionHeader(detail.isBangumi ? "选集" : "分 P 选集", badge: "共 \(detail.parts.count) 段")
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(Array(detail.parts.enumerated()), id: \.element.id) { idx, part in
-                        let isSelected = idx == selectedPartIndex
-                        Button {
-                            KinoHaptics.shared.selection()
-                            selectedPartIndex = idx
-                            Task {
-                                if inlineSession.player != nil {
-                                    await startInlinePlayback(partIndex: idx)
-                                } else {
-                                    await launchPlayback(partIndex: idx)
-                                }
-                            }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack(spacing: 6) {
-                                    Text("P\(idx + 1)")
-                                        .font(KinoTheme.Typography.telemetry)
-                                        .foregroundStyle(isSelected ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textTertiary)
-                                    if let badge = part.badge, !badge.isEmpty {
-                                        Text(badge)
-                                            .font(.system(size: 9.5, weight: .semibold))
-                                            .foregroundStyle(KinoTheme.Palette.amberBright)
+            ScrollViewReader { proxy in
+                Group {
+                    if isRegular {
+                        let grid = LazyVGrid(columns: regularEpisodeGridColumns, spacing: 10) {
+                            ForEach(Array(detail.parts.enumerated()), id: \.element.id) { idx, part in
+                                let isSelected = isCurrentPlayingPart(part, in: detail, isSeasonList: false)
+                                Button {
+                                    KinoHaptics.shared.selection()
+                                    selectedPartIndex = idx
+                                    syncPlayingIdentity(to: part, detail: detail)
+                                    Task {
+                                        if inlineSession.player != nil {
+                                            await startInlinePlayback(partIndex: idx)
+                                        } else {
+                                            await launchPlayback(partIndex: idx)
+                                        }
                                     }
-                                    Spacer(minLength: 4)
-                                    if part.durationSeconds > 0 {
-                                        Text(PlayerTimeFormatter.format(TimeInterval(part.durationSeconds)))
-                                            .font(.system(size: 10, weight: .medium).monospacedDigit())
-                                            .foregroundStyle(KinoTheme.Palette.textTertiary)
-                                    }
+                                } label: {
+                                    episodePartCardLabel(indexLabel: "P\(idx + 1)", part: part, isSelected: isSelected, fillWidth: true)
                                 }
-                                Text(part.title)
-                                    .font(KinoTheme.Typography.metaMedium)
-                                    .foregroundStyle(isSelected ? KinoTheme.Palette.textPrimary : KinoTheme.Palette.textSecondary)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.leading)
+                                .buttonStyle(.plain)
+                                .id(part.id)
                             }
-                            .frame(width: 168, alignment: .leading)
-                            .padding(11)
-                            .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.72, highlighted: isSelected)
                         }
-                        .buttonStyle(.plain)
+                        if detail.parts.count > 12 {
+                            ScrollView(showsIndicators: true) {
+                                grid.padding(.vertical, 2)
+                            }
+                            .frame(maxHeight: 286)
+                        } else {
+                            grid
+                        }
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 10) {
+                                ForEach(Array(detail.parts.enumerated()), id: \.element.id) { idx, part in
+                                    let isSelected = isCurrentPlayingPart(part, in: detail, isSeasonList: false)
+                                    Button {
+                                        KinoHaptics.shared.selection()
+                                        selectedPartIndex = idx
+                                        syncPlayingIdentity(to: part, detail: detail)
+                                        Task {
+                                            if inlineSession.player != nil {
+                                                await startInlinePlayback(partIndex: idx)
+                                            } else {
+                                                await launchPlayback(partIndex: idx)
+                                            }
+                                        }
+                                    } label: {
+                                        episodePartCardLabel(indexLabel: "P\(idx + 1)", part: part, isSelected: isSelected, fillWidth: false)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .id(part.id)
+                                }
+                            }
+                        }
                     }
+                }
+                .onAppear {
+                    scrollToActivePart(proxy: proxy, parts: detail.parts, detail: detail, isSeasonList: false, animated: false)
+                }
+                .onChange(of: episodeScrollTrigger) { _ in
+                    scrollToActivePart(proxy: proxy, parts: detail.parts, detail: detail, isSeasonList: false, animated: true)
+                }
+                .onChange(of: detail.id) { _ in
+                    scrollToActivePart(proxy: proxy, parts: detail.parts, detail: detail, isSeasonList: false, animated: false)
                 }
             }
         }
@@ -819,64 +991,101 @@ struct BilibiliDetailView: View {
     // MARK: - 视频合集 / 番剧选集
 
     private func seasonEpisodesSection(_ detail: BiliVideoDetail) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let isRegular = horizontalSizeClass == .regular
+        return VStack(alignment: .leading, spacing: 10) {
             let sectionTitle = detail.isBangumi
                 ? "番剧选集"
                 : (detail.seasonTitle.map { "合集 · \($0)" } ?? "视频合集")
             KinoSectionHeader(sectionTitle, badge: "\(detail.seasonEpisodes.count) 集")
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(Array(detail.seasonEpisodes.enumerated()), id: \.element.id) { idx, part in
-                        let isSelected = detail.hasMultiParts
-                            ? (part.bvid == detail.bvid)
-                            : (idx == selectedPartIndex)
-                        Button {
-                            KinoHaptics.shared.selection()
-                            if !detail.isBangumi && !part.bvid.isEmpty && part.bvid != detail.bvid {
-                                // Switching to a different video in the UGC season reloads its full detail & its own 分P parts.
-                                inlineSession.teardown()
-                                currentTarget = .video(bvid: part.bvid, initialCard: nil)
-                            } else {
-                                selectedPartIndex = idx
-                                Task {
-                                    if inlineSession.player != nil {
-                                        await startInlinePlayback(partIndex: idx)
+            ScrollViewReader { proxy in
+                Group {
+                    if isRegular {
+                        let grid = LazyVGrid(columns: regularEpisodeGridColumns, spacing: 10) {
+                            ForEach(Array(detail.seasonEpisodes.enumerated()), id: \.element.id) { idx, part in
+                                let isSelected = isCurrentPlayingPart(part, in: detail, isSeasonList: true)
+                                Button {
+                                    KinoHaptics.shared.selection()
+                                    if !detail.isBangumi && !part.bvid.isEmpty && part.bvid != detail.bvid {
+                                        inlineSession.teardown()
+                                        syncPlayingIdentity(to: part, detail: detail)
+                                        currentTarget = .video(bvid: part.bvid, initialCard: nil)
                                     } else {
-                                        await launchPlayback(partIndex: idx)
+                                        selectedPartIndex = idx
+                                        syncPlayingIdentity(to: part, detail: detail)
+                                        Task {
+                                            if inlineSession.player != nil {
+                                                await startInlinePlayback(partIndex: idx)
+                                            } else {
+                                                await launchPlayback(partIndex: idx)
+                                            }
+                                        }
                                     }
+                                } label: {
+                                    episodePartCardLabel(
+                                        indexLabel: detail.isBangumi ? "第 \(idx + 1) 话" : "\(idx + 1)",
+                                        part: part,
+                                        isSelected: isSelected,
+                                        fillWidth: true
+                                    )
                                 }
+                                .buttonStyle(.plain)
+                                .id(part.id)
                             }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack(spacing: 6) {
-                                    Text(detail.isBangumi ? "第 \(idx + 1) 话" : "\(idx + 1)")
-                                        .font(KinoTheme.Typography.telemetry)
-                                        .foregroundStyle(isSelected ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textTertiary)
-                                    if let badge = part.badge, !badge.isEmpty {
-                                        Text(badge)
-                                            .font(.system(size: 9.5, weight: .semibold))
-                                            .foregroundStyle(KinoTheme.Palette.amberBright)
-                                    }
-                                    Spacer(minLength: 4)
-                                    if part.durationSeconds > 0 {
-                                        Text(PlayerTimeFormatter.format(TimeInterval(part.durationSeconds)))
-                                            .font(.system(size: 10, weight: .medium).monospacedDigit())
-                                            .foregroundStyle(KinoTheme.Palette.textTertiary)
-                                    }
-                                }
-                                Text(part.title)
-                                    .font(KinoTheme.Typography.metaMedium)
-                                    .foregroundStyle(isSelected ? KinoTheme.Palette.textPrimary : KinoTheme.Palette.textSecondary)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.leading)
-                            }
-                            .frame(width: 168, alignment: .leading)
-                            .padding(11)
-                            .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.72, highlighted: isSelected)
                         }
-                        .buttonStyle(.plain)
+                        if detail.seasonEpisodes.count > 12 {
+                            ScrollView(showsIndicators: true) {
+                                grid.padding(.vertical, 2)
+                            }
+                            .frame(maxHeight: 286)
+                        } else {
+                            grid
+                        }
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 10) {
+                                ForEach(Array(detail.seasonEpisodes.enumerated()), id: \.element.id) { idx, part in
+                                    let isSelected = isCurrentPlayingPart(part, in: detail, isSeasonList: true)
+                                    Button {
+                                        KinoHaptics.shared.selection()
+                                        if !detail.isBangumi && !part.bvid.isEmpty && part.bvid != detail.bvid {
+                                            inlineSession.teardown()
+                                            syncPlayingIdentity(to: part, detail: detail)
+                                            currentTarget = .video(bvid: part.bvid, initialCard: nil)
+                                        } else {
+                                            selectedPartIndex = idx
+                                            syncPlayingIdentity(to: part, detail: detail)
+                                            Task {
+                                                if inlineSession.player != nil {
+                                                    await startInlinePlayback(partIndex: idx)
+                                                } else {
+                                                    await launchPlayback(partIndex: idx)
+                                                }
+                                            }
+                                        }
+                                    } label: {
+                                        episodePartCardLabel(
+                                            indexLabel: detail.isBangumi ? "第 \(idx + 1) 话" : "\(idx + 1)",
+                                            part: part,
+                                            isSelected: isSelected,
+                                            fillWidth: false
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .id(part.id)
+                                }
+                            }
+                        }
                     }
+                }
+                .onAppear {
+                    scrollToActivePart(proxy: proxy, parts: detail.seasonEpisodes, detail: detail, isSeasonList: true, animated: false)
+                }
+                .onChange(of: episodeScrollTrigger) { _ in
+                    scrollToActivePart(proxy: proxy, parts: detail.seasonEpisodes, detail: detail, isSeasonList: true, animated: true)
+                }
+                .onChange(of: detail.id) { _ in
+                    scrollToActivePart(proxy: proxy, parts: detail.seasonEpisodes, detail: detail, isSeasonList: true, animated: false)
                 }
             }
         }
@@ -919,7 +1128,9 @@ struct BilibiliDetailView: View {
     private var relatedVideosSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             KinoSectionHeader("相关推荐", badge: "\(relatedVideos.count)")
-            let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: horizontalSizeClass == .regular ? 3 : 2)
+            let columns: [GridItem] = horizontalSizeClass == .regular
+                ? [GridItem(.adaptive(minimum: 220, maximum: 300), spacing: 14)]
+                : Array(repeating: GridItem(.flexible(), spacing: 12), count: 2)
             LazyVGrid(columns: columns, spacing: 12) {
                 ForEach(relatedVideos) { card in
                     Button {
@@ -959,6 +1170,10 @@ struct BilibiliDetailView: View {
 
             self.detail = loaded
             self.isLoading = false
+            let activePart = loaded.playableCollection.indices.contains(selectedPartIndex)
+                ? loaded.playableCollection[selectedPartIndex]
+                : loaded.parts.first
+            syncPlayingIdentity(to: activePart, detail: loaded)
 
             // Extract dynamic cover color for Screenshot 1 canvas
             Task {
@@ -996,6 +1211,7 @@ struct BilibiliDetailView: View {
         let targetPart = collection.indices.contains(partIndex)
             ? collection[partIndex]
             : BiliVideoPart(index: 0, bvid: detail.bvid, aid: detail.aid, cid: detail.cid, title: "正片", durationSeconds: detail.durationSeconds)
+        syncPlayingIdentity(to: targetPart, detail: detail)
 
         isResolvingPlay = true
         defer { isResolvingPlay = false }
@@ -1090,6 +1306,8 @@ struct BilibiliDetailView: View {
                 durationSeconds: detail.durationSeconds
             )
         }
+        selectedPartIndex = partIndex
+        syncPlayingIdentity(to: targetPart, detail: detail)
 
         isResolvingPlay = true
         defer { isResolvingPlay = false }

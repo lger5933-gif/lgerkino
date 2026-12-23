@@ -75,8 +75,11 @@ struct MusicPlayerView: View {
                     )
                     .transition(.opacity)
                 } else {
-                    PaperListeningCanvasBackground(palette: palette, ambientColor: ambientWashColor)
-                        .transition(.opacity)
+                    ZStack {
+                        PaperListeningCanvasBackground(palette: palette, ambientColor: ambientWashColor)
+                        musicAtmosphereImmersionLayer(size: geo.size)
+                    }
+                    .transition(.opacity)
                 }
 
                 Group {
@@ -218,20 +221,80 @@ struct MusicPlayerView: View {
             }
     }
 
+    // MARK: - Rich Cover-Tinted Atmosphere Immersion Layer
+
+    private func musicAtmosphereImmersionLayer(size: CGSize) -> some View {
+        let primaryPigment = Color(
+            red: fluidMeshColors.c0.r,
+            green: fluidMeshColors.c0.g,
+            blue: fluidMeshColors.c0.b
+        )
+        let secondaryPigment = Color(
+            red: fluidMeshColors.c1.r,
+            green: fluidMeshColors.c1.g,
+            blue: fluidMeshColors.c1.b
+        )
+        let radius = max(size.width, size.height) * 0.72
+
+        return ZStack {
+            RadialGradient(
+                stops: [
+                    .init(color: primaryPigment.opacity(palette.isDark ? 0.34 : 0.24), location: 0.0),
+                    .init(color: ambientWashColor.opacity(palette.isDark ? 0.18 : 0.14), location: 0.48),
+                    .init(color: Color.clear, location: 1.0)
+                ],
+                center: UnitPoint(x: 0.5, y: 0.26),
+                startRadius: 20,
+                endRadius: radius
+            )
+
+            RadialGradient(
+                stops: [
+                    .init(color: secondaryPigment.opacity(palette.isDark ? 0.22 : 0.15), location: 0.0),
+                    .init(color: Color.clear, location: 1.0)
+                ],
+                center: UnitPoint(x: 0.82, y: 0.44),
+                startRadius: 10,
+                endRadius: radius * 0.68
+            )
+
+            LinearGradient(
+                stops: [
+                    .init(color: Color.clear, location: 0.0),
+                    .init(color: Color.clear, location: 0.52),
+                    .init(color: palette.canvas.opacity(palette.isDark ? 0.72 : 0.64), location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        .animation(.easeInOut(duration: 0.65), value: fluidMeshColors)
+        .animation(.easeInOut(duration: 0.65), value: ambientWashTint)
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+
+    private var compactSourceBadge: String {
+        let q = coordinator.activeQualityLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let s = coordinator.activeSourceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !q.isEmpty && !s.isEmpty { return "\(q) · \(s)" }
+        return !q.isEmpty ? q : s
+    }
+
     // MARK: - iPhone Portrait Listening Room Stage
 
     private func iPhoneGalleryStage(size: CGSize) -> some View {
         let usableHeight = max(460, size.height - bottomDockClearance)
-        let sleeveSide = min(size.width * 0.56, usableHeight * 0.31, 240)
+        let sleeveSide = min(size.width - 56, usableHeight * 0.42, 326)
         let horizontalPad: CGFloat = 26
-        let lyricStageHeight = min(116, max(78, usableHeight * 0.145))
+        let lyricStageHeight = min(92, max(70, usableHeight * 0.115))
         let titleText = coordinator.currentTrack?.title ?? "轻点播放开始听歌"
         let subtitleText = artistSubtitle
 
         return VStack(spacing: 0) {
-            broadsheetTopTrim(height: 12)
+            broadsheetTopTrim(height: 10)
 
-            Spacer(minLength: 6)
+            Spacer(minLength: 8)
 
             VinylAlbumCarousel(
                 prevTrack: coordinator.previousPreviewTrack,
@@ -262,9 +325,9 @@ struct MusicPlayerView: View {
                     onOpenDrawer()
                 }
             )
-            .frame(height: sleeveSide + 28)
+            .frame(height: sleeveSide + 24)
 
-            Spacer(minLength: 10)
+            Spacer(minLength: 14)
 
             VStack(spacing: 0) {
                 HStack(alignment: .top, spacing: 12) {
@@ -299,13 +362,15 @@ struct MusicPlayerView: View {
                     maxLinesCount: 3,
                     stageHeight: lyricStageHeight,
                     activeFontSize: 15.0,
-                    secondaryFontSize: 14.0
+                    secondaryFontSize: 14.0,
+                    isBuffering: coordinator.isBuffering,
+                    sourceBadge: compactSourceBadge
                 ) {
                     KinoHaptics.shared.selection()
                     showingLyrics = true
                 }
                 .padding(.horizontal, horizontalPad)
-                .padding(.top, 14)
+                .padding(.top, 12)
 
                 VernierProgressBarView(
                     clock: coordinator.clock,
@@ -346,17 +411,17 @@ struct MusicPlayerView: View {
 
     private func iPadPortraitGalleryStage(size: CGSize) -> some View {
         let usableHeight = max(600, size.height - bottomDockClearance)
-        let sleeveSide = min(size.width * 0.42, usableHeight * 0.31, 316)
+        let sleeveSide = min(size.width * 0.48, usableHeight * 0.37, 360)
         let consoleWidth = min(size.width - 80, 520)
-        let lyricStageHeight = min(176, max(124, usableHeight * 0.16))
-        let customSpan = min(size.width * 0.64, sleeveSide * 1.68)
+        let lyricStageHeight = min(118, max(88, usableHeight * 0.12))
+        let customSpan = min(size.width * 0.66, sleeveSide * 1.46)
         let titleText = coordinator.currentTrack?.title ?? "轻点播放开始听歌"
         let subtitleText = artistSubtitle
 
         return VStack(spacing: 0) {
-            broadsheetTopTrim(height: 16)
+            broadsheetTopTrim(height: 14)
 
-            Spacer(minLength: 12)
+            Spacer(minLength: 14)
 
             VinylAlbumCarousel(
                 prevTrack: coordinator.previousPreviewTrack,
@@ -388,9 +453,9 @@ struct MusicPlayerView: View {
                     onOpenDrawer()
                 }
             )
-            .frame(height: sleeveSide + 38)
+            .frame(height: sleeveSide + 34)
 
-            Spacer(minLength: 18)
+            Spacer(minLength: 20)
 
             VStack(spacing: 0) {
                 HStack(alignment: .top, spacing: 14) {
@@ -424,12 +489,14 @@ struct MusicPlayerView: View {
                     maxLinesCount: 4,
                     stageHeight: lyricStageHeight,
                     activeFontSize: 16.0,
-                    secondaryFontSize: 15.0
+                    secondaryFontSize: 15.0,
+                    isBuffering: coordinator.isBuffering,
+                    sourceBadge: compactSourceBadge
                 ) {
                     KinoHaptics.shared.selection()
                     showingLyrics = true
                 }
-                .padding(.top, 18)
+                .padding(.top, 14)
 
                 VernierProgressBarView(
                     clock: coordinator.clock,
@@ -437,7 +504,7 @@ struct MusicPlayerView: View {
                     waveformSeed: coordinator.currentTrack?.id ?? "",
                     onSeek: { coordinator.seek(to: $0) }
                 )
-                .padding(.top, 14)
+                .padding(.top, 12)
 
                 MusicGoldenTransportBar(
                     playbackMode: coordinator.playbackMode,
@@ -469,11 +536,11 @@ struct MusicPlayerView: View {
 
     private func iPadLandscapeGalleryStage(size: CGSize) -> some View {
         let spreadWidth = min(size.width - 56, 1140)
-        let colGap: CGFloat = spreadWidth >= 900 ? 36 : 22
-        let leftWidth = min(max(290, spreadWidth * 0.49), 560)
-        let rightWidth = min(max(270, spreadWidth - leftWidth - colGap), 460)
-        let sleeveSide = min(size.height * 0.46, leftWidth * 0.56, 320)
-        let lyricStageHeight = min(210, max(126, size.height * 0.26))
+        let colGap: CGFloat = spreadWidth >= 900 ? 40 : 24
+        let leftWidth = min(max(300, spreadWidth * 0.49), 560)
+        let rightWidth = min(max(280, spreadWidth - leftWidth - colGap), 460)
+        let sleeveSide = min(size.height * 0.52, leftWidth * 0.74, 360)
+        let lyricStageHeight = min(188, max(116, size.height * 0.23))
         let titleText = coordinator.currentTrack?.title ?? "轻点播放开始听歌"
         let subtitleText = artistSubtitle
 
@@ -492,7 +559,7 @@ struct MusicPlayerView: View {
                     containerWidth: leftWidth,
                     palette: palette,
                     isWideLandscape: true,
-                    customPageSpan: sleeveSide * 1.48,
+                    customPageSpan: sleeveSide * 1.24,
                     onTintExtracted: handleExtractedPalette,
                     onTapCover: {
                         KinoHaptics.shared.selection()
@@ -560,12 +627,14 @@ struct MusicPlayerView: View {
                         maxLinesCount: 5,
                         stageHeight: lyricStageHeight,
                         activeFontSize: 16.0,
-                        secondaryFontSize: 15.0
+                        secondaryFontSize: 15.0,
+                        isBuffering: coordinator.isBuffering,
+                        sourceBadge: compactSourceBadge
                     ) {
                         KinoHaptics.shared.selection()
                         showingLyrics = true
                     }
-                    .padding(.top, 18)
+                    .padding(.top, 16)
 
                     VernierProgressBarView(
                         clock: coordinator.clock,
@@ -573,7 +642,7 @@ struct MusicPlayerView: View {
                         waveformSeed: coordinator.currentTrack?.id ?? "",
                         onSeek: { coordinator.seek(to: $0) }
                     )
-                    .padding(.top, 14)
+                    .padding(.top, 12)
 
                     MusicGoldenTransportBar(
                         playbackMode: coordinator.playbackMode,
@@ -610,8 +679,8 @@ struct MusicPlayerView: View {
 
     private func compactLandscapeGalleryStage(size: CGSize) -> some View {
         let leftWidth = size.width * 0.44
-        let sleeveSide = min(size.height * 0.52, leftWidth * 0.58, 190)
-        let lyricStageHeight = min(84, max(58, size.height * 0.22))
+        let sleeveSide = min(size.height * 0.62, leftWidth * 0.76, 210)
+        let lyricStageHeight = min(74, max(52, size.height * 0.20))
         let titleText = coordinator.currentTrack?.title ?? "轻点播放开始听歌"
         let subtitleText = artistSubtitle
 
@@ -625,7 +694,7 @@ struct MusicPlayerView: View {
                 containerWidth: leftWidth,
                 palette: palette,
                 isWideLandscape: true,
-                customPageSpan: sleeveSide * 1.46,
+                customPageSpan: sleeveSide * 1.24,
                 onTintExtracted: handleExtractedPalette,
                 onTapCover: {
                     KinoHaptics.shared.selection()
@@ -681,7 +750,9 @@ struct MusicPlayerView: View {
                     maxLinesCount: 2,
                     stageHeight: lyricStageHeight,
                     activeFontSize: 14.5,
-                    secondaryFontSize: 13.5
+                    secondaryFontSize: 13.5,
+                    isBuffering: coordinator.isBuffering,
+                    sourceBadge: compactSourceBadge
                 ) {
                     KinoHaptics.shared.selection()
                     showingLyrics = true
@@ -872,7 +943,9 @@ struct MusicPlayerView: View {
                 maxLinesCount: lyricLines,
                 stageHeight: lyricHeight,
                 activeFontSize: isPadPortrait || isWideLandscape ? 17.0 : 15.5,
-                secondaryFontSize: isPadPortrait || isWideLandscape ? 15.0 : 13.8
+                secondaryFontSize: isPadPortrait || isWideLandscape ? 15.0 : 13.8,
+                isBuffering: coordinator.isBuffering,
+                sourceBadge: compactSourceBadge
             ) {
                 KinoHaptics.shared.selection()
                 showingLyrics = true
@@ -1155,9 +1228,11 @@ private struct FloatingLyricWhisperView: View {
     let palette: MusicCanvasPalette
     var alignment: HorizontalAlignment = .leading
     var maxLinesCount: Int = 3
-    var stageHeight: CGFloat = 112
+    var stageHeight: CGFloat = 88
     var activeFontSize: CGFloat = 15.0
     var secondaryFontSize: CGFloat = 14.0
+    var isBuffering: Bool = false
+    var sourceBadge: String = ""
     let onTap: () -> Void
 
     private var activeIndex: Int? {
@@ -1183,61 +1258,96 @@ private struct FloatingLyricWhisperView: View {
         let currentActive = activeIndex
         let textAlignment: TextAlignment = (alignment == .center) ? .center : .leading
         let frameAlignment: Alignment = (alignment == .center) ? .center : .leading
+        let hasLyrics = !indices.isEmpty
 
-        VStack(alignment: alignment, spacing: 9) {
-            if indices.isEmpty {
-                Color.clear
-            } else {
-                ForEach(indices, id: \.self) { lineIdx in
-                    let line = lyrics.lines[lineIdx]
-                    let isActive = (currentActive == lineIdx)
-                    let fontSize = isActive ? activeFontSize : secondaryFontSize
-                    let role: MusicTypographyRole = isActive ? .lyricActive : .lyricSecondary
-                    let color = rowColor(lineIdx: lineIdx, activeIdx: currentActive)
+        Group {
+            if hasLyrics {
+                VStack(alignment: alignment, spacing: 7) {
+                    ForEach(indices, id: \.self) { lineIdx in
+                        let line = lyrics.lines[lineIdx]
+                        let isActive = (currentActive == lineIdx)
+                        let fontSize = isActive ? activeFontSize : secondaryFontSize
+                        let role: MusicTypographyRole = isActive ? .lyricActive : .lyricSecondary
+                        let color = rowColor(lineIdx: lineIdx, activeIdx: currentActive)
 
-                    VStack(alignment: alignment, spacing: 2.5) {
-                        MusicTypographyRegistry.formattedMixedLyric(
-                            line.text,
-                            role: role,
-                            size: fontSize,
-                            color: color
-                        )
-                        .lineSpacing(fontSize * 0.45)
-                        .multilineTextAlignment(textAlignment)
-                        .lineLimit(isActive ? 2 : 1)
-                        .fixedSize(horizontal: false, vertical: true)
+                        VStack(alignment: alignment, spacing: 2.5) {
+                            MusicTypographyRegistry.formattedMixedLyric(
+                                line.text,
+                                role: role,
+                                size: fontSize,
+                                color: color
+                            )
+                            .lineSpacing(fontSize * 0.36)
+                            .multilineTextAlignment(textAlignment)
+                            .lineLimit(isActive ? 2 : 1)
+                            .fixedSize(horizontal: false, vertical: true)
 
-                        if isActive, let trans = line.translation, !trans.isEmpty, maxLinesCount >= 3 {
-                            let transSize = max(11.5, secondaryFontSize - 2.0)
-                            Text(trans)
-                                .font(typography.font(for: .lyricTranslation, size: transSize))
-                                .tracking(MusicTypographyRegistry.tracking(for: .lyricTranslation, size: transSize, text: trans))
-                                .foregroundStyle(palette.subtitleInk.opacity(0.76))
-                                .multilineTextAlignment(textAlignment)
-                                .lineLimit(1)
+                            if isActive, let trans = line.translation, !trans.isEmpty, maxLinesCount >= 3 {
+                                let transSize = max(11.5, secondaryFontSize - 2.0)
+                                Text(trans)
+                                    .font(typography.font(for: .lyricTranslation, size: transSize))
+                                    .tracking(MusicTypographyRegistry.tracking(for: .lyricTranslation, size: transSize, text: trans))
+                                    .foregroundStyle(palette.subtitleInk.opacity(0.76))
+                                    .multilineTextAlignment(textAlignment)
+                                    .lineLimit(1)
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: frameAlignment)
+                        .transition(.opacity.combined(with: .offset(y: 4)))
                     }
-                    .frame(maxWidth: .infinity, alignment: frameAlignment)
-                    .transition(.opacity.combined(with: .offset(y: 4)))
                 }
+                .frame(maxWidth: .infinity, minHeight: stageHeight, maxHeight: stageHeight, alignment: .top)
+                .clipped()
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0.0),
+                            .init(color: .black, location: 0.84),
+                            .init(color: .black.opacity(0.40), location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            } else {
+                // Compact atmospheric status strip instead of a 120pt blank dead zone when lyrics are absent/loading.
+                HStack(spacing: 8) {
+                    if isBuffering {
+                        ProgressView()
+                            .scaleEffect(0.72)
+                            .tint(palette.vermilion)
+                        Text("正在匹配高清音源与歌词…")
+                            .font(typography.font(for: .subtitle, size: 12.5))
+                            .foregroundStyle(palette.subtitleInk)
+                            .lineLimit(1)
+                    } else {
+                        Image(systemName: "text.quote")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(palette.subtitleInk.opacity(0.72))
+                        Text("轻点封面查看歌词")
+                            .font(typography.font(for: .subtitle, size: 12.5))
+                            .foregroundStyle(palette.subtitleInk.opacity(0.82))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                    if !sourceBadge.isEmpty {
+                        Text(sourceBadge)
+                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(palette.subtitleInk)
+                            .lineLimit(1)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(palette.surface.opacity(palette.isDark ? 0.55 : 0.72), in: Capsule())
+                            .overlay(Capsule().stroke(palette.hairline, lineWidth: 0.5))
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 32, maxHeight: 36, alignment: frameAlignment)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: stageHeight, maxHeight: stageHeight, alignment: .top)
-        .clipped()
-        .mask(
-            LinearGradient(
-                stops: [
-                    .init(color: .black, location: 0.0),
-                    .init(color: .black, location: 0.86),
-                    .init(color: .black.opacity(0.45), location: 1.0)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        )
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
-        .animation(.easeInOut(duration: 0.28), value: currentActive)
+        .animation(.easeInOut(duration: 0.26), value: currentActive)
+        .animation(.easeInOut(duration: 0.24), value: hasLyrics)
     }
 
     private func rowColor(lineIdx: Int, activeIdx: Int?) -> Color {
@@ -1259,7 +1369,140 @@ private struct FloatingLyricWhisperView: View {
     }
 }
 
-// MARK: - Locked 120Hz Interactive Vinyl Carousel
+// MARK: - Gallery Full-Bleed Album Cover Card (No Half-Vinyl Collage · Cover-Tinted Aura)
+
+private struct GalleryAlbumCoverCard: View {
+    let artworkURL: String?
+    let side: CGFloat
+    let isPlaying: Bool
+    let isFocused: Bool
+    let palette: MusicCanvasPalette
+    var onTintExtracted: ((MusicExtractedPalette) -> Void)? = nil
+
+    @State private var ambientWashTint: MusicAmbientWashTint = .warmParchmentFallback
+    @State private var meshColors: FluidMeshColorQuad = .obsidianCinemaFallback
+
+    private var normalizedArtworkURL: String {
+        MusicArtworkURLNormalizer.upgradeToHD(artworkURL) ?? ""
+    }
+
+    var body: some View {
+        let isHeroScale = side >= 180
+        let cornerRadius: CGFloat = isHeroScale ? 16 : 10
+        let auraColor = Color(red: meshColors.c0.r, green: meshColors.c0.g, blue: meshColors.c0.b)
+        let activeScale: CGFloat = isFocused ? (isPlaying ? 1.0 : 0.965) : 1.0
+
+        ZStack {
+            if isFocused && isHeroScale {
+                RoundedRectangle(cornerRadius: cornerRadius + 10, style: .continuous)
+                    .fill(
+                        RadialGradient(
+                            stops: [
+                                .init(color: auraColor.opacity(palette.isDark ? 0.42 : 0.24), location: 0.0),
+                                .init(color: ambientWashTint.ambientWashColor(isDark: palette.isDark).opacity(palette.isDark ? 0.16 : 0.10), location: 0.62),
+                                .init(color: Color.clear, location: 1.0)
+                            ],
+                            center: .center,
+                            startRadius: side * 0.12,
+                            endRadius: side * 0.68
+                        )
+                    )
+                    .frame(width: side * 1.18, height: side * 1.18)
+                    .blur(radius: 26)
+                    .opacity(isPlaying ? 1.0 : 0.65)
+                    .allowsHitTesting(false)
+            }
+
+            MusicArtworkImage(
+                urlString: artworkURL,
+                maxPixelSize: isHeroScale ? 960 : 480,
+                isDarkCanvas: palette.isDark
+            )
+            .frame(width: side, height: side)
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(palette.isDark ? 0.24 : 0.52),
+                                palette.paperInnerBorder,
+                                Color.black.opacity(palette.isDark ? 0.22 : 0.08)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.7
+                    )
+                    .allowsHitTesting(false)
+            }
+            .shadow(
+                color: Color.black.opacity(palette.isDark ? 0.44 : 0.14),
+                radius: isHeroScale ? 6 : 3,
+                x: 0,
+                y: isHeroScale ? 4 : 2
+            )
+            .shadow(
+                color: ambientWashTint.jacketAmbientShadowColor(isDark: palette.isDark),
+                radius: isHeroScale ? 26 : 12,
+                x: 0,
+                y: isHeroScale ? 16 : 7
+            )
+        }
+        .scaleEffect(activeScale)
+        .animation(.spring(response: 0.46, dampingFraction: 0.82), value: isPlaying)
+        .animation(.easeInOut(duration: 0.55), value: ambientWashTint)
+        .onAppear {
+            if let cached = MusicVinylTintExtractor.shared.cachedPalette(for: normalizedArtworkURL) {
+                ambientWashTint = cached.ambientWash
+                meshColors = cached.fluidMesh
+                onTintExtracted?(cached)
+            }
+        }
+        .task(id: normalizedArtworkURL) {
+            let key = normalizedArtworkURL
+            guard !key.isEmpty else {
+                withAnimation(.easeInOut(duration: 0.50)) {
+                    ambientWashTint = .warmParchmentFallback
+                    meshColors = .obsidianCinemaFallback
+                }
+                onTintExtracted?(.fallback)
+                return
+            }
+            if let cached = MusicVinylTintExtractor.shared.cachedPalette(for: key) {
+                withAnimation(.easeInOut(duration: 0.50)) {
+                    ambientWashTint = cached.ambientWash
+                    meshColors = cached.fluidMesh
+                }
+                onTintExtracted?(cached)
+                return
+            }
+            #if canImport(UIKit)
+            let pixelSize = isHeroScale ? 960 : 480
+            let image = await MusicArtworkImageLoader.load(for: key, rawURL: artworkURL, maxPixelSize: pixelSize)
+            guard !Task.isCancelled else { return }
+            if let image {
+                let extracted = await MusicVinylTintExtractor.shared.extractPalette(for: key, image: image)
+                if !Task.isCancelled {
+                    withAnimation(.easeInOut(duration: 0.50)) {
+                        ambientWashTint = extracted.ambientWash
+                        meshColors = extracted.fluidMesh
+                    }
+                    onTintExtracted?(extracted)
+                }
+            } else {
+                withAnimation(.easeInOut(duration: 0.50)) {
+                    ambientWashTint = .warmParchmentFallback
+                    meshColors = .obsidianCinemaFallback
+                }
+                onTintExtracted?(.fallback)
+            }
+            #endif
+        }
+    }
+}
+
+// MARK: - Locked 120Hz Interactive Album Cover Carousel
 
 private struct VinylAlbumCarousel: View {
     let prevTrack: MusicTrack?
@@ -1291,7 +1534,7 @@ private struct VinylAlbumCarousel: View {
         if let customPageSpan, customPageSpan > 0 {
             return customPageSpan
         }
-        return isWideLandscape ? (sleeveSide * 1.48) : (containerWidth * 0.90)
+        return isWideLandscape ? (sleeveSide * 1.24) : (containerWidth * 0.92)
     }
 
     var body: some View {
@@ -1299,37 +1542,35 @@ private struct VinylAlbumCarousel: View {
         let progress = max(-1.15, min(1.15, dragOffset / span))
         let absP = abs(progress)
 
-        let centerScale = 1.0 - absP * 0.12
-        let centerOpacity = 1.0 - absP * 0.42
-        let centerTilt = Double(progress) * (isWideLandscape ? 2.6 : 4.0)
+        let centerScale = 1.0 - absP * 0.10
+        let centerOpacity = 1.0 - absP * 0.36
+        let centerTilt = Double(progress) * (isWideLandscape ? 2.2 : 3.2)
 
         let nextFocus = max(0, -progress)
         let nextScale = 0.88 + nextFocus * 0.12
-        let nextOpacity = (isWideLandscape ? 0.52 : 0.56) + nextFocus * (isWideLandscape ? 0.48 : 0.44)
-        let nextTilt = (1.0 - nextFocus) * (isWideLandscape ? 0.0 : 3.2)
+        let nextOpacity = (isWideLandscape ? 0.48 : 0.50) + nextFocus * (isWideLandscape ? 0.52 : 0.50)
+        let nextTilt = (1.0 - nextFocus) * (isWideLandscape ? 0.0 : 2.6)
 
         let prevFocus = max(0, progress)
         let prevScale = 0.88 + prevFocus * 0.12
-        let prevOpacity = (isWideLandscape ? 0.52 : 0.56) + prevFocus * (isWideLandscape ? 0.48 : 0.44)
-        let prevTilt = -(1.0 - prevFocus) * (isWideLandscape ? 0.0 : 3.2)
+        let prevOpacity = (isWideLandscape ? 0.48 : 0.50) + prevFocus * (isWideLandscape ? 0.52 : 0.50)
+        let prevTilt = -(1.0 - prevFocus) * (isWideLandscape ? 0.0 : 2.6)
 
         ZStack {
             if let prev = prevTrack {
-                PhysicalVinylSleeveView(
+                GalleryAlbumCoverCard(
                     artworkURL: prev.artworkURL,
-                    sleeveSize: sleeveSide,
+                    side: sleeveSide,
                     isPlaying: false,
-                    palette: palette,
-                    discPeekingRatio: 0.16,
-                    showTangentialStylus: false,
-                    allowDiscSpin: false
+                    isFocused: false,
+                    palette: palette
                 )
                 .id("prev_\(prev.id)_\(prev.artworkURL ?? "")")
                 .scaleEffect(prevScale)
                 .opacity(prevOpacity)
                 .rotationEffect(.degrees(prevTilt))
                 .rotation3DEffect(
-                    .degrees(isWideLandscape ? Double(1.0 - prevFocus) * 16.0 : 0),
+                    .degrees(isWideLandscape ? Double(1.0 - prevFocus) * 14.0 : 0),
                     axis: (x: 0, y: 1, z: 0)
                 )
                 .offset(x: -span + dragOffset)
@@ -1341,21 +1582,19 @@ private struct VinylAlbumCarousel: View {
             }
 
             if let next = nextTrack {
-                PhysicalVinylSleeveView(
+                GalleryAlbumCoverCard(
                     artworkURL: next.artworkURL,
-                    sleeveSize: sleeveSide,
+                    side: sleeveSide,
                     isPlaying: false,
-                    palette: palette,
-                    discPeekingRatio: 0.16,
-                    showTangentialStylus: false,
-                    allowDiscSpin: false
+                    isFocused: false,
+                    palette: palette
                 )
                 .id("next_\(next.id)_\(next.artworkURL ?? "")")
                 .scaleEffect(nextScale)
                 .opacity(nextOpacity)
                 .rotationEffect(.degrees(nextTilt))
                 .rotation3DEffect(
-                    .degrees(isWideLandscape ? -Double(1.0 - nextFocus) * 16.0 : 0),
+                    .degrees(isWideLandscape ? -Double(1.0 - nextFocus) * 14.0 : 0),
                     axis: (x: 0, y: 1, z: 0)
                 )
                 .offset(x: span + dragOffset)
@@ -1366,14 +1605,12 @@ private struct VinylAlbumCarousel: View {
                 }
             }
 
-            PhysicalVinylSleeveView(
+            GalleryAlbumCoverCard(
                 artworkURL: currentTrack?.artworkURL,
-                sleeveSize: sleeveSide,
+                side: sleeveSide,
                 isPlaying: isPlaying && !isCommitting,
+                isFocused: true,
                 palette: palette,
-                discPeekingRatio: 0.31,
-                showTangentialStylus: true,
-                allowDiscSpin: true,
                 onTintExtracted: onTintExtracted
             )
             .scaleEffect(centerScale)
@@ -1631,14 +1868,12 @@ struct MusicLyricView: View {
                 VStack(spacing: 0) {
                     Spacer(minLength: 12)
 
-                    PhysicalVinylSleeveView(
+                    GalleryAlbumCoverCard(
                         artworkURL: coordinator.currentTrack?.artworkURL,
-                        sleeveSize: sleeveSide,
+                        side: sleeveSide,
                         isPlaying: coordinator.isPlaying,
-                        palette: palette,
-                        discPeekingRatio: 0.28,
-                        showTangentialStylus: false,
-                        allowDiscSpin: true
+                        isFocused: true,
+                        palette: palette
                     )
                     .onTapGesture {
                         KinoHaptics.shared.selection()

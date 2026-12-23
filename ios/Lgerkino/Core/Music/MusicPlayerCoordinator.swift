@@ -99,7 +99,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private var failedStreamURLsForCurrentTrack: Set<String> = []
     private var failoverAttemptsForCurrentTrack: Int = 0
     private var fmPrefetchTask: Task<Void, Never>?
-    private var playGeneration: UInt64 = 0
+    internal private(set) var playGeneration: UInt64 = 0
+    internal var trackSwitchDebounceNanoseconds: UInt64 = 200_000_000
+    private var switchDebounceTask: Task<Void, Never>?
 
     private var timeObserverToken: Any?
     private var endObserver: NSObjectProtocol?
@@ -582,8 +584,10 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
     public func togglePlayPause() {
         KinoHaptics.shared.tap()
+        switchDebounceTask?.cancel()
+        switchDebounceTask = nil
         cancelDuckFadeAndRestoreVolume()
-        if player == nil {
+        if player == nil || player?.currentItem == nil {
             if currentTrack != nil {
                 startCurrentTrack(autoplay: true, resumeAt: currentTime > 0.5 ? currentTime : 0)
             } else {
@@ -609,6 +613,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
     }
 
     public func pause() {
+        switchDebounceTask?.cancel()
+        switchDebounceTask = nil
         cancelDuckFadeAndRestoreVolume()
         wasPlayingBeforeInterruption = false
         interruptionResumeTask?.cancel()
@@ -633,6 +639,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
     /// Smoothly fades out audio volume over `duration` (default 400ms linear fade) before pausing,
     /// recording the paused track so the shell can offer a subtle resume toast once video playback ends.
     public func fadeOutAndPauseForVideo(duration: TimeInterval = 0.40) {
+        switchDebounceTask?.cancel()
+        switchDebounceTask = nil
         duckFadeTask?.cancel()
         duckFadeTask = nil
         wasPlayingBeforeInterruption = false
@@ -830,24 +838,134 @@ public final class MusicPlayerCoordinator: ObservableObject {
         advanceToIndex(prevIdx, microCrossfade: true)
     }
 
-    /// Jumps to `targetIdx`, promoting the pre-resolved standby slot at 0ms search latency whenever fresh!
+    /// Jumps to `targetIdx` with instant UI & NowPlaying reset; manual rapid skips debounce network resolution & AVPlayer mounting by 200ms.
     private func advanceToIndex(_ targetIdx: Int, microCrossfade: Bool) {
+        scheduleTrackSwitch(to: targetIdx, debounced: microCrossfade)
+    }
+
+    private func scheduleTrackSwitch(to targetIdx: Int, debounced: Bool) {
         guard queue.indices.contains(targetIdx) else { return }
         let targetTrack = queue[targetIdx]
-        currentIndex = targetIdx
-        syncUpcomingIndices()
 
+        let matchedSlot: PreloadedNextSlot?
         if let slot = preloadedNextSlot, slot.track.id == targetTrack.id, slot.isFresh {
+            matchedSlot = slot
             preloadedNextSlot = nil
             preloadedForTrackID = nil
             isNextTrackPreloaded = false
-            // Manual switches reuse the single primary AVPlayer (zero CoreAudio/AVPlayer churn);
-            // only auto-crossfade at track finale uses dual-player equal-power blending.
+        } else {
+            matchedSlot = nil
+            invalidatePreloadedNext()
+        }
+
+        // Instant UI update & generation bump before any async work or debounce timer.
+        playGeneration &+= 1
+        let gen = playGeneration
+        cancelAllInFlightTrackTasks(stopPlayer: true)
+
+        currentIndex = targetIdx
+        syncUpcomingIndices()
+
+        seekGeneration &+= 1
+        pendingSeekTarget = nil
+        clock.scrubbingTime = nil
+        failedStreamURLsForCurrentTrack.removeAll()
+        failoverAttemptsForCurrentTrack = 0
+
+        isBuffering = true
+        isPlaying = true
+        currentTime = 0
+        duration = targetTrack.duration
+        lastReportedNowPlayingDuration = targetTrack.duration
+        lyrics = .empty
+        lyricTimeOffset = store.lyricOffset(for: targetTrack.id)
+        activeSourceLabel = targetTrack.sourceLabel
+        activeQualityLabel = targetTrack.qualityTag ?? store.config.preferredQuality.shortBadge
+
+        // Immediately clear stale Lock Screen / Dynamic Island artwork so fast switches never show the previous track's cover.
+        clearNowPlayingForTrackSwitch(targetTrack)
+
+        if debounced && trackSwitchDebounceNanoseconds > 0 {
+            let delayNs = trackSwitchDebounceNanoseconds
+            switchDebounceTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: delayNs)
+                guard !Task.isCancelled, let self, self.playGeneration == gen else { return }
+                self.switchDebounceTask = nil
+                self.commitPreparedTrackSwitch(targetTrack, generation: gen, matchedSlot: matchedSlot, autoplay: true, resumeAt: 0)
+            }
+        } else {
+            commitPreparedTrackSwitch(targetTrack, generation: gen, matchedSlot: matchedSlot, autoplay: true, resumeAt: 0)
+        }
+    }
+
+    private func cancelAllInFlightTrackTasks(stopPlayer: Bool) {
+        switchDebounceTask?.cancel()
+        switchDebounceTask = nil
+        cancelDuckFadeAndRestoreVolume()
+        cancelActiveCrossfade()
+        resolveTask?.cancel()
+        resolveTask = nil
+        resolveTimeoutTask?.cancel()
+        resolveTimeoutTask = nil
+        startupWatchdogTask?.cancel()
+        startupWatchdogTask = nil
+        lyricTask?.cancel()
+        lyricTask = nil
+        cacheTask?.cancel()
+        cacheTask = nil
+        artworkTask?.cancel()
+        artworkTask = nil
+        artworkEnrichTask?.cancel()
+        artworkEnrichTask = nil
+        prewarmTask?.cancel()
+        prewarmTask = nil
+        store.cancelBackgroundAutoCache()
+
+        if stopPlayer {
+            teardownObservers()
+            player?.pause()
+            player?.replaceCurrentItem(with: nil)
+            currentResolution = nil
+        }
+    }
+
+    private func clearNowPlayingForTrackSwitch(_ track: MusicTrack) {
+        MusicRhythmEngine.shared.configureForTrack(id: track.id)
+        #if canImport(UIKit)
+        cachedArtworkTrackID = track.id
+        cachedArtworkURL = track.artworkURL
+        cachedNowPlayingArtwork = nil
+        cachedArtworkImage = nil
+        cachedArtworkIsHD1024 = false
+        artworkRevision &+= 1
+        #endif
+        updateNowPlayingInfo(skipArtwork: true)
+    }
+
+    private func commitPreparedTrackSwitch(
+        _ track: MusicTrack,
+        generation gen: UInt64,
+        matchedSlot: PreloadedNextSlot?,
+        autoplay: Bool,
+        resumeAt: TimeInterval
+    ) {
+        guard playGeneration == gen, currentTrack?.id == track.id else { return }
+
+        if let slot = matchedSlot {
             promotePreloadedSlot(slot, crossfadeDuration: 0.0)
             return
         }
-        invalidatePreloadedNext()
-        startCurrentTrack(autoplay: true)
+
+        refreshNowPlayingArtwork(for: track, generation: gen)
+        enrichHDArtworkIfNeeded(for: track, generation: gen)
+        updateNowPlayingInfo()
+        prewarmAdjacentArtwork()
+        loadLyrics(for: track, matchedNeteaseID: nil, matchedTrack: nil, generation: gen)
+
+        store.recordHistory(track)
+        persistSnapshot()
+
+        resolveAndMountTrack(track, autoplay: autoplay, resumeAt: resumeAt, generation: gen)
     }
 
     public func beginOrUpdateScrub(to seconds: TimeInterval) {
@@ -1113,11 +1231,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     }
 
     public func selectQueueIndex(_ idx: Int) {
-        guard queue.indices.contains(idx) else { return }
-        invalidatePreloadedNext()
-        currentIndex = idx
-        syncUpcomingIndices()
-        startCurrentTrack(autoplay: true)
+        scheduleTrackSwitch(to: idx, debounced: true)
     }
 
     public func downloadCurrentTrack() {
@@ -1176,16 +1290,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private func startCurrentTrack(autoplay: Bool, resumeAt: TimeInterval = 0) {
         guard let track = currentTrack else { return }
         playGeneration &+= 1
-        cancelDuckFadeAndRestoreVolume()
-        cancelActiveCrossfade()
-        resolveTask?.cancel()
-        resolveTask = nil
-        resolveTimeoutTask?.cancel()
-        resolveTimeoutTask = nil
-        lyricTask?.cancel()
-        cacheTask?.cancel()
-        artworkEnrichTask?.cancel()
-        store.cancelBackgroundAutoCache()
+        let gen = playGeneration
+        cancelAllInFlightTrackTasks(stopPlayer: true)
         invalidatePreloadedNext()
 
         seekGeneration &+= 1
@@ -1203,29 +1309,30 @@ public final class MusicPlayerCoordinator: ObservableObject {
         activeSourceLabel = track.sourceLabel
         activeQualityLabel = track.qualityTag ?? store.config.preferredQuality.shortBadge
 
-        // Immediately publish metadata + kick off Lock Screen / Dynamic Island cover fetch, HD artwork enrichment, lyrics & neighbor prewarm in parallel.
+        // Immediately clear stale Lock Screen / Dynamic Island cover, then kick off parallel metadata & resolution.
         syncUpcomingIndices()
-        refreshNowPlayingArtwork(for: track)
-        enrichHDArtworkIfNeeded(for: track)
+        clearNowPlayingForTrackSwitch(track)
+        refreshNowPlayingArtwork(for: track, generation: gen)
+        enrichHDArtworkIfNeeded(for: track, generation: gen)
         updateNowPlayingInfo()
         prewarmAdjacentArtwork()
-        loadLyrics(for: track, matchedNeteaseID: nil, matchedTrack: nil)
+        loadLyrics(for: track, matchedNeteaseID: nil, matchedTrack: nil, generation: gen)
 
         store.recordHistory(track)
         persistSnapshot()
 
-        resolveAndMountTrack(track, autoplay: autoplay, resumeAt: resumeAt)
+        resolveAndMountTrack(track, autoplay: autoplay, resumeAt: resumeAt, generation: gen)
     }
 
-    private func resolveAndMountTrack(_ track: MusicTrack, autoplay: Bool, resumeAt: TimeInterval) {
+    private func resolveAndMountTrack(_ track: MusicTrack, autoplay: Bool, resumeAt: TimeInterval, generation: UInt64? = nil) {
         resolveTask?.cancel()
         resolveTimeoutTask?.cancel()
-        let gen = playGeneration
+        let gen = generation ?? playGeneration
         let excluded = failedStreamURLsForCurrentTrack
 
-        // Hard 12s upper bound so a hung plugin or dead network can never leave the spinner stuck forever.
+        // Hard 9.5s upper bound so a hung plugin or dead network can never leave the spinner stuck forever.
         resolveTimeoutTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            try? await Task.sleep(nanoseconds: 9_500_000_000)
             guard !Task.isCancelled, let self, self.playGeneration == gen else { return }
             self.resolveTask?.cancel()
             self.resolveTask = nil
@@ -1241,7 +1348,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 quality: self.store.config.preferredQuality,
                 excludingURLs: excluded
             )
-            if Task.isCancelled || self.playGeneration != gen { return }
+            if Task.isCancelled || self.playGeneration != gen || self.currentTrack?.id != track.id { return }
             self.resolveTimeoutTask?.cancel()
             self.resolveTimeoutTask = nil
 
@@ -1264,13 +1371,13 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 self.queue[self.currentIndex].artworkURL = matchedArt
                 self.hdArtworkCache[track.normalizedSearchKey] = matchedArt
                 self.store.updateTrackArtwork(trackID: track.id, artworkURL: matchedArt)
-                self.refreshNowPlayingArtwork(for: self.queue[self.currentIndex])
+                self.refreshNowPlayingArtwork(for: self.queue[self.currentIndex], generation: gen)
             }
 
             // Refine lyrics if initial parallel lookup hasn't yielded full lyrics yet
             if !self.lyrics.isSubstantial, let matched = resolved.matchedTrack {
                 let matchedNcmID = matched.sourceKind == .netease ? matched.sourceID : nil
-                self.loadLyrics(for: track, matchedNeteaseID: matchedNcmID, matchedTrack: matched)
+                self.loadLyrics(for: track, matchedNeteaseID: matchedNcmID, matchedTrack: matched, generation: gen)
             }
 
             self.mountAVPlayer(url: resolved.url, headers: resolved.headers, autoplay: autoplay, resumeAt: resumeAt)
@@ -1369,7 +1476,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
                   self.currentResolution?.url == expectedURL else { return }
             let playingAndAdvancing = (self.player?.timeControlStatus == .playing && self.currentTime > startTimeAtArm + 0.08)
             if !playingAndAdvancing {
-                self.handleCurrentItemFailure()
+                self.handleCurrentItemFailure(expectedGeneration: gen)
             }
         }
     }
@@ -1468,15 +1575,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private func promotePreloadedSlot(_ slot: PreloadedNextSlot, crossfadeDuration: TimeInterval) {
         playGeneration &+= 1
         let gen = playGeneration
-        cancelDuckFadeAndRestoreVolume()
-        cancelActiveCrossfade()
-        resolveTask?.cancel()
-        resolveTask = nil
-        resolveTimeoutTask?.cancel()
-        resolveTimeoutTask = nil
-        lyricTask?.cancel()
-        cacheTask?.cancel()
-        store.cancelBackgroundAutoCache()
+        cancelAllInFlightTrackTasks(stopPlayer: false)
 
         failedStreamURLsForCurrentTrack.removeAll()
         failoverAttemptsForCurrentTrack = 0
@@ -1497,7 +1596,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
             lyrics = slot.lyrics
         } else {
             lyrics = .empty
-            loadLyrics(for: track, matchedNeteaseID: nil, matchedTrack: slot.resolution.matchedTrack)
+            loadLyrics(for: track, matchedNeteaseID: nil, matchedTrack: slot.resolution.matchedTrack, generation: gen)
         }
 
         if let matchedArt = MusicArtworkURLNormalizer.upgradeToHD(slot.resolution.matchedTrack?.artworkURL),
@@ -1510,8 +1609,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
         }
 
         let promotedTrack = queue.indices.contains(currentIndex) ? queue[currentIndex] : track
-        refreshNowPlayingArtwork(for: promotedTrack)
-        enrichHDArtworkIfNeeded(for: promotedTrack)
+        clearNowPlayingForTrackSwitch(promotedTrack)
+        refreshNowPlayingArtwork(for: promotedTrack, generation: gen)
+        enrichHDArtworkIfNeeded(for: promotedTrack, generation: gen)
         prewarmAdjacentArtwork()
         store.recordHistory(track)
         persistSnapshot()
@@ -1592,11 +1692,12 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
     private func attachObservers(to item: AVPlayerItem) {
         guard let player else { return }
+        let gen = playGeneration
         // Precision 16Hz clock directly on main queue (zero Task hop lag -> razor-sharp mobile lyric sync)
         let interval = CMTime(seconds: 0.06, preferredTimescale: 600)
-        timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+        timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self, weak item] time in
             MainActor.assumeIsolated {
-                guard let self else { return }
+                guard let self, self.playGeneration == gen, let item, self.player?.currentItem === item else { return }
                 let sec = CMTimeGetSeconds(time)
                 if sec.isFinite && sec >= 0 {
                     if let pending = self.pendingSeekTarget {
@@ -1651,9 +1752,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
             forName: .AVPlayerItemDidPlayToEndTime,
             object: item,
             queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, !self.isCrossfading else { return }
+        ) { [weak self, weak item] _ in
+            Task { @MainActor [weak self, weak item] in
+                guard let self, self.playGeneration == gen, let item, self.player?.currentItem === item, !self.isCrossfading else { return }
                 self.nextTrack(userInitiated: false)
             }
         }
@@ -1662,23 +1763,23 @@ public final class MusicPlayerCoordinator: ObservableObject {
             forName: .AVPlayerItemFailedToPlayToEndTime,
             object: item,
             queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.handleCurrentItemFailure()
+        ) { [weak self, weak item] _ in
+            Task { @MainActor [weak self, weak item] in
+                guard let self, self.playGeneration == gen, let item, self.player?.currentItem === item else { return }
+                self.handleCurrentItemFailure(expectedGeneration: gen)
             }
         }
 
         itemStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] observedItem, _ in
             let status = observedItem.status
             Task { @MainActor [weak self, weak observedItem] in
-                guard let self, let observedItem, self.player?.currentItem === observedItem else { return }
+                guard let self, self.playGeneration == gen, let observedItem, self.player?.currentItem === observedItem else { return }
                 switch status {
                 case .readyToPlay:
                     // Attach audio rhythm tap ONLY after AVPlayer has loaded tracks (zero competing HTTP requests).
                     MusicRhythmEngine.shared.attachAudioTap(to: observedItem)
                 case .failed:
-                    self.handleCurrentItemFailure()
+                    self.handleCurrentItemFailure(expectedGeneration: gen)
                 default:
                     break
                 }
@@ -1688,14 +1789,14 @@ public final class MusicPlayerCoordinator: ObservableObject {
         timeControlStatusObserver = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] observedPlayer, _ in
             let controlStatus = observedPlayer.timeControlStatus
             Task { @MainActor [weak self, weak observedPlayer] in
-                guard let self, let observedPlayer, self.player === observedPlayer else { return }
+                guard let self, self.playGeneration == gen, let observedPlayer, self.player === observedPlayer else { return }
                 switch controlStatus {
                 case .playing:
                     self.isBuffering = false
                     self.startupWatchdogTask?.cancel()
                     self.startupWatchdogTask = nil
                 case .paused:
-                    if self.resolveTask == nil {
+                    if self.resolveTask == nil && self.switchDebounceTask == nil {
                         self.isBuffering = false
                     }
                 case .waitingToPlayAtSpecifiedRate:
@@ -1716,7 +1817,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
     }
 
     /// Automatically fails over across CDN mirrors and alternate built-in sources on 403/404, stall, or decode failure.
-    private func handleCurrentItemFailure() {
+    private func handleCurrentItemFailure(expectedGeneration: UInt64? = nil) {
+        if let expectedGeneration, expectedGeneration != playGeneration { return }
         startupWatchdogTask?.cancel()
         startupWatchdogTask = nil
         guard let track = currentTrack else { return }
@@ -1758,7 +1860,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         if failoverAttemptsForCurrentTrack < 4 {
             failoverAttemptsForCurrentTrack += 1
             isBuffering = true
-            resolveAndMountTrack(track, autoplay: true, resumeAt: currentTime)
+            resolveAndMountTrack(track, autoplay: true, resumeAt: currentTime, generation: playGeneration)
         } else {
             isBuffering = false
             isPlaying = false
@@ -1787,8 +1889,10 @@ public final class MusicPlayerCoordinator: ObservableObject {
         timeControlStatusObserver = nil
     }
 
-    private func loadLyrics(for track: MusicTrack, matchedNeteaseID: String?, matchedTrack: MusicTrack? = nil) {
+    private func loadLyrics(for track: MusicTrack, matchedNeteaseID: String?, matchedTrack: MusicTrack? = nil, generation: UInt64? = nil) {
         lyricTask?.cancel()
+        let gen = generation ?? playGeneration
+        let targetTrackID = track.id
         lyricTask = Task { [weak self] in
             guard let self else { return }
             let doc = await self.fetchBestLyricsDocument(
@@ -1796,7 +1900,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 matchedNeteaseID: matchedNeteaseID,
                 matchedTrack: matchedTrack
             )
-            if !Task.isCancelled && !doc.lines.isEmpty {
+            if !Task.isCancelled && self.playGeneration == gen && self.currentTrack?.id == targetTrackID && !doc.lines.isEmpty {
                 self.lyrics = doc
             }
         }
@@ -2117,7 +2221,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         #endif
     }
 
-    private func updateNowPlayingInfo() {
+    private func updateNowPlayingInfo(skipArtwork: Bool = false) {
         guard let track = currentTrack else { return }
         let resolvedDuration = max(duration, track.duration)
         var info: [String: Any] = [
@@ -2134,22 +2238,24 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
         #if canImport(UIKit)
         var activeSourceImage: UIImage?
-        if cachedArtworkTrackID == track.id, let artwork = cachedNowPlayingArtwork {
-            info[MPMediaItemPropertyArtwork] = artwork
-            activeSourceImage = cachedArtworkImage
-        } else if let artStr = track.artworkURL, !artStr.isEmpty {
-            let normalized = Self.normalizedHTTPSURLString(artStr)
-            if let mem = KinoImageCache.shared.memoryCachedImage(for: normalized, maxPixelSize: 1024)
-                ?? KinoImageCache.shared.memoryCachedImage(for: normalized, maxPixelSize: 640)
-                ?? KinoImageCache.shared.memoryCachedImage(for: artStr, maxPixelSize: 640)
-                ?? KinoImageCache.shared.memoryCachedImage(for: normalized, maxPixelSize: 480) {
-                let artwork = Self.makeNowPlayingArtwork(from: mem)
-                cachedArtworkTrackID = track.id
-                cachedArtworkURL = track.artworkURL
-                cachedNowPlayingArtwork = artwork
-                cachedArtworkImage = mem
+        if !skipArtwork {
+            if cachedArtworkTrackID == track.id, let artwork = cachedNowPlayingArtwork {
                 info[MPMediaItemPropertyArtwork] = artwork
-                activeSourceImage = mem
+                activeSourceImage = cachedArtworkImage
+            } else if let artStr = track.artworkURL, !artStr.isEmpty {
+                let normalized = Self.normalizedHTTPSURLString(artStr)
+                if let mem = KinoImageCache.shared.memoryCachedImage(for: normalized, maxPixelSize: 1024)
+                    ?? KinoImageCache.shared.memoryCachedImage(for: normalized, maxPixelSize: 640)
+                    ?? KinoImageCache.shared.memoryCachedImage(for: artStr, maxPixelSize: 640)
+                    ?? KinoImageCache.shared.memoryCachedImage(for: normalized, maxPixelSize: 480) {
+                    let artwork = Self.makeNowPlayingArtwork(from: mem)
+                    cachedArtworkTrackID = track.id
+                    cachedArtworkURL = track.artworkURL
+                    cachedNowPlayingArtwork = artwork
+                    cachedArtworkImage = mem
+                    info[MPMediaItemPropertyArtwork] = artwork
+                    activeSourceImage = mem
+                }
             }
         }
 
@@ -2210,7 +2316,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         MPRemoteCommandCenter.shared().likeCommand.isActive = isCurrentTrackLiked
     }
 
-    private func refreshNowPlayingArtwork(for track: MusicTrack) {
+    private func refreshNowPlayingArtwork(for track: MusicTrack, generation: UInt64? = nil) {
         MusicRhythmEngine.shared.configureForTrack(id: track.id)
         #if canImport(UIKit)
         if cachedArtworkTrackID == track.id,
@@ -2220,6 +2326,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
             return
         }
 
+        let gen = generation ?? playGeneration
         artworkTask?.cancel()
         cachedArtworkTrackID = track.id
         cachedArtworkURL = track.artworkURL
@@ -2244,10 +2351,10 @@ public final class MusicPlayerCoordinator: ObservableObject {
             artworkRevision &+= 1
             updateNowPlayingInfo()
             if #available(iOS 26.0, *) {
-                Task(priority: .utility) { [weak self] in
+                artworkTask = Task(priority: .utility) { [weak self] in
                     await MusicAnimatedArtworkGenerator.shared.prewarmAndWait(source: mem, cacheKey: cacheKey, isDark: themeIsDark)
                     await MainActor.run {
-                        guard let self, self.currentTrack?.id == targetTrackID else { return }
+                        guard let self, !Task.isCancelled, self.playGeneration == gen, self.currentTrack?.id == targetTrackID else { return }
                         self.updateNowPlayingInfo()
                     }
                 }
@@ -2273,7 +2380,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
             if Task.isCancelled { return }
             guard let loaded else { return }
             let artwork = Self.makeNowPlayingArtwork(from: loaded)
-            guard self.currentTrack?.id == targetTrackID else { return }
+            guard self.playGeneration == gen, self.currentTrack?.id == targetTrackID else { return }
             self.cachedArtworkTrackID = targetTrackID
             self.cachedArtworkURL = self.currentTrack?.artworkURL
             self.cachedNowPlayingArtwork = artwork
@@ -2283,7 +2390,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
             self.updateNowPlayingInfo()
             if #available(iOS 26.0, *) {
                 await MusicAnimatedArtworkGenerator.shared.prewarmAndWait(source: loaded, cacheKey: cacheKey, isDark: true)
-                guard !Task.isCancelled, self.currentTrack?.id == targetTrackID else { return }
+                guard !Task.isCancelled, self.playGeneration == gen, self.currentTrack?.id == targetTrackID else { return }
                 self.updateNowPlayingInfo()
             }
         }
@@ -2309,18 +2416,19 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
     /// Non-blocking HD (>= 600x600) studio album cover enrichment for low-res or non-square sources
     /// (e.g. Kuwo <= 500px, Bilibili thumbnails, or tracks without artwork).
-    private func enrichHDArtworkIfNeeded(for track: MusicTrack) {
+    private func enrichHDArtworkIfNeeded(for track: MusicTrack, generation: UInt64? = nil) {
         artworkEnrichTask?.cancel()
         artworkEnrichTask = nil
 
         guard MusicArtworkURLNormalizer.needsHDEnrichment(track.artworkURL) else { return }
 
+        let gen = generation ?? playGeneration
         let searchKey = track.normalizedSearchKey
         let targetTrackID = track.id
 
         if let cachedHD = hdArtworkCache[searchKey],
            MusicArtworkURLNormalizer.shouldUpgrade(existing: track.artworkURL, with: cachedHD) {
-            applyUpgradedArtwork(cachedHD, toTrackID: targetTrackID)
+            applyUpgradedArtwork(cachedHD, toTrackID: targetTrackID, generation: gen)
             return
         }
 
@@ -2351,18 +2459,19 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 foundHD = art
             }
 
-            guard !Task.isCancelled, let foundHD else { return }
+            guard !Task.isCancelled, self.playGeneration == gen, let foundHD else { return }
             self.hdArtworkCache[searchKey] = foundHD
-            self.applyUpgradedArtwork(foundHD, toTrackID: targetTrackID)
+            self.applyUpgradedArtwork(foundHD, toTrackID: targetTrackID, generation: gen)
         }
     }
 
-    private func applyUpgradedArtwork(_ hdURL: String, toTrackID trackID: String) {
+    private func applyUpgradedArtwork(_ hdURL: String, toTrackID trackID: String, generation: UInt64? = nil) {
+        if let generation, generation != playGeneration { return }
         store.updateTrackArtwork(trackID: trackID, artworkURL: hdURL)
         guard queue.indices.contains(currentIndex), queue[currentIndex].id == trackID else { return }
         guard MusicArtworkURLNormalizer.shouldUpgrade(existing: queue[currentIndex].artworkURL, with: hdURL) else { return }
         queue[currentIndex].artworkURL = hdURL
-        refreshNowPlayingArtwork(for: queue[currentIndex])
+        refreshNowPlayingArtwork(for: queue[currentIndex], generation: generation)
     }
 
     nonisolated private static func normalizedHTTPSURLString(_ raw: String) -> String {
