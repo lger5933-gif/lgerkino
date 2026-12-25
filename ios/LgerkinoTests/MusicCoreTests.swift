@@ -603,7 +603,6 @@ final class MusicCoreTests: XCTestCase {
             store: store,
             checkpointStore: PlaybackCheckpointStore(fileURL: tmpDir.appendingPathComponent("checkpoint.json"))
         )
-        coordinator.playbackMode = .listLoop
         let tracks = (0..<20).map { idx in
             MusicTrack(
                 sourceKind: .netease,
