@@ -595,8 +595,15 @@ final class MusicCoreTests: XCTestCase {
 
     @MainActor
     func testRapid15xTrackSkipKeepsGenerationMonotonicAndNonBlocking() async {
-        let store = MusicStore(baseDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("lgerkino-rapid-skip-\(UUID().uuidString)", isDirectory: true))
-        let coordinator = MusicPlayerCoordinator(keychain: KeychainStore(service: "com.lgerkino.test.rapid.\(UUID().uuidString)"), store: store)
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("lgerkino-rapid-skip-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = MusicStore(baseDirectory: tmpDir)
+        let coordinator = MusicPlayerCoordinator(
+            keychain: KeychainStore(service: "com.lgerkino.test.rapid.\(UUID().uuidString)"),
+            store: store,
+            checkpointStore: PlaybackCheckpointStore(fileURL: tmpDir.appendingPathComponent("checkpoint.json"))
+        )
+        coordinator.playbackMode = .listLoop
         let tracks = (0..<20).map { idx in
             MusicTrack(
                 sourceKind: .netease,
