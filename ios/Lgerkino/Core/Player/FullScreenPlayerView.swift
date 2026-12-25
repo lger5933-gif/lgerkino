@@ -430,9 +430,9 @@ public struct FullScreenPlayerView: View {
                     durationSeconds: bundle.durationSeconds,
                     qualityOptions: bundle.qualityOptions,
                     activeQn: bundle.activeQn,
-                    audioOptions: bundle.audioOptions,
+                    audioOptions: bundle.audioStreams,
                     activeAudioId: bundle.activeAudioId,
-                    isDASH: bundle.isDASH
+                    isDASH: bundle.hlsProxyURL != nil || bundle.stagedMPDURL != nil
                 )
                 return (url, bundle.headers, updatedCtx, bundle.recommendedEngine)
             }

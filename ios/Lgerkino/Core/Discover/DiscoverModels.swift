@@ -501,9 +501,9 @@ public struct DiscoverWatchlistItem: Codable, Identifiable, Hashable, Sendable {
     public func toDiscoverItem() -> DiscoverItem {
         let extRatings: DiscoverExternalRatings? = rating.map { r in
             switch source {
-            case .douban: return DiscoverExternalRatings(douban: .init(rating: r, votes: nil))
-            case .bangumi: return DiscoverExternalRatings(bangumi: .init(rating: r, votes: nil))
-            case .tmdb: return DiscoverExternalRatings(tmdb: .init(rating: r, votes: nil))
+            case .douban: return DiscoverExternalRatings(douban: .init(rating: r, votes: 0))
+            case .bangumi: return DiscoverExternalRatings(bangumi: .init(rating: r, votes: 0))
+            case .tmdb: return DiscoverExternalRatings(tmdb: .init(rating: r, votes: 0))
             }
         }
         return DiscoverItem(

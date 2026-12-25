@@ -616,7 +616,7 @@ public final class DiscoverCatalogService: ObservableObject {
                     posterURL: cover,
                     genres: [seasonType == 4 ? "国创" : "番剧"],
                     subtitle: sub,
-                    ratings: ratingVal.map { DiscoverExternalRatings(bangumi: .init(rating: $0, votes: nil)) }
+                    ratings: ratingVal.map { DiscoverExternalRatings(bangumi: .init(rating: $0, votes: 0)) }
                 )
             }
             if !mapped.isEmpty { return mapped }
