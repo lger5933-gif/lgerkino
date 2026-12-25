@@ -37,7 +37,6 @@ struct DiscoverView: View {
     @Namespace private var channelPillNS
 
     @State private var selectedChannel: DiscoverChannelTab = .featured
-    @State private var activeMediaFilter: DiscoverMediaType? = nil
     @State private var showCatalogFilterMatrix: Bool = false
     @State private var catalogFilter: DiscoverCatalogFilter = DiscoverCatalogFilter()
     @State private var filteredCatalogItems: [DiscoverItem] = []
@@ -64,7 +63,7 @@ struct DiscoverView: View {
 
     private var heroCandidates: [DiscoverItem] {
         let base = discover.heroItems
-        if let filter = selectedChannel.filterMediaType ?? activeMediaFilter {
+        if let filter = selectedChannel.filterMediaType {
             let filtered = base.filter { $0.mediaType == filter }
             return filtered.isEmpty ? base : filtered
         }
@@ -89,9 +88,6 @@ struct DiscoverView: View {
         let hasTMDB = !container.tmdbToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return container.discoverLayout.visibleShelves.filter { shelf in
             if !shelf.matches(channel: selectedChannel) {
-                return false
-            }
-            if let filter = activeMediaFilter, selectedChannel == .featured, !shelf.matches(filter: filter) {
                 return false
             }
             if shelf.requiresTMDB && !hasTMDB {
@@ -131,84 +127,81 @@ struct DiscoverView: View {
                 .animation(KinoTheme.Motion.ambient, value: heroAmbientPaint?.red)
 
                 ScrollView(showsIndicators: false) {
-                    LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                        // Masthead scrolls away naturally (hidden in compact phone landscape for max content room)
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        // Non-sticky editorial masthead & symmetrical 5-channel switcher scroll naturally with the page (zero floating bar, zero hairline)
                         if profile.tier != .phoneLandscape {
                             editorialMasthead(hPad: hPad)
                         }
+                        channelSegmentRail(hPad: hPad)
 
-                        Section {
-                            // Expandable multi-dimensional live catalog filter matrix (Movie / Series / Anime)
-                            if selectedChannel.supportsCatalogFilter && showCatalogFilterMatrix {
-                                DiscoverCatalogFilterMatrix(
-                                    mediaType: selectedChannel.filterMediaType ?? .movie,
-                                    filter: $catalogFilter,
-                                    glassTheme: glassTheme,
-                                    accentColor: accentColor,
-                                    horizontalPadding: hPad
-                                )
-                                .padding(.top, 10)
-                                .padding(.bottom, 16)
-                                .transition(.opacity.combined(with: .move(edge: .top)))
-                            }
-
-                            if selectedChannel.supportsCatalogFilter && !catalogFilter.isDefault {
-                                filteredCatalogResultsSection(hPad: hPad)
-                                    .padding(.bottom, 28)
-                            } else {
-                                // Hero showcase (TabletWide 21:9 Cinema Banner + Up-Next vs Carousel)
-                                insetHeroSection(hPad: hPad)
-                                    .padding(.top, 12)
-                                    .padding(.bottom, KinoTheme.Spacing.sectionGap)
-
-                                // 9 Streaming Brand Hubs on Featured & Rankings
-                                if selectedChannel == .featured || selectedChannel == .rankings {
-                                    DiscoverStreamingHubStrip(
-                                        profile: profile,
-                                        glassTheme: glassTheme,
-                                        accentColor: accentColor
-                                    ) { hub in
-                                        navPath.append(.hub(hub))
-                                    }
-                                    .padding(.bottom, KinoTheme.Spacing.sectionGap)
-                                }
-
-                                if discover.isLoading && discover.shelfItems.isEmpty {
-                                    loadingPlaceholderSection
-                                        .padding(.bottom, 20)
-                                } else if let err = discover.lastError, discover.shelfItems.isEmpty {
-                                    errorPlaceholderSection(err)
-                                        .padding(.bottom, 20)
-                                }
-
-                                ForEach(Array(activeShelves.enumerated()), id: \.element.0.id) { shelfIdx, entry in
-                                    shelfRow(shelf: entry.0, items: entry.1, hPad: hPad)
-                                        .padding(.bottom, KinoTheme.Spacing.sectionGap)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .onAppear {
-                                            prefetchUpcomingShelves(after: shelfIdx, in: activeShelves)
-                                        }
-
-                                    // Inject Editorial Curated Collections after the 2nd shelf in Featured/Rankings
-                                    if (selectedChannel == .featured || selectedChannel == .rankings) && shelfIdx == min(1, activeShelves.count - 1) {
-                                        DiscoverCuratedCollectionsSection(
-                                            profile: profile,
-                                            glassTheme: glassTheme
-                                        ) { col in
-                                            navPath.append(.collection(col))
-                                        }
-                                        .padding(.bottom, KinoTheme.Spacing.sectionGap)
-                                    }
-                                }
-                            }
-
-                            footerControlsSection
-                                .padding(.horizontal, hPad)
-                                .kinoDockClearance(sidebar: 36, extra: 8)
-                                .frame(maxWidth: .infinity)
-                        } header: {
-                            stickyChannelBar(hPad: hPad)
+                        // Expandable multi-dimensional live catalog filter matrix (Movie / Series / Anime)
+                        if selectedChannel.supportsCatalogFilter && showCatalogFilterMatrix {
+                            DiscoverCatalogFilterMatrix(
+                                mediaType: selectedChannel.filterMediaType ?? .movie,
+                                filter: $catalogFilter,
+                                glassTheme: glassTheme,
+                                accentColor: accentColor,
+                                horizontalPadding: hPad
+                            )
+                            .padding(.top, 4)
+                            .padding(.bottom, 16)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
                         }
+
+                        if selectedChannel.supportsCatalogFilter && !catalogFilter.isDefault {
+                            filteredCatalogResultsSection(hPad: hPad)
+                                .padding(.bottom, 28)
+                        } else {
+                            // Symmetrical Cinema Hero Stage (TabletWide 21:9 Banner vs Full-Inset Poster Frame)
+                            insetHeroSection(hPad: hPad)
+                                .padding(.top, 6)
+                                .padding(.bottom, KinoTheme.Spacing.sectionGap)
+
+                            // 9 Streaming Brand Hubs in a symmetrical 3x3 architectural plaque matrix
+                            if selectedChannel == .featured {
+                                DiscoverStreamingHubStrip(
+                                    profile: profile,
+                                    glassTheme: glassTheme,
+                                    accentColor: accentColor
+                                ) { hub in
+                                    navPath.append(.hub(hub))
+                                }
+                                .padding(.bottom, KinoTheme.Spacing.sectionGap)
+                            }
+
+                            if discover.isLoading && discover.shelfItems.isEmpty {
+                                loadingPlaceholderSection
+                                    .padding(.bottom, 20)
+                            } else if let err = discover.lastError, discover.shelfItems.isEmpty {
+                                errorPlaceholderSection(err)
+                                    .padding(.bottom, 20)
+                            }
+
+                            ForEach(Array(activeShelves.enumerated()), id: \.element.0.id) { shelfIdx, entry in
+                                shelfRow(shelf: entry.0, items: entry.1, hPad: hPad)
+                                    .padding(.bottom, KinoTheme.Spacing.sectionGap)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .onAppear {
+                                        prefetchUpcomingShelves(after: shelfIdx, in: activeShelves)
+                                    }
+
+                                // Inject Symmetrical Editorial Curated Folios after the 2nd shelf in Featured
+                                if selectedChannel == .featured && shelfIdx == min(1, activeShelves.count - 1) {
+                                    DiscoverCuratedCollectionsSection(
+                                        profile: profile,
+                                        glassTheme: glassTheme
+                                    ) { col in
+                                        navPath.append(.collection(col))
+                                    }
+                                    .padding(.bottom, KinoTheme.Spacing.sectionGap)
+                                }
+                            }
+                        }
+
+                        footerControlsSection
+                            .padding(.horizontal, hPad)
+                            .kinoDockClearance(sidebar: 36, extra: 8)
+                            .frame(maxWidth: .infinity)
                     }
                     .frame(maxWidth: profile.maxContentWidth, alignment: .leading)
                     .frame(maxWidth: .infinity)
@@ -226,7 +219,28 @@ struct DiscoverView: View {
                         )
                     }.value
                 }
+
+                // Seamless zero-line status-bar veil so scrolled posters dissolve smoothly beneath clock & Dynamic Island
+                GeometryReader { proxy in
+                    let safeTop = proxy.safeAreaInsets.top
+                    if safeTop > 0 {
+                        LinearGradient(
+                            stops: [
+                                .init(color: EditorialPalette.canvas(for: glassTheme), location: 0.0),
+                                .init(color: EditorialPalette.canvas(for: glassTheme).opacity(0.95), location: 0.72),
+                                .init(color: EditorialPalette.canvas(for: glassTheme).opacity(0.0), location: 1.0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: safeTop + 16)
+                        .offset(y: -safeTop)
+                    }
+                }
+                .allowsHitTesting(false)
+                .zIndex(10)
             }
+            .toolbar(.hidden, for: .navigationBar)
             .kinoPageEntrance(offsetY: 8)
             .readViewportSize($viewportSize)
             .navigationDestination(for: Route.self) { route in
@@ -262,7 +276,6 @@ struct DiscoverView: View {
             }
             .sheet(isPresented: $showingFilterSheet) {
                 DiscoverFilterAndTokenSheet(
-                    activeFilter: $activeMediaFilter,
                     onOpenLayoutEditor: {
                         showingFilterSheet = false
                         showingLayoutEditor = true
@@ -307,9 +320,6 @@ struct DiscoverView: View {
                 } else {
                     filteredCatalogItems = []
                 }
-            }
-            .onChange(of: activeMediaFilter) { _ in
-                selectedHeroIndex = 0
             }
             .task(id: "\(selectedHeroIndex)-\(heroCandidates.first?.id ?? "")-\(isTabActive)") {
                 guard isTabActive, heroCandidates.indices.contains(selectedHeroIndex) else { return }
@@ -372,7 +382,7 @@ struct DiscoverView: View {
         }
     }
 
-    // MARK: - Editorial Masthead (Scrollable) + Pinned 6-Channel Bar
+    // MARK: - Editorial Masthead + Symmetrical 5-Channel Rail (Non-Sticky, Zero Duplicates, Zero Hairline)
 
     private func editorialMasthead(hPad: CGFloat) -> some View {
         HStack(alignment: .bottom, spacing: 10) {
@@ -409,9 +419,8 @@ struct DiscoverView: View {
                 }
 
                 editorialIconButton(
-                    systemName: "line.3.horizontal.decrease",
-                    showsActiveDot: activeMediaFilter != nil,
-                    accessibilityLabel: "发现与 TMDB 设置"
+                    systemName: "ellipsis",
+                    accessibilityLabel: "发现设置与数据源"
                 ) {
                     showingFilterSheet = true
                 }
@@ -419,56 +428,53 @@ struct DiscoverView: View {
         }
         .padding(.horizontal, hPad)
         .padding(.top, isRegularLayout ? 14 : 6)
-        .padding(.bottom, 8)
+        .padding(.bottom, 10)
     }
 
-    private func stickyChannelBar(hPad: CGFloat) -> some View {
-        HStack(spacing: 10) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(DiscoverChannelTab.allCases) { channel in
-                        let isSelected = selectedChannel == channel
-                        let activeFill = glassTheme == .daylight ? Color(hex: 0x1F1C19) : Color(hex: 0xF4F0E8)
-                        let activeInk = glassTheme == .daylight ? Color(hex: 0xFAF8F4) : Color(hex: 0x1A1816)
+    private func channelSegmentRail(hPad: CGFloat) -> some View {
+        let activeFill = glassTheme == .daylight ? Color(hex: 0x1F1C19) : Color(hex: 0xF4F0E8)
+        let activeInk = glassTheme == .daylight ? Color(hex: 0xFAF8F4) : Color(hex: 0x1A1816)
 
-                        Button {
-                            KinoHaptics.shared.selection()
-                            withAnimation(KinoTheme.Motion.glide) {
-                                selectedChannel = channel
-                            }
-                        } label: {
-                            Text(channel.title)
-                                .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
-                                .foregroundStyle(isSelected ? activeInk : secondaryInk)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 6.5)
-                                .background {
-                                    if isSelected {
-                                        Capsule(style: .continuous)
-                                            .fill(activeFill)
-                                            .matchedGeometryEffect(id: "discoverChannelPill", in: channelPillNS)
-                                    } else {
-                                        Capsule(style: .continuous)
-                                            .fill(cardSurface.opacity(glassTheme == .daylight ? 0.78 : 0.56))
-                                            .overlay {
-                                                Capsule(style: .continuous)
-                                                    .strokeBorder(cardStroke, lineWidth: 0.5)
-                                            }
-                                    }
-                                }
-                                .contentShape(Capsule(style: .continuous))
-                        }
-                        .buttonStyle(.plain)
+        return HStack(spacing: 3) {
+            ForEach(DiscoverChannelTab.allCases) { channel in
+                let isSelected = selectedChannel == channel
+
+                Button {
+                    KinoHaptics.shared.selection()
+                    withAnimation(KinoTheme.Motion.glide) {
+                        selectedChannel = channel
                     }
+                } label: {
+                    Text(channel.title)
+                        .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? activeInk : secondaryInk)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background {
+                            if isSelected {
+                                Capsule(style: .continuous)
+                                    .fill(activeFill)
+                                    .matchedGeometryEffect(id: "discoverChannelPill", in: channelPillNS)
+                            }
+                        }
+                        .contentShape(Capsule(style: .continuous))
                 }
-                .padding(.horizontal, hPad)
+                .buttonStyle(.plain)
             }
         }
-        .padding(.vertical, 8)
-        .background(EditorialPalette.canvas(for: glassTheme).opacity(0.92))
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(cardStroke.opacity(0.6)).frame(height: 0.5)
+        .padding(4)
+        .background(
+            cardSurface.opacity(glassTheme == .daylight ? 0.90 : 0.72),
+            in: Capsule(style: .continuous)
+        )
+        .overlay {
+            Capsule(style: .continuous)
+                .strokeBorder(cardStroke, lineWidth: 0.6)
         }
+        .frame(maxWidth: isRegularLayout ? 460 : .infinity)
+        .padding(.horizontal, hPad)
+        .padding(.top, profile.tier == .phoneLandscape ? 8 : 0)
+        .padding(.bottom, 12)
     }
 
     private func filteredCatalogResultsSection(hPad: CGFloat) -> some View {
@@ -711,7 +717,19 @@ struct DiscoverView: View {
         let style = shelf.cardStyle
         let isRanked = style == .rankedPoster || shelf == .tmdbTrending
 
-        if isRanked && profile.usesRankedMatrix && items.count >= 6 {
+        if shelf == .todayAnime {
+            DiscoverAnimeBroadcastBoard(
+                items: items,
+                profile: profile,
+                glassTheme: glassTheme,
+                accentColor: accentColor,
+                onSelect: { item in navPath.append(.detail(item)) },
+                onOpenCalendar: {
+                    KinoHaptics.shared.tap()
+                    navPath.append(.calendar(.anime))
+                }
+            )
+        } else if isRanked && profile.usesRankedMatrix && items.count >= 6 {
             DiscoverRankedMatrixShelf(
                 shelf: shelf,
                 items: items,
@@ -724,84 +742,125 @@ struct DiscoverView: View {
                     navPath.append(.seeAll(shelf))
                 }
             )
-        } else {
-            let shelfSpacing = profile.shelfSpacing
-            let posterCardWidth = profile.posterCardWidth
-            let timelineWidth = profile.animeCardWidth
-            let wideWidth = profile.wideCardWidth
+        } else if isRanked && items.count >= 4 {
+            DiscoverRankedSpotlightShelf(
+                shelf: shelf,
+                items: items,
+                profile: profile,
+                glassTheme: glassTheme,
+                accentColor: accentColor,
+                onSelect: { item in navPath.append(.detail(item)) },
+                onSeeAll: {
+                    KinoHaptics.shared.tap()
+                    navPath.append(.seeAll(shelf))
+                }
+            )
+        } else if style == .wideBackdrop {
+            let wideCols: Int = {
+                switch profile.tier {
+                case .tabletWide: return 4
+                case .tablet, .phoneLandscape: return 3
+                default: return 2
+                }
+            }()
+            let wideLimit = profile.tier == .tabletWide ? 4 : (wideCols == 3 ? 6 : 4)
 
             VStack(alignment: .leading, spacing: KinoTheme.Spacing.shelfHeaderToContent) {
-                Button {
-                    KinoHaptics.shared.tap()
-                    switch shelf {
-                    case .todayAnime:
-                        navPath.append(.calendar(.anime))
-                    case .todaySeries:
-                        navPath.append(.calendar(.series))
-                    default:
-                        navPath.append(.seeAll(shelf))
-                    }
-                } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(shelf.title)
-                            .font(EditorialTypography.serifTitle(size: profile.shelfTitleSize, weight: .bold))
-                            .foregroundStyle(primaryInk)
-                        Text("\(items.count)")
-                            .font(EditorialTypography.monoMeta(size: 10.5, weight: .medium))
-                            .foregroundStyle(tertiaryInk)
-                        Spacer()
-                        HStack(spacing: 3) {
-                            Text(shelf == .todayAnime || shelf == .todaySeries ? "放送表" : "全部")
-                                .font(.system(size: 12, weight: .medium))
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 10.5, weight: .semibold))
-                        }
-                        .foregroundStyle(secondaryInk)
-                    }
-                    .padding(.horizontal, hPad)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                shelfHeaderButton(shelf: shelf, count: items.count, hPad: hPad)
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: (shelf == .todayAnime || style == .wideBackdrop) ? max(12, shelfSpacing) : shelfSpacing) {
-                        ForEach(Array(items.prefix(20).enumerated()), id: \.element.id) { idx, item in
-                            Button {
-                                KinoHaptics.shared.tap()
-                                navPath.append(.detail(item))
-                            } label: {
-                                if shelf == .todayAnime {
-                                    DiscoverAnimeTimelineCard(
-                                        item: item,
-                                        width: timelineWidth,
-                                        glassTheme: glassTheme
-                                    )
-                                    .equatable()
-                                } else if style == .wideBackdrop {
-                                    DiscoverGalleryWideCard(
-                                        item: item,
-                                        width: wideWidth,
-                                        glassTheme: glassTheme
-                                    )
-                                    .equatable()
-                                } else {
-                                    DiscoverGalleryPosterCard(
-                                        item: item,
-                                        width: posterCardWidth,
-                                        rank: isRanked ? (idx + 1) : nil,
-                                        glassTheme: glassTheme
-                                    )
-                                    .equatable()
-                                }
-                            }
-                            .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
-                            .kinoStaggeredReveal(index: idx)
+                LazyVGrid(
+                    columns: KinoLayoutMetrics.gridColumns(count: wideCols, spacing: 10),
+                    spacing: 10
+                ) {
+                    ForEach(Array(items.prefix(wideLimit).enumerated()), id: \.element.id) { idx, item in
+                        Button {
+                            KinoHaptics.shared.tap()
+                            navPath.append(.detail(item))
+                        } label: {
+                            DiscoverGalleryWideCard(
+                                item: item,
+                                width: nil,
+                                glassTheme: glassTheme
+                            )
+                            .equatable()
                         }
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
+                        .kinoStaggeredReveal(index: idx)
                     }
-                    .padding(.horizontal, hPad)
                 }
+                .padding(.horizontal, hPad)
+            }
+        } else {
+            let posterCols: Int = {
+                switch profile.tier {
+                case .tabletWide: return 6
+                case .tablet, .phoneLandscape: return 5
+                default: return 3
+                }
+            }()
+            let posterLimit = posterCols == 3 ? 6 : posterCols
+
+            VStack(alignment: .leading, spacing: KinoTheme.Spacing.shelfHeaderToContent) {
+                shelfHeaderButton(shelf: shelf, count: items.count, hPad: hPad)
+
+                LazyVGrid(
+                    columns: KinoLayoutMetrics.gridColumns(count: posterCols, spacing: 11),
+                    spacing: 14
+                ) {
+                    ForEach(Array(items.prefix(posterLimit).enumerated()), id: \.element.id) { idx, item in
+                        Button {
+                            KinoHaptics.shared.tap()
+                            navPath.append(.detail(item))
+                        } label: {
+                            DiscoverGalleryPosterCard(
+                                item: item,
+                                width: nil,
+                                rank: isRanked ? (idx + 1) : nil,
+                                glassTheme: glassTheme
+                            )
+                            .equatable()
+                        }
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
+                        .kinoStaggeredReveal(index: idx)
+                    }
+                }
+                .padding(.horizontal, hPad)
             }
         }
+    }
+
+    private func shelfHeaderButton(shelf: DiscoverShelfKind, count: Int, hPad: CGFloat) -> some View {
+        Button {
+            KinoHaptics.shared.tap()
+            switch shelf {
+            case .todayAnime:
+                navPath.append(.calendar(.anime))
+            case .todaySeries:
+                navPath.append(.calendar(.series))
+            default:
+                navPath.append(.seeAll(shelf))
+            }
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(shelf.title)
+                    .font(EditorialTypography.serifTitle(size: profile.shelfTitleSize, weight: .bold))
+                    .foregroundStyle(primaryInk)
+                Text("\(count)")
+                    .font(EditorialTypography.monoMeta(size: 10.5, weight: .medium))
+                    .foregroundStyle(tertiaryInk)
+                Spacer()
+                HStack(spacing: 3) {
+                    Text(shelf == .todayAnime || shelf == .todaySeries ? "放送表" : "全部")
+                        .font(.system(size: 12, weight: .medium))
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10.5, weight: .semibold))
+                }
+                .foregroundStyle(secondaryInk)
+            }
+            .padding(.horizontal, hPad)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Footer & Loading States
@@ -1199,14 +1258,13 @@ private struct DiscoverCatalogSearchSheet: View {
     }
 }
 
-// MARK: - Filter & TMDB/OMDb Token Quick Sheet
+// MARK: - Discover Settings & TMDB/OMDb Token Quick Sheet (No Duplicate Channel Filter)
 
 private struct DiscoverFilterAndTokenSheet: View {
     @EnvironmentObject private var container: AppContainer
     @Environment(\.dismiss) private var dismiss
     @Environment(\.kinoAccentPalette) private var accentPalette
 
-    @Binding var activeFilter: DiscoverMediaType?
     let onOpenLayoutEditor: () -> Void
     let onOpenConfigCenter: () -> Void
 
@@ -1221,23 +1279,6 @@ private struct DiscoverFilterAndTokenSheet: View {
 
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 18) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("内容类型筛选")
-                                .font(KinoTheme.Typography.sectionTitle)
-                                .foregroundStyle(KinoTheme.Palette.textPrimary)
-
-                            HStack(spacing: 8) {
-                                filterChip(title: "全部", isSelected: activeFilter == nil) {
-                                    activeFilter = nil
-                                }
-                                ForEach(DiscoverMediaType.allCases, id: \.self) { type in
-                                    filterChip(title: type.displayName, isSelected: activeFilter == type) {
-                                        activeFilter = type
-                                    }
-                                }
-                            }
-                        }
-
                         VStack(alignment: .leading, spacing: 10) {
                             Text("多维评分与 TMDB 元数据增强（可选）")
                                 .font(KinoTheme.Typography.sectionTitle)
@@ -1322,7 +1363,7 @@ private struct DiscoverFilterAndTokenSheet: View {
                     .padding(18)
                 }
             }
-            .navigationTitle("发现筛选与增强")
+            .navigationTitle("发现设置与数据源")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -1334,24 +1375,6 @@ private struct DiscoverFilterAndTokenSheet: View {
                 omdbInput = container.omdbApiKey
             }
         }
-    }
-
-    private func filterChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button {
-            KinoHaptics.shared.selection()
-            action()
-        } label: {
-            Text(title)
-                .font(.system(size: 13, weight: isSelected ? .semibold : .medium, design: .rounded))
-                .foregroundStyle(isSelected ? .white : KinoTheme.Palette.textPrimary)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(isSelected ? accentPalette.primary : Color.white.opacity(0.08))
-                )
-        }
-        .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
     }
 }
 

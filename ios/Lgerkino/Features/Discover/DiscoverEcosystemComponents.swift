@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - 9 Streaming Brand Hubs Strip (Netflix / HBO / Apple TV+ / Disney+ / Prime / B站 / 腾讯 / 爱奇艺 / 优酷)
+// MARK: - 9 Streaming Brand Hubs (Symmetrical 3x3 Architectural Studio Plaque Grid)
 
 struct DiscoverStreamingHubStrip: View {
     let profile: DiscoverLayoutProfile
@@ -14,87 +14,167 @@ struct DiscoverStreamingHubStrip: View {
         let hubs = StreamingBrandHub.allHubs
 
         VStack(alignment: .leading, spacing: KinoTheme.Spacing.shelfHeaderToContent) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("流媒体片场")
                     .font(EditorialTypography.serifTitle(size: profile.shelfTitleSize, weight: .bold))
                     .foregroundStyle(primaryInk)
                 Text("9 大厂牌")
-                    .font(EditorialTypography.monoMeta(size: 11, weight: .medium))
+                    .font(EditorialTypography.monoMeta(size: 10.5, weight: .medium))
                     .foregroundStyle(secondaryInk)
                 Spacer()
             }
             .padding(.horizontal, profile.horizontalPadding)
 
-            if profile.tier == .tablet || profile.tier == .tabletWide {
-                // Tablet: single non-scrolling 9-column studio showcase grid
+            if profile.tier == .tabletWide {
+                // Wide iPad: crisp 9-column symmetrical studio emblem strip
                 LazyVGrid(
                     columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: hubs.count),
                     spacing: 10
                 ) {
                     ForEach(Array(hubs.enumerated()), id: \.element.id) { idx, hub in
-                        hubTile(hub: hub, width: nil)
+                        compactVerticalTile(hub: hub)
                             .kinoStaggeredReveal(index: idx)
                     }
                 }
                 .padding(.horizontal, profile.horizontalPadding)
             } else {
-                // Phone: horizontal 1:1 brand cards showing ~3.5 tiles across
-                let cardW = max(86, min(104, (profile.viewportWidth - profile.horizontalPadding * 2 - 30) / 3.45))
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 10) {
-                        ForEach(Array(hubs.enumerated()), id: \.element.id) { idx, hub in
-                            hubTile(hub: hub, width: cardW)
-                                .kinoStaggeredReveal(index: idx)
-                        }
+                // Phone & Tablet Portrait: 100% symmetrical 3x3 architectural studio plaque matrix (zero right-edge cutoff)
+                LazyVGrid(
+                    columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 9), count: 3),
+                    spacing: 9
+                ) {
+                    ForEach(Array(hubs.enumerated()), id: \.element.id) { idx, hub in
+                        studioPlaqueTile(hub: hub)
+                            .kinoStaggeredReveal(index: idx)
                     }
-                    .padding(.horizontal, profile.horizontalPadding)
                 }
+                .padding(.horizontal, profile.horizontalPadding)
             }
         }
     }
 
-    private func hubTile(hub: StreamingBrandHub, width: CGFloat?) -> some View {
+    private func studioPlaqueTile(hub: StreamingBrandHub) -> some View {
         let brandColor = Color(hex: hub.accentHex)
         let deepBg = Color(hex: hub.secondaryHex)
+        let primaryInk = EditorialPalette.primaryInk(for: glassTheme)
+        let secondaryInk = EditorialPalette.secondaryInk(for: glassTheme)
+        let cardSurface = EditorialPalette.cardSurface(for: glassTheme)
+        let hairline = EditorialPalette.hairline(for: glassTheme)
+
         return Button {
             KinoHaptics.shared.tap()
             onSelectHub(hub)
         } label: {
-            VStack(spacing: 6) {
+            HStack(spacing: 8) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .fill(
                             LinearGradient(
-                                colors: [deepBg, brandColor.opacity(glassTheme == .daylight ? 0.85 : 0.62)],
+                                colors: [deepBg, brandColor.opacity(glassTheme == .daylight ? 0.90 : 0.72)],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
                         )
                     Text(hub.shortLabel)
-                        .font(.system(size: hub.shortLabel.count <= 2 ? 20 : 15, weight: .black, design: .rounded))
+                        .font(.system(size: hub.shortLabel.count <= 2 ? 12.5 : 9.5, weight: .black, design: .rounded))
+                        .foregroundStyle(Color(hex: 0xFAF8F4))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
+                        .padding(.horizontal, 2)
+                }
+                .frame(width: 32, height: 32)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(brandColor.opacity(0.35), lineWidth: 0.5)
+                }
+
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text(hub.name)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(primaryInk)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                    Text(hub.subtitle)
+                        .font(.system(size: 9.5, weight: .regular))
+                        .foregroundStyle(secondaryInk)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(cardSurface)
+                    LinearGradient(
+                        colors: [
+                            brandColor.opacity(glassTheme == .daylight ? 0.08 : 0.14),
+                            Color.clear
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                }
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .strokeBorder(hairline, lineWidth: 0.6)
+            }
+        }
+        .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+    }
+
+    private func compactVerticalTile(hub: StreamingBrandHub) -> some View {
+        let brandColor = Color(hex: hub.accentHex)
+        let deepBg = Color(hex: hub.secondaryHex)
+        let primaryInk = EditorialPalette.primaryInk(for: glassTheme)
+        let cardSurface = EditorialPalette.cardSurface(for: glassTheme)
+        let hairline = EditorialPalette.hairline(for: glassTheme)
+
+        return Button {
+            KinoHaptics.shared.tap()
+            onSelectHub(hub)
+        } label: {
+            VStack(spacing: 8) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [deepBg, brandColor.opacity(glassTheme == .daylight ? 0.88 : 0.68)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                    Text(hub.shortLabel)
+                        .font(.system(size: hub.shortLabel.count <= 2 ? 17 : 13, weight: .black, design: .rounded))
                         .foregroundStyle(Color(hex: 0xFAF8F4))
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
-                        .padding(.horizontal, 6)
+                        .padding(.horizontal, 4)
                 }
-                .frame(width: width, height: width ?? 76)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(brandColor.opacity(0.45), lineWidth: 0.7)
-                }
+                .frame(height: 52)
+                .frame(maxWidth: .infinity)
 
                 Text(hub.name)
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(EditorialPalette.primaryInk(for: glassTheme))
+                    .foregroundStyle(primaryInk)
                     .lineLimit(1)
             }
-            .frame(width: width)
+            .padding(8)
+            .background(cardSurface, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .strokeBorder(hairline, lineWidth: 0.6)
+            }
         }
-        .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
+        .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
     }
 }
 
-// MARK: - Editorial Curated Theme Collections
+// MARK: - Editorial Curated Theme Collections (Symmetrical 2x3 / 3x2 Graphic Folio Grid)
 
 struct DiscoverCuratedCollectionsSection: View {
     let profile: DiscoverLayoutProfile
@@ -105,74 +185,89 @@ struct DiscoverCuratedCollectionsSection: View {
         let primaryInk = EditorialPalette.primaryInk(for: glassTheme)
         let secondaryInk = EditorialPalette.secondaryInk(for: glassTheme)
         let collections = EditorialCuratedCollection.allCollections
+        let cols = (profile.tier == .tablet || profile.tier == .tabletWide || profile.tier == .phoneLandscape) ? 3 : 2
 
         VStack(alignment: .leading, spacing: KinoTheme.Spacing.shelfHeaderToContent) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("策展主题影单")
                     .font(EditorialTypography.serifTitle(size: profile.shelfTitleSize, weight: .bold))
                     .foregroundStyle(primaryInk)
                 Text("CURATED")
-                    .font(EditorialTypography.monoMeta(size: 10.5, weight: .semibold))
+                    .font(EditorialTypography.monoMeta(size: 10, weight: .semibold))
+                    .tracking(0.5)
                     .foregroundStyle(secondaryInk)
                 Spacer()
             }
             .padding(.horizontal, profile.horizontalPadding)
 
-            if profile.tier == .tablet || profile.tier == .tabletWide {
-                let cols = profile.tier == .tabletWide ? 3 : 2
-                LazyVGrid(columns: KinoLayoutMetrics.gridColumns(count: cols, spacing: 14), spacing: 14) {
-                    ForEach(Array(collections.enumerated()), id: \.element.id) { idx, col in
-                        collectionCard(col, width: nil)
-                            .kinoStaggeredReveal(index: idx)
-                    }
-                }
-                .padding(.horizontal, profile.horizontalPadding)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 12) {
-                        ForEach(Array(collections.enumerated()), id: \.element.id) { idx, col in
-                            collectionCard(col, width: min(268, profile.viewportWidth * 0.72))
-                                .kinoStaggeredReveal(index: idx)
-                        }
-                    }
-                    .padding(.horizontal, profile.horizontalPadding)
+            LazyVGrid(
+                columns: KinoLayoutMetrics.gridColumns(count: cols, spacing: 10),
+                spacing: 10
+            ) {
+                ForEach(Array(collections.enumerated()), id: \.element.id) { idx, col in
+                    collectionFolioCard(col, index: idx + 1)
+                        .kinoStaggeredReveal(index: idx)
                 }
             }
+            .padding(.horizontal, profile.horizontalPadding)
         }
     }
 
-    private func collectionCard(_ col: EditorialCuratedCollection, width: CGFloat?) -> some View {
+    private func collectionFolioCard(_ col: EditorialCuratedCollection, index: Int) -> some View {
         let tone = Color(hex: col.accentHex)
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+
         return Button {
             KinoHaptics.shared.tap()
             onSelectCollection(col)
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(col.subtitle.uppercased())
-                    .font(EditorialTypography.monoMeta(size: 10, weight: .semibold))
-                    .foregroundStyle(Color(hex: 0xFAF6EE).opacity(0.82))
-                Text(col.title)
-                    .font(EditorialTypography.serifTitle(size: 19, weight: .bold))
-                    .foregroundStyle(Color(hex: 0xFAF6EE))
-                    .lineLimit(1)
-                Text(col.tagline)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color(hex: 0xFAF6EE).opacity(0.80))
-                    .lineLimit(2)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
-            .frame(width: width, height: 112, alignment: .bottomLeading)
-            .background(
+            ZStack(alignment: .topTrailing) {
+                // Architectural dark editorial backdrop tinted by collection palette
                 LinearGradient(
-                    colors: [tone.opacity(0.92), tone.opacity(0.55), Color(hex: 0x161412)],
+                    colors: [
+                        tone.opacity(0.92),
+                        tone.opacity(0.52),
+                        Color(hex: 0x161412)
+                    ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
-                ),
-                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-            )
+                )
+
+                // Subtle oversized serif folio index watermark (`01`..`06`)
+                Text(String(format: "%02d", index))
+                    .font(.system(size: 46, weight: .bold, design: .serif).monospacedDigit())
+                    .foregroundStyle(Color.white.opacity(0.11))
+                    .padding(.top, 2)
+                    .padding(.trailing, 10)
+                    .allowsHitTesting(false)
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(col.subtitle)
+                        .font(EditorialTypography.monoMeta(size: 9.5, weight: .semibold))
+                        .foregroundStyle(Color(hex: 0xFAF6EE).opacity(0.78))
+                        .lineLimit(1)
+
+                    Spacer(minLength: 4)
+
+                    Text(col.title)
+                        .font(EditorialTypography.serifTitle(size: 16.5, weight: .bold))
+                        .foregroundStyle(Color(hex: 0xFAF6EE))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.84)
+
+                    Text(col.tagline)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color(hex: 0xFAF6EE).opacity(0.76))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                .padding(13)
+            }
+            .frame(height: 116)
+            .clipShape(shape)
             .overlay {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                shape
                     .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6)
             }
         }

@@ -684,7 +684,6 @@ public enum DiscoverChannelTab: String, CaseIterable, Identifiable, Hashable, Se
     case series
     case anime
     case varietyDoc
-    case rankings
 
     public var id: String { rawValue }
 
@@ -694,8 +693,7 @@ public enum DiscoverChannelTab: String, CaseIterable, Identifiable, Hashable, Se
         case .movie: return "电影"
         case .series: return "剧集"
         case .anime: return "动漫"
-        case .varietyDoc: return "综艺纪实"
-        case .rankings: return "榜单专题"
+        case .varietyDoc: return "综艺"
         }
     }
 
@@ -706,7 +704,6 @@ public enum DiscoverChannelTab: String, CaseIterable, Identifiable, Hashable, Se
         case .series: return "tv"
         case .anime: return "wand.and.stars"
         case .varietyDoc: return "globe.asia.australia"
-        case .rankings: return "trophy"
         }
     }
 
@@ -1131,14 +1128,6 @@ public enum DiscoverShelfKind: String, Codable, CaseIterable, Identifiable, Hash
             return matches(filter: .anime)
         case .varietyDoc:
             return self == .doubanHotVariety || self == .doubanDocumentary
-        case .rankings:
-            switch self {
-            case .doubanTop250, .doubanWeeklyMovies, .doubanGlobalBest, .doubanChineseBest,
-                 .tmdbTrending, .tmdbTopRatedMovies, .tmdbTopRatedTV, .chineseDonghua:
-                return true
-            default:
-                return false
-            }
         }
     }
 
