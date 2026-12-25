@@ -57,11 +57,15 @@ final class FluidArtworkBlurCache: @unchecked Sendable {
         let pair: BlurPair
         init(_ pair: BlurPair) { self.pair = pair }
     }
-    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: true])
     private let queue = DispatchQueue(label: "com.lgerkino.music.fluid-blur", qos: .utility)
 
     private init() {
         cache.countLimit = 18
+    }
+
+    func purgeMemory() {
+        cache.removeAllObjects()
     }
 
     func cachedPair(for key: String) -> BlurPair? {
@@ -72,6 +76,8 @@ final class FluidArtworkBlurCache: @unchecked Sendable {
     func preparePair(for key: String, source: UIImage) async -> BlurPair? {
         guard !key.isEmpty else { return nil }
         if let existing = cachedPair(for: key) { return existing }
+        let isBackground = await MainActor.run { UIApplication.shared.applicationState == .background }
+        guard !isBackground else { return nil }
         guard let cg = source.cgImage else { return nil }
         return await withCheckedContinuation { (cont: CheckedContinuation<BlurPair?, Never>) in
             queue.async { [weak self] in
@@ -113,6 +119,21 @@ final class FluidArtworkBlurCache: @unchecked Sendable {
 }
 #endif
 
+// MARK: - Background-Safe Metal Render Policy (Pure & Unit-Testable)
+
+/// Guards Metal GPU command submission so iOS/iPadOS never terminates an audio-backgrounded app
+/// with `gpus_ReturnNotPermittedKillClient` (`kIOGPUCommandBufferCallbackErrorBackgroundExecutionNotPermitted`).
+public enum MusicFluidMeshRenderPolicy {
+    public static func shouldRenderFrame(
+        isAppBackgrounded: Bool,
+        isSceneActive: Bool,
+        isApplicationActive: Bool,
+        hasWindow: Bool
+    ) -> Bool {
+        !isAppBackgrounded && isSceneActive && isApplicationActive && hasWindow
+    }
+}
+
 // MARK: - Beat-Driven Metal Fluid Aurora Mesh Backdrop (iOS 16+ Native GPU Shader)
 
 /// Real-time beat-reactive Metal shader for Dynamic Cover Mode.
@@ -122,6 +143,7 @@ final class FluidArtworkBlurCache: @unchecked Sendable {
 struct MusicFluidMeshBackdropView: View {
     let colors: FluidMeshColorQuad
     let isPlaying: Bool
+    var isSceneActive: Bool = true
     var tiltX: Double = 0
     var tiltY: Double = 0
 
@@ -131,6 +153,7 @@ struct MusicFluidMeshBackdropView: View {
             MetalFluidMeshRepresentable(
                 colors: colors,
                 isPlaying: isPlaying,
+                isSceneActive: isSceneActive,
                 tiltX: Float(tiltX),
                 tiltY: Float(tiltY)
             )
@@ -145,7 +168,7 @@ struct MusicFluidMeshBackdropView: View {
     }
 
     private var fallbackGradient: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !(isPlaying && isSceneActive))) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             let snap = MusicRhythmEngine.shared.sample(isPlaying: isPlaying)
             let beat = Double(snap.beatPulse)
@@ -342,6 +365,7 @@ private enum FluidMeshShaderSource {
 private struct MetalFluidMeshRepresentable: UIViewRepresentable {
     let colors: FluidMeshColorQuad
     let isPlaying: Bool
+    let isSceneActive: Bool
     let tiltX: Float
     let tiltY: Float
 
@@ -359,56 +383,45 @@ private struct MetalFluidMeshRepresentable: UIViewRepresentable {
         view.isOpaque = true
         view.backgroundColor = UIColor(red: 0.036, green: 0.034, blue: 0.048, alpha: 1)
         view.delegate = context.coordinator
-        context.coordinator.configure(device: view.device, pixelFormat: view.colorPixelFormat)
-        view.isPaused = !isPlaying
-        if !isPlaying {
-            view.draw()
-        }
+        context.coordinator.attach(view: view, device: view.device, pixelFormat: view.colorPixelFormat)
+        context.coordinator.isSceneActive = isSceneActive
+        context.coordinator.isPlaying = isPlaying
+        let canRender = MusicFluidMeshRenderPolicy.shouldRenderFrame(
+            isAppBackgrounded: context.coordinator.isAppBackgrounded,
+            isSceneActive: isSceneActive,
+            isApplicationActive: UIApplication.shared.applicationState == .active,
+            hasWindow: view.window != nil
+        )
+        view.isPaused = !(canRender && isPlaying)
         return view
     }
 
     func updateUIView(_ uiView: MTKView, context: Context) {
         let coord = context.coordinator
-        let colorChanged = coord.targetColors != colors
         coord.targetColors = colors
         coord.targetTilt = SIMD2<Float>(tiltX, tiltY)
         coord.isPlaying = isPlaying
+        coord.isSceneActive = isSceneActive
+        coord.syncPauseState(on: uiView)
+    }
 
-        let lowPowerOrHot = ProcessInfo.processInfo.isLowPowerModeEnabled
-            || ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
-
-        if isPlaying {
-            coord.pauseDecelRemaining = 1.2
-            let targetFPS = lowPowerOrHot ? 30 : 60
-            if uiView.preferredFramesPerSecond != targetFPS {
-                uiView.preferredFramesPerSecond = targetFPS
-            }
-            if uiView.isPaused {
-                uiView.isPaused = false
-            }
-        } else {
-            // Smoothly decelerate into 15fps gentle velvet drift instead of jarring instant freeze
-            let pausedFPS = lowPowerOrHot ? 10 : 15
-            if uiView.preferredFramesPerSecond != pausedFPS {
-                uiView.preferredFramesPerSecond = pausedFPS
-            }
-            if colorChanged {
-                if uiView.isPaused {
-                    uiView.isPaused = false
-                }
-            } else if uiView.isPaused {
-                uiView.isPaused = false
-            }
-        }
+    static func dismantleUIView(_ uiView: MTKView, coordinator: Renderer) {
+        uiView.isPaused = true
+        uiView.delegate = nil
+        coordinator.detach()
     }
 
     final class Renderer: NSObject, MTKViewDelegate {
         private var commandQueue: MTLCommandQueue?
         private var pipelineState: MTLRenderPipelineState?
+        private weak var mtkView: MTKView?
+        private var lifecycleObservers: [NSObjectProtocol] = []
         private var elapsedTime: Float = 0
         private var lastTimestamp: CFTimeInterval = CACurrentMediaTime()
 
         var isPlaying: Bool = false
+        var isSceneActive: Bool = true
+        private(set) var isAppBackgrounded: Bool = false
         var pauseDecelRemaining: Float = 0
         var targetColors: FluidMeshColorQuad
         var targetTilt: SIMD2<Float> = .zero
@@ -426,6 +439,72 @@ private struct MetalFluidMeshRepresentable: UIViewRepresentable {
             self.curC2 = Self.simdColor(initialColors.c2)
             self.curC3 = Self.simdColor(initialColors.c3)
             super.init()
+            self.isAppBackgrounded = MainActor.assumeIsolated {
+                UIApplication.shared.applicationState != .active
+            }
+            registerLifecycleObservers()
+        }
+
+        deinit {
+            removeLifecycleObservers()
+        }
+
+        private func registerLifecycleObservers() {
+            let nc = NotificationCenter.default
+            // Pause synchronously BEFORE iOS enters background so no Metal command buffer is ever
+            // committed while audio keeps the process awake in the background.
+            let resignObs = nc.addObserver(
+                forName: UIApplication.willResignActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isAppBackgrounded = true
+                    self.mtkView?.isPaused = true
+                }
+            }
+            let bgObs = nc.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isAppBackgrounded = true
+                    self.mtkView?.isPaused = true
+                }
+            }
+            let activeObs = nc.addObserver(
+                forName: UIApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isAppBackgrounded = false
+                    self.lastTimestamp = CACurrentMediaTime()
+                    if let view = self.mtkView {
+                        self.syncPauseState(on: view)
+                    }
+                }
+            }
+            lifecycleObservers = [resignObs, bgObs, activeObs]
+        }
+
+        private func removeLifecycleObservers() {
+            let nc = NotificationCenter.default
+            for obs in lifecycleObservers {
+                nc.removeObserver(obs)
+            }
+            lifecycleObservers.removeAll()
+        }
+
+        @MainActor
+        func detach() {
+            mtkView?.isPaused = true
+            mtkView = nil
+            removeLifecycleObservers()
         }
 
         private static func simdColor(_ c: (r: Double, g: Double, b: Double)) -> SIMD4<Float> {
@@ -447,6 +526,47 @@ private struct MetalFluidMeshRepresentable: UIViewRepresentable {
             curC3 = Self.simdColor(targetColors.c3)
         }
 
+        func attach(view: MTKView, device: MTLDevice?, pixelFormat: MTLPixelFormat) {
+            self.mtkView = view
+            configure(device: device, pixelFormat: pixelFormat)
+        }
+
+        @MainActor
+        func syncPauseState(on uiView: MTKView) {
+            let appIsActive = UIApplication.shared.applicationState == .active
+            guard !isAppBackgrounded && isSceneActive && appIsActive else {
+                if !uiView.isPaused {
+                    uiView.isPaused = true
+                }
+                return
+            }
+
+            let lowPowerOrHot = ProcessInfo.processInfo.isLowPowerModeEnabled
+                || ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+
+            if isPlaying {
+                pauseDecelRemaining = 1.2
+                let targetFPS = lowPowerOrHot ? 30 : 60
+                if uiView.preferredFramesPerSecond != targetFPS {
+                    uiView.preferredFramesPerSecond = targetFPS
+                }
+                if uiView.isPaused {
+                    lastTimestamp = CACurrentMediaTime()
+                    uiView.isPaused = false
+                }
+            } else {
+                // Smoothly decelerate into gentle foreground velvet drift when paused.
+                let pausedFPS = lowPowerOrHot ? 10 : 15
+                if uiView.preferredFramesPerSecond != pausedFPS {
+                    uiView.preferredFramesPerSecond = pausedFPS
+                }
+                if uiView.isPaused {
+                    lastTimestamp = CACurrentMediaTime()
+                    uiView.isPaused = false
+                }
+            }
+        }
+
         func configure(device: MTLDevice?, pixelFormat: MTLPixelFormat) {
             guard let device else { return }
             self.commandQueue = device.makeCommandQueue()
@@ -465,6 +585,27 @@ private struct MetalFluidMeshRepresentable: UIViewRepresentable {
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
         func draw(in view: MTKView) {
+            // Absolute Metal background guard: never submit GPU work when inactive or backgrounded.
+            let state = MainActor.assumeIsolated { () -> (canRender: Bool, shouldPause: Bool) in
+                let appActive = UIApplication.shared.applicationState == .active
+                let foregroundOK = !isAppBackgrounded && isSceneActive && appActive
+                let renderOK = MusicFluidMeshRenderPolicy.shouldRenderFrame(
+                    isAppBackgrounded: isAppBackgrounded,
+                    isSceneActive: isSceneActive,
+                    isApplicationActive: appActive,
+                    hasWindow: view.window != nil
+                )
+                return (renderOK, !foregroundOK)
+            }
+            guard state.canRender else {
+                if state.shouldPause {
+                    MainActor.assumeIsolated {
+                        view.isPaused = true
+                    }
+                }
+                return
+            }
+
             guard let pipelineState,
                   let commandQueue,
                   let passDescriptor = view.currentRenderPassDescriptor,
@@ -618,6 +759,7 @@ struct FluidCinemaCoverStageView: View {
     var motionIntensity: MusicDynamicMotionIntensity = .standard
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     #if canImport(UIKit)
     @State private var blurPair: FluidArtworkBlurCache.BlurPair?
     @State private var blurCacheKey: String = ""
@@ -656,8 +798,8 @@ struct FluidCinemaCoverStageView: View {
             }
         }
         #if canImport(UIKit)
-        .task(id: "\(artworkURL)-\(artworkImage != nil)") {
-            guard isTallPortraitArtwork, let img = artworkImage, !artworkURL.isEmpty else { return }
+        .task(id: "\(artworkURL)-\(artworkImage != nil)-\(scenePhase == .active)") {
+            guard scenePhase == .active, isTallPortraitArtwork, let img = artworkImage, !artworkURL.isEmpty else { return }
             if blurCacheKey == artworkURL, blurPair != nil { return }
             if let cached = FluidArtworkBlurCache.shared.cachedPair(for: artworkURL) {
                 blurPair = cached

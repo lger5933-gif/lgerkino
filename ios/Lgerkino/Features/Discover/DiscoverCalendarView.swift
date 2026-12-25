@@ -21,7 +21,6 @@ struct DiscoverCalendarView: View {
     @State private var heroPaint: KinoCoverPaint?
     @State private var viewportSize: CGSize = CGSize(width: 393, height: 852)
     @State private var selectedDetailItem: DiscoverItem?
-    @State private var didTrackDetailPush: Bool = false
     @Namespace private var weekdaySliderNS
 
     init(initialMode: CalendarMode = .anime) {
@@ -135,18 +134,6 @@ struct DiscoverCalendarView: View {
         .task(id: displayedItems.first?.posterURL ?? "") {
             if let cover = displayedItems.first?.posterURL, !cover.isEmpty {
                 heroPaint = await KinoCoverPainter.shared.paint(for: cover)
-            }
-        }
-        .onAppear {
-            if !didTrackDetailPush {
-                didTrackDetailPush = true
-                container.pushDetailView()
-            }
-        }
-        .onDisappear {
-            if didTrackDetailPush {
-                didTrackDetailPush = false
-                container.popDetailView()
             }
         }
     }

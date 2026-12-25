@@ -36,6 +36,7 @@ public final class MusicRhythmEngine: @unchecked Sendable {
     public static let shared = MusicRhythmEngine()
 
     private let lock = NSLock()
+    private var isBackgrounded: Bool = false
     private var liveBass: Float = 0
     private var liveMid: Float = 0
     private var liveHigh: Float = 0
@@ -76,6 +77,18 @@ public final class MusicRhythmEngine: @unchecked Sendable {
         liveBeatPulse = 0
         movingBassAvg = 0.14
         lock.unlock()
+    }
+
+    public func setBackgrounded(_ backgrounded: Bool) {
+        lock.lock()
+        isBackgrounded = backgrounded
+        lock.unlock()
+    }
+
+    public var isCurrentlyBackgrounded: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isBackgrounded
     }
 
     public func reset() {
@@ -135,7 +148,7 @@ public final class MusicRhythmEngine: @unchecked Sendable {
 
                 let storage = MTAudioProcessingTapGetStorage(tap)
                 let cookie = Unmanaged<TapCookie>.fromOpaque(storage).takeUnretainedValue()
-                guard cookie.isFloat else { return }
+                guard cookie.isFloat, !MusicRhythmEngine.shared.isCurrentlyBackgrounded else { return }
 
                 let buffers = UnsafeMutableAudioBufferListPointer(bufferListInOut)
                 guard let firstBuf = buffers.first,

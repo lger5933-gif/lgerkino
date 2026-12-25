@@ -56,7 +56,6 @@ struct BilibiliDetailView: View {
     @State private var isTogglingLike = false
     @State private var suppressNextLikeTap = false
     @State private var baselineLiked = false
-    @State private var didTrackDetailPush = false
 
     // Phase C Yingxia WatchPage State
     @StateObject private var inlineSession = InlineWatchSession()
@@ -315,20 +314,12 @@ struct BilibiliDetailView: View {
             }
         }
         .onAppear {
-            if !didTrackDetailPush {
-                didTrackDetailPush = true
-                container.pushDetailView()
-            }
             if detail != nil {
                 episodeScrollTrigger &+= 1
             }
         }
         .onDisappear {
             inlineSession.teardown()
-            if didTrackDetailPush {
-                didTrackDetailPush = false
-                container.popDetailView()
-            }
         }
     }
 

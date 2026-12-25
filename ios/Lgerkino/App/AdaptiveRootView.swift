@@ -57,13 +57,31 @@ struct AdaptiveRootView: View {
             }
         }
         #if canImport(UIKit)
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
+            // Ignore zero-height / iPad hardware-keyboard shortcut bars that shouldn't hide the dock.
+            if let endFrame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
+                let screenH = UIScreen.main.bounds.height
+                let isSoftwareKeyboard = endFrame.height > 60 && endFrame.minY < screenH - 10
+                guard isSoftwareKeyboard else { return }
+            }
             if !isKeyboardVisible { isKeyboardVisible = true }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             if isKeyboardVisible { isKeyboardVisible = false }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+            if isKeyboardVisible { isKeyboardVisible = false }
+        }
         #endif
+        .onChange(of: container.activePlaybackRequest == nil) { isDismissed in
+            // Returning from (or presenting) fullscreen video must never leave a stale keyboard flag hiding the dock.
+            if isKeyboardVisible {
+                isKeyboardVisible = false
+            }
+            if isDismissed {
+                container.reconcileTabBarVisibilityAfterPlayerDismiss()
+            }
+        }
         .onAppear {
             visitedTabs.insert(container.selectedTab)
         }
@@ -185,16 +203,18 @@ struct AdaptiveRootView: View {
         return ZStack(alignment: .bottom) {
             persistentTabStage()
                 .environment(\.kinoBottomChromeInset, chromeInset)
+                .zIndex(0)
 
             // Anti-bleed 72pt bottom progressive blur + alpha gradient mask feathering scrolling content under the dock.
-            if showDock {
-                BottomProgressiveDockScrim(bottomSafeArea: bottomSafeArea)
-                    .transition(.opacity)
-            }
+            BottomProgressiveDockScrim(bottomSafeArea: bottomSafeArea)
+                .opacity(showDock ? 1 : 0)
+                .allowsHitTesting(false)
+                .zIndex(10)
 
-            // Subtle cross-domain music capsule (only visible when music is actively playing or video just paused it)
-            if showDock {
-                VStack(spacing: 8) {
+            // Keep FloatingGlassDock stably mounted above the tab stage (zIndex 20) instead of tearing it down
+            // via conditional `.transition` so landscape fullscreen player dismissal + rotation can never drop it.
+            VStack(spacing: 8) {
+                if showDock {
                     if let resumeTrack = container.musicResumePromptTrack {
                         MusicResumeToast(
                             track: resumeTrack,
@@ -217,25 +237,29 @@ struct AdaptiveRootView: View {
                         )
                         .transition(.move(edge: .bottom).combined(with: .scale(scale: 0.85)).combined(with: .opacity))
                     }
-
-                    FloatingGlassDock(
-                        tabs: container.dockTabs,
-                        selectedTab: container.selectedTab,
-                        accentPalette: container.accentPalette,
-                        namespace: dockNamespace,
-                        dockWidth: resolvedDockWidth,
-                        isWideIsland: isCenteredIsland,
-                        onSelect: { tab in
-                            selectOrPop(tab)
-                        }
-                    )
-                    .frame(maxWidth: isCenteredIsland ? 420 : .infinity)
                 }
-                .padding(.horizontal, horizontalInset)
-                .padding(.bottom, dockBottomPadding)
-                .ignoresSafeArea(.keyboard, edges: .bottom)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+
+                FloatingGlassDock(
+                    tabs: container.dockTabs,
+                    selectedTab: container.selectedTab,
+                    accentPalette: container.accentPalette,
+                    namespace: dockNamespace,
+                    dockWidth: resolvedDockWidth,
+                    isWideIsland: isCenteredIsland,
+                    onSelect: { tab in
+                        selectOrPop(tab)
+                    }
+                )
+                .frame(maxWidth: isCenteredIsland ? 420 : .infinity)
             }
+            .padding(.horizontal, horizontalInset)
+            .padding(.bottom, dockBottomPadding)
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+            .opacity(showDock ? 1 : 0)
+            .offset(y: showDock ? 0 : 96)
+            .allowsHitTesting(showDock)
+            .accessibilityHidden(!showDock)
+            .zIndex(20)
         }
         .animation(KinoTheme.Motion.control, value: showDock)
         .animation(KinoTheme.Motion.glide, value: container.selectedTab)
@@ -861,14 +885,16 @@ private struct MicroVinylProgressLine: View {
     }
 }
 
-/// Smooth GPU rotation for the 30pt micro-vinyl sleeve that pauses immediately when playback stops.
+/// Smooth GPU rotation for the 30pt micro-vinyl sleeve that pauses immediately when playback stops or app backgrounds.
 private struct MicroSpinningVinylThumb: View {
+    @Environment(\.scenePhase) private var scenePhase
     let urlString: String?
     let isPlaying: Bool
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying)) { context in
-            let angle = isPlaying
+        let shouldAnimate = isPlaying && scenePhase == .active
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !shouldAnimate)) { context in
+            let angle = shouldAnimate
                 ? Angle.degrees(context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 12.0) * 30.0)
                 : .zero
 

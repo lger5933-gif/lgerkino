@@ -49,7 +49,6 @@ struct VodDetailView: View {
     @State private var showingMemorySheet: Bool = false
     @State private var showingConfigCenter: Bool = false
     @State private var catPawWebsiteURL: IdentifiedURL?
-    @State private var didTrackDetailPush: Bool = false
     @State private var favoritePop: Bool = false
     @State private var tmdbTask: Task<Void, Never>?
     @State private var discoverTask: Task<Void, Never>?
@@ -228,22 +227,12 @@ struct VodDetailView: View {
         .task(id: "discover::\(item.id)") {
             startDiscoverAlternativeSources(forceRefresh: false)
         }
-        .onAppear {
-            if !didTrackDetailPush {
-                didTrackDetailPush = true
-                container.pushDetailView()
-            }
-        }
         .onDisappear {
             tmdbTask?.cancel()
             tmdbTask = nil
             discoverTask?.cancel()
             discoverTask = nil
             isDiscoveringSources = false
-            if didTrackDetailPush {
-                didTrackDetailPush = false
-                container.popDetailView()
-            }
         }
     }
 

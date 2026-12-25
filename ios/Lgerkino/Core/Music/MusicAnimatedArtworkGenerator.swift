@@ -36,6 +36,7 @@ public actor MusicAnimatedArtworkGenerator {
     private let maxCachedFiles = 28
     private var isEncoding: Bool = false
     private var encodeWaiters: [CheckedContinuation<Void, Never>] = []
+    private var backgroundObserver: NSObjectProtocol?
     private nonisolated static let encoderQueue = DispatchQueue(
         label: "com.lgerkino.music.artwork-encoder",
         qos: .utility
@@ -47,6 +48,18 @@ public actor MusicAnimatedArtworkGenerator {
         let dir = caches.appendingPathComponent("MusicAnimatedArtwork", isDirectory: true)
         self.cacheDirectory = dir
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        // Immediately cancel any in-flight H.264 hardware encoding when entering background
+        // so VideoToolbox / IOSurface allocations never trigger background crashes or Jetsam kills.
+        self.backgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task {
+                await MusicAnimatedArtworkGenerator.shared.cancelInFlightEncodings()
+            }
+        }
 
         // Purge legacy v3 (pre-orientation-fix) cached MP4s in the background so users never see upside-down art.
         DispatchQueue.global(qos: .utility).async {
@@ -133,7 +146,11 @@ public actor MusicAnimatedArtworkGenerator {
             return await existing.value
         }
 
-        guard !Task.isCancelled, let cgSource = Self.normalizedCGImage(from: source) else {
+        // Never start new hardware H.264 AVAssetWriter encoding while the app is in the background:
+        // VideoToolbox hardware encoder + bitmap buffer bursts in background audio mode can trigger
+        // iPadOS background Jetsam / GPU kills. Cached MP4s above are still served instantaneously.
+        let isBackground = await MainActor.run { UIApplication.shared.applicationState == .background }
+        guard !isBackground, !Task.isCancelled, let cgSource = Self.normalizedCGImage(from: source) else {
             return nil
         }
 
@@ -174,6 +191,11 @@ public actor MusicAnimatedArtworkGenerator {
         async let tallURL = videoURL(for: source, cacheKey: cacheKey, aspect: .tall3x4, isDark: isDark)
         async let squareURL = videoURL(for: source, cacheKey: cacheKey, aspect: .square1x1, isDark: isDark)
         _ = await (tallURL, squareURL)
+    }
+
+    public func cancelInFlightEncodings() {
+        inflight.values.forEach { $0.cancel() }
+        inflight.removeAll()
     }
 
     public func clearCache() {

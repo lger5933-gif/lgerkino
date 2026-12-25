@@ -727,7 +727,6 @@ struct DiscoverHubOrCollectionView: View {
     @State private var currentPage: Int = 1
     @State private var isLoadingPage: Bool = false
     @State private var hasMorePages: Bool = true
-    @State private var didTrackPush: Bool = false
 
     private var glassTheme: KinoGlassTheme { rawGlassTheme.resolved(for: colorScheme) }
     private var profile: DiscoverLayoutProfile {
@@ -843,18 +842,6 @@ struct DiscoverHubOrCollectionView: View {
         .task {
             if items.isEmpty {
                 await loadNextPage(reset: true)
-            }
-        }
-        .onAppear {
-            if !didTrackPush {
-                didTrackPush = true
-                container.pushDetailView()
-            }
-        }
-        .onDisappear {
-            if didTrackPush {
-                didTrackPush = false
-                container.popDetailView()
             }
         }
     }

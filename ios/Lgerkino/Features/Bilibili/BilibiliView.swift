@@ -129,6 +129,16 @@ struct BilibiliView: View {
                 navPath.removeAll()
             }
         }
+        .onAppear {
+            if !isEmbedded {
+                container.setTabNavigationDepth(navPath.count, for: .bilibili)
+            }
+        }
+        .onChange(of: navPath) { newPath in
+            if !isEmbedded {
+                container.setTabNavigationDepth(newPath.count, for: .bilibili)
+            }
+        }
         .sheet(isPresented: $showingAuthSheet, onDismiss: {
             Task {
                 await loadFeed(activeFeed, reset: true)

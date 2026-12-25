@@ -129,6 +129,15 @@ struct MoreHubView: View {
         case offlineDownloads
         case cloudFiles
         case localAndCloudMusic
+
+        var hidesRootDock: Bool {
+            switch self {
+            case .vodDetail, .biliDetail, .biliSearch:
+                return true
+            case .cinema, .bilibili, .offlineDownloads, .cloudFiles, .localAndCloudMusic:
+                return false
+            }
+        }
     }
 
     @State private var navPath: [Route] = []
@@ -215,6 +224,12 @@ struct MoreHubView: View {
                 if !navPath.isEmpty {
                     navPath.removeAll()
                 }
+            }
+            .onAppear {
+                container.setTabNavigationDepth(navPath.filter(\.hidesRootDock).count, for: .library)
+            }
+            .onChange(of: navPath) { newPath in
+                container.setTabNavigationDepth(newPath.filter(\.hidesRootDock).count, for: .library)
             }
             .task {
                 cacheCleaned = false

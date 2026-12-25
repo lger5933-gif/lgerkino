@@ -334,6 +334,15 @@ struct WatchNowView: View {
         case bilibili
         case offlineDownloads
         case cloudFiles
+
+        var hidesRootDock: Bool {
+            switch self {
+            case .vodDetail, .biliDetail, .discoverDetail, .biliSearch:
+                return true
+            case .cinema, .bilibili, .offlineDownloads, .cloudFiles:
+                return false
+            }
+        }
     }
 
     @State private var navPath: [Route] = []
@@ -506,6 +515,12 @@ struct WatchNowView: View {
                 if !navPath.isEmpty {
                     navPath.removeAll()
                 }
+            }
+            .onAppear {
+                container.setTabNavigationDepth(navPath.filter(\.hidesRootDock).count, for: .watchNow)
+            }
+            .onChange(of: navPath) { newPath in
+                container.setTabNavigationDepth(newPath.filter(\.hidesRootDock).count, for: .watchNow)
             }
             .task(id: bili.isAuthenticated) {
                 if bili.isAuthenticated {

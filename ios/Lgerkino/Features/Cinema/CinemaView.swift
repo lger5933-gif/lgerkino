@@ -173,6 +173,16 @@ struct CinemaView: View {
                 navPath.removeAll()
             }
         }
+        .onAppear {
+            if !isEmbedded {
+                container.setTabNavigationDepth(navPath.count, for: .cinema)
+            }
+        }
+        .onChange(of: navPath) { newPath in
+            if !isEmbedded {
+                container.setTabNavigationDepth(newPath.count, for: .cinema)
+            }
+        }
         .sheet(isPresented: $showingSitePicker) {
             SitePickerSheet(
                 onOpenSourceManager: {

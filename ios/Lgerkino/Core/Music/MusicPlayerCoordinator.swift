@@ -112,6 +112,11 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private var audioRouteChangeObserver: NSObjectProtocol?
     private var mediaServicesResetObserver: NSObjectProtocol?
     private var lifecycleObservers: [NSObjectProtocol] = []
+    private var isAppInBackground: Bool = false
+    private var livePlaybackTime: TimeInterval = 0
+    #if canImport(UIKit)
+    private var trackTransitionBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    #endif
     private var wasPlayingBeforeInterruption: Bool = false
     private var interruptionBeganAt: Date?
     private var interruptionResumeTask: Task<Void, Never>?
@@ -313,6 +318,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
             self.queue = checkpoint.queue
             self.currentIndex = checkpoint.resolvedTrackIndex()
             self.currentTime = checkpoint.positionSeconds
+            self.livePlaybackTime = checkpoint.positionSeconds
             self.duration = max(checkpoint.durationSeconds, currentTrack?.duration ?? 0)
             self.playbackMode = checkpoint.playbackMode
             self.isPrivateFM = checkpoint.isPrivateFM
@@ -333,6 +339,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
             self.queue = doc.lastQueue
             self.currentIndex = max(0, min(doc.lastTrackIndex, doc.lastQueue.count - 1))
             self.currentTime = doc.lastPlaybackPosition
+            self.livePlaybackTime = doc.lastPlaybackPosition
             self.duration = currentTrack?.duration ?? 0
             self.isPrivateFM = doc.lastWasPrivateFM
             syncUpcomingIndices(resetShuffleHistory: true)
@@ -624,6 +631,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         startupWatchdogTask = nil
         player?.pause()
         isPlaying = false
+        endTrackTransitionBackgroundTask()
         lastListeningTickAt = nil
         flushListeningMetrics()
         persistSnapshot()
@@ -875,12 +883,16 @@ public final class MusicPlayerCoordinator: ObservableObject {
         isBuffering = true
         isPlaying = true
         currentTime = 0
+        livePlaybackTime = 0
         duration = targetTrack.duration
         lastReportedNowPlayingDuration = targetTrack.duration
         lyrics = .empty
         lyricTimeOffset = store.lyricOffset(for: targetTrack.id)
         activeSourceLabel = targetTrack.sourceLabel
         activeQualityLabel = targetTrack.qualityTag ?? store.config.preferredQuality.shortBadge
+
+        // Keep process alive across silent gap between tracks in background audio mode.
+        beginTrackTransitionBackgroundTask()
 
         // Immediately clear stale Lock Screen / Dynamic Island artwork so fast switches never show the previous track's cover.
         clearNowPlayingForTrackSwitch(targetTrack)
@@ -1009,6 +1021,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         seekGeneration &+= 1
         let gen = seekGeneration
         currentTime = clamped
+        livePlaybackTime = clamped
         clock.seekRevision &+= 1
 
         guard let player else {
@@ -1324,12 +1337,17 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
         isBuffering = true
         currentTime = resumeAt
+        livePlaybackTime = resumeAt
         duration = track.duration
         lastReportedNowPlayingDuration = track.duration
         lyrics = .empty
         lyricTimeOffset = store.lyricOffset(for: track.id)
         activeSourceLabel = track.sourceLabel
         activeQualityLabel = track.qualityTag ?? store.config.preferredQuality.shortBadge
+
+        if autoplay {
+            beginTrackTransitionBackgroundTask()
+        }
 
         // Immediately clear stale Lock Screen / Dynamic Island cover, then kick off parallel metadata & resolution.
         syncUpcomingIndices()
@@ -1367,6 +1385,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
             self.resolveTask = nil
             self.isBuffering = false
             self.isPlaying = false
+            self.endTrackTransitionBackgroundTask()
             self.showBanner("音源解析超时，下滑抽屉可手动换源")
         }
 
@@ -1384,6 +1403,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
             guard let resolved else {
                 self.isBuffering = false
                 self.isPlaying = false
+                self.endTrackTransitionBackgroundTask()
                 self.showBanner("未找到可用音源，下滑抽屉可手动换源")
                 return
             }
@@ -1453,6 +1473,10 @@ public final class MusicPlayerCoordinator: ObservableObject {
         } else {
             let p = AVPlayer(playerItem: item)
             p.automaticallyWaitsToMinimizeStalling = true
+            if #available(iOS 15.0, *) {
+                // Keep audio playing in background even for MP4/M4A streams carrying a video/cover track.
+                p.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
+            }
             p.volume = 1.0
             player = p
         }
@@ -1619,8 +1643,10 @@ public final class MusicPlayerCoordinator: ObservableObject {
         pendingSeekTarget = nil
         clock.scrubbingTime = nil
         currentTime = 0
+        livePlaybackTime = 0
         duration = track.duration
         lastReportedNowPlayingDuration = duration
+        beginTrackTransitionBackgroundTask()
         lyricTimeOffset = store.lyricOffset(for: track.id)
 
         if slot.lyrics.isSubstantial || !slot.lyrics.lines.isEmpty {
@@ -1654,6 +1680,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
             let incomingItem = makePlayerItem(url: slot.resolution.url, headers: slot.resolution.headers, bufferDuration: 3.0)
             let incomingPlayer = AVPlayer(playerItem: incomingItem)
             incomingPlayer.automaticallyWaitsToMinimizeStalling = true
+            if #available(iOS 15.0, *) {
+                incomingPlayer.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
+            }
             self.player = incomingPlayer
 
             attachObservers(to: incomingItem)
@@ -1742,10 +1771,16 @@ public final class MusicPlayerCoordinator: ObservableObject {
                         let timedOut = Date().timeIntervalSince(self.pendingSeekStartedAt) > 2.0
                         if settledNearTarget || timedOut {
                             self.pendingSeekTarget = nil
+                            self.livePlaybackTime = sec
                             self.currentTime = sec
                         }
                     } else {
-                        self.currentTime = sec
+                        self.livePlaybackTime = sec
+                        // Throttle SwiftUI @Published clock ticks to <= 1Hz in background to avoid
+                        // burning main-thread CPU / UI layout cycles while the screen is off or in another app.
+                        if !self.isAppInBackground || abs(sec - self.currentTime) >= 1.0 {
+                            self.currentTime = sec
+                        }
                     }
                 }
                 if let dur = self.player?.currentItem?.duration {
@@ -1832,6 +1867,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
                     self.isBuffering = false
                     self.startupWatchdogTask?.cancel()
                     self.startupWatchdogTask = nil
+                    self.endTrackTransitionBackgroundTask()
                 case .paused:
                     if self.resolveTask == nil && self.switchDebounceTask == nil {
                         self.isBuffering = false
@@ -1897,10 +1933,12 @@ public final class MusicPlayerCoordinator: ObservableObject {
         if failoverAttemptsForCurrentTrack < 4 {
             failoverAttemptsForCurrentTrack += 1
             isBuffering = true
+            beginTrackTransitionBackgroundTask()
             resolveAndMountTrack(track, autoplay: true, resumeAt: currentTime, generation: playGeneration)
         } else {
             isBuffering = false
             isPlaying = false
+            endTrackTransitionBackgroundTask()
             showBanner("当前音源暂不可播，下滑抽屉可手动换源")
         }
     }
@@ -2146,6 +2184,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
     /// Synchronously flushes the current playback context (queue, ms position, mode, lyric offset)
     /// to disk for `willResignActive`, `didEnterBackground`, and `willTerminate`.
     public func flushCheckpointNow() {
+        if livePlaybackTime.isFinite && livePlaybackTime >= 0 && abs(livePlaybackTime - currentTime) > 0.01 {
+            currentTime = livePlaybackTime
+        }
         flushListeningMetrics()
         persistSnapshot()
         if currentTrack != nil {
@@ -2153,21 +2194,105 @@ public final class MusicPlayerCoordinator: ObservableObject {
         }
     }
 
-    private func configureLifecycleCheckpointing() {
+    private func beginTrackTransitionBackgroundTask() {
         #if canImport(UIKit)
-        let nc = NotificationCenter.default
-        let names: [NSNotification.Name] = [
-            UIApplication.willResignActiveNotification,
-            UIApplication.didEnterBackgroundNotification,
-            UIApplication.willTerminateNotification
-        ]
-        lifecycleObservers = names.map { name in
-            nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.flushCheckpointNow()
+        guard trackTransitionBackgroundTaskID == .invalid else { return }
+        var taskID: UIBackgroundTaskIdentifier = .invalid
+        taskID = UIApplication.shared.beginBackgroundTask(withName: "LgerkinoMusicTrackTransition") { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.flushCheckpointNow()
+                if self.trackTransitionBackgroundTaskID != .invalid {
+                    let expired = self.trackTransitionBackgroundTaskID
+                    self.trackTransitionBackgroundTaskID = .invalid
+                    UIApplication.shared.endBackgroundTask(expired)
                 }
             }
         }
+        trackTransitionBackgroundTaskID = taskID
+        #endif
+    }
+
+    private func endTrackTransitionBackgroundTask() {
+        #if canImport(UIKit)
+        guard trackTransitionBackgroundTaskID != .invalid else { return }
+        let id = trackTransitionBackgroundTaskID
+        trackTransitionBackgroundTaskID = .invalid
+        UIApplication.shared.endBackgroundTask(id)
+        #endif
+    }
+
+    private func handleEnteredBackground() {
+        isAppInBackground = true
+        MusicRhythmEngine.shared.setBackgrounded(true)
+        flushCheckpointNow()
+    }
+
+    private func handleReturnedToForeground() {
+        isAppInBackground = false
+        MusicRhythmEngine.shared.setBackgrounded(false)
+        if let player, let cmTime = player.currentItem?.currentTime() {
+            let sec = CMTimeGetSeconds(cmTime)
+            if sec.isFinite && sec >= 0 {
+                livePlaybackTime = sec
+                currentTime = sec
+            }
+        }
+        // Resume Lock Screen animated artwork prewarm & adjacent cover caching cleanly in foreground.
+        #if canImport(UIKit)
+        if #available(iOS 26.0, *),
+           let track = currentTrack,
+           cachedArtworkTrackID == track.id,
+           let img = cachedArtworkImage {
+            let cacheKey = "\(track.id)|\(track.artworkURL ?? "")"
+            let gen = playGeneration
+            let targetID = track.id
+            Task(priority: .utility) { [weak self] in
+                await MusicAnimatedArtworkGenerator.shared.prewarmAndWait(source: img, cacheKey: cacheKey, isDark: true)
+                await MainActor.run {
+                    guard let self, self.playGeneration == gen, self.currentTrack?.id == targetID else { return }
+                    self.updateNowPlayingInfo()
+                }
+            }
+        }
+        #endif
+        prewarmAdjacentArtwork()
+    }
+
+    private func configureLifecycleCheckpointing() {
+        #if canImport(UIKit)
+        isAppInBackground = (UIApplication.shared.applicationState == .background)
+        MusicRhythmEngine.shared.setBackgrounded(isAppInBackground)
+        let nc = NotificationCenter.default
+        let resignObs = nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.flushCheckpointNow()
+            }
+        }
+        let bgObs = nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleEnteredBackground()
+            }
+        }
+        let fgObs = nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleReturnedToForeground()
+            }
+        }
+        let activeObs = nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if self?.isAppInBackground == true {
+                    self?.handleReturnedToForeground()
+                }
+            }
+        }
+        let termObs = nc.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.flushCheckpointNow()
+                self?.endTrackTransitionBackgroundTask()
+            }
+        }
+        lifecycleObservers = [resignObs, bgObs, fgObs, activeObs, termObs]
         #endif
     }
 
@@ -2261,12 +2386,13 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private func updateNowPlayingInfo(skipArtwork: Bool = false) {
         guard let track = currentTrack else { return }
         let resolvedDuration = max(duration, track.duration)
+        let reportedElapsed = isAppInBackground ? livePlaybackTime : currentTime
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.artistDisplay,
             MPMediaItemPropertyAlbumTitle: track.album.isEmpty ? track.artistDisplay : track.album,
             MPMediaItemPropertyPlaybackDuration: resolvedDuration,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: reportedElapsed,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(playbackRate) : 0.0,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(playbackRate),
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
@@ -2387,13 +2513,15 @@ public final class MusicPlayerCoordinator: ObservableObject {
             cachedArtworkIsHD1024 = true
             artworkRevision &+= 1
             updateNowPlayingInfo()
-            if #available(iOS 26.0, *) {
+            if #available(iOS 26.0, *), !isAppInBackground {
                 artworkTask = Task(priority: .utility) { [weak self] in
                     // Wait 2.0s for track skip stabilization before starting H.264 Lock Screen MP4 synthesis.
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
                     guard !Task.isCancelled, let self else { return }
-                    let stillSame = await MainActor.run { self.playGeneration == gen && self.currentTrack?.id == targetTrackID }
-                    guard stillSame else { return }
+                    let stillSameAndForeground = await MainActor.run {
+                        !self.isAppInBackground && self.playGeneration == gen && self.currentTrack?.id == targetTrackID
+                    }
+                    guard stillSameAndForeground else { return }
                     await MusicAnimatedArtworkGenerator.shared.prewarmAndWait(source: mem, cacheKey: cacheKey, isDark: themeIsDark)
                     await MainActor.run {
                         guard !Task.isCancelled, self.playGeneration == gen, self.currentTrack?.id == targetTrackID else { return }
@@ -2430,9 +2558,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
             self.cachedArtworkIsHD1024 = true
             self.artworkRevision &+= 1
             self.updateNowPlayingInfo()
-            if #available(iOS 26.0, *) {
+            if #available(iOS 26.0, *), !self.isAppInBackground {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
-                guard !Task.isCancelled, self.playGeneration == gen, self.currentTrack?.id == targetTrackID else { return }
+                guard !Task.isCancelled, !self.isAppInBackground, self.playGeneration == gen, self.currentTrack?.id == targetTrackID else { return }
                 await MusicAnimatedArtworkGenerator.shared.prewarmAndWait(source: loaded, cacheKey: cacheKey, isDark: true)
                 guard !Task.isCancelled, self.playGeneration == gen, self.currentTrack?.id == targetTrackID else { return }
                 self.updateNowPlayingInfo()
@@ -2443,6 +2571,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
     private func prewarmAdjacentArtwork() {
         #if canImport(UIKit)
+        guard !isAppInBackground else { return }
         prewarmTask?.cancel()
         let urls: [String] = [previousPreviewTrack?.artworkURL, nextPreviewTrack?.artworkURL]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }

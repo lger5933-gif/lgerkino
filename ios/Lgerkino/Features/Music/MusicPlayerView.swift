@@ -77,7 +77,8 @@ struct MusicPlayerView: View {
                 if isFullScreenDynamicMode {
                     MusicFluidMeshBackdropView(
                         colors: fluidMeshColors,
-                        isPlaying: coordinator.isPlaying && scenePhase == .active,
+                        isPlaying: coordinator.isPlaying,
+                        isSceneActive: scenePhase == .active,
                         tiltX: gyroObserver.tiltX,
                         tiltY: gyroObserver.tiltY
                     )

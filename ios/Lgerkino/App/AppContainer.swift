@@ -68,9 +68,10 @@ public final class AppContainer: ObservableObject {
     @Published public var activeSite: SiteConfig?
     @Published public var storeRevision: Int = 0
     @Published public private(set) var detailPushDepth: Int = 0
+    @Published public private(set) var tabDetailDepths: [AppTab: Int] = [:]
 
     public var isRootTabBarVisible: Bool {
-        detailPushDepth == 0
+        (tabDetailDepths[selectedTab] ?? 0) == 0 && detailPushDepth == 0
     }
 
     @Published public var hapticsEnabled: Bool {
@@ -493,6 +494,22 @@ public final class AppContainer: ObservableObject {
         searchAggregator.search(keyword: trimmed, scope: .vod)
     }
 
+    public func setTabNavigationDepth(_ depth: Int, for tab: AppTab) {
+        let clamped = max(0, depth)
+        if tabDetailDepths[tab] != clamped {
+            tabDetailDepths[tab] = clamped
+        }
+        if tab == selectedTab && clamped == 0 && detailPushDepth != 0 {
+            detailPushDepth = 0
+        }
+    }
+
+    public func reconcileTabBarVisibilityAfterPlayerDismiss() {
+        if (tabDetailDepths[selectedTab] ?? 0) == 0 && detailPushDepth != 0 {
+            detailPushDepth = 0
+        }
+    }
+
     public func pushDetailView() {
         detailPushDepth += 1
     }
@@ -634,6 +651,7 @@ public final class AppContainer: ObservableObject {
     }
 
     private func handleVideoPlayerDismissed() {
+        reconcileTabBarVisibilityAfterPlayerDismiss()
         // Always restore `.playback` AVAudioSession & Lock Screen NowPlaying metadata after video exits.
         musicCoordinator.restoreAudioSessionAfterVideo()
         guard let pausedTrack = musicCoordinator.recentlyPausedTrackForVideo else { return }
@@ -655,6 +673,9 @@ public final class AppContainer: ObservableObject {
     public func handleBackgroundTransition() {
         musicCoordinator.flushCheckpointNow()
         KinoImageCache.shared.purgeMemoryOnly()
+        #if canImport(UIKit)
+        FluidArtworkBlurCache.shared.purgeMemory()
+        #endif
         let hasActivePlayback = activePlaybackRequest != nil
         angelLiveManager.releaseIdleRuntimes(olderThan: hasActivePlayback ? 45 : 0)
         if !hasActivePlayback {

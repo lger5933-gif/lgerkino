@@ -46,7 +46,6 @@ struct BilibiliSearchView: View {
     let onSelectTarget: (BiliDetailTarget) -> Void
 
     @FocusState private var isSearchFieldFocused: Bool
-    @State private var didTrackDetailPush: Bool = false
     @State private var didAppear: Bool = false
     @State private var selectedCreator: BiliSearchUserItem?
     @Namespace private var scopeNamespace
@@ -182,21 +181,11 @@ struct BilibiliSearchView: View {
             }
         }
         .onAppear {
-            if !didTrackDetailPush {
-                didTrackDetailPush = true
-                container.pushDetailView()
-            }
             didAppear = true
             if session.query.isEmpty && !session.hasSearched {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
                     isSearchFieldFocused = true
                 }
-            }
-        }
-        .onDisappear {
-            if didTrackDetailPush {
-                didTrackDetailPush = false
-                container.popDetailView()
             }
         }
     }

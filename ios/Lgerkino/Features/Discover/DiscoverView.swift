@@ -306,6 +306,12 @@ struct DiscoverView: View {
                     navPath.removeAll()
                 }
             }
+            .onAppear {
+                container.setTabNavigationDepth(navPath.count, for: .discover)
+            }
+            .onChange(of: navPath) { newPath in
+                container.setTabNavigationDepth(newPath.count, for: .discover)
+            }
             .onChange(of: selectedChannel) { newChannel in
                 selectedHeroIndex = 0
                 catalogFilter = DiscoverCatalogFilter()
@@ -971,7 +977,6 @@ private struct DiscoverShelfSeeAllView: View {
     @State private var hasMorePages: Bool = true
     @State private var viewportSize: CGSize = CGSize(width: 393, height: 852)
     @State private var heroPaint: KinoCoverPaint?
-    @State private var didTrackPush: Bool = false
 
     private var glassTheme: KinoGlassTheme { rawGlassTheme.resolved(for: colorScheme) }
     private var profile: DiscoverLayoutProfile {
@@ -1080,18 +1085,6 @@ private struct DiscoverShelfSeeAllView: View {
             }
             if let url = initialItems.first?.posterURL, !url.isEmpty {
                 heroPaint = await KinoCoverPainter.shared.paint(for: url)
-            }
-        }
-        .onAppear {
-            if !didTrackPush {
-                didTrackPush = true
-                container.pushDetailView()
-            }
-        }
-        .onDisappear {
-            if didTrackPush {
-                didTrackPush = false
-                container.popDetailView()
             }
         }
     }

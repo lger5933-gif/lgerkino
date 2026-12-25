@@ -298,4 +298,115 @@ final class FluidCinemaAndDiscoverTests: XCTestCase {
             XCTAssertLessThanOrEqual(tail, 0.45, "Peek tail too large on \(c.w)x\(c.h): \(tail)")
         }
     }
+
+    // MARK: - Module 7: Background Metal Guard & Root TabBar Visibility Recovery Tests
+
+    func testFluidMeshRenderPolicyBlocksBackgroundMetalSubmission() {
+        XCTAssertTrue(
+            MusicFluidMeshRenderPolicy.shouldRenderFrame(
+                isAppBackgrounded: false,
+                isSceneActive: true,
+                isApplicationActive: true,
+                hasWindow: true
+            ),
+            "Active foreground MTKView with a window must render"
+        )
+        XCTAssertFalse(
+            MusicFluidMeshRenderPolicy.shouldRenderFrame(
+                isAppBackgrounded: true,
+                isSceneActive: true,
+                isApplicationActive: true,
+                hasWindow: true
+            ),
+            "Backgrounded app must never commit Metal command buffers"
+        )
+        XCTAssertFalse(
+            MusicFluidMeshRenderPolicy.shouldRenderFrame(
+                isAppBackgrounded: false,
+                isSceneActive: false,
+                isApplicationActive: true,
+                hasWindow: true
+            ),
+            "Inactive scene must never commit Metal command buffers"
+        )
+        XCTAssertFalse(
+            MusicFluidMeshRenderPolicy.shouldRenderFrame(
+                isAppBackgrounded: false,
+                isSceneActive: true,
+                isApplicationActive: false,
+                hasWindow: true
+            ),
+            "Non-active UIApplication state must never commit Metal command buffers"
+        )
+        XCTAssertFalse(
+            MusicFluidMeshRenderPolicy.shouldRenderFrame(
+                isAppBackgrounded: false,
+                isSceneActive: true,
+                isApplicationActive: true,
+                hasWindow: false
+            ),
+            "Detached MTKView without window must never commit Metal command buffers"
+        )
+    }
+
+    func testMusicRhythmEngineBackgroundFlag() {
+        let engine = MusicRhythmEngine.shared
+        defer { engine.setBackgrounded(false) }
+
+        engine.setBackgrounded(true)
+        XCTAssertTrue(engine.isCurrentlyBackgrounded)
+
+        engine.setBackgrounded(false)
+        XCTAssertFalse(engine.isCurrentlyBackgrounded)
+    }
+
+    @MainActor
+    func testRootTabBarVisibilityPerTabAndPlayerDismissRecovery() {
+        let suiteName = "com.lgerkino.tests.tabbar.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tabbar-test-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = LocalStore(storageDirectory: tempDir)
+        let container = AppContainer(userDefaults: defaults, store: store)
+
+        container.selectTab(.cinema)
+        XCTAssertTrue(container.isRootTabBarVisible)
+
+        // Push detail inside Cinema -> bottom dock hides
+        container.setTabNavigationDepth(1, for: .cinema)
+        XCTAssertFalse(container.isRootTabBarVisible)
+
+        // Switching to WatchNow (depth 0) must keep dock visible
+        container.selectTab(.watchNow)
+        XCTAssertTrue(container.isRootTabBarVisible)
+
+        // Returning to Cinema with depth 1 hides dock again until Cinema pops to root
+        container.selectTab(.cinema)
+        XCTAssertFalse(container.isRootTabBarVisible)
+
+        // Popping back to Cinema root immediately restores bottom dock even if legacy counter drifted
+        container.pushDetailView()
+        container.setTabNavigationDepth(0, for: .cinema)
+        XCTAssertTrue(container.isRootTabBarVisible)
+
+        // Presenting and dismissing fullscreen player with stale legacy depth reconciles visibility cleanly
+        container.pushDetailView()
+        XCTAssertFalse(container.isRootTabBarVisible)
+        let req = PlaybackMediaRequest(
+            id: "test-video",
+            title: "Test Movie",
+            url: URL(string: "https://example.com/movie.m3u8")!
+        )
+        container.presentPlayer(request: req)
+        container.activePlaybackRequest = nil
+        XCTAssertTrue(
+            container.isRootTabBarVisible,
+            "Dismissing video player at root tab must always restore bottom menu bar visibility"
+        )
+    }
 }

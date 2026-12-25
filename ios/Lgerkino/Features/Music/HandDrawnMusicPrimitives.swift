@@ -408,6 +408,8 @@ final class MusicGyroscopeSheenDriver: ObservableObject {
     private var activeConsumers: Int = 0
     private var filteredAngle: Double = 0.72
     private var isRunning: Bool = false
+    private var isPausedForBackground: Bool = false
+    private var lifecycleObservers: [NSObjectProtocol] = []
 
     #if canImport(CoreMotion)
     private let motionManager = CMMotionManager()
@@ -420,10 +422,39 @@ final class MusicGyroscopeSheenDriver: ObservableObject {
     }()
     #endif
 
-    private init() {}
+    private init() {
+        #if canImport(UIKit)
+        let nc = NotificationCenter.default
+        let pauseObs = nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isPausedForBackground = true
+                self.stop()
+            }
+        }
+        let resignObs = nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isPausedForBackground = true
+                self.stop()
+            }
+        }
+        let activeObs = nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isPausedForBackground = false
+                if self.activeConsumers > 0 {
+                    self.startIfNeeded()
+                }
+            }
+        }
+        lifecycleObservers = [pauseObs, resignObs, activeObs]
+        #endif
+    }
 
     func acquire() {
         activeConsumers += 1
+        guard !isPausedForBackground else { return }
         startIfNeeded()
     }
 

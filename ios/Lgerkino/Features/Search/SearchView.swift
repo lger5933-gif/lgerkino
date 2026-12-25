@@ -99,6 +99,12 @@ struct SearchView: View {
                 navPath.removeAll()
             }
         }
+        .onAppear {
+            container.setTabNavigationDepth(navPath.count, for: .search)
+        }
+        .onChange(of: navPath) { newPath in
+            container.setTabNavigationDepth(newPath.count, for: .search)
+        }
         .sheet(isPresented: $showingExclusionSheet, onDismiss: {
             let changed = aggregator.excludedSourceIds != exclusionSnapshotBeforeSheet
                 || aggregator.hasCustomSourceSelection != customModeSnapshotBeforeSheet

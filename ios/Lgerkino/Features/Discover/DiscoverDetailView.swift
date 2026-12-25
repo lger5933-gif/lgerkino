@@ -37,7 +37,6 @@ struct DiscoverDetailView: View {
     @State private var viewportSize: CGSize = CGSize(width: 393, height: 852)
     @State private var showCompactNavTitle: Bool = false
     @State private var isSynopsisExpanded: Bool = false
-    @State private var didTrackDetailPush: Bool = false
     @State private var watchlistBurstCount: Int = 0
     @State private var selectedPerson: DiscoverPerson?
     @State private var selectedSimilarItem: DiscoverItem?
@@ -226,10 +225,6 @@ struct DiscoverDetailView: View {
             }
         }
         .onAppear {
-            if !didTrackDetailPush {
-                didTrackDetailPush = true
-                container.pushDetailView()
-            }
             if scenePhase == .active && container.activePlaybackRequest == nil {
                 gyroMotion.start()
             }
@@ -240,10 +235,6 @@ struct DiscoverDetailView: View {
         .onDisappear {
             gyroMotion.stop()
             stopSourceDiscovery()
-            if didTrackDetailPush {
-                didTrackDetailPush = false
-                container.popDetailView()
-            }
         }
     }
 
