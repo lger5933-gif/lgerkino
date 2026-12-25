@@ -14,7 +14,8 @@ public final class LocalStore: ObservableObject {
     private let storeFileURL: URL
     private let backupFileURL: URL
     private let iCloudSyncConfigURL: URL
-    private let ioQueue = DispatchQueue(label: "com.lgerkino.localstore.io", qos: .utility)
+    private static let sharedIOQueue = DispatchQueue(label: "com.lgerkino.localstore.io", qos: .utility)
+    private let ioQueue = LocalStore.sharedIOQueue
     private var flushWorkItem: DispatchWorkItem?
 
     public init(storageDirectory: URL? = nil) {
@@ -33,6 +34,8 @@ public final class LocalStore: ObservableObject {
         self.backupFileURL = baseDir.appendingPathComponent("cinema-store.json.bak")
         self.iCloudSyncConfigURL = baseDir.appendingPathComponent("icloud-sync-config.json")
 
+        // Drain any queued async snapshot writes before loading from disk so rapid reloads remain deterministic
+        Self.sharedIOQueue.sync {}
         var loadedDoc = Self.loadDocument(primary: storeFileURL, backup: backupFileURL)
         var scrubbedAny = false
         let catPawSubIds = Set(
@@ -94,6 +97,39 @@ public final class LocalStore: ObservableObject {
 
     public var favorites: [FavoriteItem] {
         document.favorites.sorted { $0.addedAt > $1.addedAt }
+    }
+
+    public var discoverWatchlist: [DiscoverWatchlistItem] {
+        document.discoverWatchlist.sorted { $0.addedAt > $1.addedAt }
+    }
+
+    public func isInDiscoverWatchlist(id: String) -> Bool {
+        document.discoverWatchlist.contains { $0.id == id }
+    }
+
+    @discardableResult
+    public func toggleDiscoverWatchlist(_ item: DiscoverItem) -> Bool {
+        var next = document
+        if let idx = next.discoverWatchlist.firstIndex(where: { $0.id == item.id }) {
+            next.discoverWatchlist.remove(at: idx)
+            document = next
+            persist(immediate: true)
+            return false
+        } else {
+            next.discoverWatchlist.insert(DiscoverWatchlistItem(from: item), at: 0)
+            document = next
+            persist(immediate: true)
+            return true
+        }
+    }
+
+    public func removeFromDiscoverWatchlist(id: String) {
+        var next = document
+        let before = next.discoverWatchlist.count
+        next.discoverWatchlist.removeAll { $0.id == id }
+        guard next.discoverWatchlist.count != before else { return }
+        document = next
+        persist(immediate: true)
     }
 
     public var danmuSettings: DanmuSettings {
@@ -604,7 +640,7 @@ public final class LocalStore: ObservableObject {
         settings.danmu = updated
         next.settings = settings
         document = next
-        persist(immediate: true)
+        persist(immediate: false)
     }
 
     // MARK: - IPTV Live Sources & Channel Favorites
@@ -1099,12 +1135,13 @@ public final class LocalStore: ObservableObject {
 
     public func persist(immediate: Bool) {
         flushWorkItem?.cancel()
+        flushWorkItem = nil
         let snapshot = document
         let primaryURL = storeFileURL
         let backupURL = backupFileURL
 
         if immediate {
-            ioQueue.sync {
+            ioQueue.async {
                 Self.writeSnapshotToDisk(snapshot, primaryURL: primaryURL, backupURL: backupURL)
             }
             return

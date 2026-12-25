@@ -328,6 +328,7 @@ struct WatchNowView: View {
     private enum Route: Hashable {
         case vodDetail(VodDetailRoute)
         case biliDetail(BiliDetailTarget)
+        case discoverDetail(DiscoverItem)
         case biliSearch
         case cinema
         case bilibili
@@ -428,6 +429,11 @@ struct WatchNowView: View {
                                     .padding(.bottom, 26)
                             }
 
+                            if !container.store.discoverWatchlist.isEmpty {
+                                watchlistShelf(hPad: hPad)
+                                    .padding(.bottom, 26)
+                            }
+
                             if !container.store.favorites.isEmpty || !container.store.liveFavorites.isEmpty {
                                 favoritesShelf(hPad: hPad)
                                     .padding(.bottom, 26)
@@ -464,6 +470,8 @@ struct WatchNowView: View {
                     VodDetailView(item: payload.item, initialAlternatives: payload.initialAlternatives)
                 case .biliDetail(let target):
                     BilibiliDetailView(target: target)
+                case .discoverDetail(let item):
+                    DiscoverDetailView(item: item)
                 case .biliSearch:
                     BilibiliSearchView(session: embeddedBiliSearchSession) { target in
                         navPath.append(.biliDetail(target))
@@ -1282,7 +1290,101 @@ struct WatchNowView: View {
                         .contentShape(Rectangle())
                         .onTapGesture {
                             KinoHaptics.shared.tap()
-                            container.selectTab(.live)
+                            if let line = liveFav.lines.first, let streamURL = URL(string: line.url) {
+                                let req = PlaybackMediaRequest(
+                                    id: "live-fav::\(liveFav.id)",
+                                    title: liveFav.channelName,
+                                    subtitle: liveFav.sourceName,
+                                    url: streamURL,
+                                    headers: line.headers ?? [:],
+                                    isLive: true,
+                                    preferredEngine: line.url.lowercased().contains(".flv") ? .ffmpeg : .auto,
+                                    liveContext: .iptv(
+                                        sourceId: liveFav.sourceId,
+                                        sourceName: liveFav.sourceName,
+                                        channelId: liveFav.id,
+                                        channelName: liveFav.channelName,
+                                        group: liveFav.group,
+                                        lines: liveFav.lines,
+                                        activeLineIndex: 0,
+                                        epgNowTitle: nil
+                                    )
+                                )
+                                container.presentPlayer(request: req)
+                            } else {
+                                container.selectTab(.live)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, hPad)
+            }
+        }
+    }
+
+    // MARK: - Independent Discover Watchlist Shelf ("我的想看")
+
+    private func watchlistShelf(hPad: CGFloat) -> some View {
+        let shelfSpacing: CGFloat = 11
+        let visibleAfterLeftPad = max(280, viewportWidth - hPad)
+        let cardWidth: CGFloat = isRegularLayout
+            ? max(142, min(172, (visibleAfterLeftPad - hPad - shelfSpacing * 3.35) / 4.35))
+            : max(124, (visibleAfterLeftPad - shelfSpacing * 2.55) / 2.55)
+        let cardHeight: CGFloat = cardWidth * 1.48
+
+        return VStack(alignment: .leading, spacing: 12) {
+            shelfHeader(title: "我的想看", trailingText: "\(container.store.discoverWatchlist.count) 部") {
+                container.selectTab(.discover)
+            }
+            .padding(.horizontal, hPad)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: shelfSpacing) {
+                    ForEach(container.store.discoverWatchlist.prefix(20)) { item in
+                        VStack(alignment: .leading, spacing: 6) {
+                            KinoPosterImage(
+                                urlString: item.posterURL ?? "",
+                                cornerRadius: 12,
+                                placeholderIcon: item.mediaType == .anime ? "sparkles.tv" : "film",
+                                maxPixelSize: 400,
+                                showBorder: false,
+                                fallbackTitle: item.title
+                            )
+                            .frame(width: cardWidth, height: cardHeight)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(EditorialPalette.innerStroke(for: glassTheme), lineWidth: 0.5)
+                            }
+
+                            Text(item.title)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(primaryInk)
+                                .lineLimit(1)
+
+                            HStack(spacing: 5) {
+                                if let r = item.rating, r > 0 {
+                                    Text(String(format: "%.1f", r))
+                                        .font(EditorialTypography.monoMeta(size: 10.5, weight: .bold))
+                                        .foregroundStyle(EditorialPalette.accent(for: glassTheme, palette: accentPalette))
+                                }
+                                Text(item.year.map(String.init) ?? item.mediaType.displayName)
+                                    .font(EditorialTypography.monoMeta(size: 10.5))
+                                    .foregroundStyle(secondaryInk)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .frame(width: cardWidth, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            KinoHaptics.shared.tap()
+                            navPath.append(.discoverDetail(item.toDiscoverItem()))
+                        }
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                container.store.removeFromDiscoverWatchlist(id: item.id)
+                            } label: {
+                                Label("移出想看", systemImage: "bookmark.slash")
+                            }
                         }
                     }
                 }

@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import SwiftUI
 #if canImport(CoreMotion)
 import CoreMotion
@@ -10,6 +11,106 @@ import simd
 import UIKit
 #elseif canImport(UIKit)
 import UIKit
+#endif
+
+// MARK: - Full-Screen Dynamic Motion Intensity Preference
+
+public enum MusicDynamicMotionIntensity: String, CaseIterable, Identifiable, Sendable {
+    case gentle
+    case standard
+    case vivid
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .gentle: return "轻柔"
+        case .standard: return "标准"
+        case .vivid: return "强烈"
+        }
+    }
+
+    public var multiplier: Double {
+        switch self {
+        case .gentle: return 0.55
+        case .standard: return 1.0
+        case .vivid: return 1.75
+        }
+    }
+
+    public static let storageKey = "lgerkino.music.dynamicMotionIntensity"
+}
+
+#if canImport(UIKit)
+/// Off-main-thread CoreImage pre-blurred artwork LRU cache (light + heavy 256px layers),
+/// eliminating per-frame live SwiftUI `.blur(radius: 16/38)` GPU rasterization in Dynamic Cover Mode.
+final class FluidArtworkBlurCache: @unchecked Sendable {
+    static let shared = FluidArtworkBlurCache()
+
+    struct BlurPair {
+        let light: UIImage
+        let heavy: UIImage
+    }
+
+    private let cache = NSCache<NSString, NSObject>()
+    private final class Box: NSObject {
+        let pair: BlurPair
+        init(_ pair: BlurPair) { self.pair = pair }
+    }
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    private let queue = DispatchQueue(label: "com.lgerkino.music.fluid-blur", qos: .utility)
+
+    private init() {
+        cache.countLimit = 18
+    }
+
+    func cachedPair(for key: String) -> BlurPair? {
+        guard !key.isEmpty else { return nil }
+        return (cache.object(forKey: key as NSString) as? Box)?.pair
+    }
+
+    func preparePair(for key: String, source: UIImage) async -> BlurPair? {
+        guard !key.isEmpty else { return nil }
+        if let existing = cachedPair(for: key) { return existing }
+        guard let cg = source.cgImage else { return nil }
+        return await withCheckedContinuation { (cont: CheckedContinuation<BlurPair?, Never>) in
+            queue.async { [weak self] in
+                guard let self else {
+                    cont.resume(returning: nil)
+                    return
+                }
+                let ciInput = CIImage(cgImage: cg)
+                let maxDim = max(ciInput.extent.width, ciInput.extent.height)
+                let scale = maxDim > 256 ? (256.0 / maxDim) : 1.0
+                let scaled = scale < 1.0
+                    ? ciInput.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+                    : ciInput
+                let extent = scaled.extent
+
+                func renderBlur(radius: Double) -> UIImage? {
+                    let clamped = scaled.clampedToExtent()
+                    guard let filter = CIFilter(name: "CIGaussianBlur") else { return nil }
+                    filter.setValue(clamped, forKey: kCIInputImageKey)
+                    filter.setValue(radius, forKey: kCIInputRadiusKey)
+                    guard let out = filter.outputImage?.cropped(to: extent),
+                          let outCG = self.ciContext.createCGImage(out, from: extent) else {
+                        return nil
+                    }
+                    return UIImage(cgImage: outCG)
+                }
+
+                guard let light = renderBlur(radius: 10),
+                      let heavy = renderBlur(radius: 22) else {
+                    cont.resume(returning: nil)
+                    return
+                }
+                let pair = BlurPair(light: light, heavy: heavy)
+                self.cache.setObject(Box(pair), forKey: key as NSString)
+                cont.resume(returning: pair)
+            }
+        }
+    }
+}
 #endif
 
 // MARK: - Beat-Driven Metal Fluid Aurora Mesh Backdrop (iOS 16+ Native GPU Shader)
@@ -273,18 +374,30 @@ private struct MetalFluidMeshRepresentable: UIViewRepresentable {
         coord.targetTilt = SIMD2<Float>(tiltX, tiltY)
         coord.isPlaying = isPlaying
 
+        let lowPowerOrHot = ProcessInfo.processInfo.isLowPowerModeEnabled
+            || ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+
         if isPlaying {
+            coord.pauseDecelRemaining = 1.2
+            let targetFPS = lowPowerOrHot ? 30 : 60
+            if uiView.preferredFramesPerSecond != targetFPS {
+                uiView.preferredFramesPerSecond = targetFPS
+            }
             if uiView.isPaused {
                 uiView.isPaused = false
             }
         } else {
-            if colorChanged {
-                coord.snapColorsToTarget()
-                uiView.draw()
+            // Smoothly decelerate into 15fps gentle velvet drift instead of jarring instant freeze
+            let pausedFPS = lowPowerOrHot ? 10 : 15
+            if uiView.preferredFramesPerSecond != pausedFPS {
+                uiView.preferredFramesPerSecond = pausedFPS
             }
-            if !uiView.isPaused {
-                uiView.isPaused = true
-                uiView.draw()
+            if colorChanged {
+                if uiView.isPaused {
+                    uiView.isPaused = false
+                }
+            } else if uiView.isPaused {
+                uiView.isPaused = false
             }
         }
     }
@@ -296,6 +409,7 @@ private struct MetalFluidMeshRepresentable: UIViewRepresentable {
         private var lastTimestamp: CFTimeInterval = CACurrentMediaTime()
 
         var isPlaying: Bool = false
+        var pauseDecelRemaining: Float = 0
         var targetColors: FluidMeshColorQuad
         var targetTilt: SIMD2<Float> = .zero
 
@@ -366,16 +480,21 @@ private struct MetalFluidMeshRepresentable: UIViewRepresentable {
 
             let rhythm = MusicRhythmEngine.shared.sample(at: now, isPlaying: isPlaying)
             if isPlaying {
-                // Flow speed dynamically accelerates with song energy & bass punches
-                elapsedTime += dt * (1.25 + rhythm.energy * 1.15 + rhythm.beatPulse * 0.65)
+                elapsedTime += dt * (1.15 + rhythm.energy * 0.95 + rhythm.beatPulse * 0.50)
+            } else {
+                // Smooth 1.2s deceleration into gentle 0.14x ambient drift when paused
+                pauseDecelRemaining = max(0, pauseDecelRemaining - dt)
+                let decelRatio = pauseDecelRemaining / 1.2
+                elapsedTime += dt * (0.14 + decelRatio * 0.75)
             }
 
-            let colorLerp = min(1.0, dt * 4.5)
+            // Synchronized 0.9s smooth color interpolation matching cover cross-dissolve
+            let colorLerp = min(1.0, dt * 1.8)
             curC0 = Self.lerp4(curC0, Self.simdColor(targetColors.c0), colorLerp)
             curC1 = Self.lerp4(curC1, Self.simdColor(targetColors.c1), colorLerp)
             curC2 = Self.lerp4(curC2, Self.simdColor(targetColors.c2), colorLerp)
             curC3 = Self.lerp4(curC3, Self.simdColor(targetColors.c3), colorLerp)
-            curTilt = Self.lerp2(curTilt, targetTilt, min(1.0, dt * 7.5))
+            curTilt = Self.lerp2(curTilt, targetTilt, min(1.0, dt * 6.0))
 
             let size = view.drawableSize
             let aspect = size.width > 0 ? Float(size.height / size.width) : 1.8
@@ -429,9 +548,35 @@ final class FluidCoverGyroObserver: ObservableObject {
             let basePitch = self.baselinePitch ?? 0.65
             let rawRoll = max(-1.0, min(1.0, attitude.roll / 0.46))
             let rawPitch = max(-1.0, min(1.0, (attitude.pitch - basePitch) / 0.44))
-            let alpha = 0.20
-            let nextX = self.tiltX + (rawRoll - self.tiltX) * alpha
-            let nextY = self.tiltY + (rawPitch - self.tiltY) * alpha
+
+            // Remap roll & pitch according to active UI interface orientation so 2.5D parallax
+            // always responds naturally in Portrait, Landscape Left, and Landscape Right.
+            var mappedX = rawRoll
+            var mappedY = rawPitch
+            #if canImport(UIKit)
+            let orientation = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .first(where: { $0.activationState == .foregroundActive })?
+                .interfaceOrientation ?? .portrait
+            switch orientation {
+            case .landscapeLeft:
+                mappedX = -rawPitch
+                mappedY = rawRoll
+            case .landscapeRight:
+                mappedX = rawPitch
+                mappedY = -rawRoll
+            case .portraitUpsideDown:
+                mappedX = -rawRoll
+                mappedY = -rawPitch
+            default:
+                break
+            }
+            #endif
+
+            // First-order spring-damped low-pass filter removing hand jitter
+            let alpha = 0.14
+            let nextX = self.tiltX + (mappedX - self.tiltX) * alpha
+            let nextY = self.tiltY + (mappedY - self.tiltY) * alpha
             if abs(nextX - self.tiltX) > 0.004 || abs(nextY - self.tiltY) > 0.004 {
                 self.tiltX = nextX
                 self.tiltY = nextY
@@ -457,6 +602,7 @@ final class FluidCoverGyroObserver: ObservableObject {
 struct FluidCinemaCoverStageView: View {
     #if canImport(UIKit)
     let artworkImage: UIImage?
+    var previousArtworkImage: UIImage? = nil
     #endif
     let artworkURL: String
     let fluidColors: FluidMeshColorQuad
@@ -468,10 +614,25 @@ struct FluidCinemaCoverStageView: View {
     let isCompactLandscape: Bool
     let isPadPortrait: Bool
     var dragOffsetX: CGFloat = 0
+    var crossDissolveOpacity: Double = 1.0
+    var motionIntensity: MusicDynamicMotionIntensity = .standard
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if canImport(UIKit)
+    @State private var blurPair: FluidArtworkBlurCache.BlurPair?
+    @State private var blurCacheKey: String = ""
+    #endif
+
+    private var effectiveMotionScale: Double {
+        if reduceMotion { return 0 }
+        let thermalHot = ProcessInfo.processInfo.isLowPowerModeEnabled
+            || ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+        return thermalHot ? 0.25 : motionIntensity.multiplier
+    }
 
     private var isTallPortraitArtwork: Bool {
         #if canImport(UIKit)
-        guard let img = artworkImage, img.size.height > 1 else { return false }
+        guard let img = artworkImage ?? previousArtworkImage, img.size.height > 1 else { return false }
         let ratio = img.size.width / img.size.height
         return ratio < 0.85
         #else
@@ -479,30 +640,60 @@ struct FluidCinemaCoverStageView: View {
         #endif
     }
 
+    private var frameInterval: TimeInterval {
+        let lowPowerOrHot = ProcessInfo.processInfo.isLowPowerModeEnabled
+            || ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+        return lowPowerOrHot ? (1.0 / 30.0) : (1.0 / 60.0)
+    }
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isPlaying)) { _ in
-            let rhythm = MusicRhythmEngine.shared.sample(isPlaying: isPlaying)
+        TimelineView(.animation(minimumInterval: frameInterval, paused: !isPlaying || reduceMotion)) { _ in
+            let rhythm = MusicRhythmEngine.shared.sample(isPlaying: isPlaying && !reduceMotion)
             if isTallPortraitArtwork {
                 tallPortraitFullBleedArtwork(rhythm: rhythm)
             } else {
                 kineticFloatingSquareArtwork(rhythm: rhythm)
             }
         }
+        #if canImport(UIKit)
+        .task(id: "\(artworkURL)-\(artworkImage != nil)") {
+            guard isTallPortraitArtwork, let img = artworkImage, !artworkURL.isEmpty else { return }
+            if blurCacheKey == artworkURL, blurPair != nil { return }
+            if let cached = FluidArtworkBlurCache.shared.cachedPair(for: artworkURL) {
+                blurPair = cached
+                blurCacheKey = artworkURL
+                return
+            }
+            if let prepared = await FluidArtworkBlurCache.shared.preparePair(for: artworkURL, source: img),
+               !Task.isCancelled {
+                blurPair = prepared
+                blurCacheKey = artworkURL
+            }
+        }
+        #endif
     }
 
-    // MARK: Case A — Tall 3:4 Portrait Cover (Ken Burns Beat Zoom + Groove Sway + Luminous Pulse)
+    // MARK: Case A — Tall 3:4 Portrait Cover (Pre-Blurred Cache + Subject-Preserving Anchor + Cross-Dissolve)
 
     private func tallPortraitFullBleedArtwork(rhythm: MusicRhythmSnapshot) -> some View {
-        let beat = CGFloat(rhythm.beatPulse)
-        let bass = CGFloat(rhythm.bass)
-        let swayX = CGFloat(sin(rhythm.swayPhase * 0.72)) * (isPlaying ? 10.0 : 0.0) + CGFloat(tiltX * 10.0)
-        let swayY = CGFloat(cos(rhythm.swayPhase * 0.56)) * (isPlaying ? 7.0 : 0.0)
-        let zoom: CGFloat = isPlaying ? (1.035 + beat * 0.055 + bass * 0.025) : 1.0
-        let rockDeg: Double = isPlaying ? sin(rhythm.swayPhase * 0.65) * 1.4 : 0
+        let m = CGFloat(effectiveMotionScale)
+        let beat = CGFloat(rhythm.beatPulse) * m
+        let bass = CGFloat(rhythm.bass) * m
+        let swayX = CGFloat(sin(rhythm.swayPhase * 0.65)) * (isPlaying ? 5.0 * m : 0.0) + CGFloat(tiltX * 8.0 * Double(m))
+        let swayY = CGFloat(cos(rhythm.swayPhase * 0.52)) * (isPlaying ? 3.5 * m : 0.0)
+        let zoom: CGFloat = isPlaying ? (1.02 + beat * 0.018 + bass * 0.010) : 1.0
+        let rockDeg: Double = isPlaying ? sin(rhythm.swayPhase * 0.58) * 0.55 * effectiveMotionScale : 0
 
         return GeometryReader { geo in
             ZStack(alignment: .top) {
                 #if canImport(UIKit)
+                if let prev = previousArtworkImage, crossDissolveOpacity < 0.99 {
+                    Image(uiImage: prev)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+                        .clipped()
+                }
                 if let img = artworkImage {
                     Image(uiImage: img)
                         .resizable()
@@ -510,71 +701,76 @@ struct FluidCinemaCoverStageView: View {
                         .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
                         .scaleEffect(zoom)
                         .rotationEffect(.degrees(rockDeg))
-                        .offset(x: swayX + dragOffsetX * 0.35, y: swayY)
+                        .offset(x: swayX + dragOffsetX * 0.55, y: swayY)
                         .clipped()
+                        .opacity(crossDissolveOpacity)
 
-                    Image(uiImage: img)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
-                        .scaleEffect(zoom)
-                        .offset(x: swayX + dragOffsetX * 0.35, y: swayY)
-                        .blur(radius: 16)
-                        .clipped()
-                        .mask(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .clear, location: 0.58),
-                                    .init(color: .black.opacity(0.68), location: 0.74),
-                                    .init(color: .black, location: 1.0)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
+                    // Pre-blurred 256px CoreImage layers (zero per-frame live GPU blur rasterization)
+                    if let pair = blurPair {
+                        Image(uiImage: pair.light)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+                            .scaleEffect(zoom)
+                            .offset(x: swayX + dragOffsetX * 0.55, y: swayY)
+                            .clipped()
+                            .mask(
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: .clear, location: 0.56),
+                                        .init(color: .black.opacity(0.72), location: 0.74),
+                                        .init(color: .black, location: 1.0)
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
                             )
-                        )
+                            .opacity(crossDissolveOpacity)
 
-                    Image(uiImage: img)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
-                        .scaleEffect(zoom)
-                        .offset(x: swayX + dragOffsetX * 0.35, y: swayY)
-                        .blur(radius: 38)
-                        .clipped()
-                        .mask(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .clear, location: 0.68),
-                                    .init(color: .black.opacity(0.84), location: 0.85),
-                                    .init(color: .black, location: 1.0)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
+                        Image(uiImage: pair.heavy)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+                            .scaleEffect(zoom)
+                            .offset(x: swayX + dragOffsetX * 0.55, y: swayY)
+                            .clipped()
+                            .mask(
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: .clear, location: 0.68),
+                                        .init(color: .black.opacity(0.88), location: 0.85),
+                                        .init(color: .black, location: 1.0)
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
                             )
-                        )
+                            .opacity(crossDissolveOpacity)
+                    }
                 }
                 #endif
 
-                // Beat-reactive luminous sweep across full-bleed portrait art
+                // Subtle luminous aurora veil
                 LinearGradient(
                     stops: [
                         .init(color: .clear, location: 0.0),
-                        .init(color: Color(red: min(1, fluidColors.c0.r * 2.0), green: min(1, fluidColors.c0.g * 2.0), blue: min(1, fluidColors.c0.b * 2.0)).opacity(Double(0.10 + beat * 0.20)), location: 0.5),
+                        .init(color: Color(red: min(1, fluidColors.c0.r * 1.8), green: min(1, fluidColors.c0.g * 1.8), blue: min(1, fluidColors.c0.b * 1.8)).opacity(Double(0.08 + beat * 0.14)), location: 0.5),
                         .init(color: .clear, location: 1.0)
                     ],
-                    startPoint: UnitPoint(x: 0.1 + 0.4 * sin(rhythm.swayPhase), y: 0.0),
-                    endPoint: UnitPoint(x: 0.9 + 0.4 * sin(rhythm.swayPhase), y: 0.7)
+                    startPoint: UnitPoint(x: 0.1 + 0.35 * sin(rhythm.swayPhase), y: 0.0),
+                    endPoint: UnitPoint(x: 0.9 + 0.35 * sin(rhythm.swayPhase), y: 0.7)
                 )
                 .blendMode(.screen)
 
+                // Dominant-color tinted legibility gradient (richer than flat black)
                 LinearGradient(
                     stops: [
-                        .init(color: Color.black.opacity(0.0), location: 0.0),
-                        .init(color: Color.black.opacity(0.0), location: 0.58),
-                        .init(color: Color(red: fluidColors.c3.r * 0.55, green: fluidColors.c3.g * 0.55, blue: fluidColors.c3.b * 0.55, opacity: 0.28), location: 0.68),
-                        .init(color: Color(red: fluidColors.c3.r * 0.42, green: fluidColors.c3.g * 0.42, blue: fluidColors.c3.b * 0.42, opacity: 0.66), location: 0.78),
-                        .init(color: Color(red: fluidColors.c3.r * 0.28, green: fluidColors.c3.g * 0.28, blue: fluidColors.c3.b * 0.28, opacity: 0.90), location: 0.90),
-                        .init(color: Color(red: 0.04, green: 0.04, blue: 0.05, opacity: 0.98), location: 1.0)
+                        .init(color: Color.clear, location: 0.0),
+                        .init(color: Color.clear, location: 0.54),
+                        .init(color: Color(red: fluidColors.c3.r * 0.50, green: fluidColors.c3.g * 0.50, blue: fluidColors.c3.b * 0.50, opacity: 0.34), location: 0.66),
+                        .init(color: Color(red: fluidColors.c3.r * 0.38, green: fluidColors.c3.g * 0.38, blue: fluidColors.c3.b * 0.38, opacity: 0.72), location: 0.78),
+                        .init(color: Color(red: fluidColors.c3.r * 0.24, green: fluidColors.c3.g * 0.24, blue: fluidColors.c3.b * 0.24, opacity: 0.94), location: 0.92),
+                        .init(color: Color(red: fluidColors.c3.r * 0.18, green: fluidColors.c3.g * 0.18, blue: fluidColors.c3.b * 0.18, opacity: 0.98), location: 1.0)
                     ],
                     startPoint: .top,
                     endPoint: .bottom
@@ -585,26 +781,30 @@ struct FluidCinemaCoverStageView: View {
         .allowsHitTesting(false)
     }
 
-    // MARK: Case B — Kinetic Beat-Dancing 1:1 Cover + Shockwave Aura + Live Spectrum (iPhone & iPad)
+    // MARK: Case B — Adaptive Floating 1:1 Cover + Fixed-Radius Aura + Optical Floor Reflection
 
     private func kineticFloatingSquareArtwork(rhythm: MusicRhythmSnapshot) -> some View {
+        // Adaptive sizing without hard 306 / 390 / 410 ceilings
         let side: CGFloat = {
             if isWideLandscape {
-                return min(containerSize.height * 0.56, containerSize.width * 0.36, 410)
+                return min(containerSize.height * 0.64, containerSize.width * 0.42)
             }
             if isCompactLandscape {
-                return min(containerSize.height * 0.54, containerSize.width * 0.32, 200)
+                return min(containerSize.height * 0.56, containerSize.width * 0.34)
             }
             if isPadPortrait {
-                return min(containerSize.width * 0.48, containerSize.height * 0.36, 390)
+                return min(containerSize.width * 0.62, max(240, containerSize.height * 0.44))
             }
-            return min(containerSize.width - 72, containerSize.height * 0.36, 306)
+            let reservedConsole: CGFloat = containerSize.height < 700 ? 310 : 352
+            let availH = max(190, containerSize.height - reservedConsole)
+            return min(containerSize.width * 0.82, availH)
         }()
-        let cornerRadius: CGFloat = side > 260 ? 24 : 18
+        let cornerRadius: CGFloat = side > 260 ? 22 : 16
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let isSmallPhone = containerSize.height < 680 || isCompactLandscape
 
+        let m = CGFloat(effectiveMotionScale)
         let bass = CGFloat(rhythm.bass)
-        let mid = CGFloat(rhythm.mid)
         let high = CGFloat(rhythm.high)
         let beat = CGFloat(rhythm.beatPulse)
         let phase = rhythm.swayPhase
@@ -625,45 +825,91 @@ struct FluidCinemaCoverStageView: View {
             blue: min(0.78, fluidColors.c2.b * 1.28 + 0.08)
         )
 
-        // Refined, calm acoustic breathing & subtle 3D gyro parallax (zero strobing or jitter)
-        let grooveScale: CGFloat = isPlaying ? (0.992 + bass * 0.026 + beat * 0.018) : 0.94
-        let grooveX: CGFloat = isPlaying ? CGFloat(sin(phase * 0.48)) * (side * 0.010) : 0
-        let grooveY: CGFloat = isPlaying ? (CGFloat(cos(phase * 0.56)) * (side * 0.009) - beat * 2.2) : 0
-        let rockZ: Double = isPlaying ? sin(phase * 0.45) * 0.85 : 0
-        let tilt3DY: Double = (tiltX * 7.5) + (isPlaying ? sin(phase * 0.42) * 2.2 : 0) + Double(dragOffsetX / 20.0)
-        let tilt3DX: Double = (-tiltY * 6.5) + (isPlaying ? cos(phase * 0.48) * 1.8 : 0)
+        // Restrained, silky motion (<= 0.6 deg rock, <= 0.8% offset, 1.5% beat push) + Apple Music pause shrink (0.92x)
+        let grooveScale: CGFloat = isPlaying ? (1.0 + beat * 0.015 * m + bass * 0.010 * m) : 0.92
+        let grooveX: CGFloat = isPlaying ? CGFloat(sin(phase * 0.45)) * (side * 0.007 * m) : 0
+        let grooveY: CGFloat = isPlaying ? (CGFloat(cos(phase * 0.52)) * (side * 0.006 * m) - beat * 1.6 * m) : 0
+        let rockZ: Double = isPlaying ? sin(phase * 0.42) * 0.58 * effectiveMotionScale : 0
+        let tilt3DY: Double = (tiltX * 6.5 * effectiveMotionScale) + (isPlaying ? sin(phase * 0.40) * 1.4 * effectiveMotionScale : 0) + Double(dragOffsetX / 26.0)
+        let tilt3DX: Double = (-tiltY * 5.5 * effectiveMotionScale) + (isPlaying ? cos(phase * 0.46) * 1.1 * effectiveMotionScale : 0)
 
-        return VStack(spacing: isCompactLandscape ? 10 : (isWideLandscape || isPadPortrait ? 22 : 16)) {
+        return VStack(spacing: isSmallPhone ? 10 : (isWideLandscape || isPadPortrait ? 18 : 14)) {
             ZStack {
-                // 1. Soft, low-glare ambient color bloom behind the album jacket
-                shape
+                // 1. Fixed-radius ambient pigment bloom (beat modulates ONLY scale & opacity -> zero blur re-rasterization)
+                RadialGradient(
+                    colors: [c0.opacity(0.65), c1.opacity(0.32), .clear],
+                    center: .center,
+                    startRadius: side * 0.18,
+                    endRadius: side * 0.66
+                )
+                .frame(width: side * 1.26, height: side * 1.26)
+                .scaleEffect(isPlaying ? (1.0 + beat * 0.06 * m) : 0.88)
+                .opacity(isPlaying ? Double(0.38 + beat * 0.18 * m) : 0.14)
+                .offset(x: grooveX * 0.4 - CGFloat(tiltX * 8), y: 12 + grooveY * 0.3 - CGFloat(tiltY * 6))
+                .animation(KinoMotion.resolve(KinoTheme.Motion.hero, reduceMotion: reduceMotion), value: isPlaying)
+
+                // 2. Pre-rendered soft floor shadow (replaces expensive `.shadow(radius: 26)` per-frame raster pass)
+                Ellipse()
                     .fill(
-                        AngularGradient(
-                            colors: [c0, c1, c2, c0],
+                        RadialGradient(
+                            colors: [Color.black.opacity(0.56), Color.black.opacity(0.20), .clear],
                             center: .center,
-                            angle: .radians(phase * 0.35)
+                            startRadius: 8,
+                            endRadius: side * 0.54
                         )
                     )
-                    .frame(width: side * (0.92 + beat * 0.04), height: side * (0.92 + beat * 0.04))
-                    .blur(radius: 36 + bass * 8)
-                    .opacity(isPlaying ? Double(0.24 + beat * 0.10) : 0.14)
-                    .offset(x: grooveX * 0.5 - CGFloat(tiltX * 10), y: 14 + grooveY * 0.4 - CGFloat(tiltY * 8))
+                    .frame(width: side * 1.04, height: side * 0.24)
+                    .offset(x: grooveX * 0.6 + dragOffsetX * 0.85, y: side * 0.52 + grooveY * 0.3)
+                    .scaleEffect(isPlaying ? 1.0 : 0.88)
+                    .opacity(isPlaying ? 0.92 : 0.55)
+                    .allowsHitTesting(false)
 
-                // 2. Complete, uncropped 1:1 album cover with gentle acoustic breathing
+                // 3. Soft Optical Floor Reflection beneath floating album cover
+                #if canImport(UIKit)
+                if let reflImg = artworkImage ?? previousArtworkImage, !isSmallPhone {
+                    Image(uiImage: reflImg)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: side * 0.94, height: side * 0.26)
+                        .scaleEffect(x: 1, y: -1)
+                        .clipShape(RoundedRectangle(cornerRadius: cornerRadius * 0.7, style: .continuous))
+                        .mask(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .black.opacity(0.24), location: 0.0),
+                                    .init(color: .clear, location: 0.82)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .offset(x: grooveX + dragOffsetX, y: side * 0.64 + grooveY * 0.5)
+                        .opacity(isPlaying ? 0.72 : 0.32)
+                        .allowsHitTesting(false)
+                }
+                #endif
+
+                // 4. Complete 1:1 album cover with seamless cross-dissolve (never flashes black on track change)
                 ZStack {
                     #if canImport(UIKit)
+                    if let prev = previousArtworkImage, crossDissolveOpacity < 0.99 {
+                        Image(uiImage: prev)
+                            .resizable()
+                            .scaledToFill()
+                    }
                     if let img = artworkImage {
                         Image(uiImage: img)
                             .resizable()
                             .scaledToFill()
-                    } else if !artworkURL.isEmpty {
+                            .opacity(crossDissolveOpacity)
+                    } else if previousArtworkImage == nil && !artworkURL.isEmpty {
                         MusicArtworkImage(
                             urlString: artworkURL,
                             placeholderSymbol: "music.note",
                             maxPixelSize: 1024,
                             isDarkCanvas: true
                         )
-                    } else {
+                    } else if previousArtworkImage == nil {
                         emptyCoverPlaceholder
                     }
                     #else
@@ -674,11 +920,11 @@ struct FluidCinemaCoverStageView: View {
                     LinearGradient(
                         stops: [
                             .init(color: Color.white.opacity(0.0), location: 0.0),
-                            .init(color: Color.white.opacity(isPlaying ? Double(0.05 + high * 0.04) : 0.03), location: 0.48),
+                            .init(color: Color.white.opacity(isPlaying ? Double(0.05 + high * 0.04) : 0.025), location: 0.48),
                             .init(color: Color.white.opacity(0.0), location: 1.0)
                         ],
-                        startPoint: UnitPoint(x: 0.12 + tiltX * 0.25, y: 0.0 + tiltY * 0.20),
-                        endPoint: UnitPoint(x: 0.88 + tiltX * 0.25, y: 1.0 + tiltY * 0.20)
+                        startPoint: UnitPoint(x: 0.12 + tiltX * 0.22, y: 0.0 + tiltY * 0.18),
+                        endPoint: UnitPoint(x: 0.88 + tiltX * 0.22, y: 1.0 + tiltY * 0.18)
                     )
                     .allowsHitTesting(false)
                 }
@@ -686,13 +932,12 @@ struct FluidCinemaCoverStageView: View {
                 .clipShape(shape)
                 .overlay {
                     shape.strokeBorder(
-                        Color.white.opacity(isPlaying ? (0.16 + Double(beat) * 0.08) : 0.10),
+                        Color.white.opacity(isPlaying ? (0.16 + Double(beat) * 0.06) : 0.09),
                         lineWidth: 0.75
                     )
                 }
-                .shadow(color: Color.black.opacity(0.52), radius: 26, x: 0, y: 16)
                 .scaleEffect(grooveScale)
-                .rotationEffect(.degrees(rockZ + Double(dragOffsetX / 44.0)))
+                .rotationEffect(.degrees(rockZ + Double(dragOffsetX / 36.0)))
                 .rotation3DEffect(
                     .degrees(tilt3DY),
                     axis: (x: 0, y: 1, z: 0),
@@ -704,21 +949,24 @@ struct FluidCinemaCoverStageView: View {
                     perspective: 0.56
                 )
                 .offset(x: grooveX + dragOffsetX, y: grooveY)
+                .animation(KinoMotion.resolve(KinoTheme.Motion.hero, reduceMotion: reduceMotion), value: isPlaying)
             }
-            .frame(width: side * 1.08, height: side * 1.06)
+            .frame(width: side * 1.06, height: side * 1.06)
 
-            // 3. Restrained, low-glare acoustic equalizer bar beneath the cover
-            if !isCompactLandscape {
+            // 5. Acoustic equalizer bar (auto-hidden on compact SE / phone landscape)
+            if !isSmallPhone {
                 KineticRhythmSpectrumBar(
                     rhythm: rhythm,
-                    isPlaying: isPlaying,
+                    isPlaying: isPlaying && !reduceMotion,
                     barCount: (isWideLandscape || isPadPortrait) ? 25 : 19,
-                    width: min(side * 0.84, isWideLandscape || isPadPortrait ? 320 : 220),
-                    maxHeight: (isWideLandscape || isPadPortrait) ? 22 : 18,
+                    width: min(side * 0.80, isWideLandscape || isPadPortrait ? 320 : 220),
+                    maxHeight: (isWideLandscape || isPadPortrait) ? 20 : 16,
                     c0: c0,
                     c1: c1,
                     c2: c2
                 )
+                .opacity(isPlaying ? 0.92 : 0.30)
+                .animation(KinoMotion.resolve(KinoTheme.Motion.control, reduceMotion: reduceMotion), value: isPlaying)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -953,11 +1201,18 @@ struct LuminousCinemaTransportBar: View {
                         ProgressView()
                             .tint(.white)
                             .scaleEffect(0.95)
+                    } else if #available(iOS 17.0, *) {
+                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: playSize * 0.37, weight: .semibold))
+                            .foregroundStyle(Color(hex: 0xFAF8F4))
+                            .offset(x: isPlaying ? 0 : 2)
+                            .contentTransition(.symbolEffect(.replace))
                     } else {
                         Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: playSize * 0.37, weight: .semibold))
                             .foregroundStyle(Color(hex: 0xFAF8F4))
                             .offset(x: isPlaying ? 0 : 2)
+                            .transition(.scale(scale: 0.82).combined(with: .opacity))
                     }
                 }
                 .frame(width: playSize, height: playSize)

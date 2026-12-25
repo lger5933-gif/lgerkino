@@ -597,6 +597,11 @@ public final class LiveDanmuService: ObservableObject {
         }
 
         guard flushTask == nil else { return }
+        schedulePendingBatchFlush(mySeq: mySeq)
+    }
+
+    private func schedulePendingBatchFlush(mySeq: Int) {
+        guard flushTask == nil else { return }
         flushTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 60_000_000)
             guard let self else { return }
@@ -607,6 +612,9 @@ public final class LiveDanmuService: ObservableObject {
             self.pendingBatch.removeFirst(batchCount)
             for bullet in batch {
                 self.danmuEngine?.emitRealtimeBullet(bullet)
+            }
+            if !self.pendingBatch.isEmpty {
+                self.schedulePendingBatchFlush(mySeq: mySeq)
             }
         }
     }

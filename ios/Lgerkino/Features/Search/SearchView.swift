@@ -6,6 +6,7 @@ import SwiftUI
 /// source exclusion management, BV-code direct jump, and iPad Split View adaptive grids.
 struct SearchView: View {
     @Environment(\.kinoGlassTheme) private var glassTheme
+    @Environment(\.kinoAccentPalette) private var accentPalette
     @EnvironmentObject private var container: AppContainer
     @EnvironmentObject private var aggregator: SearchAggregator
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -15,12 +16,15 @@ struct SearchView: View {
     private enum SearchRoute: Hashable {
         case vod(VodDetailRoute)
         case bilibili(BiliDetailTarget)
+        case discover(DiscoverItem)
     }
 
     @State private var navPath: [SearchRoute] = []
     @State private var viewportWidth: CGFloat = 393
     @State private var query: String = ""
     @State private var scope: GlobalSearchScope = .all
+    @State private var encyclopediaMatch: DiscoverItem?
+    @State private var encyclopediaTask: Task<Void, Never>?
     @State private var showingExclusionSheet: Bool = false
     @State private var exclusionSnapshotBeforeSheet: Set<String> = []
     @State private var customModeSnapshotBeforeSheet: Bool = false
@@ -54,6 +58,10 @@ struct SearchView: View {
                             directBvidBanner(bvid: bvid)
                         }
 
+                        if let match = encyclopediaMatch, !aggregator.activeQuery.isEmpty, (scope == .all || scope == .vod) {
+                            encyclopediaHeaderCard(match)
+                        }
+
                         if aggregator.activeQuery.isEmpty {
                             recentSearchesSection
                         } else if visibleGroups.isEmpty {
@@ -81,6 +89,8 @@ struct SearchView: View {
                     VodDetailView(item: vodRoute.item, initialAlternatives: vodRoute.initialAlternatives)
                 case .bilibili(let target):
                     BilibiliDetailView(target: target)
+                case .discover(let item):
+                    DiscoverDetailView(item: item)
                 }
             }
         }
@@ -783,6 +793,71 @@ struct SearchView: View {
         }
     }
 
+    // MARK: - Encyclopedia Aggregated Head Card (Douban / TMDB Metadata Match)
+
+    private func encyclopediaHeaderCard(_ item: DiscoverItem) -> some View {
+        Button {
+            KinoHaptics.shared.tap()
+            navPath.append(.discover(item))
+        } label: {
+            HStack(alignment: .top, spacing: 14) {
+                KinoPosterImage(
+                    urlString: item.posterURL,
+                    cornerRadius: 10,
+                    placeholderIcon: item.mediaType == .anime ? "sparkles.tv" : "film",
+                    maxPixelSize: 320,
+                    fallbackTitle: item.title
+                )
+                .frame(width: 68, height: 100)
+
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text("影视百科")
+                            .font(KinoTheme.Typography.monoMeta(size: 9.5, weight: .bold))
+                            .foregroundStyle(Color(hex: 0xFAF6EE))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(accentPalette.primary, in: Capsule())
+                        if let yr = item.year {
+                            Text(String(yr))
+                                .font(KinoTheme.Typography.monoMeta(size: 10.5))
+                                .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(KinoTheme.Palette.textTertiary)
+                    }
+
+                    Text(item.title)
+                        .font(KinoTheme.Typography.editorialTitle(size: 16.5, weight: .bold))
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        .lineLimit(1)
+
+                    let badges = DiscoverRatingValue.compact(from: item.ratings)
+                    if !badges.isEmpty {
+                        KinoRatingBadgeRow(values: badges, size: 10.5, onPicture: false)
+                    }
+
+                    if !item.overview.isEmpty {
+                        Text(item.overview)
+                            .font(.system(size: 12))
+                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                            .lineLimit(2)
+                    } else if !item.subtitle.isEmpty {
+                        Text(item.subtitle)
+                            .font(.system(size: 12))
+                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                            .lineLimit(2)
+                    }
+                }
+            }
+            .padding(12)
+            .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.78, highlighted: true)
+        }
+        .buttonStyle(KinoPressButtonStyle(scale: 0.98, triggerHaptic: false))
+    }
+
     // MARK: - Actions
 
     private func submitQuery() {
@@ -791,6 +866,24 @@ struct SearchView: View {
         isSearchFocused = false
         KinoHaptics.shared.confirm()
         aggregator.search(keyword: trimmed, scope: scope)
+
+        // Concurrently resolve Douban/TMDB encyclopedia header card for this query
+        encyclopediaTask?.cancel()
+        encyclopediaMatch = nil
+        encyclopediaTask = Task {
+            let hits = await container.discoverService.searchCatalog(
+                query: trimmed,
+                tmdbToken: container.tmdbToken,
+                baseURL: container.tmdbCustomBaseURL,
+                imageBaseURL: container.tmdbCustomImageBaseURL
+            )
+            guard !Task.isCancelled else { return }
+            if let first = hits.first {
+                withAnimation(KinoTheme.Motion.reveal) {
+                    encyclopediaMatch = first
+                }
+            }
+        }
     }
 
     private func launchLiveRoom(_ room: AngelLiveRoom) async {

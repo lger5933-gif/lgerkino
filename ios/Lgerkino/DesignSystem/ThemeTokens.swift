@@ -324,6 +324,32 @@ public enum KinoTheme {
         /// Tertiary subtle caption ink: Driftwood (`#7A7268` / `#968E84`)
         public static let textTertiary = KinoDynamicColor.make(dark: 0x7A7268, light: 0x968E84)
 
+        /// Always-crisp light ink guaranteed legible on dark media backdrops / poster scrims regardless of theme.
+        public static let onMediaPrimary = Color(hex: 0xF6F2EA)
+        public static let onMediaSecondary = Color(hex: 0xF6F2EA, opacity: 0.78)
+        public static let onMediaTertiary = Color(hex: 0xF6F2EA, opacity: 0.56)
+
+        /// Adaptive ink for surfaces painted with a poster's dominant color or Warm Paper canvas.
+        public static func onCanvasAdaptiveInk(paint: KinoCoverPaint?, theme: KinoGlassTheme) -> Color {
+            if theme == .daylight {
+                return Color(hex: 0x1F1C19)
+            }
+            if let paint {
+                return paint.primaryInk
+            }
+            return Color(hex: 0xF4F0E8)
+        }
+
+        public static func onCanvasAdaptiveSecondaryInk(paint: KinoCoverPaint?, theme: KinoGlassTheme) -> Color {
+            if theme == .daylight {
+                return Color(hex: 0x7D756D)
+            }
+            if let paint {
+                return paint.secondaryInk
+            }
+            return Color(hex: 0xA8A095)
+        }
+
         /// Semantic status hues (restrained editorial tones)
         public static let liveRed = KinoDynamicColor.make(dark: 0xDC6B4E, light: 0xB84A32)
         public static let onlineGreen = Color(hex: 0x4C8C6B)
@@ -428,6 +454,7 @@ public enum KinoTheme {
 
     // MARK: Typography
     public enum Typography {
+        // Legacy aliases preserved for backward compatibility
         public static let heroTitle = Font.system(size: 28, weight: .semibold, design: .default)
         public static let pageTitle = Font.system(size: 24, weight: .semibold, design: .default)
         public static let sectionTitle = Font.system(size: 17, weight: .semibold, design: .default)
@@ -443,8 +470,54 @@ public enum KinoTheme {
         public static let progressMetric = Font.system(size: 11, weight: .semibold, design: .monospaced).monospacedDigit()
         public static let monoBadge = Font.system(size: 10.5, weight: .medium, design: .monospaced).monospacedDigit()
 
-        /// Editorial serif title (prefers Songti SC, falls back cleanly to system serif).
-        public static func editorialTitle(size: CGFloat, weight: Font.Weight = .semibold) -> Font {
+        // 10-step semantic type scale (Dynamic Type aware, clamped to .xSmall ... .xxxLarge)
+        public static let display: CGFloat = 34
+        public static let title1: CGFloat = 28
+        public static let title2: CGFloat = 22
+        public static let title3: CGFloat = 19
+        public static let headline: CGFloat = 16
+        public static let bodySize: CGFloat = 15
+        public static let callout: CGFloat = 14
+        public static let footnote: CGFloat = 12.5
+        public static let caption: CGFloat = 11
+        public static let microSize: CGFloat = 10
+
+        public static let editorialTracking: CGFloat = 0.2
+        public static let bodyLineSpacingRatio: CGFloat = 0.45
+
+        /// Returns a clamped Dynamic Type scale factor so layouts stay balanced across `.xSmall ... .xxxLarge`.
+        public static func scaleFactor(for dynamicTypeSize: DynamicTypeSize) -> CGFloat {
+            switch dynamicTypeSize {
+            case .xSmall: return 0.88
+            case .small: return 0.94
+            case .medium: return 0.97
+            case .large: return 1.00
+            case .xLarge: return 1.07
+            case .xxLarge: return 1.14
+            case .xxxLarge: return 1.22
+            default: return 1.22 // Clamp accessibility sizes so poster/card grids never break
+            }
+        }
+
+        public static func scaledSize(_ base: CGFloat, for dynamicTypeSize: DynamicTypeSize) -> CGFloat {
+            (base * scaleFactor(for: dynamicTypeSize)).rounded(.toNearestOrAwayFromZero)
+        }
+
+        public static func scaledFont(
+            _ base: CGFloat,
+            weight: Font.Weight = .regular,
+            design: Font.Design = .default,
+            dynamicTypeSize: DynamicTypeSize = .large
+        ) -> Font {
+            .system(size: scaledSize(base, for: dynamicTypeSize), weight: weight, design: design)
+        }
+
+        /// Editorial serif title (prefers Songti SC, falls back cleanly to system serif, supports Dynamic Type).
+        public static func editorialTitle(
+            size: CGFloat,
+            weight: Font.Weight = .semibold,
+            relativeTo textStyle: Font.TextStyle = .title2
+        ) -> Font {
             #if canImport(UIKit)
             let candidates: [String]
             switch weight {
@@ -454,7 +527,7 @@ public enum KinoTheme {
                 candidates = ["STSongti-SC-Bold", "STSongti-SC-Black", "STSongti-SC-Regular", "Songti SC"]
             }
             for name in candidates where UIFont(name: name, size: size) != nil {
-                return .custom(name, size: size)
+                return .custom(name, size: size, relativeTo: textStyle)
             }
             #endif
             return .system(size: size, weight: weight, design: .serif)
@@ -470,12 +543,31 @@ public enum KinoTheme {
     public enum Radius {
         public static let pill: CGFloat = 999
         public static let small: CGFloat = 10
+        public static let card: CGFloat = 12
         public static let medium: CGFloat = 14
         public static let large: CGFloat = 20
         public static let dock: CGFloat = 28
     }
 
     public enum Spacing {
+        // 4pt grid tokens
+        public static let xxs: CGFloat = 2
+        public static let xs4: CGFloat = 4
+        public static let sm8: CGFloat = 8
+        public static let md12: CGFloat = 12
+        public static let base16: CGFloat = 16
+        public static let lg20: CGFloat = 20
+        public static let xl24: CGFloat = 24
+        public static let xxl32: CGFloat = 32
+        public static let xxxl40: CGFloat = 40
+        public static let hero56: CGFloat = 56
+
+        // Semantic layout rhythm
+        public static let sectionGap: CGFloat = 28
+        public static let shelfHeaderToContent: CGFloat = 10
+        public static let cardInnerPadding: CGFloat = 12
+
+        // Legacy aliases preserved
         public static let xs: CGFloat = 6
         public static let sm: CGFloat = 10
         public static let md: CGFloat = 16
@@ -485,31 +577,109 @@ public enum KinoTheme {
         public static let floatingDockClearance: CGFloat = 112
     }
 
-    // MARK: Motion Physics
+    // MARK: Elevation (Theme-Aware Shadow & Stroke Presets)
+    public enum Elevation: Sendable {
+        case flat
+        case raised
+        case floating
+        case modal
+
+        public func shadowColor(for theme: KinoGlassTheme) -> Color {
+            switch (self, theme) {
+            case (.flat, _):
+                return .clear
+            case (.raised, .daylight):
+                return Color(hex: 0x2B2118, opacity: 0.10)
+            case (.floating, .daylight):
+                return Color(hex: 0x2B2118, opacity: 0.16)
+            case (.modal, .daylight):
+                return Color(hex: 0x2B2118, opacity: 0.22)
+            case (.raised, _):
+                return Color.black.opacity(0.28)
+            case (.floating, _):
+                return Color.black.opacity(0.42)
+            case (.modal, _):
+                return Color.black.opacity(0.55)
+            }
+        }
+
+        public var shadowRadius: CGFloat {
+            switch self {
+            case .flat: return 0
+            case .raised: return 8
+            case .floating: return 16
+            case .modal: return 24
+            }
+        }
+
+        public var shadowYOffset: CGFloat {
+            switch self {
+            case .flat: return 0
+            case .raised: return 4
+            case .floating: return 9
+            case .modal: return 14
+            }
+        }
+
+        public func strokeColor(for theme: KinoGlassTheme) -> Color {
+            switch self {
+            case .flat:
+                return KinoTheme.Palette.hairlineSubtle
+            case .raised:
+                return theme == .daylight ? Color(hex: 0x1F1C19, opacity: 0.08) : Color.white.opacity(0.09)
+            case .floating, .modal:
+                return theme == .daylight ? Color(hex: 0x1F1C19, opacity: 0.11) : Color.white.opacity(0.14)
+            }
+        }
+    }
+
+    // MARK: Motion Physics (7 Semantic Curves + Reduce Motion)
     public enum Motion {
-        /// Ultra-snappy zero-lag response for controls, HUD toggles & drawers
-        public static let snappy = Animation.spring(response: 0.20, dampingFraction: 0.86)
-        /// Playful tactile spring for likes, badges, play/pause pulses & icon pops
-        public static let bouncy = Animation.spring(response: 0.28, dampingFraction: 0.62)
-        /// Primary restrained damping spring (`response: 0.30, dampingFraction: 0.86`)
-        public static let standard = Animation.spring(response: 0.30, dampingFraction: 0.86)
-        /// Matched-geometry tab & filter pill glide
-        public static let pillGlide = Animation.spring(response: 0.28, dampingFraction: 0.82)
-        /// Crisp instant tactile micro-press rebound
-        public static let press = Animation.spring(response: 0.14, dampingFraction: 0.78)
-        /// Short minimalist page & tab entrance transition (~0.25s, never sluggish)
-        public static let pageTransition = Animation.spring(response: 0.26, dampingFraction: 0.88)
-        /// Gentle section & hero reveal
-        public static let sectionReveal = Animation.easeOut(duration: 0.24)
-        /// Slow cinematic ambient reveal
-        public static let cinemaFade = Animation.easeOut(duration: 0.30)
+        /// 1. Press rebound & icon toggles (0.16 / 0.80)
+        public static let tap = Animation.spring(response: 0.16, dampingFraction: 0.80)
+        /// 2. Switches, pills, HUD, drawers (0.24 / 0.86)
+        public static let control = Animation.spring(response: 0.24, dampingFraction: 0.86)
+        /// 3. Channel capsule sliders, Dock indicator, segment glides (0.32 / 0.84)
+        public static let glide = Animation.spring(response: 0.32, dampingFraction: 0.84)
+        /// 4. Cards, section entrances, sheet content (0.42 / 0.90)
+        public static let reveal = Animation.spring(response: 0.42, dampingFraction: 0.90)
+        /// 5. Shared element transitions, Hero carousel, cover zoom (0.55 / 0.88)
+        public static let hero = Animation.spring(response: 0.55, dampingFraction: 0.88)
+        /// 6. Background aura & dominant color interpolation (0.9s easeInOut)
+        public static let ambient = Animation.easeInOut(duration: 0.90)
+        /// 7. Watchlist / heart / favorite celebration bounce (0.30 / 0.58)
+        public static let celebrate = Animation.spring(response: 0.30, dampingFraction: 0.58)
+
+        /// Legacy aliases mapped to the unified 7 semantic curves
+        public static let snappy = control
+        public static let bouncy = celebrate
+        public static let standard = glide
+        public static let pillGlide = glide
+        public static let press = tap
+        public static let pageTransition = reveal
+        public static let sectionReveal = reveal
+        public static let cinemaFade = Animation.easeOut(duration: 0.28)
+    }
+}
+
+/// Centralized Reduce Motion resolver — degrades spatial springs to crisp 0.18s fades when accessibilityReduceMotion is on.
+public enum KinoMotion {
+    public static let reducedFade = Animation.easeInOut(duration: 0.18)
+
+    public static func resolve(_ animation: Animation, reduceMotion: Bool) -> Animation {
+        reduceMotion ? reducedFade : animation
+    }
+
+    public static func resolveOptional(_ animation: Animation, reduceMotion: Bool) -> Animation? {
+        reduceMotion ? reducedFade : animation
     }
 }
 
 /// Lightweight GPU-only page entrance transition (opacity + subtle 8pt glide) tied to tab activation.
-/// Keeps every page feeling cohesive and fluid without triggering layout thrash or long delays.
+/// Respects Reduce Motion by degrading to pure opacity fade.
 public struct KinoPageEntranceModifier: ViewModifier {
     @Environment(\.kinoIsTabActive) private var isTabActive
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var revealed: Bool = false
     let offsetY: CGFloat
 
@@ -520,8 +690,8 @@ public struct KinoPageEntranceModifier: ViewModifier {
     public func body(content: Content) -> some View {
         content
             .opacity(revealed ? 1 : 0)
-            .offset(y: revealed ? 0 : offsetY)
-            .animation(KinoTheme.Motion.pageTransition, value: revealed)
+            .offset(y: (revealed || reduceMotion) ? 0 : offsetY)
+            .animation(KinoMotion.resolve(KinoTheme.Motion.reveal, reduceMotion: reduceMotion), value: revealed)
             .onAppear {
                 if isTabActive && !revealed {
                     revealed = true
@@ -602,6 +772,249 @@ public enum KinoLayoutMetrics {
 
     public static func sidebarContentWidth(windowWidth: CGFloat, compact: Bool) -> CGFloat {
         max(0, windowWidth - sidebarWidth(windowWidth: windowWidth, compact: compact))
+    }
+}
+
+// MARK: - 5-Tier Responsive Layout Profile (Width + Height + SizeClass)
+
+public enum DiscoverLayoutTier: String, Equatable, Hashable, Sendable {
+    case compact        // < 375pt width (iPhone SE/mini, iPad 1/3 Split / Slide Over)
+    case phone          // 375–599pt width (standard / Pro Max portrait)
+    case phoneLandscape // height < 500pt (iPhone landscape, regardless of wide 932pt width)
+    case tablet         // 600–959pt width (iPad portrait, Split View 1/2–2/3)
+    case tabletWide     // >= 960pt width (iPad landscape, 13-inch iPad)
+}
+
+public struct DiscoverLayoutProfile: Equatable, Sendable {
+    public let tier: DiscoverLayoutTier
+    public let viewportWidth: CGFloat
+    public let viewportHeight: CGFloat
+    public let horizontalPadding: CGFloat
+    public let shelfSpacing: CGFloat
+    public let visiblePostersPerRow: CGFloat
+    public let posterCardWidth: CGFloat
+    public let wideCardWidth: CGFloat
+    public let animeCardWidth: CGFloat
+    public let heroHeight: CGFloat
+    public let isWideHero: Bool
+    public let isCinematicBannerHero: Bool
+    public let usesRankedMatrix: Bool
+    public let usesTwoColumnDetail: Bool
+    public let usesEmbeddedCalendarSplit: Bool
+    public let seeAllGridColumns: Int
+    public let musicGridColumns: Int
+    public let maxContentWidth: CGFloat
+    public let headerTitleSize: CGFloat
+    public let shelfTitleSize: CGFloat
+    public let posterTitleSize: CGFloat
+    public let trailerCardWidth: CGFloat
+    public let castCardWidth: CGFloat
+    public let detailHeroHeight: CGFloat
+
+    public static func resolve(
+        width rawWidth: CGFloat,
+        height rawHeight: CGFloat,
+        isRegular: Bool = false
+    ) -> DiscoverLayoutProfile {
+        let w = max(300, rawWidth.isFinite ? rawWidth : 393)
+        let h = max(320, rawHeight.isFinite ? rawHeight : 852)
+
+        let tier: DiscoverLayoutTier
+        if h < 500 && w > h {
+            tier = .phoneLandscape
+        } else if w >= 960 {
+            tier = .tabletWide
+        } else if w >= 600 || (isRegular && w >= 560) {
+            tier = .tablet
+        } else if w < 375 {
+            tier = .compact
+        } else {
+            tier = .phone
+        }
+
+        let hPad: CGFloat
+        let spacing: CGFloat
+        let rawVisiblePosters: CGFloat
+        let maxContentW: CGFloat
+        let seeAllCols: Int
+        let musicCols: Int
+        let headerSize: CGFloat
+        let shelfSize: CGFloat
+        let posterTitle: CGFloat
+        let rawHeroHeight: CGFloat
+        let maxHeroRatio: CGFloat
+        let detailHeroRatio: CGFloat
+
+        switch tier {
+        case .compact:
+            hPad = 14
+            spacing = 10
+            rawVisiblePosters = 2.65
+            maxContentW = w
+            seeAllCols = 3
+            musicCols = 2
+            headerSize = 28
+            shelfSize = 19
+            posterTitle = 13
+            maxHeroRatio = 0.58
+            rawHeroHeight = min(w * 1.05, h * maxHeroRatio)
+            detailHeroRatio = 0.54
+        case .phone:
+            hPad = 16
+            spacing = 12
+            let t = min(1, max(0, (w - 375) / (599 - 375)))
+            // Keep fractional tail ~0.25-0.40 so next card always peeks as a scroll affordance
+            rawVisiblePosters = 2.75 + t * 0.55
+            maxContentW = w
+            seeAllCols = 3
+            musicCols = w >= 410 ? 3 : 2
+            headerSize = 30
+            shelfSize = 20
+            posterTitle = 13.5
+            maxHeroRatio = 0.60
+            rawHeroHeight = min((w - 32) * 1.12, h * maxHeroRatio)
+            detailHeroRatio = 0.58
+        case .phoneLandscape:
+            hPad = 20
+            spacing = 12
+            let t = min(1, max(0, (w - 568) / (932 - 568)))
+            rawVisiblePosters = 4.35 + t * 1.0
+            maxContentW = w
+            seeAllCols = 6
+            musicCols = 4
+            headerSize = 22
+            shelfSize = 18
+            posterTitle = 13
+            maxHeroRatio = 0.68
+            rawHeroHeight = min(h * maxHeroRatio, 290)
+            detailHeroRatio = 0.62
+        case .tablet:
+            hPad = 24
+            spacing = 14
+            let t = min(1, max(0, (w - 600) / (959 - 600)))
+            rawVisiblePosters = 4.30 + t * 1.0
+            maxContentW = min(w, 1080)
+            seeAllCols = 5
+            musicCols = 4
+            headerSize = 34
+            shelfSize = 22
+            posterTitle = 14
+            maxHeroRatio = 0.48
+            rawHeroHeight = min((w - 48) * 0.52, h * maxHeroRatio)
+            detailHeroRatio = 0.45
+        case .tabletWide:
+            hPad = 32
+            spacing = 16
+            let t = min(1, max(0, (w - 960) / (1366 - 960)))
+            rawVisiblePosters = 6.30 + t * 1.0
+            maxContentW = min(w, 1280)
+            seeAllCols = 7
+            musicCols = w >= 1180 ? 6 : 5
+            headerSize = 38
+            shelfSize = 22
+            posterTitle = 14.5
+            maxHeroRatio = 0.52
+            rawHeroHeight = min(max(360, (maxContentW - 64) * 0.38), h * maxHeroRatio)
+            detailHeroRatio = 0.48
+        }
+
+        // Normalize fractional peek tail into [0.22, 0.42] so horizontal shelves always tease the next card cleanly
+        let whole = floor(rawVisiblePosters)
+        let frac = rawVisiblePosters - whole
+        let clampedFrac = min(0.42, max(0.22, frac))
+        let visiblePosters = whole + clampedFrac
+
+        let usableW = max(240, min(w, maxContentW) - hPad * 2)
+        let computedPosterW = (usableW - spacing * (visiblePosters - 1)) / visiblePosters
+        let posterW = min(200, max(106, computedPosterW))
+
+        let wideVisible: CGFloat = {
+            switch tier {
+            case .compact: return 1.35
+            case .phone: return 1.48
+            case .phoneLandscape: return 2.45
+            case .tablet: return 2.45
+            case .tabletWide: return 3.35
+            }
+        }()
+        let wideW = min(380, max(210, (usableW - spacing * (wideVisible - 1)) / wideVisible))
+
+        let animeVisible: CGFloat = {
+            switch tier {
+            case .compact: return 1.18
+            case .phone: return 1.28
+            case .phoneLandscape: return 2.25
+            case .tablet: return 2.15
+            case .tabletWide: return 2.85
+            }
+        }()
+        let animeW = min(400, max(248, (usableW - spacing * (animeVisible - 1)) / animeVisible))
+
+        let heroH = min(rawHeroHeight, h * 0.70)
+        let trailerW: CGFloat = tier == .tabletWide ? 286 : (tier == .tablet ? 256 : (tier == .compact ? 210 : 236))
+        let castW: CGFloat = tier == .tabletWide ? 116 : (tier == .tablet ? 108 : (tier == .compact ? 92 : 102))
+        let detailH = min(max(280, h * detailHeroRatio), h * 0.66)
+
+        return DiscoverLayoutProfile(
+            tier: tier,
+            viewportWidth: w,
+            viewportHeight: h,
+            horizontalPadding: hPad,
+            shelfSpacing: spacing,
+            visiblePostersPerRow: visiblePosters,
+            posterCardWidth: posterW,
+            wideCardWidth: wideW,
+            animeCardWidth: animeW,
+            heroHeight: heroH,
+            isWideHero: tier == .phoneLandscape || tier == .tablet || tier == .tabletWide,
+            isCinematicBannerHero: tier == .tabletWide,
+            usesRankedMatrix: tier == .tablet || tier == .tabletWide,
+            usesTwoColumnDetail: tier == .tabletWide,
+            usesEmbeddedCalendarSplit: tier == .tabletWide,
+            seeAllGridColumns: seeAllCols,
+            musicGridColumns: musicCols,
+            maxContentWidth: maxContentW,
+            headerTitleSize: headerSize,
+            shelfTitleSize: shelfSize,
+            posterTitleSize: posterTitle,
+            trailerCardWidth: trailerW,
+            castCardWidth: castW,
+            detailHeroHeight: detailH
+        )
+    }
+}
+
+public struct KinoViewportSizeReader: ViewModifier {
+    @Binding var size: CGSize
+    @Environment(\.kinoIsTabActive) private var isTabActive
+    @Environment(\.kinoOverrideViewportWidth) private var overrideViewportWidth
+
+    public func body(content: Content) -> some View {
+        content.background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { updateSize(geo.size) }
+                    .onChange(of: geo.size) { newSize in updateSize(newSize) }
+                    .onChange(of: overrideViewportWidth) { _ in updateSize(geo.size) }
+                    .onChange(of: isTabActive) { active in
+                        if active { updateSize(geo.size) }
+                    }
+            }
+        )
+    }
+
+    private func updateSize(_ measured: CGSize) {
+        guard isTabActive, measured.width.isFinite, measured.height.isFinite, measured.width > 0, measured.height > 0 else { return }
+        let resolved = CGSize(width: overrideViewportWidth ?? measured.width, height: measured.height)
+        if abs(size.width - resolved.width) > 1 || abs(size.height - resolved.height) > 1 {
+            size = resolved
+        }
+    }
+}
+
+public extension View {
+    func readViewportSize(_ size: Binding<CGSize>) -> some View {
+        modifier(KinoViewportSizeReader(size: size))
     }
 }
 

@@ -195,12 +195,23 @@ struct MusicDiscoverView: View {
                     renderSection(section)
                 }
                 if isLoadingFeed && appleTopSongs.isEmpty && neteaseChartTracks.isEmpty {
-                    HStack {
-                        Spacer()
-                        ProgressView().tint(palette.textSecondary)
-                        Spacer()
+                    VStack(alignment: .leading, spacing: 20) {
+                        ForEach(0..<2, id: \.self) { _ in
+                            VStack(alignment: .leading, spacing: 12) {
+                                KinoSkeletonBlock(cornerRadius: 4).frame(width: 120, height: 16).padding(.horizontal, 24)
+                                HStack(spacing: 16) {
+                                    ForEach(0..<3, id: \.self) { _ in
+                                        VStack(alignment: .leading, spacing: 8) {
+                                            KinoSkeletonBlock(cornerRadius: 8).frame(width: 114, height: 114)
+                                            KinoSkeletonBlock(cornerRadius: 4).frame(width: 96, height: 12)
+                                        }
+                                    }
+                                }
+                                .padding(.horizontal, 24)
+                            }
+                        }
                     }
-                    .padding(.top, 40)
+                    .padding(.top, 16)
                 }
                 Color.clear.frame(height: 44)
             }
@@ -275,7 +286,8 @@ struct MusicDiscoverView: View {
                                 }
                                 .frame(width: cardSize + 14, alignment: .leading)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(KinoPressButtonStyle(scale: 0.96))
+                            .kinoStaggeredReveal(index: idx)
                         }
                     }
                     .padding(.horizontal, 24)
@@ -284,22 +296,28 @@ struct MusicDiscoverView: View {
             case .compactList:
                 VStack(spacing: 0) {
                     ForEach(Array(tracks.prefix(8).enumerated()), id: \.element.id) { idx, track in
+                        let isCurrent = coordinator.currentTrack?.id == track.id
                         Button {
                             coordinator.play(tracks: tracks, startingAt: idx)
                             onDismissToPlayer()
                         } label: {
                             HStack(spacing: 12) {
-                                Text(String(format: "%02d", idx + 1))
-                                    .font(.system(size: 12, design: .monospaced))
-                                    .foregroundStyle(idx < 3 ? palette.textPrimary : palette.textTertiary)
-                                    .frame(width: 22, alignment: .leading)
+                                if isCurrent {
+                                    KinoPlayingWaveView(color: palette.vermilion, height: 12)
+                                        .frame(width: 22, alignment: .leading)
+                                } else {
+                                    Text(String(format: "%02d", idx + 1))
+                                        .font(.system(size: 12, design: .monospaced))
+                                        .foregroundStyle(idx < 3 ? palette.textPrimary : palette.textTertiary)
+                                        .frame(width: 22, alignment: .leading)
+                                }
                                 MusicArtworkImage(urlString: MusicArtworkURLNormalizer.upgradeToHD(track.artworkURL), maxPixelSize: 240, isDarkCanvas: palette.isDark)
                                     .frame(width: 40, height: 40)
                                     .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(track.title)
-                                        .font(.system(size: 14.5, weight: .medium))
-                                        .foregroundStyle(palette.textPrimary)
+                                        .font(.system(size: 14.5, weight: isCurrent ? .semibold : .medium))
+                                        .foregroundStyle(isCurrent ? palette.vermilion : palette.textPrimary)
                                         .lineLimit(1)
                                     Text(track.artistDisplay)
                                         .font(.system(size: 12))
@@ -310,9 +328,11 @@ struct MusicDiscoverView: View {
                             }
                             .padding(.horizontal, 24)
                             .padding(.vertical, 8)
+                            .background(isCurrent ? palette.vermilion.opacity(0.08) : Color.clear)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .kinoStaggeredReveal(index: idx)
                     }
                 }
             }

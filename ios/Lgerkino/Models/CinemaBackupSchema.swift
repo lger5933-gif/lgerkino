@@ -114,6 +114,7 @@ public struct CinemaStoreDocument: Codable, Equatable, Sendable {
     public var cloudDriveConfig: CloudDriveMountConfig?
     public var followedLiveStreamers: [FollowedLiveStreamer]
     public var bilibiliSearchHistory: [String]?
+    public var discoverWatchlist: [DiscoverWatchlistItem]
 
     public init(
         format: String? = "kino-film-backup-v1",
@@ -139,7 +140,8 @@ public struct CinemaStoreDocument: Codable, Equatable, Sendable {
         deletedRecords: DeletedRecordsSnapshot? = nil,
         cloudDriveConfig: CloudDriveMountConfig? = nil,
         followedLiveStreamers: [FollowedLiveStreamer] = [],
-        bilibiliSearchHistory: [String]? = nil
+        bilibiliSearchHistory: [String]? = nil,
+        discoverWatchlist: [DiscoverWatchlistItem] = []
     ) {
         self.format = format
         self.exportedAt = exportedAt
@@ -165,13 +167,14 @@ public struct CinemaStoreDocument: Codable, Equatable, Sendable {
         self.cloudDriveConfig = cloudDriveConfig
         self.followedLiveStreamers = followedLiveStreamers
         self.bilibiliSearchHistory = bilibiliSearchHistory
+        self.discoverWatchlist = discoverWatchlist
     }
 
     private enum CodingKeys: String, CodingKey {
         case format, exportedAt, settings, subscriptions, sitePreferences, cachedSites
         case history, favorites, lastSiteId, recentSiteIds
         case liveSources, liveFavorites, lastLiveSourceId, lastLiveChannelId, livePrefs
-        case angelLiveSources, angelLiveCookies, searchPrefs, windowBounds, showMemories, deletedRecords, cloudDriveConfig, followedLiveStreamers, bilibiliSearchHistory
+        case angelLiveSources, angelLiveCookies, searchPrefs, windowBounds, showMemories, deletedRecords, cloudDriveConfig, followedLiveStreamers, bilibiliSearchHistory, discoverWatchlist
     }
 
     public init(from decoder: Decoder) throws {
@@ -200,6 +203,7 @@ public struct CinemaStoreDocument: Codable, Equatable, Sendable {
         self.cloudDriveConfig = try? c.decodeIfPresent(CloudDriveMountConfig.self, forKey: .cloudDriveConfig)
         self.followedLiveStreamers = (try? c.decodeIfPresent([FollowedLiveStreamer].self, forKey: .followedLiveStreamers)) ?? []
         self.bilibiliSearchHistory = try? c.decodeIfPresent([String].self, forKey: .bilibiliSearchHistory)
+        self.discoverWatchlist = (try? c.decodeIfPresent([DiscoverWatchlistItem].self, forKey: .discoverWatchlist)) ?? []
     }
 }
 

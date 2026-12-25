@@ -15,23 +15,66 @@ public enum HLSM3U8Sanitizer {
         "ad_", "/ads/", "advert", "preroll", "midroll", "guanggao", "promo_", "sponsor"
     ]
 
+    /// Rewrites `URI="..."` attributes inside `#EXT-X-KEY`, `#EXT-X-MAP`, `#EXT-X-MEDIA`,
+    /// `#EXT-X-I-FRAME-STREAM-INF` tags against `baseURL` (and optionally passes `.m3u8` URIs through `subPlaylistRewriter`).
+    private static func rewriteTagURIAttribute(
+        in line: String,
+        baseURL: URL?,
+        subPlaylistRewriter: ((URL) -> String?)? = nil
+    ) -> String {
+        guard let baseURL,
+              line.hasPrefix("#EXT-X-KEY")
+                || line.hasPrefix("#EXT-X-MAP")
+                || line.hasPrefix("#EXT-X-MEDIA")
+                || line.hasPrefix("#EXT-X-I-FRAME-STREAM-INF") else {
+            return line
+        }
+        guard let range = line.range(of: "URI=\"") else { return line }
+        let afterPrefix = range.upperBound
+        guard let endQuote = line[afterPrefix...].firstIndex(of: "\"") else { return line }
+        let rawURI = String(line[afterPrefix..<endQuote])
+        guard !rawURI.isEmpty, let resolvedURL = URL(string: rawURI, relativeTo: baseURL)?.absoluteURL else {
+            return line
+        }
+        let isSubPlaylist = resolvedURL.pathExtension.lowercased() == "m3u8"
+            || resolvedURL.absoluteString.lowercased().contains(".m3u8")
+        let replacement: String
+        if isSubPlaylist, let rewriter = subPlaylistRewriter, let proxied = rewriter(resolvedURL) {
+            replacement = proxied
+        } else {
+            replacement = resolvedURL.absoluteString
+        }
+        return String(line[..<afterPrefix]) + replacement + String(line[endQuote...])
+    }
+
     /// Strips `#EXT-X-DISCONTINUITY` inserted ad blocks from VOD HLS playlists while preserving legitimate content segments.
-    /// Also resolves relative segment URIs against `baseURL` when provided so local proxy playback works seamlessly.
+    /// Also resolves relative segment URIs, `#EXT-X-KEY` / `#EXT-X-MAP` / `#EXT-X-MEDIA` `URI="..."` attributes,
+    /// and optionally rewrites Master Playlist child `.m3u8` streams through `subPlaylistRewriter`.
     public static func sanitize(
         playlist: String,
-        baseURL: URL? = nil
+        baseURL: URL? = nil,
+        subPlaylistRewriter: ((URL) -> String?)? = nil
     ) -> HLSSanitizationResult {
         let rawLines = playlist
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .components(separatedBy: "\n")
 
-        // Master playlists (containing #EXT-X-STREAM-INF) should only have relative URLs resolved, never stripped.
+        // Master playlists (containing #EXT-X-STREAM-INF): resolve URI="..." attributes AND route variant playlists via subPlaylistRewriter.
         if rawLines.contains(where: { $0.hasPrefix("#EXT-X-STREAM-INF") }) {
             let resolved = rawLines.map { line -> String in
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
-                guard !trimmed.isEmpty, !trimmed.hasPrefix("#"), let baseURL else { return line }
-                return URL(string: trimmed, relativeTo: baseURL)?.absoluteString ?? line
+                if trimmed.isEmpty { return line }
+                if trimmed.hasPrefix("#") {
+                    return rewriteTagURIAttribute(in: trimmed, baseURL: baseURL, subPlaylistRewriter: subPlaylistRewriter)
+                }
+                guard let baseURL, let absURL = URL(string: trimmed, relativeTo: baseURL)?.absoluteURL else {
+                    return line
+                }
+                if let rewriter = subPlaylistRewriter, let proxied = rewriter(absURL) {
+                    return proxied
+                }
+                return absURL.absoluteString
             }
             return HLSSanitizationResult(
                 sanitizedPlaylist: resolved.joined(separator: "\n"),
@@ -82,10 +125,11 @@ public enum HLSM3U8Sanitizer {
             }
 
             if trimmed.hasPrefix("#") {
-                if !seenFirstSegmentOrDiscontinuity && !trimmed.hasPrefix("#EXTINF:") && !trimmed.hasPrefix("#EXT-X-KEY:") && !trimmed.hasPrefix("#EXT-X-BYTERANGE:") {
-                    headerLines.append(trimmed)
+                let rewritten = rewriteTagURIAttribute(in: trimmed, baseURL: baseURL, subPlaylistRewriter: subPlaylistRewriter)
+                if !seenFirstSegmentOrDiscontinuity && !trimmed.hasPrefix("#EXTINF:") && !trimmed.hasPrefix("#EXT-X-KEY:") && !trimmed.hasPrefix("#EXT-X-MAP:") && !trimmed.hasPrefix("#EXT-X-BYTERANGE:") {
+                    headerLines.append(rewritten)
                 } else {
-                    pendingTags.append(trimmed)
+                    pendingTags.append(rewritten)
                 }
             } else {
                 seenFirstSegmentOrDiscontinuity = true
@@ -257,14 +301,39 @@ public actor HLSSanitizerProxy {
     private struct ProxyRegistration {
         let upstreamURL: URL
         let headers: [String: String]
+        var lastAccess: Date
     }
 
     private var listener: NWListener?
     private var port: UInt16 = 0
     private var registrations: [String: ProxyRegistration] = [:]
     private let queue = DispatchQueue(label: "com.lgerkino.hls.sanitizer.proxy", qos: .userInitiated)
+    private let session: URLSession
 
-    public init() {}
+    public init() {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpShouldSetCookies = false
+        cfg.timeoutIntervalForRequest = 12
+        self.session = URLSession(configuration: cfg)
+    }
+
+    private func registerToken(for upstreamURL: URL, headers: [String: String]) -> String {
+        let token = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        registrations[token] = ProxyRegistration(
+            upstreamURL: upstreamURL,
+            headers: headers,
+            lastAccess: Date()
+        )
+        if registrations.count > 48 {
+            // Evict strictly oldest entries by LRU timestamp so active playback tokens are never evicted.
+            let sorted = registrations.sorted { $0.value.lastAccess < $1.value.lastAccess }
+            let removeCount = registrations.count - 36
+            for (key, _) in sorted.prefix(removeCount) where key != token {
+                registrations.removeValue(forKey: key)
+            }
+        }
+        return token
+    }
 
     /// Registers an upstream `.m3u8` URL and returns a local `http://127.0.0.1:<port>/hls/<token>.m3u8` URL.
     public func sanitizedURL(for upstreamURL: URL, headers: [String: String] = [:]) async -> URL? {
@@ -281,16 +350,14 @@ public actor HLSSanitizerProxy {
         }
         guard port > 0 else { return nil }
 
-        let token = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        registrations[token] = ProxyRegistration(upstreamURL: upstreamURL, headers: headers)
-        if registrations.count > 48 {
-            // Trim oldest arbitrary keys to bound memory
-            for key in Array(registrations.keys.prefix(16)) where key != token {
-                registrations.removeValue(forKey: key)
-            }
-        }
-
+        let token = registerToken(for: upstreamURL, headers: headers)
         return URL(string: "http://127.0.0.1:\(port)/hls/\(token).m3u8")
+    }
+
+    private func invalidateListener() {
+        listener?.cancel()
+        listener = nil
+        port = 0
     }
 
     private func ensureStarted() async throws {
@@ -302,15 +369,24 @@ public actor HLSSanitizerProxy {
 
         let boundPort: UInt16 = try await withCheckedThrowingContinuation { continuation in
             var resumed = false
-            newListener.stateUpdateHandler = { state in
-                guard !resumed else { return }
+            newListener.stateUpdateHandler = { [weak self] state in
                 switch state {
                 case .ready:
-                    resumed = true
-                    continuation.resume(returning: newListener.port?.rawValue ?? 0)
+                    if !resumed {
+                        resumed = true
+                        continuation.resume(returning: newListener.port?.rawValue ?? 0)
+                    }
                 case .failed(let err):
-                    resumed = true
-                    continuation.resume(throwing: err)
+                    if !resumed {
+                        resumed = true
+                        continuation.resume(throwing: err)
+                    } else {
+                        Task { await self?.invalidateListener() }
+                    }
+                case .cancelled:
+                    if resumed {
+                        Task { await self?.invalidateListener() }
+                    }
                 default:
                     break
                 }
@@ -329,37 +405,59 @@ public actor HLSSanitizerProxy {
 
     private func handleConnection(_ connection: NWConnection) {
         connection.start(queue: queue)
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, _, error in
-            guard let self, error == nil, let data, let requestStr = String(data: data, encoding: .utf8) else {
+        receiveHTTPHeader(on: connection, buffer: Data())
+    }
+
+    /// Accumulates TCP bytes until the full HTTP header delimiter `\r\n\r\n` arrives.
+    private nonisolated func receiveHTTPHeader(on connection: NWConnection, buffer: Data) {
+        let delimiter = Data("\r\n\r\n".utf8)
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, isComplete, error in
+            guard let self, error == nil else {
                 connection.cancel()
                 return
             }
-            Task {
-                await self.respond(requestString: requestStr, on: connection)
+            var accumulated = buffer
+            if let data, !data.isEmpty {
+                accumulated.append(data)
+            }
+            if accumulated.range(of: delimiter) != nil || isComplete || accumulated.count >= 16_384 {
+                guard let requestStr = String(data: accumulated, encoding: .utf8), !requestStr.isEmpty else {
+                    connection.cancel()
+                    return
+                }
+                Task {
+                    await self.respond(requestString: requestStr, on: connection)
+                }
+            } else {
+                self.receiveHTTPHeader(on: connection, buffer: accumulated)
             }
         }
     }
 
     private func respond(requestString: String, on connection: NWConnection) async {
         guard let firstLine = requestString.components(separatedBy: "\r\n").first else {
-            sendResponse(status: "400 Bad Request", contentType: "text/plain", body: Data(), on: connection)
+            sendResponse(status: "400 Bad Request", contentType: "text/plain", body: Data(), headOnly: false, on: connection)
             return
         }
         let parts = firstLine.split(separator: " ")
         guard parts.count >= 2 else {
-            sendResponse(status: "400 Bad Request", contentType: "text/plain", body: Data(), on: connection)
+            sendResponse(status: "400 Bad Request", contentType: "text/plain", body: Data(), headOnly: false, on: connection)
             return
         }
-        let path = String(parts[1])
+        let method = String(parts[0]).uppercased()
+        let rawPath = String(parts[1])
+        let path = rawPath.split(separator: "?", maxSplits: 1).first.map(String.init) ?? rawPath
         guard path.hasPrefix("/hls/"), path.hasSuffix(".m3u8") else {
-            sendResponse(status: "404 Not Found", contentType: "text/plain", body: Data(), on: connection)
+            sendResponse(status: "404 Not Found", contentType: "text/plain", body: Data(), headOnly: method == "HEAD", on: connection)
             return
         }
         let token = String(path.dropFirst("/hls/".count).dropLast(".m3u8".count))
-        guard let reg = registrations[token] else {
-            sendResponse(status: "404 Not Found", contentType: "text/plain", body: Data(), on: connection)
+        guard var reg = registrations[token] else {
+            sendResponse(status: "404 Not Found", contentType: "text/plain", body: Data(), headOnly: method == "HEAD", on: connection)
             return
         }
+        reg.lastAccess = Date()
+        registrations[token] = reg
 
         var req = URLRequest(url: reg.upstreamURL)
         req.timeoutInterval = 12
@@ -368,24 +466,45 @@ public actor HLSSanitizerProxy {
         }
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: req)
+            let (data, response) = try await session.data(for: req)
             let finalURL = response.url ?? reg.upstreamURL
             guard let text = String(data: data, encoding: .utf8) else {
-                sendResponse(status: "200 OK", contentType: "application/vnd.apple.mpegurl", body: data, on: connection)
+                sendResponse(status: "200 OK", contentType: "application/vnd.apple.mpegurl", body: data, headOnly: method == "HEAD", on: connection)
                 return
             }
-            let result = HLSM3U8Sanitizer.sanitize(playlist: text, baseURL: finalURL)
+            let currentPort = self.port
+            let regHeaders = reg.headers
+            var childRegistrations: [(String, URL)] = []
+            let result = HLSM3U8Sanitizer.sanitize(
+                playlist: text,
+                baseURL: finalURL,
+                subPlaylistRewriter: { childURL in
+                    let childToken = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+                    childRegistrations.append((childToken, childURL))
+                    return "http://127.0.0.1:\(currentPort)/hls/\(childToken).m3u8"
+                }
+            )
+            let now = Date()
+            for (childToken, childURL) in childRegistrations {
+                registrations[childToken] = ProxyRegistration(
+                    upstreamURL: childURL,
+                    headers: regHeaders,
+                    lastAccess: now
+                )
+            }
             let outData = Data(result.sanitizedPlaylist.utf8)
-            sendResponse(status: "200 OK", contentType: "application/vnd.apple.mpegurl; charset=utf-8", body: outData, on: connection)
+            sendResponse(status: "200 OK", contentType: "application/vnd.apple.mpegurl; charset=utf-8", body: outData, headOnly: method == "HEAD", on: connection)
         } catch {
-            sendResponse(status: "502 Bad Gateway", contentType: "text/plain", body: Data(error.localizedDescription.utf8), on: connection)
+            sendResponse(status: "502 Bad Gateway", contentType: "text/plain", body: Data(error.localizedDescription.utf8), headOnly: method == "HEAD", on: connection)
         }
     }
 
-    private func sendResponse(status: String, contentType: String, body: Data, on connection: NWConnection) {
+    private func sendResponse(status: String, contentType: String, body: Data, headOnly: Bool, on connection: NWConnection) {
         let header = "HTTP/1.1 \(status)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n"
         var payload = Data(header.utf8)
-        payload.append(body)
+        if !headOnly {
+            payload.append(body)
+        }
         connection.send(content: payload, completion: .contentProcessed { _ in
             connection.cancel()
         })

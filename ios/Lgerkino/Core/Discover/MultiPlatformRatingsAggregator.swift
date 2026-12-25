@@ -179,7 +179,9 @@ public actor MultiPlatformRatingsAggregator {
             seasons: detail.seasons,
             cast: detail.cast,
             networks: detail.networks,
-            productionCompanies: detail.productionCompanies
+            productionCompanies: detail.productionCompanies,
+            trailers: detail.trailers,
+            recommendations: detail.recommendations
         )
     }
 

@@ -181,11 +181,18 @@ public struct KinoPeopleCarouselSection: View {
     public let title: String
     public let people: [DiscoverPerson]
     public var avatarSize: CGFloat = 78
+    public var onSelectPerson: ((DiscoverPerson) -> Void)? = nil
 
-    public init(title: String = "演员", people: [DiscoverPerson], avatarSize: CGFloat = 78) {
+    public init(
+        title: String = "演员",
+        people: [DiscoverPerson],
+        avatarSize: CGFloat = 78,
+        onSelectPerson: ((DiscoverPerson) -> Void)? = nil
+    ) {
         self.title = title
         self.people = people
         self.avatarSize = avatarSize
+        self.onSelectPerson = onSelectPerson
     }
 
     public var body: some View {
@@ -194,31 +201,48 @@ public struct KinoPeopleCarouselSection: View {
                 KinoSectionHeader(title)
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 17) {
-                        ForEach(people) { person in
-                            VStack(spacing: 7) {
-                                KinoCircularAvatarView(
-                                    urlString: person.avatarURL,
-                                    name: person.name,
-                                    size: avatarSize
-                                )
-                                Text(person.name)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(KinoTheme.Palette.textPrimary)
-                                    .lineLimit(1)
-                                if let role = person.role, !role.isEmpty {
-                                    Text(role)
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-                                        .lineLimit(1)
+                        ForEach(Array(people.enumerated()), id: \.element.id) { idx, person in
+                            Group {
+                                if let onSelectPerson {
+                                    Button {
+                                        KinoHaptics.shared.tap()
+                                        onSelectPerson(person)
+                                    } label: {
+                                        personCard(person)
+                                    }
+                                    .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
+                                } else {
+                                    personCard(person)
                                 }
                             }
-                            .frame(width: max(avatarSize + 18, 92))
+                            .kinoStaggeredReveal(index: idx)
                         }
                     }
                     .padding(.vertical, 2)
                 }
             }
         }
+    }
+
+    private func personCard(_ person: DiscoverPerson) -> some View {
+        VStack(spacing: 7) {
+            KinoCircularAvatarView(
+                urlString: person.avatarURL,
+                name: person.name,
+                size: avatarSize
+            )
+            Text(person.name)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(KinoTheme.Palette.textPrimary)
+                .lineLimit(1)
+            if let role = person.role, !role.isEmpty {
+                Text(role)
+                    .font(.system(size: 11))
+                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+                    .lineLimit(1)
+            }
+        }
+        .frame(width: max(avatarSize + 18, 92))
     }
 }
 

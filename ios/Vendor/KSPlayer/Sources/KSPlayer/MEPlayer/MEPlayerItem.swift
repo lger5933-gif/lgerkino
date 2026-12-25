@@ -64,21 +64,31 @@ public final class MEPlayerItem: Sendable {
             case .opened:
                 delegate?.sourceDidOpened()
             case .reading:
-                timer.fireDate = Date.distantPast
+                runOnMainThread { [weak self] in
+                    self?.timer.fireDate = Date.distantPast
+                }
             case .closed:
-                timer.invalidate()
+                runOnMainThread { [weak self] in
+                    self?.timer.invalidate()
+                }
             case .failed:
                 delegate?.sourceDidFailed(error: error)
-                timer.fireDate = Date.distantFuture
+                runOnMainThread { [weak self] in
+                    self?.timer.fireDate = Date.distantFuture
+                }
             case .idle, .opening, .seeking, .paused, .finished:
                 break
             }
         }
     }
 
-    private lazy var timer: Timer = .scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
-        self?.codecDidChangeCapacity()
-    }
+    private lazy var timer: Timer = {
+        let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            self?.codecDidChangeCapacity()
+        }
+        RunLoop.main.add(t, forMode: .common)
+        return t
+    }()
 
     lazy var dynamicInfo = DynamicInfo { [weak self] in
         // metadata可能会实时变化。所以把它放在DynamicInfo里面
@@ -124,7 +134,9 @@ public final class MEPlayerItem: Sendable {
     public init(url: URL, options: KSOptions) {
         self.url = url
         self.options = options
-        timer.fireDate = Date.distantFuture
+        runOnMainThread { [weak self] in
+            self?.timer.fireDate = Date.distantFuture
+        }
         operationQueue.name = "KSPlayer_" + String(describing: self).components(separatedBy: ".").last!
         operationQueue.maxConcurrentOperationCount = 1
         operationQueue.qualityOfService = .userInteractive
@@ -705,7 +717,8 @@ extension MEPlayerItem: CodecCapacityDelegate {
             if loadingState.loadedTime > options.maxBufferDuration {
                 adaptableVideo(loadingState: loadingState)
                 pause()
-            } else if loadingState.loadedTime < options.maxBufferDuration / 2 {
+            } else if loadingState.loadedTime < options.maxBufferDuration * 0.85 {
+                // High-watermark resume (0.85x) keeps cloud/CDN TCP connections warm instead of idling 15-32s.
                 resume()
             }
         } else {

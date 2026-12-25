@@ -111,13 +111,186 @@ public actor MusicPluginRuntime {
         return nil
     }
 
-    /// Fast 2.2s byte-range pre-flight probe confirming HTTP 200/206, real audio/media MIME, non-HTML payload, and full-track length.
+    /// Lightweight streaming probe delegate that inspects HTTP headers + first 32 bytes and immediately cancels
+    /// the underlying URLSessionDataTask so HTTP 200 full-file responses (e.g. 45MB FLACs) NEVER download completely.
+    private final class StreamHeadProbeDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [Int: ProbeEntry] = [:]
+
+        private struct ProbeEntry {
+            let allowTrial: Bool
+            var buffer = Data()
+            var response: HTTPURLResponse?
+            let finish: (Bool) -> Void
+            var completed = false
+        }
+
+        func register(taskID: Int, allowTrial: Bool, finish: @escaping (Bool) -> Void) {
+            lock.lock()
+            entries[taskID] = ProbeEntry(allowTrial: allowTrial, finish: finish)
+            lock.unlock()
+        }
+
+        func cancelEntry(taskID: Int) {
+            let cb: ((Bool) -> Void)?
+            lock.lock()
+            if let entry = entries.removeValue(forKey: taskID), !entry.completed {
+                cb = entry.finish
+            } else {
+                cb = nil
+            }
+            lock.unlock()
+            cb?(false)
+        }
+
+        func cancelAll() {
+            lock.lock()
+            let pending = entries
+            entries.removeAll()
+            lock.unlock()
+            for (_, entry) in pending where !entry.completed {
+                entry.finish(false)
+            }
+        }
+
+        private func complete(taskID: Int, result: Bool) {
+            let cb: ((Bool) -> Void)?
+            lock.lock()
+            if var entry = entries[taskID], !entry.completed {
+                entry.completed = true
+                entries.removeValue(forKey: taskID)
+                cb = entry.finish
+            } else {
+                cb = nil
+            }
+            lock.unlock()
+            cb?(result)
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            dataTask: URLSessionDataTask,
+            didReceive response: URLResponse,
+            completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+        ) {
+            let taskID = dataTask.taskIdentifier
+            guard let http = response as? HTTPURLResponse,
+                  (http.statusCode == 200 || http.statusCode == 206) else {
+                completionHandler(.cancel)
+                complete(taskID: taskID, result: false)
+                return
+            }
+
+            let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+            if ct.hasPrefix("text/") || ct.contains("html") || ct.contains("json") || ct.contains("xml") {
+                completionHandler(.cancel)
+                complete(taskID: taskID, result: false)
+                return
+            }
+
+            var allowTrial = false
+            lock.lock()
+            if var entry = entries[taskID] {
+                entry.response = http
+                allowTrial = entry.allowTrial
+                entries[taskID] = entry
+            }
+            lock.unlock()
+
+            if !allowTrial,
+               let totalBytes = MusicPluginRuntime.parseTotalSizeBytes(from: http),
+               totalBytes > 0 && totalBytes < 250_000 {
+                completionHandler(.cancel)
+                complete(taskID: taskID, result: false)
+                return
+            }
+
+            completionHandler(.allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            let taskID = dataTask.taskIdentifier
+            var headSample: Data?
+            var shouldDecide = false
+
+            lock.lock()
+            if var entry = entries[taskID], !entry.completed {
+                let needed = max(0, 32 - entry.buffer.count)
+                if needed > 0 {
+                    entry.buffer.append(data.prefix(needed))
+                }
+                entries[taskID] = entry
+                if entry.buffer.count >= 16 || data.count >= 16 {
+                    headSample = entry.buffer
+                    shouldDecide = true
+                }
+            }
+            lock.unlock()
+
+            if shouldDecide, let headSample {
+                // Immediately cancel task after reading the first <=32 bytes — never pull a 45MB FLAC on HTTP 200!
+                dataTask.cancel()
+                let isBadPayload = Self.isErrorTextPayload(headSample)
+                complete(taskID: taskID, result: !isBadPayload)
+            }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            let taskID = task.taskIdentifier
+            var finalResult = false
+            lock.lock()
+            if let entry = entries[taskID], !entry.completed {
+                if !entry.buffer.isEmpty && !Self.isErrorTextPayload(entry.buffer) {
+                    finalResult = true
+                }
+            }
+            lock.unlock()
+            complete(taskID: taskID, result: finalResult)
+        }
+
+        private static func isErrorTextPayload(_ data: Data) -> Bool {
+            guard let headStr = String(data: data.prefix(24), encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased() else {
+                return false
+            }
+            return headStr.hasPrefix("<!doctype")
+                || headStr.hasPrefix("<html")
+                || headStr.hasPrefix("{\"code\"")
+                || headStr.hasPrefix("{\"error\"")
+        }
+    }
+
+    private lazy var streamProbeDelegate = StreamHeadProbeDelegate()
+    private lazy var streamProbeSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 2.4
+        cfg.timeoutIntervalForResource = 3.2
+        cfg.httpMaximumConnectionsPerHost = 6
+        cfg.httpShouldSetCookies = false
+        return URLSession(configuration: cfg, delegate: streamProbeDelegate, delegateQueue: nil)
+    }()
+
+    /// Cancels obsolete in-flight stream probes when the user rapidly skips tracks.
+    public func cancelObsoleteTransfers() {
+        let delegate = streamProbeDelegate
+        let probeSess = streamProbeSession
+        probeSess.getAllTasks { tasks in
+            for t in tasks { t.cancel() }
+            delegate.cancelAll()
+        }
+    }
+
+    /// Fast 2.2s streaming byte-range pre-flight probe confirming HTTP 200/206, real audio/media MIME,
+    /// non-HTML payload, and full-track length — cancels the underlying socket immediately after reading <=32 bytes.
     public func verifyPlayableStream(
         url: URL,
         headers: [String: String],
         allowTrial: Bool = false
     ) async -> Bool {
         guard !url.isFileURL else { return true }
+        guard !Task.isCancelled else { return false }
+
         var req = URLRequest(url: url, timeoutInterval: 2.2)
         req.httpMethod = "GET"
         req.setValue("bytes=0-63", forHTTPHeaderField: "Range")
@@ -126,30 +299,22 @@ public actor MusicPluginRuntime {
         }
         headers.forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
 
-        guard let (data, resp) = try? await session.data(for: req),
-              let http = resp as? HTTPURLResponse,
-              (http.statusCode == 200 || http.statusCode == 206),
-              !data.isEmpty else {
-            return false
-        }
+        let delegate = streamProbeDelegate
+        let probeSess = streamProbeSession
+        let dataTask = probeSess.dataTask(with: req)
+        let taskID = dataTask.taskIdentifier
 
-        let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
-        if ct.hasPrefix("text/") || ct.contains("html") || ct.contains("json") || ct.contains("xml") {
-            return false
-        }
-
-        // Guard against HTML/JSON error pages returned with octet-stream content type.
-        if let headStr = String(data: data.prefix(24), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-           (headStr.hasPrefix("<!doctype") || headStr.hasPrefix("<html") || headStr.hasPrefix("{\"code\"") || headStr.hasPrefix("{\"error\"")) {
-            return false
-        }
-
-        if !allowTrial {
-            if let totalBytes = Self.parseTotalSizeBytes(from: http), totalBytes > 0 && totalBytes < 250_000 {
-                return false
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                delegate.register(taskID: taskID, allowTrial: allowTrial) { ok in
+                    continuation.resume(returning: ok)
+                }
+                dataTask.resume()
             }
+        } onCancel: {
+            dataTask.cancel()
+            delegate.cancelEntry(taskID: taskID)
         }
-        return true
     }
 
     nonisolated public static func parseTotalSizeBytes(from http: HTTPURLResponse) -> Int64? {
@@ -857,6 +1022,7 @@ public actor MusicPluginRuntime {
             for (brIdx, br) in bitrates.enumerated() {
                 for host in hosts {
                     group.addTask {
+                        guard !Task.isCancelled else { return (brIdx, nil) }
                         var comps = URLComponents(string: host)
                         comps?.queryItems = [
                             URLQueryItem(name: "f", value: "web"),

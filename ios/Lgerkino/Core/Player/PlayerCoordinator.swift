@@ -464,6 +464,25 @@ private final class LgerkinoKSOptions: KSOptions {
         }
     }
 
+    override func playable(capacitys: [CapacityProtocol], isFirst: Bool, isSeek: Bool) -> LoadingState {
+        let base = super.playable(capacitys: capacitys, isFirst: isFirst, isSeek: isSeek)
+        // Provide a 0.6s (~15-frame) safety cushion on VOD first-frame startup so `isSecondOpen`
+        // never starts playback with 2 frames and immediately stalls.
+        if isFirst && !nobuffer && base.isPlayable && !base.isEndOfFile && base.loadedTime < 0.6 {
+            return LoadingState(
+                loadedTime: base.loadedTime,
+                progress: min(99, max(base.progress, base.loadedTime * 100.0 / 0.6)),
+                packetCount: base.packetCount,
+                frameCount: base.frameCount,
+                isEndOfFile: base.isEndOfFile,
+                isPlayable: false,
+                isFirst: base.isFirst,
+                isSeek: base.isSeek
+            )
+        }
+        return base
+    }
+
     override func videoFrameMaxCount(fps: Float, naturalSize: CGSize, isLive: Bool) -> UInt8 {
         let policy = PlaybackThermalPolicy.resolve(isLive: isLive, playbackRate: activePlaybackRate)
         if isLive {
@@ -580,6 +599,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     public var preferredHoldSpeed: Float = 2.0
     public var autoPlayNextEpisode: Bool = true
     public var episodeResolver: ((PlaybackEpisode) async throws -> (URL, [String: String]))?
+    public var bilibiliEpisodeResolver: ((PlaybackEpisode) async throws -> (URL, [String: String], BiliPlaybackContext, PlayerEnginePreference))?
     public var angelLiveQualityResolver: ((String, String, String?, AngelLivePlaybackRoute, AngelLiveQualityItem) async throws -> [AngelLivePlaybackRoute])?
     public var bilibiliQualityResolver: ((BiliPlaybackContext, Int, Int?) async throws -> (URL, [String: String], BiliPlaybackContext, PlayerEnginePreference))?
     public var bilibiliFallbackResolver: ((BiliPlaybackContext) async throws -> (URL, [String: String]))?
@@ -598,6 +618,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     private var activeLoadGeneration: Int = 0
     private var isUsingCloudAccelerator: Bool = false
     private var didRegisterRemoteCommands = false
+    private var remoteCommandTargets: [(MPRemoteCommand, Any)] = []
     private var didApplyIntroSkip = false
     private var didApplyOutroSkip = false
     private var didAttemptBiliMP4Fallback = false
@@ -777,13 +798,22 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         subtitleTracks = []
 
         configureAudioSession()
-        probeMediaFileSize(request)
 
         let shouldAccelerate = CloudStreamAccelerationPolicy.shouldAccelerate(
             url: request.url,
             isLive: request.isLive,
             routeName: request.vodContext?.routeName ?? request.subtitle
         )
+
+        if !shouldAccelerate {
+            probeMediaFileSize(request)
+        }
+
+        let hostLowerForHLS = (request.url.host ?? "").lowercased()
+        let isRemoteVODHLS = !request.isLive
+            && hostLowerForHLS != "127.0.0.1"
+            && hostLowerForHLS != "localhost"
+            && (request.url.pathExtension.lowercased() == "m3u8" || request.url.absoluteString.lowercased().contains(".m3u8"))
 
         if shouldAccelerate {
             streamPrepareTask = Task { [weak self] in
@@ -814,7 +844,42 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
                         liveContext: request.liveContext,
                         bilibiliContext: request.bilibiliContext
                     )
+                    self.currentRequest = acceleratedRequest
                     self.mountBackend(for: acceleratedRequest)
+                } else {
+                    self.mountBackend(for: request)
+                }
+            }
+        } else if isRemoteVODHLS {
+            streamPrepareTask = Task { [weak self] in
+                guard let self else { return }
+                let sanitized = await HLSSanitizerProxy.shared.sanitizedURL(
+                    for: request.url,
+                    headers: request.headers
+                )
+                guard !Task.isCancelled, self.activeLoadGeneration == loadGen else { return }
+                if let sanitized {
+                    let proxiedRequest = PlaybackMediaRequest(
+                        id: request.id,
+                        title: request.title,
+                        subtitle: request.subtitle,
+                        url: sanitized,
+                        headers: request.headers,
+                        isLive: request.isLive,
+                        startTime: request.startTime,
+                        introSkipSeconds: request.introSkipSeconds,
+                        outroSkipSeconds: request.outroSkipSeconds,
+                        initialPlaybackRate: request.initialPlaybackRate,
+                        preferredEngine: request.preferredEngine,
+                        danmuKeyword: request.danmuKeyword,
+                        episodes: request.episodes,
+                        currentEpisodeIndex: request.currentEpisodeIndex,
+                        vodContext: request.vodContext,
+                        liveContext: request.liveContext,
+                        bilibiliContext: request.bilibiliContext
+                    )
+                    self.currentRequest = proxiedRequest
+                    self.mountBackend(for: proxiedRequest)
                 } else {
                     self.mountBackend(for: request)
                 }
@@ -1386,7 +1451,47 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
             onEpisodeChanged?(next)
         }
 
-        if ep.rawPlayToken != nil, let resolver = episodeResolver {
+        if ep.rawPlayToken != nil, let biliResolver = bilibiliEpisodeResolver, req.bilibiliContext != nil {
+            isBuffering = true
+            showToast("正在解析：\(ep.title)...")
+            episodeResolveTask = Task { [weak self] in
+                do {
+                    let (url, headers, updatedBiliCtx, preferredEngine) = try await biliResolver(ep)
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        guard let self, let curReq = self.currentRequest else { return }
+                        let next = PlaybackMediaRequest(
+                            id: curReq.id,
+                            title: curReq.title,
+                            subtitle: ep.title,
+                            url: url,
+                            headers: headers.isEmpty ? curReq.headers : headers,
+                            isLive: false,
+                            startTime: 0,
+                            introSkipSeconds: curReq.introSkipSeconds,
+                            outroSkipSeconds: curReq.outroSkipSeconds,
+                            initialPlaybackRate: preservedRate,
+                            preferredEngine: preferredEngine,
+                            danmuKeyword: curReq.danmuKeyword,
+                            episodes: curReq.episodes,
+                            currentEpisodeIndex: index,
+                            vodContext: curReq.vodContext,
+                            liveContext: curReq.liveContext,
+                            bilibiliContext: updatedBiliCtx
+                        )
+                        self.showToast("正在播放：\(ep.title)")
+                        self.load(request: next)
+                        self.onEpisodeChanged?(next)
+                    }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        self?.isBuffering = false
+                        self?.showToast("选集解析失败：\(error.localizedDescription)")
+                    }
+                }
+            }
+        } else if ep.rawPlayToken != nil, let resolver = episodeResolver {
             isBuffering = true
             showToast("正在解析：\(ep.title)...")
             episodeResolveTask = Task { [weak self] in
@@ -1460,7 +1565,16 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         isHoldSpeedActive = false
         isHoldSpeedLocked = false
         ProMotionDisplayPacer.shared.setPlaybackState(active: false, interpolating60FPS: false)
+        unregisterRemoteCommands()
         clearNowPlayingInfo()
+        episodeResolver = nil
+        bilibiliEpisodeResolver = nil
+        angelLiveQualityResolver = nil
+        bilibiliQualityResolver = nil
+        bilibiliFallbackResolver = nil
+        bilibiliInteractionHandler = nil
+        onProgressCheckpoint = nil
+        onEpisodeChanged = nil
     }
 
     /// Fills in the start position from the per-episode resume store when the caller didn't supply one.
@@ -1968,16 +2082,21 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         let hostLower = (request.url.host ?? "").lowercased()
         let isLocalLoopbackProxy = hostLower == "127.0.0.1" || hostLower == "localhost"
         let isAcceleratedCloud = isLocalLoopbackProxy && request.url.path.lowercased().hasPrefix("/cloud/")
-        // Fast first-frame startup: accelerated cloud streams already hold a 5 MB rolling RAM buffer,
-        // so start decoding as soon as 2.5s are queued instead of stalling for 6s+!
+        // Fast first-frame startup: keep resume threshold compact (2.5-3.0s) while decoupling
+        // AVPlayerItem's background read-ahead depth (30-60s) via `avForwardBufferTarget`.
         options.preferredForwardBufferDuration = request.isLive
             ? thermalPolicy.preferredForwardBufferDuration
             : (isAcceleratedCloud ? 2.5 : thermalPolicy.rebufferResumeDuration)
+        options.avForwardBufferTarget = request.isLive
+            ? thermalPolicy.preferredForwardBufferDuration
+            : thermalPolicy.avForwardBufferDuration
         options.maxBufferDuration = thermalPolicy.maxBufferDuration
         options.canStartPictureInPictureAutomaticallyFromInline = autoEnterPiP
         options.startPlayTime = request.startTime
         options.startPlayRate = playbackRate
-        options.registerRemoteControll = true
+        // Disable KSPlayerLayer's own MPRemoteCommandCenter registration so it never double-fires
+        // or wipes out Music/PlayerCoordinator remote targets on deinit.
+        options.registerRemoteControll = false
         // Fast keyframe-aligned seek for FFmpeg (eliminates multi-second decode freeze on every scrub!);
         // native AVPlayer handles accurate seek in hardware instantaneously.
         options.isAccurateSeek = (effectiveEngine != .ffmpeg)
@@ -2491,6 +2610,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
               scheme == "http" || scheme == "https" else {
             return
         }
+        let gen = activeLoadGeneration
         fileSizeProbeTask = Task { [weak self] in
             var head = URLRequest(url: request.url, timeoutInterval: 8)
             head.httpMethod = "HEAD"
@@ -2506,7 +2626,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
                     return
                 }
                 await MainActor.run {
-                    guard let self else { return }
+                    guard let self, self.activeLoadGeneration == gen else { return }
                     var next = self.metrics
                     next.fileSizeBytes = bytes
                     self.metrics = next
@@ -2576,41 +2696,52 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         didRegisterRemoteCommands = true
 
         let center = MPRemoteCommandCenter.shared()
+        var tokens: [(MPRemoteCommand, Any)] = []
+
         center.playCommand.isEnabled = true
-        center.playCommand.addTarget { [weak self] _ in
+        tokens.append((center.playCommand, center.playCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.play() }
             return .success
-        }
+        }))
         center.pauseCommand.isEnabled = true
-        center.pauseCommand.addTarget { [weak self] _ in
+        tokens.append((center.pauseCommand, center.pauseCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.pause() }
             return .success
-        }
+        }))
         center.togglePlayPauseCommand.isEnabled = true
-        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+        tokens.append((center.togglePlayPauseCommand, center.togglePlayPauseCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.togglePlayPause() }
             return .success
-        }
+        }))
         center.skipForwardCommand.isEnabled = true
         center.skipForwardCommand.preferredIntervals = [15]
-        center.skipForwardCommand.addTarget { [weak self] _ in
+        tokens.append((center.skipForwardCommand, center.skipForwardCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.seekBy(delta: 15) }
             return .success
-        }
+        }))
         center.skipBackwardCommand.isEnabled = true
         center.skipBackwardCommand.preferredIntervals = [15]
-        center.skipBackwardCommand.addTarget { [weak self] _ in
+        tokens.append((center.skipBackwardCommand, center.skipBackwardCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.seekBy(delta: -15) }
             return .success
-        }
+        }))
         center.changePlaybackPositionCommand.isEnabled = true
-        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+        tokens.append((center.changePlaybackPositionCommand, center.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else {
                 return .commandFailed
             }
             Task { @MainActor in self?.seek(to: posEvent.positionTime) }
             return .success
+        }))
+        remoteCommandTargets = tokens
+    }
+
+    private func unregisterRemoteCommands() {
+        for (cmd, token) in remoteCommandTargets {
+            cmd.removeTarget(token)
         }
+        remoteCommandTargets.removeAll()
+        didRegisterRemoteCommands = false
     }
 
     private func updateNowPlayingInfo() {

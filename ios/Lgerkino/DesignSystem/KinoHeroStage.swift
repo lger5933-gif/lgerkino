@@ -459,9 +459,15 @@ enum EditorialPalette {
         theme == .daylight ? Color(hex: 0x9A9086) : Color(hex: 0x7A7268)
     }
 
-    static func accent(for theme: KinoGlassTheme) -> Color {
-        theme == .daylight ? Color(hex: lightAccentHex) : Color(hex: darkAccentHex)
+    static func accent(for theme: KinoGlassTheme, palette: KinoAccentPalette = .terracotta) -> Color {
+        if palette == .terracotta {
+            return theme == .daylight ? Color(hex: lightAccentHex) : Color(hex: darkAccentHex)
+        }
+        return palette.primary
     }
+
+    static var onMediaPrimary: Color { KinoTheme.Palette.onMediaPrimary }
+    static var onMediaSecondary: Color { KinoTheme.Palette.onMediaSecondary }
 
     static func hairline(for theme: KinoGlassTheme) -> Color {
         theme == .daylight

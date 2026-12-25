@@ -69,7 +69,8 @@ public final class KinoImageCache: @unchecked Sendable {
     private let inflightLock = NSLock()
     private var nextInflightToken: UInt64 = 1
     private var inflightTasks: [String: InflightEntry] = [:]
-    private let networkGate = KinoImageDecodeGate(maxConcurrent: 6)
+    private let foregroundNetworkGate = KinoImageDecodeGate(maxConcurrent: 6)
+    private let prefetchNetworkGate = KinoImageDecodeGate(maxConcurrent: 2)
     private let musicNetworkGate = KinoImageDecodeGate(maxConcurrent: 6)
     private let decodeGate = KinoImageDecodeGate(maxConcurrent: 4)
     #endif
@@ -204,22 +205,23 @@ public final class KinoImageCache: @unchecked Sendable {
                     let url = pending[nextIdx]
                     nextIdx += 1
                     group.addTask {
-                        _ = await self.loadImage(from: url, maxPixelSize: bucket)
+                        _ = await self.loadImage(from: url, maxPixelSize: bucket, isPrefetch: true)
                     }
                 }
                 while await group.next() != nil, nextIdx < pending.count {
                     let url = pending[nextIdx]
                     nextIdx += 1
                     group.addTask {
-                        _ = await self.loadImage(from: url, maxPixelSize: bucket)
+                        _ = await self.loadImage(from: url, maxPixelSize: bucket, isPrefetch: true)
                     }
                 }
             }
         }
     }
 
-    /// Asynchronous cache + disk + network loader with off-main-thread `ImageIO` downsampling, concurrency throttling, and deduplication.
-    public func loadImage(from urlString: String, maxPixelSize: Int = 480) async -> UIImage? {
+    /// Asynchronous cache + disk + network loader with dual-lane foreground/prefetch gating,
+    /// off-main-thread `ImageIO` downsampling, concurrency throttling, and deduplication.
+    public func loadImage(from urlString: String, maxPixelSize: Int = 480, isPrefetch: Bool = false) async -> UIImage? {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let bucketSize = Self.quantizedPixelBucket(maxPixelSize)
@@ -274,7 +276,14 @@ public final class KinoImageCache: @unchecked Sendable {
                 guard !candidates.isEmpty else { return nil }
 
                 var downloaded: Data?
-                let activeGate = isMusicHost ? self.musicNetworkGate : self.networkGate
+                let activeGate: KinoImageDecodeGate
+                if isMusicHost {
+                    activeGate = self.musicNetworkGate
+                } else if isPrefetch {
+                    activeGate = self.prefetchNetworkGate
+                } else {
+                    activeGate = self.foregroundNetworkGate
+                }
                 await activeGate.acquire()
                 outer: for (candidateIdx, url) in candidates.enumerated() {
                     if Task.isCancelled { break outer }
@@ -677,12 +686,14 @@ public struct KinoPosterImage: View {
     public var placeholderIcon: String = "film"
     public var maxPixelSize: Int = 480
     public var showBorder: Bool = true
+    public var fallbackTitle: String? = nil
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if canImport(UIKit)
     @State private var loadedImage: UIImage?
     #endif
     @State private var failed: Bool = false
-    /// False while a freshly downloaded image develops from blurred to sharp.
+    /// False while a freshly downloaded image fades in with subtle settle.
     @State private var revealed: Bool = true
     @State private var retryNonce: Int = 0
 
@@ -691,13 +702,15 @@ public struct KinoPosterImage: View {
         cornerRadius: CGFloat = KinoTheme.Radius.small,
         placeholderIcon: String = "film",
         maxPixelSize: Int = 480,
-        showBorder: Bool = true
+        showBorder: Bool = true,
+        fallbackTitle: String? = nil
     ) {
         self.urlString = urlString
         self.cornerRadius = cornerRadius
         self.placeholderIcon = placeholderIcon
         self.maxPixelSize = maxPixelSize
         self.showBorder = showBorder
+        self.fallbackTitle = fallbackTitle
         #if canImport(UIKit)
         _loadedImage = State(initialValue: KinoImageCache.shared.memoryCachedImage(for: urlString, maxPixelSize: maxPixelSize))
         #endif
@@ -729,10 +742,24 @@ public struct KinoPosterImage: View {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFill()
-                    // Opacity-only reveal: zero offscreen Gaussian blur during scroll.
                     .opacity(revealed ? 1 : 0)
+                    .scaleEffect((revealed || reduceMotion) ? 1.0 : 1.03)
+            } else if failed, let initial = fallbackInitial {
+                VStack(spacing: 4) {
+                    Text(initial)
+                        .font(KinoTheme.Typography.editorialTitle(size: 24, weight: .semibold))
+                        .foregroundStyle(KinoTheme.Palette.textSecondary.opacity(0.82))
+                    if let title = fallbackTitle {
+                        Text(title)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(KinoTheme.Palette.textTertiary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 8)
+                    }
+                }
             } else {
-                Image(systemName: failed ? "photo.slash" : placeholderIcon)
+                Image(systemName: failed ? "photo" : placeholderIcon)
                     .font(.system(size: 18, weight: .light))
                     .foregroundStyle(KinoTheme.Palette.textTertiary)
             }
@@ -772,13 +799,12 @@ public struct KinoPosterImage: View {
                 guard !Task.isCancelled else { return }
                 let elapsed = CACurrentMediaTime() - startedAt
                 if elapsed < 0.045 {
-                    // Fast disk-cache hit during scrolling: render immediately without extra Task.sleep or animation churn
                     revealed = true
                     loadedImage = fetched
                 } else {
                     revealed = false
                     loadedImage = fetched
-                    withAnimation(.easeOut(duration: 0.16)) {
+                    withAnimation(reduceMotion ? KinoMotion.reducedFade : .easeOut(duration: 0.25)) {
                         revealed = true
                     }
                 }
@@ -787,6 +813,12 @@ public struct KinoPosterImage: View {
             }
             #endif
         }
+    }
+
+    private var fallbackInitial: String? {
+        guard let title = fallbackTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let first = title.first else { return nil }
+        return String(first)
     }
 
     private var placeholderGradient: some View {

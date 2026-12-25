@@ -170,7 +170,10 @@ final class Phase9PolishAndAggregationTests: XCTestCase {
         XCTAssertFalse(CloudStreamAccelerationPolicy.shouldAccelerate(url: quarkHLS, isLive: false))
 
         let baiduDirect = URL(string: "https://d.pcs.baidu.com/file/movie.mp4")!
-        XCTAssertFalse(CloudStreamAccelerationPolicy.shouldAccelerate(url: baiduDirect, isLive: false))
+        XCTAssertTrue(CloudStreamAccelerationPolicy.shouldAccelerate(url: baiduDirect, isLive: false))
+
+        let genericDirect = URL(string: "https://cdn.example.com/file/movie.mp4")!
+        XCTAssertFalse(CloudStreamAccelerationPolicy.shouldAccelerate(url: genericDirect, isLive: false))
 
         let localBili = URL(string: "http://127.0.0.1:49152/bili/sess123/master.m3u8")!
         XCTAssertFalse(CloudStreamAccelerationPolicy.shouldAccelerate(url: localBili, isLive: false))

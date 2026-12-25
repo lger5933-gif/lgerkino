@@ -295,30 +295,48 @@ struct VodDetailView: View {
                         }
                     }
 
-                    Text(activeName)
-                        .font(.system(size: horizontalSizeClass == .regular ? 28 : 21, weight: .bold))
-                        .tracking(-0.2)
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if let logoURL = tmdbMetadata?.logoURL, !logoURL.isEmpty {
+                        KinoClearLogo(
+                            urlString: logoURL,
+                            fallbackTitle: activeName,
+                            maxWidth: horizontalSizeClass == .regular ? 280 : 210,
+                            maxHeight: horizontalSizeClass == .regular ? 64 : 48,
+                            fallbackSize: horizontalSizeClass == .regular ? 28 : 21,
+                            ink: KinoTheme.Palette.onMediaPrimary
+                        )
+                    } else {
+                        Text(activeName)
+                            .font(KinoTheme.Typography.editorialTitle(size: horizontalSizeClass == .regular ? 28 : 21, weight: .bold))
+                            .tracking(0.2)
+                            .foregroundStyle(KinoTheme.Palette.onMediaPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if let ratings = tmdbMetadata?.ratings {
+                        let badges = DiscoverRatingValue.compact(from: ratings)
+                        if !badges.isEmpty {
+                            KinoRatingBadgeRow(values: badges, size: 11, onPicture: true)
+                        }
+                    }
 
                     let tags = [activeYear, activeArea, activeType].compactMap { $0 }.filter { !$0.isEmpty }
                     if !tags.isEmpty {
                         Text(tags.joined(separator: " · "))
                             .font(KinoTheme.Typography.metaMedium)
-                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                            .foregroundStyle(KinoTheme.Palette.onMediaSecondary)
                     }
 
                     if let director = detail?.vodDirector, !director.isEmpty {
                         Text("导演 · \(director)")
                             .font(KinoTheme.Typography.meta)
-                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                            .foregroundStyle(KinoTheme.Palette.onMediaSecondary)
                             .lineLimit(1)
                     }
 
                     if let actor = detail?.vodActor, !actor.isEmpty {
                         Text(actor)
                             .font(KinoTheme.Typography.meta)
-                            .foregroundStyle(KinoTheme.Palette.textTertiary)
+                            .foregroundStyle(KinoTheme.Palette.onMediaTertiary)
                             .lineLimit(2)
                     }
 
@@ -1014,9 +1032,10 @@ struct VodDetailView: View {
             tmdbEpisodes = []
             return
         }
+        let inferredSeason = SeasonTitles.parse(fetched.vodName.isEmpty ? target.vodName : fetched.vodName).season ?? 1
         let episodes = (try? await TMDBMetadataClient.fetchSeasonEpisodes(
             tmdbId: tmdbId,
-            seasonNumber: 1,
+            seasonNumber: inferredSeason,
             token: container.tmdbToken,
             baseURL: container.tmdbCustomBaseURL.isEmpty ? nil : container.tmdbCustomBaseURL,
             imageBaseURL: container.tmdbCustomImageBaseURL.isEmpty ? nil : container.tmdbCustomImageBaseURL

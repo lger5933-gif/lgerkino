@@ -8,6 +8,7 @@ import SwiftUI
 /// - Adaptive poster grid with infinite scroll pagination
 struct CinemaView: View {
     @Environment(\.kinoGlassTheme) private var glassTheme
+    @Environment(\.kinoAccentPalette) private var accentPalette
     @EnvironmentObject private var container: AppContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dismiss) private var dismiss
@@ -34,6 +35,9 @@ struct CinemaView: View {
     // Aggregated multi-source state
     @State private var aggregatedItems: [AggregatedVodItem] = []
     @State private var selectedAggSourceFilterId: String = "__ALL__"
+    @State private var selectedAggGenreTag: String = "全部"
+
+    private static let aggregatedGenreTags: [String] = ["全部", "电影", "剧集", "动漫", "综艺", "纪录片"]
 
     @State private var isLoading: Bool = false
     @State private var isRefreshingSWR: Bool = false
@@ -85,12 +89,27 @@ struct CinemaView: View {
     }
 
     private var displayedAggregatedItems: [AggregatedVodItem] {
+        var list: [AggregatedVodItem]
         if selectedAggSourceFilterId == "__ALL__" {
-            return aggregatedItems
+            list = aggregatedItems
+        } else {
+            list = aggregatedItems.filter { entry in
+                entry.sources.contains(where: { $0.siteId == selectedAggSourceFilterId })
+            }
         }
-        return aggregatedItems.filter { entry in
-            entry.sources.contains(where: { $0.siteId == selectedAggSourceFilterId })
+        guard selectedAggGenreTag != "全部" else { return list }
+        let matched = list.filter { entry in
+            let meta = ((entry.primary.typeName ?? "") + " " + (entry.primary.vodRemarks ?? "")).lowercased()
+            switch selectedAggGenreTag {
+            case "电影": return meta.contains("电影") || meta.contains("片") && !meta.contains("纪录")
+            case "剧集": return meta.contains("剧") || meta.contains("连续") || meta.contains("集")
+            case "动漫": return meta.contains("动漫") || meta.contains("番") || meta.contains("动画")
+            case "综艺": return meta.contains("综艺") || meta.contains("真人秀")
+            case "纪录片": return meta.contains("纪录")
+            default: return true
+            }
         }
+        return matched.isEmpty ? list : matched
     }
 
     private var currentFilterGroups: [FilterGroup] {
@@ -492,15 +511,15 @@ struct CinemaView: View {
                         }
 
                         Text(item.vodName)
-                            .font(.system(size: 28, weight: .bold))
-                            .tracking(-0.2)
-                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                            .font(KinoTheme.Typography.editorialTitle(size: 28, weight: .bold))
+                            .tracking(0.2)
+                            .foregroundStyle(KinoTheme.Palette.onMediaPrimary)
                             .lineLimit(2)
 
                         if let subtitle = heroMetaLine(item) {
                             Text(subtitle)
                                 .font(.system(size: 13, weight: .regular))
-                                .foregroundStyle(KinoTheme.Palette.textSecondary)
+                                .foregroundStyle(KinoTheme.Palette.onMediaSecondary)
                                 .lineLimit(1)
                         }
 
@@ -509,7 +528,7 @@ struct CinemaView: View {
                            blurb != "暂无剧情简介" {
                             Text(blurb)
                                 .font(.system(size: 12.5))
-                                .foregroundStyle(KinoTheme.Palette.textSecondary.opacity(0.86))
+                                .foregroundStyle(KinoTheme.Palette.onMediaSecondary.opacity(0.88))
                                 .lineLimit(2)
                                 .lineSpacing(3)
                         }
@@ -528,13 +547,13 @@ struct CinemaView: View {
                             } label: {
                                 Text("查看详情")
                                     .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                                    .foregroundStyle(KinoTheme.Palette.onMediaPrimary)
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 10)
-                                    .background(Color.white.opacity(0.12), in: Capsule(style: .continuous))
+                                    .background(Color.white.opacity(0.14), in: Capsule(style: .continuous))
                                     .overlay {
                                         Capsule(style: .continuous)
-                                            .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.6)
+                                            .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.6)
                                     }
                             }
                             .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
@@ -625,18 +644,18 @@ struct CinemaView: View {
                 }
                 .allowsHitTesting(false)
 
-                // Bottom editorial title & primary CTA
+                // Bottom editorial title & primary CTA (always high-contrast on dark scrim even in Warm Paper)
                 VStack(alignment: .leading, spacing: 8) {
                     Text(item.vodName)
-                        .font(.system(size: 23, weight: .bold))
-                        .tracking(-0.2)
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        .font(KinoTheme.Typography.editorialTitle(size: 23, weight: .bold))
+                        .tracking(0.2)
+                        .foregroundStyle(KinoTheme.Palette.onMediaPrimary)
                         .lineLimit(2)
 
                     if let subtitle = heroMetaLine(item) {
                         Text(subtitle)
                             .font(.system(size: 12.5, weight: .regular))
-                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                            .foregroundStyle(KinoTheme.Palette.onMediaSecondary)
                             .lineLimit(1)
                     }
 
@@ -785,26 +804,31 @@ struct CinemaView: View {
                     Spacer()
                 }
 
-                // Bottom title, episode metadata & razor-sharp edge progress bar
+                // Bottom title, remaining-time mono metadata & 3pt accent progress line
+                let remainingMins = max(1, Int(ceil(max(0, hist.duration - hist.position) / 60.0)))
+                let timeCaption = hist.duration > 60
+                    ? "\(hist.episodeName) · 剩 \(remainingMins) 分钟"
+                    : "\(hist.episodeName) · \(PlayerTimeFormatter.format(hist.position))"
+
                 VStack(alignment: .leading, spacing: 5) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(hist.vodName)
                             .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                            .foregroundStyle(KinoTheme.Palette.onMediaPrimary)
                             .lineLimit(1)
 
-                        Text("\(hist.episodeName) · \(PlayerTimeFormatter.format(hist.position))")
-                            .font(.system(size: 11, weight: .medium).monospacedDigit())
-                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        Text(timeCaption)
+                            .font(.system(size: 11, weight: .medium, design: .monospaced).monospacedDigit())
+                            .foregroundStyle(KinoTheme.Palette.onMediaSecondary)
                             .lineLimit(1)
                     }
                     .padding(.horizontal, 11)
 
                     ZStack(alignment: .leading) {
                         Rectangle()
-                            .fill(Color.white.opacity(0.16))
+                            .fill(Color.white.opacity(0.18))
                         Rectangle()
-                            .fill(KinoTheme.Palette.amberButtonGradient)
+                            .fill(KinoTheme.Palette.accentButtonGradient(for: accentPalette))
                             .frame(width: max(12, cardWidth * hist.progressFraction))
                     }
                     .frame(height: 3)
@@ -825,38 +849,72 @@ struct CinemaView: View {
             }
         }
         .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
+        .contextMenu {
+            Button(role: .destructive) {
+                container.store.removeHistory(id: hist.id)
+            } label: {
+                Label("移除观看记录", systemImage: "trash")
+            }
+        }
     }
 
     // MARK: - Aggregated Mode Source Filter & Grid
 
     private func aggregatedSourceFilterBar(sites: [SiteConfig]) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                KinoFilterPill(
-                    title: "全部",
-                    isSelected: selectedAggSourceFilterId == "__ALL__",
-                    namespace: categoryNamespace,
-                    matchID: "aggSource"
-                ) {
-                    withAnimation(KinoTheme.Motion.pillGlide) {
-                        selectedAggSourceFilterId = "__ALL__"
+        VStack(alignment: .leading, spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Self.aggregatedGenreTags, id: \.self) { tag in
+                        let active = selectedAggGenreTag == tag
+                        Button {
+                            KinoHaptics.shared.selection()
+                            withAnimation(KinoTheme.Motion.glide) {
+                                selectedAggGenreTag = tag
+                            }
+                        } label: {
+                            Text(tag)
+                                .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                                .foregroundStyle(active ? Color(hex: 0xFAF6EE) : KinoTheme.Palette.textPrimary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(active ? accentPalette.primary : KinoTheme.Palette.surfaceElevated, in: Capsule())
+                                .overlay {
+                                    Capsule().strokeBorder(active ? Color.clear : KinoTheme.Palette.hairline, lineWidth: 0.5)
+                                }
+                        }
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
                     }
                 }
+            }
 
-                ForEach(sites) { site in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
                     KinoFilterPill(
-                        title: site.name,
-                        isSelected: selectedAggSourceFilterId == site.id,
+                        title: "全部",
+                        isSelected: selectedAggSourceFilterId == "__ALL__",
                         namespace: categoryNamespace,
                         matchID: "aggSource"
                     ) {
                         withAnimation(KinoTheme.Motion.pillGlide) {
-                            selectedAggSourceFilterId = site.id
+                            selectedAggSourceFilterId = "__ALL__"
+                        }
+                    }
+
+                    ForEach(sites) { site in
+                        KinoFilterPill(
+                            title: site.name,
+                            isSelected: selectedAggSourceFilterId == site.id,
+                            namespace: categoryNamespace,
+                            matchID: "aggSource"
+                        ) {
+                            withAnimation(KinoTheme.Motion.pillGlide) {
+                                selectedAggSourceFilterId = site.id
+                            }
                         }
                     }
                 }
+                .padding(.vertical, 2)
             }
-            .padding(.vertical, 2)
         }
     }
 

@@ -1737,6 +1737,38 @@ public final class BilibiliClient: ObservableObject {
         return nil
     }
 
+    /// Prioritizes official Bilibili `upos-*` / `cn-*` CDN mirrors ahead of slow/throttled PCDN/MCDN edge nodes.
+    public nonisolated static func prioritizeCDNURLs(_ urls: [String]) -> [String] {
+        var unique: [String] = []
+        for raw in urls {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && !unique.contains(trimmed) {
+                unique.append(trimmed)
+            }
+        }
+        return unique.sorted { lhs, rhs in
+            cdnPriorityRank(lhs) < cdnPriorityRank(rhs)
+        }
+    }
+
+    private nonisolated static func cdnPriorityRank(_ rawURL: String) -> Int {
+        guard let url = URL(string: rawURL), let host = url.host?.lowercased() else { return 99 }
+        // Deprioritize PCDN / MCDN / non-standard port consumer nodes that stall frequently on 4K DASH
+        if host.contains(".mcdn.bilivideo.") || host.contains("szbdyd.com") || host.contains("pcdn") {
+            return 50
+        }
+        if let port = url.port, port != 80 && port != 443 {
+            return 45
+        }
+        if host.hasPrefix("upos-") || host.contains("mirrorali") || host.contains("mirrorcos") || host.contains("mirrorhw") {
+            return 10
+        }
+        if host.hasPrefix("cn-") || host.contains("bilivideo.com") || host.contains("bilivideo.cn") {
+            return 20
+        }
+        return 30
+    }
+
     private func fetchOptionalSidxSegments(for stream: BiliDashStream?, headers: [String: String]) async -> [BiliSidxSegment] {
         guard let stream else { return [] }
         return await fetchSidxSegments(for: stream, headers: headers)
@@ -1748,15 +1780,11 @@ public final class BilibiliClient: ObservableObject {
             return []
         }
 
-        var candidates: [String] = []
-        if !stream.baseUrl.isEmpty { candidates.append(stream.baseUrl) }
-        for b in stream.backupUrls where !b.isEmpty && !candidates.contains(b) {
-            candidates.append(b)
-        }
+        let candidates = Self.prioritizeCDNURLs([stream.baseUrl] + stream.backupUrls)
 
         for rawURL in candidates {
             guard let url = URL(string: rawURL) else { continue }
-            var req = URLRequest(url: url, timeoutInterval: 8)
+            var req = URLRequest(url: url, timeoutInterval: 2.5)
             req.httpMethod = "GET"
             for (k, v) in headers {
                 req.setValue(v, forHTTPHeaderField: k)
@@ -1765,7 +1793,7 @@ public final class BilibiliClient: ObservableObject {
 
             if let (data, resp) = try? await session.data(for: req),
                let http = resp as? HTTPURLResponse,
-               (200..<300).contains(http.statusCode) {
+               (http.statusCode == 206 || (http.statusCode == 200 && data.count <= 262_144)) {
                 let segs = BiliHLSManifestBuilder.parseSidxBox(data: data, indexRangeStart: indexParsed.start)
                 if !segs.isEmpty {
                     return segs
@@ -1811,7 +1839,10 @@ public final class BilibiliClient: ObservableObject {
     private static func parseDashStream(_ raw: [String: Any]) -> BiliDashStream? {
         let baseUrl = Self.string(raw["baseUrl"]).isEmpty ? Self.string(raw["base_url"]) : Self.string(raw["baseUrl"])
         guard !baseUrl.isEmpty else { return nil }
-        let backups = (raw["backupUrl"] as? [String]) ?? (raw["backup_url"] as? [String]) ?? []
+        let rawBackups = (raw["backupUrl"] as? [String]) ?? (raw["backup_url"] as? [String]) ?? []
+        let ranked = prioritizeCDNURLs([baseUrl] + rawBackups)
+        let preferredBase = ranked.first ?? baseUrl
+        let backups = Array(ranked.dropFirst())
         let segBase = (raw["SegmentBase"] as? [String: Any]) ?? (raw["segment_base"] as? [String: Any])
         let initRange = Self.string(segBase?["Initialization"]).isEmpty
             ? Self.string(segBase?["initialization"])
@@ -1821,7 +1852,7 @@ public final class BilibiliClient: ObservableObject {
             : Self.string(segBase?["indexRange"])
         return BiliDashStream(
             qn: Self.int(raw["id"]),
-            baseUrl: baseUrl,
+            baseUrl: preferredBase,
             backupUrls: backups,
             bandwidth: Self.int(raw["bandwidth"]),
             mimeType: Self.string(raw["mimeType"]).isEmpty ? Self.string(raw["mime_type"]) : Self.string(raw["mimeType"]),
@@ -1852,16 +1883,40 @@ public final class BilibiliClient: ObservableObject {
         return try BiliProtobufParser.parseSegment(data: data)
     }
 
-    /// Loads segmented `seg.so` Protobuf danmu covering the video's duration (6 minutes per segment, capped politely to avoid rate-limiting).
-    public func fetchAllDanmuSegments(cid: Int64, durationSeconds: TimeInterval) async -> [DanmuItem] {
+    /// Loads segmented `seg.so` Protobuf danmu covering the video's duration, prioritizing the segment containing
+    /// `startAtSeconds` first and fetching remaining segments politely in bounded batches.
+    public func fetchAllDanmuSegments(
+        cid: Int64,
+        durationSeconds: TimeInterval,
+        startAtSeconds: TimeInterval = 0
+    ) async -> [DanmuItem] {
         guard cid > 0 else { return [] }
         let estimatedSegments = max(1, min(12, Int(ceil(max(durationSeconds, 360) / 360.0))))
+        let priorityIdx = max(1, min(estimatedSegments, Int(floor(max(0, startAtSeconds) / 360.0)) + 1))
+
+        var orderedIndices: [Int] = [priorityIdx]
+        for idx in 1...estimatedSegments where idx != priorityIdx {
+            orderedIndices.append(idx)
+        }
+
         var combined: [DanmuItem] = []
-        for idx in 1...estimatedSegments {
+        // Fetch priority segment immediately for instant bullets at current playback position
+        if let firstItems = try? await fetchDanmuSegment(cid: cid, segmentIndex: priorityIdx) {
+            combined.append(contentsOf: firstItems)
+        }
+        let remaining = Array(orderedIndices.dropFirst())
+        // Fetch remaining segments in polite 3-wide concurrent waves
+        var cursor = 0
+        while cursor < remaining.count {
             if Task.isCancelled { break }
-            if let items = try? await fetchDanmuSegment(cid: cid, segmentIndex: idx) {
-                if items.isEmpty && idx > 1 { break }
-                combined.append(contentsOf: items)
+            let end = min(remaining.count, cursor + 3)
+            let wave = Array(remaining[cursor..<end])
+            cursor = end
+            for idx in wave {
+                if Task.isCancelled { break }
+                if let items = try? await fetchDanmuSegment(cid: cid, segmentIndex: idx) {
+                    combined.append(contentsOf: items)
+                }
             }
         }
         return combined.sorted { $0.time < $1.time }

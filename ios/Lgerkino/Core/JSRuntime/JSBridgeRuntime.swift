@@ -530,6 +530,8 @@ public final class JSBridgeRuntime: @unchecked Sendable {
     private var pendingCalls: [String: CheckedContinuation<Any, Error>] = [:]
     private var activeTimers: [Int: DispatchSourceTimer] = [:]
     private var nextTimerId: Int = 1
+    private let exportedMethodsLock = NSLock()
+    private var cachedExportedMethods: Set<String>?
 
     public init(
         platformId: String,
@@ -570,7 +572,24 @@ public final class JSBridgeRuntime: @unchecked Sendable {
     }
 
     deinit {
-        invalidate()
+        // Cannot capture [weak self] inside deinit because self is already deallocating;
+        // release sessions, timers, and pending continuations directly.
+        if !isInvalidated {
+            isInvalidated = true
+            for (_, timer) in activeTimers {
+                timer.cancel()
+            }
+            activeTimers.removeAll()
+            let pending = pendingCalls
+            pendingCalls.removeAll()
+            for (_, cont) in pending {
+                cont.resume(throwing: JSBridgeError.runtimeInvalidated)
+            }
+            context = nil
+            vm = nil
+            noRedirectSession.invalidateAndCancel()
+            probeSession.invalidateAndCancel()
+        }
     }
 
     public func invalidate() {
@@ -586,11 +605,31 @@ public final class JSBridgeRuntime: @unchecked Sendable {
             for (_, cont) in pending {
                 cont.resume(throwing: JSBridgeError.runtimeInvalidated)
             }
+            self.exportedMethodsLock.lock()
+            self.cachedExportedMethods = []
+            self.exportedMethodsLock.unlock()
             self.context = nil
             self.vm = nil
             self.noRedirectSession.invalidateAndCancel()
             self.probeSession.invalidateAndCancel()
         }
+    }
+
+    private func refreshExportedMethodsCacheOnQueue() {
+        guard !self.isInvalidated, let ctx = self.context else { return }
+        let names = ctx.evaluateScript("""
+            (function() {
+                if (typeof LiveParsePlugin !== 'object' || LiveParsePlugin === null) return [];
+                var out = [];
+                for (var k in LiveParsePlugin) {
+                    if (typeof LiveParsePlugin[k] === 'function') out.push(k);
+                }
+                return out;
+            })()
+        """)?.toArray() as? [String] ?? []
+        exportedMethodsLock.lock()
+        cachedExportedMethods = Set(names)
+        exportedMethodsLock.unlock()
     }
 
     /// Evaluates a preload or entry JS file inside the sandbox synchronously on the JS serial queue.
@@ -607,6 +646,8 @@ public final class JSBridgeRuntime: @unchecked Sendable {
             if let exc = ctx.exception {
                 capturedError = Self.parseJSException(exc)
                 ctx.exception = nil
+            } else {
+                self.refreshExportedMethodsCacheOnQueue()
             }
         }
         if let capturedError {
@@ -621,17 +662,37 @@ public final class JSBridgeRuntime: @unchecked Sendable {
             guard !self.isInvalidated, let ctx = self.context else { return }
             let val = ctx.evaluateScript("typeof LiveParsePlugin === 'object' && LiveParsePlugin !== null")
             valid = val?.toBool() ?? false
+            if valid {
+                self.refreshExportedMethodsCacheOnQueue()
+            }
         }
         if !valid {
             throw JSBridgeError.pluginExportMissing(displayName)
         }
     }
 
-    /// Checks whether `LiveParsePlugin[methodName]` is defined as a function.
+    /// Checks whether `LiveParsePlugin[methodName]` is defined as a function using the O(1) method cache
+    /// (avoiding main-thread `queue.sync` stalls on high-frequency WebSocket danmu frames).
     public func hasPluginMethod(_ methodName: String) -> Bool {
+        exportedMethodsLock.lock()
+        if let cached = cachedExportedMethods {
+            let hit = cached.contains(methodName)
+            exportedMethodsLock.unlock()
+            return hit
+        }
+        exportedMethodsLock.unlock()
+
         var exists = false
         queue.sync {
             guard !self.isInvalidated, let ctx = self.context else { return }
+            self.refreshExportedMethodsCacheOnQueue()
+            exportedMethodsLock.lock()
+            if let cached = cachedExportedMethods {
+                exists = cached.contains(methodName)
+                exportedMethodsLock.unlock()
+                return
+            }
+            exportedMethodsLock.unlock()
             let escaped = methodName.replacingOccurrences(of: "'", with: "\\'")
             exists = ctx.evaluateScript("typeof LiveParsePlugin !== 'undefined' && LiveParsePlugin !== null && typeof LiveParsePlugin['\(escaped)'] === 'function'")?.toBool() ?? false
         }

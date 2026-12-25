@@ -1,5 +1,8 @@
 import XCTest
 @testable import Lgerkino
+#if canImport(KSPlayer)
+import KSPlayer
+#endif
 
 final class Phase1PlayerTests: XCTestCase {
     // MARK: - Time Formatting
@@ -186,5 +189,30 @@ final class Phase1PlayerTests: XCTestCase {
         XCTAssertTrue(soap.contains("https://cdn.example.com/live.m3u8?a=1&amp;b=2"))
         XCTAssertTrue(soap.contains("A &amp;amp; B &amp;lt;4K&amp;gt;"))
         XCTAssertFalse(soap.contains("<4K>"))
+    }
+
+    @MainActor
+    func testKSAVPlayerBufferingProgressDecoupledFromLongForwardBuffer() {
+        #if canImport(KSPlayer)
+        // Even if AVPlayerItem pre-reads 60s ahead, resume threshold 3.0s reaches 100% after 3.0s loaded
+        XCTAssertEqual(KSAVPlayer.computeBufferingProgress(loadedDuration: 3.0, resumeThreshold: 3.0), 100)
+        XCTAssertEqual(KSAVPlayer.computeBufferingProgress(loadedDuration: 1.5, resumeThreshold: 3.0), 50)
+        // Huge preferredForwardBufferDuration (e.g. 60s) is clamped to <= 4.0s denominator so playback never stalls for 30-60s
+        XCTAssertEqual(KSAVPlayer.computeBufferingProgress(loadedDuration: 4.0, resumeThreshold: 60.0), 100)
+        // Zero / invalid threshold never divides by zero
+        XCTAssertEqual(KSAVPlayer.computeBufferingProgress(loadedDuration: 3.0, resumeThreshold: 0), 100)
+        #endif
+    }
+
+    func testBilibiliPrioritizeCDNURLsRanksOfficialMirrorsAbovePCDN() {
+        let mixed = [
+            "https://xy123x45x67x89xy.mcdn.bilivideo.cn:4483/v1/resource/abc.m4s",
+            "https://node01.szbdyd.com:8443/stream/abc.m4s",
+            "https://upos-sz-mirrorali.bilivideo.com/upgcxcode/abc.m4s",
+            "https://cn-sh-fx-01-02.bilivideo.com/upgcxcode/abc.m4s"
+        ]
+        let sorted = BilibiliClient.prioritizeCDNURLs(mixed)
+        XCTAssertEqual(sorted.first, "https://upos-sz-mirrorali.bilivideo.com/upgcxcode/abc.m4s")
+        XCTAssertTrue(sorted.last?.contains("mcdn.bilivideo.cn") == true || sorted.last?.contains("szbdyd.com") == true)
     }
 }

@@ -18,16 +18,24 @@ struct MusicPlayerView: View {
     let onOpenDiscover: () -> Void
 
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(MusicDynamicMotionIntensity.storageKey) private var dynamicMotionIntensityRaw: String = MusicDynamicMotionIntensity.standard.rawValue
     @State private var showingLyrics: Bool = false
     @State private var ambientWashTint: MusicAmbientWashTint = .warmParchmentFallback
     @State private var fluidMeshColors: FluidMeshColorQuad = .obsidianCinemaFallback
     @StateObject private var gyroObserver = FluidCoverGyroObserver()
     @State private var dynamicSwipeOffset: CGFloat = 0
+    @State private var dynamicCrossDissolveOpacity: Double = 1.0
     #if canImport(UIKit)
     @State private var dynamicArtworkImage: UIImage?
+    @State private var previousDynamicArtworkImage: UIImage?
     @State private var dynamicArtworkURL: String = ""
     @State private var dynamicArtworkRetry: Int = 0
     #endif
+
+    private var dynamicMotionIntensity: MusicDynamicMotionIntensity {
+        MusicDynamicMotionIntensity(rawValue: dynamicMotionIntensityRaw) ?? .standard
+    }
 
     init(
         coordinator: MusicPlayerCoordinator,
@@ -832,36 +840,60 @@ struct MusicPlayerView: View {
         let isTallPortraitArt = false
         #endif
 
-        let coverSwipeGesture = DragGesture(minimumDistance: 16)
+        let coverSwipeGesture = DragGesture(minimumDistance: 14)
             .onChanged { val in
                 let dx = val.translation.width
                 let dy = val.translation.height
                 if abs(dx) > abs(dy) * 1.1 {
-                    dynamicSwipeOffset = dx * 0.45
+                    // 1:1 finger tracking for responsive swipe-to-skip
+                    dynamicSwipeOffset = dx
                 }
             }
             .onEnded { val in
                 let dx = val.translation.width
                 let dy = val.translation.height
                 let predictedX = val.predictedEndTranslation.width
-                withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
-                    dynamicSwipeOffset = 0
-                }
+                let anim = KinoMotion.resolve(KinoTheme.Motion.hero, reduceMotion: reduceMotion)
                 if abs(dx) > abs(dy) * 1.1 {
-                    if dx < -42 || predictedX < -130 {
+                    if dx < -54 || predictedX < -150 {
                         KinoHaptics.shared.selection()
+                        let exitX = -max(size.width * 0.55, 220)
+                        withAnimation(KinoMotion.resolve(KinoTheme.Motion.control, reduceMotion: reduceMotion)) {
+                            dynamicSwipeOffset = exitX
+                        }
                         coordinator.nextTrack(userInitiated: true)
-                    } else if dx > 42 || predictedX > 130 {
+                        dynamicSwipeOffset = -exitX * 0.45
+                        withAnimation(anim) {
+                            dynamicSwipeOffset = 0
+                        }
+                    } else if dx > 54 || predictedX > 150 {
                         KinoHaptics.shared.selection()
+                        let exitX = max(size.width * 0.55, 220)
+                        withAnimation(KinoMotion.resolve(KinoTheme.Motion.control, reduceMotion: reduceMotion)) {
+                            dynamicSwipeOffset = exitX
+                        }
                         coordinator.previousTrack()
+                        dynamicSwipeOffset = -exitX * 0.45
+                        withAnimation(anim) {
+                            dynamicSwipeOffset = 0
+                        }
+                    } else {
+                        withAnimation(anim) {
+                            dynamicSwipeOffset = 0
+                        }
                     }
-                } else if abs(dy) > abs(dx) * 1.15 {
-                    if dy > 42 {
-                        KinoHaptics.shared.selection()
-                        onOpenDrawer()
-                    } else if dy < -42 {
-                        KinoHaptics.shared.selection()
-                        onOpenPlaylist()
+                } else {
+                    withAnimation(anim) {
+                        dynamicSwipeOffset = 0
+                    }
+                    if abs(dy) > abs(dx) * 1.15 {
+                        if dy > 42 {
+                            KinoHaptics.shared.selection()
+                            onOpenDrawer()
+                        } else if dy < -42 {
+                            KinoHaptics.shared.selection()
+                            onOpenPlaylist()
+                        }
                     }
                 }
             }
@@ -871,6 +903,7 @@ struct MusicPlayerView: View {
                 #if canImport(UIKit)
                 FluidCinemaCoverStageView(
                     artworkImage: activeDynamicImage,
+                    previousArtworkImage: previousDynamicArtworkImage,
                     artworkURL: normalizedCurrentArtworkURL,
                     fluidColors: fluidMeshColors,
                     isPlaying: coordinator.isPlaying && scenePhase == .active,
@@ -880,7 +913,9 @@ struct MusicPlayerView: View {
                     isWideLandscape: isWideLandscape,
                     isCompactLandscape: isCompactLandscape,
                     isPadPortrait: isPadPortrait,
-                    dragOffsetX: dynamicSwipeOffset
+                    dragOffsetX: dynamicSwipeOffset,
+                    crossDissolveOpacity: dynamicCrossDissolveOpacity,
+                    motionIntensity: dynamicMotionIntensity
                 )
                 #else
                 FluidCinemaCoverStageView(
@@ -893,7 +928,9 @@ struct MusicPlayerView: View {
                     isWideLandscape: isWideLandscape,
                     isCompactLandscape: isCompactLandscape,
                     isPadPortrait: isPadPortrait,
-                    dragOffsetX: dynamicSwipeOffset
+                    dragOffsetX: dynamicSwipeOffset,
+                    crossDissolveOpacity: dynamicCrossDissolveOpacity,
+                    motionIntensity: dynamicMotionIntensity
                 )
                 #endif
             } else {
@@ -914,11 +951,21 @@ struct MusicPlayerView: View {
         let consoleBlock = VStack(spacing: 0) {
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(titleText)
-                        .font(typography.font(for: .songTitle, size: titleSize))
-                        .tracking(MusicTypographyRegistry.tracking(for: .songTitle, size: titleSize, text: titleText))
-                        .foregroundStyle(Color(hex: 0xFAF8F4))
-                        .lineLimit(isWideLandscape ? 2 : 1)
+                    if isWideLandscape {
+                        Text(titleText)
+                            .font(typography.font(for: .songTitle, size: titleSize))
+                            .tracking(MusicTypographyRegistry.tracking(for: .songTitle, size: titleSize, text: titleText))
+                            .foregroundStyle(Color(hex: 0xFAF8F4))
+                            .lineLimit(2)
+                    } else {
+                        KinoMarqueeText(
+                            text: titleText,
+                            font: typography.font(for: .songTitle, size: titleSize),
+                            color: Color(hex: 0xFAF8F4),
+                            alignment: .leading
+                        )
+                        .frame(height: titleSize * 1.38)
+                    }
                     Text(subtitleText)
                         .font(typography.font(for: .subtitle, size: subtitleSize))
                         .tracking(MusicTypographyRegistry.tracking(for: .subtitle, size: subtitleSize, text: subtitleText))
@@ -950,7 +997,14 @@ struct MusicPlayerView: View {
                 KinoHaptics.shared.selection()
                 showingLyrics = true
             }
-            .shadow(color: Color.black.opacity(0.55), radius: 6, x: 0, y: 1.5)
+            .background(
+                LinearGradient(
+                    colors: [Color.black.opacity(0.0), Color.black.opacity(0.24), Color.black.opacity(0.0)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .allowsHitTesting(false)
+            )
             .padding(.top, isCompactLandscape ? 6 : 12)
 
             LuminousVibrancyProgressBar(
@@ -989,6 +1043,7 @@ struct MusicPlayerView: View {
                 #if canImport(UIKit)
                 FluidCinemaCoverStageView(
                     artworkImage: activeDynamicImage,
+                    previousArtworkImage: previousDynamicArtworkImage,
                     artworkURL: normalizedCurrentArtworkURL,
                     fluidColors: fluidMeshColors,
                     isPlaying: coordinator.isPlaying && scenePhase == .active,
@@ -998,7 +1053,9 @@ struct MusicPlayerView: View {
                     isWideLandscape: isWideLandscape,
                     isCompactLandscape: isCompactLandscape,
                     isPadPortrait: isPadPortrait,
-                    dragOffsetX: dynamicSwipeOffset
+                    dragOffsetX: dynamicSwipeOffset,
+                    crossDissolveOpacity: dynamicCrossDissolveOpacity,
+                    motionIntensity: dynamicMotionIntensity
                 )
                 #endif
             }
@@ -1026,12 +1083,21 @@ struct MusicPlayerView: View {
             #if canImport(UIKit)
             dynamicArtworkRetry = 0
             if dynamicArtworkURL != newKey {
+                // Keep previous cover as cross-dissolve backdrop so track switching NEVER flashes a black box!
+                if let prev = dynamicArtworkImage {
+                    previousDynamicArtworkImage = prev
+                }
                 if let mem = MusicArtworkImageLoader.memoryCached(for: newKey, rawURL: coordinator.currentTrack?.artworkURL, maxPixelSize: 1024) {
                     dynamicArtworkImage = mem
                     dynamicArtworkURL = newKey
+                    dynamicCrossDissolveOpacity = 0.0
+                    withAnimation(.easeInOut(duration: 0.45)) {
+                        dynamicCrossDissolveOpacity = 1.0
+                    }
                 } else {
                     dynamicArtworkImage = nil
                     dynamicArtworkURL = ""
+                    dynamicCrossDissolveOpacity = 0.0
                 }
             }
             #endif
@@ -1042,14 +1108,23 @@ struct MusicPlayerView: View {
             #if canImport(UIKit)
             guard !key.isEmpty else {
                 dynamicArtworkImage = nil
+                previousDynamicArtworkImage = nil
                 dynamicArtworkURL = ""
+                dynamicCrossDissolveOpacity = 1.0
                 fluidMeshColors = .obsidianCinemaFallback
                 return
             }
             if let cached = MusicArtworkImageLoader.memoryCached(for: key, rawURL: raw, maxPixelSize: 1024)
                 ?? coordinator.currentArtworkImage {
-                dynamicArtworkImage = cached
-                dynamicArtworkURL = key
+                if dynamicArtworkURL != key {
+                    if let prev = dynamicArtworkImage { previousDynamicArtworkImage = prev }
+                    dynamicArtworkImage = cached
+                    dynamicArtworkURL = key
+                    dynamicCrossDissolveOpacity = 0.0
+                    withAnimation(.easeInOut(duration: 0.45)) {
+                        dynamicCrossDissolveOpacity = 1.0
+                    }
+                }
                 if let pal = MusicVinylTintExtractor.shared.cachedPalette(for: key) {
                     handleExtractedPalette(pal)
                 } else {
@@ -1060,14 +1135,15 @@ struct MusicPlayerView: View {
                 }
                 return
             }
-            if dynamicArtworkURL != key {
-                dynamicArtworkImage = nil
-                dynamicArtworkURL = ""
-            }
             if let image = await MusicArtworkImageLoader.load(for: key, rawURL: raw, maxPixelSize: 1024) {
                 guard !Task.isCancelled else { return }
+                if let prev = dynamicArtworkImage { previousDynamicArtworkImage = prev }
                 dynamicArtworkImage = image
                 dynamicArtworkURL = key
+                dynamicCrossDissolveOpacity = 0.0
+                withAnimation(.easeInOut(duration: 0.45)) {
+                    dynamicCrossDissolveOpacity = 1.0
+                }
                 let extracted = await MusicVinylTintExtractor.shared.extractPalette(for: key, image: image)
                 if !Task.isCancelled {
                     handleExtractedPalette(extracted)
@@ -2095,23 +2171,24 @@ struct MusicLyricView: View {
         centeredAlignment: Bool
     ) -> some View {
         let blurRadius: CGFloat = {
-            if isActive || isUserScrolling { return 0 }
+            if isActive || isUserScrolling || distance > 5 { return 0 }
             switch distance {
-            case 1: return 0.8
-            case 2: return 1.8
-            default: return 2.8
+            case 1: return 0.7
+            case 2: return 1.6
+            default: return 2.4
             }
         }()
 
         let rowOpacity: Double = {
             if isActive { return 1.0 }
-            if isUserScrolling { return max(0.38, 0.72 - Double(distance) * 0.12) }
+            if isUserScrolling { return max(0.42, 0.78 - Double(min(distance, 4)) * 0.10) }
             switch distance {
             case 1: return 0.56
             case 2: return 0.36
             default: return 0.22
             }
         }()
+        let waveDelay = Double(min(distance, 4)) * 0.025
 
         return HStack(alignment: .firstTextBaseline, spacing: centeredAlignment ? 0 : 10) {
             // Only a tiny breathing 4pt cinnabar dot on the left of the active line
@@ -2155,9 +2232,9 @@ struct MusicLyricView: View {
         .scaleEffect(isActive ? 1.12 : 1.0, anchor: centeredAlignment ? .center : .leading)
         .opacity(rowOpacity)
         .blur(radius: blurRadius)
-        .animation(Self.lyricSpring, value: isActive)
-        .animation(.easeOut(duration: 0.26), value: distance)
-        .animation(.easeOut(duration: 0.22), value: isUserScrolling)
+        .animation(Self.lyricSpring.delay(waveDelay), value: isActive)
+        .animation(KinoTheme.Motion.control.delay(waveDelay), value: distance)
+        .animation(KinoTheme.Motion.control, value: isUserScrolling)
         .contentShape(Rectangle())
     }
 

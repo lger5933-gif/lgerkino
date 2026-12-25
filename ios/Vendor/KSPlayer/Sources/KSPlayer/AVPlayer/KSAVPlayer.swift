@@ -70,15 +70,24 @@ public class KSAVPlayer {
     private var cancellable: AnyCancellable?
     private var options: KSOptions {
         didSet {
-            player.currentItem?.preferredForwardBufferDuration = options.preferredForwardBufferDuration
-            cancellable = options.$preferredForwardBufferDuration.sink { [weak self] newValue in
-                self?.player.currentItem?.preferredForwardBufferDuration = newValue
+            applyForwardBufferTarget(to: player.currentItem)
+            cancellable = options.$preferredForwardBufferDuration.sink { [weak self] _ in
+                guard let self else { return }
+                self.applyForwardBufferTarget(to: self.player.currentItem)
             }
         }
     }
 
+    private func applyForwardBufferTarget(to item: AVPlayerItem?) {
+        let target = options.avForwardBufferTarget > 0
+            ? options.avForwardBufferTarget
+            : options.preferredForwardBufferDuration
+        item?.preferredForwardBufferDuration = target
+    }
+
     private let playerView = KSAVPlayerView()
     private var urlAsset: AVURLAsset
+    private weak var observedPlayerItem: AVPlayerItem?
     private var shouldSeekTo = TimeInterval(0)
     private var playerLooper: AVPlayerLooper?
     private var statusObservation: NSKeyValueObservation?
@@ -215,10 +224,28 @@ public class KSAVPlayer {
         KSOptions.setAudioSession()
         urlAsset = AVURLAsset(url: url, options: options.avOptions)
         self.options = options
-        itemObservation = player.observe(\.currentItem) { [weak self] player, _ in
+        cancellable = options.$preferredForwardBufferDuration.sink { [weak self] _ in
             guard let self else { return }
-            self.observer(playerItem: player.currentItem)
+            self.applyForwardBufferTarget(to: self.player.currentItem)
         }
+        itemObservation = player.observe(\.currentItem) { [weak self] player, _ in
+            let current = player.currentItem
+            runOnMainThread { [weak self] in
+                self?.observer(playerItem: current)
+            }
+        }
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        itemObservation?.invalidate()
+        statusObservation?.invalidate()
+        loadedTimeRangesObservation?.invalidate()
+        bufferEmptyObservation?.invalidate()
+        likelyToKeepUpObservation?.invalidate()
+        bufferFullObservation?.invalidate()
+        loopCountObservation?.invalidate()
+        loopStatusObservation?.invalidate()
     }
 }
 
@@ -271,14 +298,28 @@ extension KSAVPlayer {
         }
     }
 
+    /// Computes normalized 0...100 buffering progress using the decoupled resume threshold
+    /// (clamped to 1.5s...4.0s) instead of `item.preferredForwardBufferDuration` (which may be 30–60s).
+    public static func computeBufferingProgress(
+        loadedDuration: TimeInterval,
+        resumeThreshold: TimeInterval
+    ) -> Int {
+        guard loadedDuration.isFinite, loadedDuration > 0 else { return 0 }
+        let safeDenominator = max(1.5, min(resumeThreshold > 0 ? resumeThreshold : 3.0, 4.0))
+        return Int(min((loadedDuration * 100.0) / safeDenominator, 100.0))
+    }
+
     private func updatePlayableDuration(item: AVPlayerItem) {
         let first = item.loadedTimeRanges.first { CMTimeRangeContainsTime($0.timeRangeValue, time: item.currentTime()) }
         if let first {
             playableTime = first.timeRangeValue.end.seconds
-            guard playableTime > 0 else { return }
+            guard playableTime.isFinite, playableTime > 0 else { return }
             let loadedTime = playableTime - currentPlaybackTime
-            guard loadedTime > 0 else { return }
-            bufferingProgress = Int(min(loadedTime * 100 / item.preferredForwardBufferDuration, 100))
+            guard loadedTime.isFinite, loadedTime > 0 else { return }
+            bufferingProgress = Self.computeBufferingProgress(
+                loadedDuration: loadedTime,
+                resumeThreshold: options.preferredForwardBufferDuration
+            )
             if bufferingProgress >= 100 {
                 loadState = .playable
             }
@@ -290,7 +331,14 @@ extension KSAVPlayer {
             if loadState == .playable {
                 player.play()
                 player.rate = playbackRate
+            } else if player.automaticallyWaitsToMinimizeStalling {
+                // Keep CoreMedia in active waiting-to-play state so network priority never drops during brief stalls
+                if player.timeControlStatus == .paused {
+                    player.play()
+                }
             }
+        } else if playbackState == .seeking && player.automaticallyWaitsToMinimizeStalling {
+            // Do not hard-pause during active seek when AVPlayer manages stall minimization
         } else {
             player.pause()
         }
@@ -324,8 +372,11 @@ extension KSAVPlayer {
     }
 
     private func observer(playerItem: AVPlayerItem?) {
-        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: playerItem)
-        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemFailedToPlayToEndTime, object: playerItem)
+        if let previous = observedPlayerItem {
+            NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: previous)
+            NotificationCenter.default.removeObserver(self, name: .AVPlayerItemFailedToPlayToEndTime, object: previous)
+        }
+        observedPlayerItem = playerItem
         statusObservation?.invalidate()
         loadedTimeRangesObservation?.invalidate()
         bufferEmptyObservation?.invalidate()
@@ -335,22 +386,24 @@ extension KSAVPlayer {
         NotificationCenter.default.addObserver(self, selector: #selector(moviePlayDidEnd), name: .AVPlayerItemDidPlayToEndTime, object: playerItem)
         NotificationCenter.default.addObserver(self, selector: #selector(playerItemFailedToPlayToEndTime), name: .AVPlayerItemFailedToPlayToEndTime, object: playerItem)
         statusObservation = playerItem.observe(\.status) { [weak self] item, _ in
-            guard let self else { return }
-            self.updateStatus(item: item)
+            runOnMainThread { [weak self] in
+                self?.updateStatus(item: item)
+            }
         }
         loadedTimeRangesObservation = playerItem.observe(\.loadedTimeRanges) { [weak self] item, _ in
-            guard let self else { return }
-            // 计算缓冲进度
-            self.updatePlayableDuration(item: item)
+            runOnMainThread { [weak self] in
+                self?.updatePlayableDuration(item: item)
+            }
         }
 
-        let changeHandler: (AVPlayerItem, NSKeyValueObservedChange<Bool>) -> Void = { [weak self] _, _ in
-            guard let self else { return }
-            // 在主线程更新进度
-            if playerItem.isPlaybackBufferEmpty {
-                self.loadState = .loading
-            } else if playerItem.isPlaybackLikelyToKeepUp || playerItem.isPlaybackBufferFull {
-                self.loadState = .playable
+        let changeHandler: (AVPlayerItem, NSKeyValueObservedChange<Bool>) -> Void = { [weak self, weak playerItem] _, _ in
+            runOnMainThread { [weak self, weak playerItem] in
+                guard let self, let playerItem else { return }
+                if playerItem.isPlaybackBufferEmpty {
+                    self.loadState = .loading
+                } else if playerItem.isPlaybackLikelyToKeepUp || playerItem.isPlaybackBufferFull {
+                    self.loadState = .playable
+                }
             }
         }
         bufferEmptyObservation = playerItem.observe(\.isPlaybackBufferEmpty, changeHandler: changeHandler)
@@ -400,15 +453,18 @@ extension KSAVPlayer: MediaPlayerProtocol {
         let time = max(time, 0)
         shouldSeekTo = time
         playbackState = .seeking
+        player.currentItem?.cancelPendingSeeks()
         runOnMainThread { [weak self] in
             self?.bufferingProgress = 0
         }
         let tolerance: CMTime = options.isAccurateSeek ? .zero : .positiveInfinity
         player.seek(to: CMTime(seconds: time), toleranceBefore: tolerance, toleranceAfter: tolerance) {
             [weak self] finished in
-            guard let self else { return }
-            self.shouldSeekTo = 0
-            completion(finished)
+            runOnMainThread { [weak self] in
+                guard let self else { return }
+                self.shouldSeekTo = 0
+                completion(finished)
+            }
         }
     }
 
@@ -419,6 +475,12 @@ extension KSAVPlayer: MediaPlayerProtocol {
             guard let self else { return }
             self.bufferingProgress = 0
             let playerItem = AVPlayerItem(asset: self.urlAsset)
+            self.applyForwardBufferTarget(to: playerItem)
+            // Pre-position resume seek before mounting to eliminate double-buffering from 0:00
+            if self.options.startPlayTime > 1.0 {
+                let startCM = CMTime(seconds: self.options.startPlayTime, preferredTimescale: 600)
+                playerItem.seek(to: startCM, toleranceBefore: .positiveInfinity, toleranceAfter: .positiveInfinity, completionHandler: nil)
+            }
             self.options.openTime = CACurrentMediaTime()
             self.replaceCurrentItem(playerItem: playerItem)
             self.player.actionAtItemEnd = .pause

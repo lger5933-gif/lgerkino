@@ -396,6 +396,46 @@ public struct FullScreenPlayerView: View {
                 return (url, resolved.headers ?? [:])
             }
         } else if request.bilibiliContext != nil {
+            coordinator.bilibiliEpisodeResolver = { [weak container] episode in
+                guard let container,
+                      let token = episode.rawPlayToken,
+                      token.hasPrefix("bili::") else {
+                    throw BilibiliError.emptyPlayStream
+                }
+                let parts = token.components(separatedBy: "::")
+                guard parts.count >= 7 else { throw BilibiliError.emptyPlayStream }
+                let isBangumi = parts[1] == "pgc"
+                let aid = Int64(parts[2]) ?? 0
+                let bvid = parts[3]
+                let cid = Int64(parts[4]) ?? 0
+                let epIdVal = Int64(parts[5]) ?? 0
+                let qn = Int(parts[6]) ?? 120
+                let bundle = try await container.bilibiliClient.resolvePlayback(
+                    aid: aid,
+                    bvid: bvid,
+                    cid: cid,
+                    epId: epIdVal > 0 ? epIdVal : nil,
+                    isBangumi: isBangumi,
+                    preferredQn: qn
+                )
+                guard let url = bundle.playbackURL else {
+                    throw BilibiliError.emptyPlayStream
+                }
+                let updatedCtx = BiliPlaybackContext(
+                    aid: aid,
+                    bvid: bvid,
+                    cid: cid,
+                    epId: epIdVal > 0 ? epIdVal : nil,
+                    isBangumi: isBangumi,
+                    durationSeconds: bundle.durationSeconds,
+                    qualityOptions: bundle.qualityOptions,
+                    activeQn: bundle.activeQn,
+                    audioOptions: bundle.audioOptions,
+                    activeAudioId: bundle.activeAudioId,
+                    isDASH: bundle.isDASH
+                )
+                return (url, bundle.headers, updatedCtx, bundle.recommendedEngine)
+            }
             coordinator.episodeResolver = { [weak container] episode in
                 guard let container,
                       let token = episode.rawPlayToken,

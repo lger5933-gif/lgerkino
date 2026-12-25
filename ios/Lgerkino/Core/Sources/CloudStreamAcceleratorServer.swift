@@ -43,6 +43,8 @@ public enum CloudStreamAccelerationPolicy {
     private static let acceleratedHostTokens: [String] = [
         "quark.cn",
         "uc.cn",
+        "baidupcs.com",
+        "baidu.com",
         "aliyundrive.com",
         "alipan.com",
         "115cdn.net",
@@ -59,7 +61,7 @@ public enum CloudStreamAccelerationPolicy {
     ]
 
     private static let cloudKeywordTokens: [String] = [
-        "夸克", "quark", "uc", "阿里", "alipan", "115", "原画"
+        "夸克", "quark", "uc网盘", "ucdrive", "/uc/", "百度网盘", "阿里", "alipan", "115", "原画"
     ]
 
     /// Determines whether a playback URL should be routed through the local multi-threaded Range accelerator.
@@ -923,21 +925,26 @@ public final class CloudStreamAcceleratorServer: @unchecked Sendable {
             return
         }
 
-        // Register this connection as a reader. A real seek is a new large read far from EVERY live reader;
-        // even then only prefetch that no live reader still needs is cancelled.
+        // Register this connection as a reader. Detect seek jumps BOTH when other live readers exist
+        // AND when single-socket players (e.g. FFmpeg/KSMEPlayer) close the old socket before opening
+        // a new Range connection (> 2MB jump from `activeReadOffset`).
         let isSmallProbe = responseLength <= 512 * 1024
         let (readerID, didSeekJump): (UInt64, Bool) = entry.lock.synced {
             entry.nextReaderID &+= 1
             let id = entry.nextReaderID
-            let farFromAll = !entry.readers.isEmpty && entry.readers.values.allSatisfy { other in
-                let delta = reqStart > other ? (reqStart - other) : (other - reqStart)
-                return delta > 2 * 1024 * 1024
-            }
+            let prevActive = entry.activeReadOffset
+            let deltaFromActive = reqStart > prevActive ? (reqStart - prevActive) : (prevActive - reqStart)
+            let farFromReaders = entry.readers.isEmpty
+                ? (deltaFromActive > 2 * 1024 * 1024)
+                : entry.readers.values.allSatisfy { other in
+                    let delta = reqStart > other ? (reqStart - other) : (other - reqStart)
+                    return delta > 2 * 1024 * 1024
+                }
             entry.readers[id] = reqStart
             if !isSmallProbe {
                 entry.activeReadOffset = reqStart
             }
-            return (id, !isSmallProbe && farFromAll)
+            return (id, !isSmallProbe && farFromReaders)
         }
         defer {
             entry.lock.synced { _ = entry.readers.removeValue(forKey: readerID) }
@@ -1027,49 +1034,98 @@ public final class CloudStreamAcceleratorServer: @unchecked Sendable {
             r.end != nil ? "bytes=\(r.start)-\(r.end!)" : "bytes=\(r.start)-"
         }, useCachedEdge: false)
         req.httpMethod = method == "HEAD" ? "HEAD" : "GET"
-        do {
-            let (asyncBytes, resp) = try await URLSession.shared.bytes(for: req)
-            guard let http = resp as? HTTPURLResponse, (200..<400).contains(http.statusCode) else {
-                sendError(on: connection, status: "502 Bad Gateway")
-                connection.cancel()
-                return
-            }
-            let statusLine = http.statusCode == 206 ? "206 Partial Content" : "200 OK"
-            let ct = http.value(forHTTPHeaderField: "Content-Type") ?? "video/mp4"
-            var hdr = "HTTP/1.1 \(statusLine)\r\nContent-Type: \(ct)\r\n"
-            if let cr = http.value(forHTTPHeaderField: "Content-Range") {
-                hdr += "Content-Range: \(cr)\r\n"
-            }
-            if let cl = http.value(forHTTPHeaderField: "Content-Length"), !cl.isEmpty {
-                hdr += "Content-Length: \(cl)\r\n"
-            }
-            hdr += "Connection: close\r\n\r\n"
 
-            let headerSent = await sendAsync(data: Data(hdr.utf8), isComplete: method == "HEAD", on: connection)
-            guard headerSent, method != "HEAD" else {
-                connection.cancel()
-                return
+        final class PassthroughState: @unchecked Sendable {
+            private let lock = NSLock()
+            var didSendHeaders = false
+            var finished = false
+            var task: URLSessionDataTask?
+            func markHeadersSent() {
+                lock.lock()
+                didSendHeaders = true
+                lock.unlock()
             }
+            func claimFinish() -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                if finished { return false }
+                finished = true
+                return true
+            }
+        }
 
-            // Stream upstream bytes in 64KB chunks instead of buffering an entire movie into RAM.
-            var buffer = Data()
-            buffer.reserveCapacity(65_536)
-            for try await byte in asyncBytes {
-                if Task.isCancelled { break }
-                buffer.append(byte)
-                if buffer.count >= 65_536 {
-                    let ok = await sendAsync(data: buffer, isComplete: false, on: connection)
-                    buffer.removeAll(keepingCapacity: true)
-                    if !ok { break }
+        let state = PassthroughState()
+        let dataTask = upstreamSession.dataTask(with: req)
+        state.task = dataTask
+        let taskId = dataTask.taskIdentifier
+
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            connection.stateUpdateHandler = { connState in
+                switch connState {
+                case .cancelled, .failed:
+                    dataTask.cancel()
+                    if state.claimFinish() {
+                        cont.resume()
+                    }
+                default:
+                    break
                 }
             }
-            if !buffer.isEmpty {
-                _ = await sendAsync(data: buffer, isComplete: true, on: connection)
-            } else {
-                _ = await sendAsync(data: Data(), isComplete: true, on: connection)
-            }
-        } catch {
-            sendError(on: connection, status: "502 Bad Gateway")
+
+            streamingDelegate.register(
+                taskIdentifier: taskId,
+                context: CloudStreamingDelegate.TaskContext(
+                    onRedirect: { finalURL in
+                        entry.cacheEdgeURL(finalURL)
+                    },
+                    onResponse: { [weak self] http in
+                        guard let self, (200..<400).contains(http.statusCode) else {
+                            self?.sendError(on: connection, status: "502 Bad Gateway")
+                            if state.claimFinish() { cont.resume() }
+                            return false
+                        }
+                        state.markHeadersSent()
+                        let statusLine = http.statusCode == 206 ? "206 Partial Content" : "200 OK"
+                        let ct = http.value(forHTTPHeaderField: "Content-Type") ?? "video/mp4"
+                        var hdr = "HTTP/1.1 \(statusLine)\r\nContent-Type: \(ct)\r\n"
+                        if let cr = http.value(forHTTPHeaderField: "Content-Range") {
+                            hdr += "Content-Range: \(cr)\r\n"
+                        }
+                        if let cl = http.value(forHTTPHeaderField: "Content-Length"), !cl.isEmpty {
+                            hdr += "Content-Length: \(cl)\r\n"
+                        }
+                        hdr += "Connection: close\r\n\r\n"
+                        let isHead = (method == "HEAD")
+                        connection.send(content: Data(hdr.utf8), isComplete: isHead, completion: .contentProcessed { err in
+                            if err != nil || isHead {
+                                dataTask.cancel()
+                                if state.claimFinish() { cont.resume() }
+                            }
+                        })
+                        return !isHead
+                    },
+                    onData: { data in
+                        guard !data.isEmpty else { return }
+                        connection.send(content: data, isComplete: false, completion: .contentProcessed { err in
+                            if err != nil {
+                                dataTask.cancel()
+                                if state.claimFinish() { cont.resume() }
+                            }
+                        })
+                    },
+                    onComplete: { [weak self] _ in
+                        if state.didSendHeaders {
+                            connection.send(content: Data(), isComplete: true, completion: .contentProcessed { _ in
+                                if state.claimFinish() { cont.resume() }
+                            })
+                        } else {
+                            self?.sendError(on: connection, status: "502 Bad Gateway")
+                            if state.claimFinish() { cont.resume() }
+                        }
+                    }
+                )
+            )
+            dataTask.resume()
         }
         connection.cancel()
     }
@@ -1086,11 +1142,20 @@ public final class CloudStreamAcceleratorServer: @unchecked Sendable {
     // MARK: - Parallel Streaming Chunk Workers & Bounded LRU Cache
 
     private func schedulePrefetch(fromOffset offset: UInt64, totalLength: UInt64, in entry: AcceleratedSession) {
+        // Dynamically split prefetch budget across live readers and cap total in-flight workers at 10
+        // (strictly below `httpMaximumConnectionsPerHost = 16` so seek/urgent requests never queue).
+        let (activeReaderCount, currentInflightCount): (Int, Int) = entry.lock.synced {
+            (max(1, entry.readers.count), entry.inflight.count)
+        }
+        let maxTotalInflight = 10
+        let remainingSlots = max(0, maxTotalInflight - currentInflightCount)
+        guard remainingSlots > 0 else { return }
+        let perReaderWindow = max(2, min(prefetchWindow, maxTotalInflight / activeReaderCount))
         let indices = CloudStreamAccelerationPolicy.planPrefetchChunkIndices(
             fromOffset: offset,
             totalLength: totalLength,
             chunkSize: chunkSize,
-            windowCount: prefetchWindow
+            windowCount: min(perReaderWindow, remainingSlots)
         )
         for (pos, idx) in indices.enumerated() {
             // Give the active chunk and immediate next chunk high network priority
@@ -1303,7 +1368,7 @@ public final class CloudStreamAcceleratorServer: @unchecked Sendable {
                   !worker.state.isFinished else { return }
             // Before the first response the task may simply be queued for a free connection: be patient there.
             let limit: TimeInterval = worker.hasResponded
-                ? (worker.isUrgent ? 2.0 : 5.0)
+                ? (worker.isUrgent ? 4.5 : 6.0)
                 : (worker.isUrgent ? 6.0 : 15.0)
             if worker.idleSeconds > limit {
                 worker.restartCurrentTask()

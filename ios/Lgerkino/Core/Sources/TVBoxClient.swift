@@ -2320,6 +2320,9 @@ public actor TVBoxClient {
             if let cached = jsScriptCache[cacheKey] { return cached }
             if let data = try? await fetchSubscriptionPayload(url: extURL),
                let text = String(data: data, encoding: .utf8), !text.isEmpty {
+                if jsScriptCache.count >= 32, let firstKey = jsScriptCache.keys.first {
+                    jsScriptCache.removeValue(forKey: firstKey)
+                }
                 jsScriptCache[cacheKey] = text
                 return text
             }
@@ -2331,14 +2334,14 @@ public actor TVBoxClient {
         let script = try await loadJSScript(for: site)
         let ext = await resolvedJSExt(for: site)
         let cloudConfig = cloudDriveConfigProvider()
-        guard let rawJSON = LightweightJSBridge.evaluate(script: script, ext: ext, method: "home", arguments: [true], cloudConfig: cloudConfig),
+        guard let rawJSON = await LightweightJSBridge.evaluateAsync(script: script, ext: ext, method: "home", arguments: [true], cloudConfig: cloudConfig),
               let jsonData = rawJSON.data(using: .utf8),
               let json = Self.parseJSONObject(jsonData) else {
             throw TVBoxClientError.decodeFailed("JS 源未返回标准 home JSON")
         }
         var rawList = json["list"] as? [[String: Any]] ?? []
         if rawList.isEmpty,
-           let recStr = LightweightJSBridge.evaluate(script: script, ext: ext, method: "homeVod", arguments: [], cloudConfig: cloudConfig),
+           let recStr = await LightweightJSBridge.evaluateAsync(script: script, ext: ext, method: "homeVod", arguments: [], cloudConfig: cloudConfig),
            let recData = recStr.data(using: .utf8),
            let recJSON = Self.parseJSONObject(recData),
            let recList = recJSON["list"] as? [[String: Any]], !recList.isEmpty {
@@ -2360,7 +2363,7 @@ public actor TVBoxClient {
         let script = try await loadJSScript(for: site)
         let ext = await resolvedJSExt(for: site)
         let cloudConfig = cloudDriveConfigProvider()
-        guard let rawJSON = LightweightJSBridge.evaluate(
+        guard let rawJSON = await LightweightJSBridge.evaluateAsync(
             script: script,
             ext: ext,
             method: "category",
@@ -2384,7 +2387,7 @@ public actor TVBoxClient {
         let script = try await loadJSScript(for: site)
         let ext = await resolvedJSExt(for: site)
         let cloudConfig = cloudDriveConfigProvider()
-        guard let rawJSON = LightweightJSBridge.evaluate(script: script, ext: ext, method: "detail", arguments: [vodId], cloudConfig: cloudConfig),
+        guard let rawJSON = await LightweightJSBridge.evaluateAsync(script: script, ext: ext, method: "detail", arguments: [vodId], cloudConfig: cloudConfig),
               let jsonData = rawJSON.data(using: .utf8),
               let json = Self.parseJSONObject(jsonData) else {
             throw TVBoxClientError.decodeFailed("JS 源未返回标准 detail JSON")
@@ -2405,7 +2408,7 @@ public actor TVBoxClient {
         let script = try await loadJSScript(for: site)
         let ext = await resolvedJSExt(for: site)
         let cloudConfig = cloudDriveConfigProvider()
-        guard let rawJSON = LightweightJSBridge.evaluate(script: script, ext: ext, method: "play", arguments: [flag, id, [flag]], cloudConfig: cloudConfig),
+        guard let rawJSON = await LightweightJSBridge.evaluateAsync(script: script, ext: ext, method: "play", arguments: [flag, id, [flag]], cloudConfig: cloudConfig),
               let jsonData = rawJSON.data(using: .utf8),
               let json = Self.parseJSONObject(jsonData) else {
             throw TVBoxClientError.playURLNotFound
@@ -2417,7 +2420,7 @@ public actor TVBoxClient {
         let script = try await loadJSScript(for: site)
         let ext = await resolvedJSExt(for: site)
         let cloudConfig = cloudDriveConfigProvider()
-        guard let rawJSON = LightweightJSBridge.evaluate(script: script, ext: ext, method: "search", arguments: [keyword, true, "\(page)"], cloudConfig: cloudConfig),
+        guard let rawJSON = await LightweightJSBridge.evaluateAsync(script: script, ext: ext, method: "search", arguments: [keyword, true, "\(page)"], cloudConfig: cloudConfig),
               let jsonData = rawJSON.data(using: .utf8),
               let json = Self.parseJSONObject(jsonData) else {
             return []
@@ -2869,8 +2872,74 @@ public actor TVBoxClient {
 // MARK: - Lightweight Zero-JIT JavaScriptCore Helper (req / md5 / base64)
 
 public enum LightweightJSBridge {
+    /// Dedicated background dispatch queue so synchronous JS/HTTP spider calls never starve Swift's cooperative thread pool.
+    private static let workerQueue = DispatchQueue(
+        label: "com.lgerkino.tvbox.lightweight-js",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+
     public static func evaluateHome(script: String, ext: String) -> String? {
         evaluate(script: script, ext: ext, method: "home", arguments: [true])
+    }
+
+    /// Non-blocking async bridge that runs JS evaluation on a dedicated GCD worker queue outside the Swift cooperative pool.
+    public static func evaluateAsync(
+        script: String,
+        ext: String,
+        method: String,
+        arguments: [Any],
+        cloudConfig: CloudDriveMountConfig = CloudDriveMountConfig()
+    ) async -> String? {
+        guard !Task.isCancelled else { return nil }
+        final class CancelBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var cancelled = false
+            private var activeTask: URLSessionDataTask?
+            func setTask(_ task: URLSessionDataTask?) {
+                lock.lock()
+                let isCancelledNow = cancelled
+                activeTask = isCancelledNow ? nil : task
+                lock.unlock()
+                if isCancelledNow { task?.cancel() }
+            }
+            func cancel() {
+                lock.lock()
+                cancelled = true
+                let t = activeTask
+                activeTask = nil
+                lock.unlock()
+                t?.cancel()
+            }
+            var isCancelled: Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                return cancelled
+            }
+        }
+        let cancelBox = CancelBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+                workerQueue.async {
+                    if cancelBox.isCancelled {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    let output = evaluateInternal(
+                        script: script,
+                        ext: ext,
+                        method: method,
+                        arguments: arguments,
+                        cloudConfig: cloudConfig,
+                        onTaskCreated: { cancelBox.setTask($0) },
+                        isCancelled: { cancelBox.isCancelled }
+                    )
+                    continuation.resume(returning: output)
+                }
+            }
+        } onCancel: {
+            cancelBox.cancel()
+        }
     }
 
     public static func evaluate(
@@ -2880,14 +2949,38 @@ public enum LightweightJSBridge {
         arguments: [Any],
         cloudConfig: CloudDriveMountConfig = CloudDriveMountConfig()
     ) -> String? {
+        evaluateInternal(
+            script: script,
+            ext: ext,
+            method: method,
+            arguments: arguments,
+            cloudConfig: cloudConfig,
+            onTaskCreated: nil,
+            isCancelled: nil
+        )
+    }
+
+    private static func evaluateInternal(
+        script: String,
+        ext: String,
+        method: String,
+        arguments: [Any],
+        cloudConfig: CloudDriveMountConfig,
+        onTaskCreated: ((URLSessionDataTask?) -> Void)?,
+        isCancelled: (() -> Bool)?
+    ) -> String? {
+        guard !(isCancelled?() ?? false) else { return nil }
         guard let ctx = JSContext() else { return nil }
         ctx.exceptionHandler = { _, _ in }
 
         let reqBlock: @convention(block) (String, [String: Any]?) -> [String: Any] = { urlStr, opts in
+            if isCancelled?() == true {
+                return ["content": "", "headers": [String: String](), "code": 0]
+            }
             guard let url = URL(string: urlStr) else {
                 return ["content": "", "headers": [String: String](), "code": 0]
             }
-            var request = URLRequest(url: url, timeoutInterval: 9)
+            var request = URLRequest(url: url, timeoutInterval: 8)
             request.setValue(TVBoxClient.defaultUserAgent, forHTTPHeaderField: "User-Agent")
             if let method = opts?["method"] as? String { request.httpMethod = method }
             if let headers = opts?["headers"] as? [String: String] {
@@ -2903,23 +2996,43 @@ public enum LightweightJSBridge {
                 }
             }
             let sem = DispatchSemaphore(value: 0)
+            let resultLock = NSLock()
             var resultContent = ""
             var resultHeaders: [String: String] = [:]
             var statusCode = 0
-            URLSession.shared.dataTask(with: request) { data, resp, _ in
+            let task = URLSession.shared.dataTask(with: request) { data, resp, _ in
+                var localCode = 0
+                var localHeaders: [String: String] = [:]
+                var localContent = ""
                 if let http = resp as? HTTPURLResponse {
-                    statusCode = http.statusCode
+                    localCode = http.statusCode
                     for (k, v) in http.allHeaderFields {
-                        resultHeaders[String(describing: k).lowercased()] = String(describing: v)
+                        localHeaders[String(describing: k).lowercased()] = String(describing: v)
                     }
                 }
                 if let data, let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) {
-                    resultContent = text
+                    localContent = text
                 }
+                resultLock.lock()
+                statusCode = localCode
+                resultHeaders = localHeaders
+                resultContent = localContent
+                resultLock.unlock()
                 sem.signal()
-            }.resume()
-            _ = sem.wait(timeout: .now() + 9)
-            return ["content": resultContent, "headers": resultHeaders, "code": statusCode]
+            }
+            onTaskCreated?(task)
+            task.resume()
+            let waitResult = sem.wait(timeout: .now() + 8.5)
+            onTaskCreated?(nil)
+            if waitResult == .timedOut {
+                task.cancel()
+            }
+            resultLock.lock()
+            let finalContent = resultContent
+            let finalHeaders = resultHeaders
+            let finalCode = statusCode
+            resultLock.unlock()
+            return ["content": finalContent, "headers": finalHeaders, "code": finalCode]
         }
 
         let b64Encode: @convention(block) (String) -> String = { input in

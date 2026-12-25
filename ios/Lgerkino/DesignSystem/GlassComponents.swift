@@ -404,6 +404,7 @@ public extension View {
 public struct KinoPressButtonStyle: ButtonStyle {
     public var scale: CGFloat = 0.964
     public var triggerHaptic: Bool = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(scale: CGFloat = 0.964, triggerHaptic: Bool = true) {
         self.scale = scale
@@ -411,12 +412,12 @@ public struct KinoPressButtonStyle: ButtonStyle {
     }
 
     public func makeBody(configuration: Configuration) -> some View {
-        // Pure GPU scale + opacity (replaces `.brightness(...)` which attached a CoreImage/ColorMatrix
-        // filter node to every single scrolling poster card and button across the app).
+        // Pure GPU scale + opacity using unified Motion.tap (replaces legacy per-button curves)
         configuration.label
-            .scaleEffect(configuration.isPressed ? scale : 1.0)
+            .scaleEffect((configuration.isPressed && !reduceMotion) ? scale : 1.0)
             .opacity(configuration.isPressed ? 0.88 : 1.0)
-            .animation(KinoTheme.Motion.press, value: configuration.isPressed)
+            .offset(y: (configuration.isPressed && !reduceMotion) ? 1.0 : 0.0)
+            .animation(KinoMotion.resolve(KinoTheme.Motion.tap, reduceMotion: reduceMotion), value: configuration.isPressed)
             .onChange(of: configuration.isPressed) { pressed in
                 if pressed && triggerHaptic {
                     MainActor.assumeIsolated {
@@ -544,6 +545,7 @@ public struct KinoIrisLoader: View {
 /// Breathing status dot with subtle halo pulse for LIVE & active stream indicators.
 public struct KinoPulseDot: View {
     @Environment(\.kinoIsTabActive) private var isTabActive
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     public var color: Color = KinoTheme.Palette.liveRed
     public var size: CGFloat = 6
     @State private var pulsing = false
@@ -555,18 +557,21 @@ public struct KinoPulseDot: View {
 
     public var body: some View {
         ZStack {
-            Circle()
-                .fill(color.opacity(0.45))
-                .frame(width: size, height: size)
-                .scaleEffect(pulsing ? 2.1 : 1.0)
-                .opacity(pulsing ? 0.0 : 0.72)
+            if !reduceMotion {
+                Circle()
+                    .fill(color.opacity(0.45))
+                    .frame(width: size, height: size)
+                    .scaleEffect(pulsing ? 2.1 : 1.0)
+                    .opacity(pulsing ? 0.0 : 0.72)
+            }
             Circle()
                 .fill(color)
                 .frame(width: size, height: size)
         }
         .frame(width: size * 1.6, height: size * 1.6)
-        .onAppear { syncAnimation(active: isTabActive) }
-        .onChange(of: isTabActive) { active in syncAnimation(active: active) }
+        .onAppear { syncAnimation(active: isTabActive && !reduceMotion) }
+        .onChange(of: isTabActive) { active in syncAnimation(active: active && !reduceMotion) }
+        .onChange(of: reduceMotion) { reduced in syncAnimation(active: isTabActive && !reduced) }
         .onDisappear { pulsing = false }
     }
 
@@ -586,6 +591,7 @@ public struct KinoPulseDot: View {
 /// Animated 3-bar cinema equalizer wave indicating active playback.
 public struct KinoPlayingWaveView: View {
     @Environment(\.kinoIsTabActive) private var isTabActive
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     public var color: Color = KinoTheme.Palette.amberBright
     public var height: CGFloat = 11
     @State private var animate = false
@@ -599,34 +605,37 @@ public struct KinoPlayingWaveView: View {
         HStack(alignment: .bottom, spacing: 1.8) {
             Capsule(style: .continuous)
                 .fill(color)
-                .frame(width: 2.2, height: animate ? height : height * 0.35)
-                .animation(animate ? .easeInOut(duration: 0.42).repeatForever(autoreverses: true) : .linear(duration: 0.01), value: animate)
+                .frame(width: 2.2, height: reduceMotion ? height * 0.65 : (animate ? height : height * 0.35))
+                .animation((animate && !reduceMotion) ? .easeInOut(duration: 0.42).repeatForever(autoreverses: true) : .linear(duration: 0.01), value: animate)
             Capsule(style: .continuous)
                 .fill(color)
-                .frame(width: 2.2, height: animate ? height * 0.45 : height)
-                .animation(animate ? .easeInOut(duration: 0.36).repeatForever(autoreverses: true).delay(0.12) : .linear(duration: 0.01), value: animate)
+                .frame(width: 2.2, height: reduceMotion ? height : (animate ? height * 0.45 : height))
+                .animation((animate && !reduceMotion) ? .easeInOut(duration: 0.36).repeatForever(autoreverses: true).delay(0.12) : .linear(duration: 0.01), value: animate)
             Capsule(style: .continuous)
                 .fill(color)
-                .frame(width: 2.2, height: animate ? height * 0.85 : height * 0.28)
-                .animation(animate ? .easeInOut(duration: 0.48).repeatForever(autoreverses: true).delay(0.22) : .linear(duration: 0.01), value: animate)
+                .frame(width: 2.2, height: reduceMotion ? height * 0.5 : (animate ? height * 0.85 : height * 0.28))
+                .animation((animate && !reduceMotion) ? .easeInOut(duration: 0.48).repeatForever(autoreverses: true).delay(0.22) : .linear(duration: 0.01), value: animate)
         }
         .frame(height: height, alignment: .bottom)
-        .onAppear { animate = isTabActive }
-        .onChange(of: isTabActive) { active in animate = active }
+        .onAppear { animate = isTabActive && !reduceMotion }
+        .onChange(of: isTabActive) { active in animate = active && !reduceMotion }
+        .onChange(of: reduceMotion) { reduced in animate = isTabActive && !reduced }
         .onDisappear { animate = false }
     }
 }
 
-/// Ultra-lightweight GPU opacity breath for loading skeletons (zero GeometryReader per cell).
+/// Ultra-lightweight GPU opacity breath for loading skeletons (respects Reduce Motion).
 public struct KinoShimmerModifier: ViewModifier {
     @Environment(\.kinoIsTabActive) private var isTabActive
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dim = false
 
     public func body(content: Content) -> some View {
         content
-            .opacity(dim ? 0.48 : 0.96)
-            .onAppear { syncAnimation(active: isTabActive) }
-            .onChange(of: isTabActive) { active in syncAnimation(active: active) }
+            .opacity(reduceMotion ? 0.85 : (dim ? 0.48 : 0.96))
+            .onAppear { syncAnimation(active: isTabActive && !reduceMotion) }
+            .onChange(of: isTabActive) { active in syncAnimation(active: active && !reduceMotion) }
+            .onChange(of: reduceMotion) { reduced in syncAnimation(active: isTabActive && !reduced) }
             .onDisappear { dim = false }
     }
 

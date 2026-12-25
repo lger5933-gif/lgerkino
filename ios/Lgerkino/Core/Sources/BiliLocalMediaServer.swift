@@ -919,15 +919,102 @@ public final class BiliLocalMediaServer: @unchecked Sendable {
 }
 
 #if canImport(Network)
-private final class StreamingProxyBridge: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+/// Shared pooled URLSession multiplexer for Bilibili streaming proxy connections:
+/// - Reuses TCP/TLS connections across segments instead of allocating a new URLSession per request.
+/// - Preserves custom headers (Referer/User-Agent/Cookie) across 302 CDN redirects.
+/// - Applies backpressure (`suspend()` / `resume()`) based on `NWConnection.send(.contentProcessed)`
+///   so paused playback never accumulates unbounded RAM.
+private final class BiliStreamingSessionHub: NSObject, URLSessionDataDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+    static let shared = BiliStreamingSessionHub()
+
+    private let lock = NSLock()
+    private var bridges: [Int: StreamingProxyBridge] = [:]
+    private var originalHeadersByTask: [Int: [String: String]] = [:]
+    private(set) lazy var session: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieAcceptPolicy = .never
+        cfg.httpMaximumConnectionsPerHost = 12
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 7200
+        return URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
+    }()
+
+    func register(_ bridge: StreamingProxyBridge, task: URLSessionDataTask, headers: [String: String]) {
+        lock.lock()
+        bridges[task.taskIdentifier] = bridge
+        originalHeadersByTask[task.taskIdentifier] = headers
+        lock.unlock()
+    }
+
+    func unregister(taskId: Int) {
+        lock.lock()
+        bridges.removeValue(forKey: taskId)
+        originalHeadersByTask.removeValue(forKey: taskId)
+        lock.unlock()
+    }
+
+    private func bridge(for taskId: Int) -> StreamingProxyBridge? {
+        lock.lock()
+        defer { lock.unlock() }
+        return bridges[taskId]
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        var redirected = request
+        lock.lock()
+        let savedHeaders = originalHeadersByTask[task.taskIdentifier] ?? [:]
+        lock.unlock()
+        for (k, v) in savedHeaders where redirected.value(forHTTPHeaderField: k) == nil {
+            redirected.setValue(v, forHTTPHeaderField: k)
+        }
+        completionHandler(redirected)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let b = bridge(for: dataTask.taskIdentifier) else {
+            completionHandler(.cancel)
+            return
+        }
+        b.handleResponse(dataTask: dataTask, response: response, completionHandler: completionHandler)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        bridge(for: dataTask.taskIdentifier)?.handleData(dataTask: dataTask, data: data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let taskId = task.taskIdentifier
+        let b = bridge(for: taskId)
+        unregister(taskId: taskId)
+        b?.handleComplete(error: error)
+    }
+}
+
+private final class StreamingProxyBridge: @unchecked Sendable {
     private let connection: NWConnection
     private let fallbackContentType: String
     private let headerBuilder: (HTTPURLResponse, String) -> String
     private let onFinish: (Bool) -> Void
 
-    private var session: URLSession?
+    private var dataTask: URLSessionDataTask?
     private var didSendHeaders = false
     private var finished = false
+    private var inFlightSendBytes: Int = 0
+    private var isTaskSuspended: Bool = false
+    private let highWaterMarkBytes = 256 * 1024
+    private let lowWaterMarkBytes = 96 * 1024
     private let lock = NSLock()
 
     init(
@@ -940,18 +1027,16 @@ private final class StreamingProxyBridge: NSObject, URLSessionDataDelegate, @unc
         self.fallbackContentType = fallbackContentType
         self.headerBuilder = headerBuilder
         self.onFinish = onFinish
-        super.init()
     }
 
     func start(request: URLRequest) {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.httpShouldSetCookies = false
-        cfg.httpCookieAcceptPolicy = .never
-        cfg.timeoutIntervalForRequest = 15
-        cfg.timeoutIntervalForResource = 300
-        let s = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
-        self.session = s
-        let task = s.dataTask(with: request)
+        let hub = BiliStreamingSessionHub.shared
+        let task = hub.session.dataTask(with: request)
+        lock.lock()
+        self.dataTask = task
+        lock.unlock()
+        hub.register(self, task: task, headers: request.allHTTPHeaderFields ?? [:])
+
         connection.stateUpdateHandler = { [weak self, weak task] state in
             if case .cancelled = state {
                 task?.cancel()
@@ -971,17 +1056,22 @@ private final class StreamingProxyBridge: NSObject, URLSessionDataDelegate, @unc
             return
         }
         finished = true
-        let s = session
-        session = nil
+        let task = dataTask
+        dataTask = nil
+        if isTaskSuspended {
+            isTaskSuspended = false
+            task?.resume()
+        }
         lock.unlock()
-        s?.invalidateAndCancel()
+        if let task {
+            BiliStreamingSessionHub.shared.unregister(taskId: task.taskIdentifier)
+        }
         onFinish(didSend)
     }
 
-    func urlSession(
-        _ session: URLSession,
+    func handleResponse(
         dataTask: URLSessionDataTask,
-        didReceive response: URLResponse,
+        response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
         guard let http = response as? HTTPURLResponse, (200..<400).contains(http.statusCode) else {
@@ -989,7 +1079,9 @@ private final class StreamingProxyBridge: NSObject, URLSessionDataDelegate, @unc
             completeOnce(didSend: false)
             return
         }
+        lock.lock()
         didSendHeaders = true
+        lock.unlock()
         let headerStr = headerBuilder(http, fallbackContentType)
         connection.send(content: Data(headerStr.utf8), isComplete: false, completion: .contentProcessed { [weak self] err in
             if err != nil {
@@ -1000,23 +1092,53 @@ private final class StreamingProxyBridge: NSObject, URLSessionDataDelegate, @unc
         completionHandler(.allow)
     }
 
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    func handleData(dataTask: URLSessionDataTask, data: Data) {
         guard !data.isEmpty else { return }
         if case .cancelled = connection.state {
             dataTask.cancel()
             completeOnce(didSend: true)
             return
         }
+
+        let byteCount = data.count
+        var shouldSuspend = false
+        lock.lock()
+        inFlightSendBytes += byteCount
+        if !isTaskSuspended && inFlightSendBytes >= highWaterMarkBytes {
+            isTaskSuspended = true
+            shouldSuspend = true
+        }
+        lock.unlock()
+        if shouldSuspend {
+            dataTask.suspend()
+        }
+
         connection.send(content: data, isComplete: false, completion: .contentProcessed { [weak self] err in
+            guard let self else { return }
             if err != nil {
                 dataTask.cancel()
-                self?.completeOnce(didSend: true)
+                self.completeOnce(didSend: true)
+                return
+            }
+            var shouldResume = false
+            self.lock.lock()
+            self.inFlightSendBytes = max(0, self.inFlightSendBytes - byteCount)
+            if self.isTaskSuspended && self.inFlightSendBytes <= self.lowWaterMarkBytes && !self.finished {
+                self.isTaskSuspended = false
+                shouldResume = true
+            }
+            self.lock.unlock()
+            if shouldResume {
+                dataTask.resume()
             }
         })
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if didSendHeaders {
+    func handleComplete(error: Error?) {
+        lock.lock()
+        let sentHeaders = didSendHeaders
+        lock.unlock()
+        if sentHeaders {
             connection.send(content: Data(), isComplete: true, completion: .contentProcessed { [weak self] _ in
                 self?.completeOnce(didSend: true)
             })

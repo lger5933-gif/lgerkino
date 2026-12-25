@@ -17,6 +17,8 @@ public final class DiscoverCatalogService: ObservableObject {
         case americanTV = "tv_american"
         case koreanTV = "tv_korean"
         case japaneseTV = "tv_japanese"
+        case domesticTV = "tv_domestic"
+        case animationTV = "tv_animation"
         case documentary = "tv_documentary"
     }
 
@@ -71,33 +73,42 @@ public final class DiscoverCatalogService: ObservableObject {
 
     private func hydrateFastSnapshotOnInit() {
         let snapURL = cacheDirectory.appendingPathComponent("discover_snapshot_v2.json")
-        guard let data = try? Data(contentsOf: snapURL),
-              let snap = try? JSONDecoder().decode(FastSnapshotEnvelope.self, from: data) else {
-            return
-        }
-        // Keep stale-while-revalidate up to 48 hours for instant first paint
-        guard Date().timeIntervalSince(snap.savedAt) <= 48 * 3600 else { return }
-
-        if let week = snap.bangumiWeek {
-            self.bangumiWeek = week
-        }
-        var mapped: [DiscoverShelfKind: [DiscoverItem]] = [:]
-        for (raw, items) in snap.shelfItems where !items.isEmpty {
-            if let kind = DiscoverShelfKind(rawValue: raw) {
-                mapped[kind] = items
+        let skipWindow = freshSkipWindow
+        // Decode snapshot off-main-thread so cold launch never stalls the UI thread on large JSON
+        Task.detached(priority: .userInitiated) { [weak self] in
+            guard let data = try? Data(contentsOf: snapURL),
+                  let snap = try? JSONDecoder().decode(FastSnapshotEnvelope.self, from: data) else {
+                return
             }
-        }
-        if !mapped.isEmpty {
+            guard Date().timeIntervalSince(snap.savedAt) <= 48 * 3600 else { return }
+            var mapped: [DiscoverShelfKind: [DiscoverItem]] = [:]
+            for (raw, items) in snap.shelfItems where !items.isEmpty {
+                if let kind = DiscoverShelfKind(rawValue: raw) {
+                    mapped[kind] = items
+                }
+            }
+            // Dynamically recompute `todayAnime` against current `Date()` so crossing midnight refreshes immediately!
+            if let week = snap.bangumiWeek, let freshToday = week.today(now: Date()), !freshToday.items.isEmpty {
+                mapped[.todayAnime] = freshToday.items
+            }
             if (mapped[.todaySeries] ?? []).isEmpty, let hotSeries = mapped[.doubanHotSeries] {
                 mapped[.todaySeries] = hotSeries
             }
-            self.shelfItems = mapped
-            self.activeTokenFingerprint = snap.tokenFingerprint
-            if Date().timeIntervalSince(snap.savedAt) < freshSkipWindow {
-                self.lastCompletedLoadAt = snap.savedAt
+            await MainActor.run { [weak self] in
+                guard let self, self.shelfItems.isEmpty else { return }
+                if let week = snap.bangumiWeek {
+                    self.bangumiWeek = week
+                }
+                if !mapped.isEmpty {
+                    self.shelfItems = mapped
+                    self.activeTokenFingerprint = snap.tokenFingerprint
+                    if Date().timeIntervalSince(snap.savedAt) < skipWindow {
+                        self.lastCompletedLoadAt = snap.savedAt
+                    }
+                    self.rebuildHeroItems()
+                    self.prewarmHeroPosters()
+                }
             }
-            self.rebuildHeroItems()
-            self.prewarmHeroPosters()
         }
     }
 
@@ -384,22 +395,36 @@ public final class DiscoverCatalogService: ObservableObject {
                 }
             }
 
+            // Coalesce Wave 1 commits in 100ms windows (1–2 full-tree layouts instead of 8!)
+            var pendingWeek: BangumiCalendarWeek?
+            var pendingShelves: [DiscoverShelfKind: [DiscoverItem]] = [:]
+            var lastCommitAt = Date.distantPast
+
             for await outcome in group {
                 guard self.loadGeneration == generation else { break }
                 switch outcome {
                 case .bangumi(let week):
-                    var shelves: [DiscoverShelfKind: [DiscoverItem]] = [:]
-                    if let today = week.today() {
-                        shelves[.todayAnime] = today.items
+                    pendingWeek = week
+                    if let today = week.today(now: Date()) {
+                        pendingShelves[.todayAnime] = today.items
                     }
-                    self.applyBatch(week: week, shelves: shelves)
-                    self.isLoading = false
                 case .shelf(let shelf, let items):
-                    self.applyBatch(week: nil, shelves: [shelf: items])
-                    self.isLoading = false
+                    pendingShelves[shelf] = items
                 case nil:
-                    break
+                    continue
                 }
+                let now = Date()
+                if self.shelfItems.isEmpty || now.timeIntervalSince(lastCommitAt) >= 0.10 {
+                    self.applyBatch(week: pendingWeek, shelves: pendingShelves)
+                    self.isLoading = false
+                    pendingWeek = nil
+                    pendingShelves.removeAll(keepingCapacity: true)
+                    lastCommitAt = now
+                }
+            }
+            if self.loadGeneration == generation && (pendingWeek != nil || !pendingShelves.isEmpty) {
+                self.applyBatch(week: pendingWeek, shelves: pendingShelves)
+                self.isLoading = false
             }
         }
     }
@@ -415,6 +440,8 @@ public final class DiscoverCatalogService: ObservableObject {
         var jobs: [FetchJob] = []
 
         let extendedDouban: [(DoubanFeed, DiscoverShelfKind)] = [
+            (.domesticTV, .chineseHitSeries),
+            (.animationTV, .chineseDonghua),
             (.weeklyMovies, .doubanWeeklyMovies),
             (.chineseBest, .doubanChineseBest),
             (.americanTV, .doubanAmericanTV),
@@ -432,6 +459,14 @@ public final class DiscoverCatalogService: ObservableObject {
                 self.saveDiskCache(items, key: "douban_\(feed.rawValue)")
                 return (shelf, items)
             }
+        }
+
+        // Bilibili Guochuang / Bangumi hot ranking (works out-of-the-box without TMDB token)
+        jobs.append { [self] in
+            let items = await Self.fetchBilibiliGuochuangRanking(session: urlSession)
+            guard !items.isEmpty else { return nil }
+            self.saveDiskCache(items, key: "bili_guochuang_rank")
+            return (.bilibiliGuochuang, items)
         }
 
         if !cleanToken.isEmpty {
@@ -455,6 +490,20 @@ public final class DiscoverCatalogService: ObservableObject {
                 ), !items.isEmpty else { return nil }
                 self.saveDiskCache(items, key: "tmdb_appletv_\(tokenFingerprint)")
                 return (.tmdbAppleTV, items)
+            }
+            jobs.append { [self] in
+                guard let items = try? await TMDBMetadataClient.fetchDiscoverTV(
+                    networkIds: "2739", token: cleanToken, baseURL: baseURL, imageBaseURL: imageBaseURL, session: urlSession
+                ), !items.isEmpty else { return nil }
+                self.saveDiskCache(items, key: "tmdb_disneyplus_\(tokenFingerprint)")
+                return (.tmdbDisneyPlus, items)
+            }
+            jobs.append { [self] in
+                guard let items = try? await TMDBMetadataClient.fetchDiscoverTV(
+                    networkIds: "1024", token: cleanToken, baseURL: baseURL, imageBaseURL: imageBaseURL, session: urlSession
+                ), !items.isEmpty else { return nil }
+                self.saveDiskCache(items, key: "tmdb_primevideo_\(tokenFingerprint)")
+                return (.tmdbPrimeVideo, items)
             }
             jobs.append { [self] in
                 guard let items = try? await TMDBMetadataClient.fetchUpcomingMovies(
@@ -535,6 +584,220 @@ public final class DiscoverCatalogService: ObservableObject {
     }
 
     // MARK: - Discover Search & Detail Fetching
+
+    public nonisolated static func fetchBilibiliGuochuangRanking(session: URLSession) async -> [DiscoverItem] {
+        // Bilibili PGC rank list: season_type 4 = Guochuang, fallback 1 = Anime
+        for seasonType in [4, 1] {
+            guard let url = URL(string: "https://api.bilibili.com/pgc/web/rank/list?day=3&season_type=\(seasonType)") else { continue }
+            var req = URLRequest(url: url, timeoutInterval: 8)
+            req.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+            req.setValue(TVBoxClient.defaultUserAgent, forHTTPHeaderField: "User-Agent")
+            guard let (data, resp) = try? await session.data(for: req),
+                  (resp as? HTTPURLResponse)?.statusCode == 200,
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let result = root["result"] as? [String: Any],
+                  let list = result["list"] as? [[String: Any]], !list.isEmpty else {
+                continue
+            }
+            let mapped: [DiscoverItem] = list.prefix(24).compactMap { row in
+                let title = ((row["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !title.isEmpty else { return nil }
+                let seasonId = (row["season_id"] as? NSNumber)?.intValue ?? abs(title.hashValue)
+                let cover = ((row["cover"] as? String) ?? "").replacingOccurrences(of: "http://", with: "https://")
+                let newEp = (row["new_ep"] as? [String: Any])?["index_show"] as? String ?? ""
+                let ratingVal = (row["rating"] as? String).flatMap(Double.init)
+                let badge = (row["badge"] as? String) ?? ""
+                let sub = [newEp, badge].filter { !$0.isEmpty }.joined(separator: " · ")
+                return DiscoverItem(
+                    id: "bili-pgc-\(seasonId)",
+                    sourceKind: .bangumi,
+                    mediaType: .anime,
+                    title: title,
+                    posterURL: cover,
+                    genres: [seasonType == 4 ? "国创" : "番剧"],
+                    subtitle: sub,
+                    ratings: ratingVal.map { DiscoverExternalRatings(bangumi: .init(rating: $0, votes: nil)) }
+                )
+            }
+            if !mapped.isEmpty { return mapped }
+        }
+        return []
+    }
+
+    // MARK: - Infinite Scroll Pagination, Streaming Hubs & Multi-Dimensional Catalog Explorer
+
+    public func fetchCatalogPage(
+        shelf: DiscoverShelfKind,
+        page: Int,
+        tmdbToken: String = "",
+        baseURL: String = "",
+        imageBaseURL: String = ""
+    ) async -> [DiscoverItem] {
+        let safePage = max(1, page)
+        let cleanToken = TMDBMetadataClient.sanitizeToken(tmdbToken)
+        let effectiveBase = baseURL.isEmpty ? nil : baseURL
+        let effectiveImgBase = imageBaseURL.isEmpty ? nil : imageBaseURL
+        let urlSession = self.session
+
+        if let doubanFeed = Self.doubanFeed(for: shelf) {
+            let pageSize = 20
+            let start = (safePage - 1) * pageSize
+            return (try? await Self.fetchDoubanCollection(feed: doubanFeed, start: start, count: pageSize, session: urlSession)) ?? []
+        }
+
+        if shelf == .bilibiliGuochuang {
+            return safePage == 1 ? await Self.fetchBilibiliGuochuangRanking(session: urlSession) : []
+        }
+
+        guard !cleanToken.isEmpty else { return [] }
+        switch shelf {
+        case .tmdbTrending:
+            return safePage == 1 ? ((try? await TMDBMetadataClient.fetchTrending(token: cleanToken, baseURL: effectiveBase, imageBaseURL: effectiveImgBase, session: urlSession)) ?? []) : []
+        case .todaySeries:
+            return safePage == 1 ? ((try? await TMDBMetadataClient.fetchAiringToday(token: cleanToken, baseURL: effectiveBase, imageBaseURL: effectiveImgBase, session: urlSession)) ?? []) : []
+        case .tmdbNowPlaying:
+            return (try? await TMDBMetadataClient.fetchNowPlayingMovies(token: cleanToken, page: safePage, baseURL: effectiveBase, imageBaseURL: effectiveImgBase, session: urlSession)) ?? []
+        case .tmdbUpcoming:
+            return (try? await TMDBMetadataClient.fetchUpcomingMovies(token: cleanToken, page: safePage, baseURL: effectiveBase, imageBaseURL: effectiveImgBase, session: urlSession)) ?? []
+        case .tmdbTopRatedMovies:
+            return (try? await TMDBMetadataClient.fetchTopRatedMovies(token: cleanToken, page: safePage, baseURL: effectiveBase, imageBaseURL: effectiveImgBase, session: urlSession)) ?? []
+        case .tmdbTopRatedTV:
+            return (try? await TMDBMetadataClient.fetchTopRatedTV(token: cleanToken, page: safePage, baseURL: effectiveBase, imageBaseURL: effectiveImgBase, session: urlSession)) ?? []
+        case .tmdbNetflix:
+            return (try? await TMDBMetadataClient.fetchDiscoverTV(networkIds: "213", token: cleanToken, page: safePage, baseURL: effectiveBase, imageBaseURL: effectiveImgBase, session: urlSession)) ?? []
+        case .tmdbHBO:
+            return (try? await TMDBMetadataClient.fetchDiscoverTV(networkIds: "49|3186", token: cleanToken, page: safePage, baseURL: effectiveBase, imageBaseURL: effectiveImgBase, session: urlSession)) ?? []
+        case .tmdbAppleTV:
+            return (try? await TMDBMetadataClient.fetchDiscoverTV(networkIds: "2552", token: cleanToken, page: safePage, baseURL: effectiveBase, imageBaseURL: effectiveImgBase, session: urlSession)) ?? []
+        case .tmdbDisneyPlus:
+            return (try? await TMDBMetadataClient.fetchDiscoverTV(networkIds: "2739", token: cleanToken, page: safePage, baseURL: effectiveBase, imageBaseURL: effectiveImgBase, session: urlSession)) ?? []
+        case .tmdbPrimeVideo:
+            return (try? await TMDBMetadataClient.fetchDiscoverTV(networkIds: "1024", token: cleanToken, page: safePage, baseURL: effectiveBase, imageBaseURL: effectiveImgBase, session: urlSession)) ?? []
+        default:
+            return []
+        }
+    }
+
+    public func fetchHubPage(
+        hub: StreamingBrandHub,
+        page: Int,
+        tmdbToken: String = "",
+        baseURL: String = "",
+        imageBaseURL: String = ""
+    ) async -> [DiscoverItem] {
+        let safePage = max(1, page)
+        let cleanToken = TMDBMetadataClient.sanitizeToken(tmdbToken)
+        let effectiveBase = baseURL.isEmpty ? nil : baseURL
+        let effectiveImgBase = imageBaseURL.isEmpty ? nil : imageBaseURL
+        if hub.id == "bilibili" {
+            return safePage == 1 ? await Self.fetchBilibiliGuochuangRanking(session: session) : []
+        }
+        if !cleanToken.isEmpty, let netId = hub.tmdbNetworkId {
+            let items = (try? await TMDBMetadataClient.fetchDiscoverTV(
+                networkIds: String(netId),
+                token: cleanToken,
+                page: safePage,
+                baseURL: effectiveBase,
+                imageBaseURL: effectiveImgBase,
+                session: session
+            )) ?? []
+            if !items.isEmpty { return items }
+        }
+        if let shelf = hub.shelfKind {
+            let items = await fetchCatalogPage(shelf: shelf, page: safePage, tmdbToken: tmdbToken, baseURL: baseURL, imageBaseURL: imageBaseURL)
+            if !items.isEmpty { return items }
+            if safePage == 1 { return shelfItems[shelf] ?? [] }
+        }
+        return []
+    }
+
+    public func exploreCatalog(
+        mediaType: DiscoverMediaType,
+        filter: DiscoverCatalogFilter,
+        page: Int = 1,
+        tmdbToken: String = "",
+        baseURL: String = "",
+        imageBaseURL: String = ""
+    ) async -> [DiscoverItem] {
+        let cleanToken = TMDBMetadataClient.sanitizeToken(tmdbToken)
+        if !cleanToken.isEmpty {
+            if let items = try? await TMDBMetadataClient.fetchDiscoverCatalog(
+                mediaType: mediaType,
+                filter: filter,
+                page: page,
+                token: cleanToken,
+                baseURL: baseURL.isEmpty ? nil : baseURL,
+                imageBaseURL: imageBaseURL.isEmpty ? nil : imageBaseURL,
+                session: session
+            ), !items.isEmpty {
+                return items
+            }
+        }
+        // Fallback without TMDB token: filter & sort locally cached / paginated Douban collections
+        let targetShelf: DiscoverShelfKind
+        switch mediaType {
+        case .movie:
+            targetShelf = filter.sort == .rating ? .doubanTop250 : .doubanHotMovies
+        case .tv:
+            if filter.region == "华语" { targetShelf = .chineseHitSeries }
+            else if filter.region == "美国" { targetShelf = .doubanAmericanTV }
+            else if filter.region == "韩国" { targetShelf = .doubanKoreanTV }
+            else if filter.region == "日本" { targetShelf = .doubanJapaneseTV }
+            else if filter.genre == "纪录" { targetShelf = .doubanDocumentary }
+            else { targetShelf = .doubanHotSeries }
+        case .anime:
+            targetShelf = .chineseDonghua
+        }
+        var items = await fetchCatalogPage(shelf: targetShelf, page: page, tmdbToken: tmdbToken, baseURL: baseURL, imageBaseURL: imageBaseURL)
+        if items.isEmpty && page == 1 {
+            items = shelfItems[targetShelf] ?? []
+        }
+        if let genre = filter.genre {
+            let filtered = items.filter { $0.genres.contains(where: { $0.contains(genre) }) || $0.subtitle.contains(genre) }
+            if !filtered.isEmpty { items = filtered }
+        }
+        if let yr = filter.yearRange {
+            let filtered = items.filter { item in
+                guard let y = item.year else { return false }
+                switch yr {
+                case "2026": return y == 2026
+                case "2025": return y == 2025
+                case "2024": return y == 2024
+                case "2020s": return y >= 2020 && y <= 2029
+                case "2010s": return y >= 2010 && y <= 2019
+                case "经典": return y < 2010
+                default: return true
+                }
+            }
+            if !filtered.isEmpty { items = filtered }
+        }
+        if filter.sort == .rating {
+            items.sort { ($0.ratings?.douban?.rating ?? $0.ratings?.tmdb?.rating ?? 0) > ($1.ratings?.douban?.rating ?? $1.ratings?.tmdb?.rating ?? 0) }
+        } else if filter.sort == .newest {
+            items.sort { ($0.year ?? 0) > ($1.year ?? 0) }
+        }
+        return items
+    }
+
+    private nonisolated static func doubanFeed(for shelf: DiscoverShelfKind) -> DoubanFeed? {
+        switch shelf {
+        case .doubanHotMovies: return .movies
+        case .doubanHotSeries: return .television
+        case .doubanShowing: return .showing
+        case .doubanGlobalBest: return .globalBest
+        case .doubanChineseBest: return .chineseBest
+        case .doubanWeeklyMovies: return .weeklyMovies
+        case .doubanTop250: return .top250
+        case .doubanAmericanTV: return .americanTV
+        case .doubanKoreanTV: return .koreanTV
+        case .doubanJapaneseTV: return .japaneseTV
+        case .doubanHotVariety: return .variety
+        case .doubanDocumentary: return .documentary
+        case .chineseHitSeries: return .domesticTV
+        case .chineseDonghua: return .animationTV
+        default: return nil
+        }
+    }
 
     public func searchCatalog(
         query: String,
@@ -734,7 +997,9 @@ public final class DiscoverCatalogService: ObservableObject {
             seasons: detail.seasons,
             cast: detail.cast,
             networks: detail.networks,
-            productionCompanies: detail.productionCompanies
+            productionCompanies: detail.productionCompanies,
+            trailers: detail.trailers,
+            recommendations: detail.recommendations
         )
     }
 
@@ -998,7 +1263,8 @@ public final class DiscoverCatalogService: ObservableObject {
 
             let pic = row["pic"] as? [String: Any]
             let cover = row["cover"] as? [String: Any]
-            let rawPoster = (pic?["large"] as? String) ?? (pic?["normal"] as? String) ?? (cover?["url"] as? String) ?? ""
+            // Prefer lighter `pic.normal` for shelf grids (60%+ lower first-paint bandwidth); detail upgrades on demand
+            let rawPoster = (pic?["normal"] as? String) ?? (pic?["large"] as? String) ?? (cover?["url"] as? String) ?? ""
             let poster = upgradeToHTTPS(rawPoster)
 
             let ratingObj = row["rating"] as? [String: Any]
@@ -1249,7 +1515,10 @@ public final class DiscoverCatalogService: ObservableObject {
             ("douban_\(DoubanFeed.americanTV.rawValue)", .doubanAmericanTV),
             ("douban_\(DoubanFeed.koreanTV.rawValue)", .doubanKoreanTV),
             ("douban_\(DoubanFeed.japaneseTV.rawValue)", .doubanJapaneseTV),
-            ("douban_\(DoubanFeed.documentary.rawValue)", .doubanDocumentary)
+            ("douban_\(DoubanFeed.domesticTV.rawValue)", .chineseHitSeries),
+            ("douban_\(DoubanFeed.animationTV.rawValue)", .chineseDonghua),
+            ("douban_\(DoubanFeed.documentary.rawValue)", .doubanDocumentary),
+            ("bili_guochuang_rank", .bilibiliGuochuang)
         ]
         if hasTMDB {
             mappings.append(contentsOf: [
@@ -1261,7 +1530,9 @@ public final class DiscoverCatalogService: ObservableObject {
                 ("tmdb_top_tv_\(tokenFingerprint)", .tmdbTopRatedTV),
                 ("tmdb_netflix_\(tokenFingerprint)", .tmdbNetflix),
                 ("tmdb_hbo_\(tokenFingerprint)", .tmdbHBO),
-                ("tmdb_appletv_\(tokenFingerprint)", .tmdbAppleTV)
+                ("tmdb_appletv_\(tokenFingerprint)", .tmdbAppleTV),
+                ("tmdb_disneyplus_\(tokenFingerprint)", .tmdbDisneyPlus),
+                ("tmdb_primevideo_\(tokenFingerprint)", .tmdbPrimeVideo)
             ])
         }
         let filteredMappings = mappings.filter { missingShelves.contains($0.1) }

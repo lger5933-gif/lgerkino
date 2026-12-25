@@ -296,7 +296,8 @@ struct MusicLibraryView: View {
                                     }
                                     .padding(.top, 4)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(KinoPressButtonStyle(scale: 0.96))
+                                .kinoStaggeredReveal(index: idx)
                             }
                         }
                         .padding(.horizontal, 24)
@@ -590,19 +591,37 @@ struct MusicPlaylistDetailView: View {
                             Text(isUnifiedFavorites ? "\(tracks.count) 首 · 统一红心歌单" : "\(max(playlist.displayCount, tracks.count)) 首")
                                 .font(.system(size: 13))
                                 .foregroundStyle(palette.textSecondary)
-                            Button {
-                                guard !tracks.isEmpty else { return }
-                                coordinator.play(tracks: tracks, startingAt: 0)
-                                onPlayAndReturn()
-                            } label: {
-                                Text("全部播放")
-                                    .font(.system(size: 13.5, weight: .semibold))
-                                    .foregroundStyle(palette.canvas)
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 8)
-                                    .background(palette.inkStroke, in: Capsule())
+                            HStack(spacing: 10) {
+                                Button {
+                                    guard !tracks.isEmpty else { return }
+                                    KinoHaptics.shared.tap()
+                                    coordinator.play(tracks: tracks, startingAt: 0)
+                                    onPlayAndReturn()
+                                } label: {
+                                    Text("全部播放")
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundStyle(palette.canvas)
+                                        .padding(.horizontal, 16)
+                                        .padding(.vertical, 8)
+                                        .background(palette.inkStroke, in: Capsule())
+                                }
+                                .buttonStyle(KinoPressButtonStyle(scale: 0.96))
+
+                                Button {
+                                    guard !tracks.isEmpty else { return }
+                                    KinoHaptics.shared.tap()
+                                    coordinator.play(tracks: tracks.shuffled(), startingAt: 0)
+                                    onPlayAndReturn()
+                                } label: {
+                                    Label("随机", systemImage: "shuffle")
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(palette.textPrimary)
+                                        .padding(.horizontal, 13)
+                                        .padding(.vertical, 8)
+                                        .background(palette.tile, in: Capsule())
+                                }
+                                .buttonStyle(KinoPressButtonStyle(scale: 0.96))
                             }
-                            .buttonStyle(.plain)
                             .padding(.top, 2)
                         }
                         Spacer(minLength: 0)
@@ -614,12 +633,20 @@ struct MusicPlaylistDetailView: View {
                         .padding(.horizontal, 24)
 
                     if isLoading && tracks.isEmpty {
-                        HStack {
-                            Spacer()
-                            ProgressView().tint(palette.textSecondary)
-                            Spacer()
+                        VStack(spacing: 14) {
+                            ForEach(0..<6, id: \.self) { _ in
+                                HStack(spacing: 12) {
+                                    KinoSkeletonBlock(cornerRadius: 6).frame(width: 42, height: 42)
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        KinoSkeletonBlock(cornerRadius: 4).frame(width: 170, height: 13)
+                                        KinoSkeletonBlock(cornerRadius: 4).frame(width: 110, height: 10)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 24)
+                            }
                         }
-                        .padding(.top, 40)
+                        .padding(.top, 20)
                     } else if tracks.isEmpty {
                         Text(isUnifiedFavorites ? "点击播放页红心即可收藏任意音源曲目到这里，不影响网易云歌单" : "歌单暂无曲目")
                             .font(.system(size: 14))

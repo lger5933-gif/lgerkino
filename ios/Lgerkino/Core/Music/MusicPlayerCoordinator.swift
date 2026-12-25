@@ -920,12 +920,27 @@ public final class MusicPlayerCoordinator: ObservableObject {
         prewarmTask?.cancel()
         prewarmTask = nil
         store.cancelBackgroundAutoCache()
+        let runtimeRef = pluginRuntime
+        Task.detached(priority: .utility) {
+            await runtimeRef.cancelObsoleteTransfers()
+        }
 
         if stopPlayer {
             teardownObservers()
             player?.pause()
+            teardownCurrentItem(player?.currentItem)
             player?.replaceCurrentItem(with: nil)
             currentResolution = nil
+        }
+    }
+
+    /// Explicitly cancels pending seeks, detaches MTAudioProcessingTap, and closes underlying CoreMedia HTTP Range sockets.
+    private func teardownCurrentItem(_ item: AVPlayerItem?) {
+        guard let item else { return }
+        item.cancelPendingSeeks()
+        item.audioMix = nil
+        if let urlAsset = item.asset as? AVURLAsset {
+            urlAsset.cancelLoading()
         }
     }
 
@@ -957,10 +972,17 @@ public final class MusicPlayerCoordinator: ObservableObject {
         }
 
         refreshNowPlayingArtwork(for: track, generation: gen)
-        enrichHDArtworkIfNeeded(for: track, generation: gen)
         updateNowPlayingInfo()
-        prewarmAdjacentArtwork()
         loadLyrics(for: track, matchedNeteaseID: nil, matchedTrack: nil, generation: gen)
+
+        // Delay non-critical HD cover enrichment & adjacent artwork prewarm by 2.0s so rapid skipping incurs zero wasted requests.
+        prewarmTask?.cancel()
+        prewarmTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, let self, self.playGeneration == gen, self.currentTrack?.id == track.id else { return }
+            self.enrichHDArtworkIfNeeded(for: track, generation: gen)
+            self.prewarmAdjacentArtwork()
+        }
 
         store.recordHistory(track)
         persistSnapshot()
@@ -1313,10 +1335,17 @@ public final class MusicPlayerCoordinator: ObservableObject {
         syncUpcomingIndices()
         clearNowPlayingForTrackSwitch(track)
         refreshNowPlayingArtwork(for: track, generation: gen)
-        enrichHDArtworkIfNeeded(for: track, generation: gen)
         updateNowPlayingInfo()
-        prewarmAdjacentArtwork()
         loadLyrics(for: track, matchedNeteaseID: nil, matchedTrack: nil, generation: gen)
+
+        // Delay non-critical HD cover enrichment & adjacent artwork prewarm by 2.0s so rapid skipping incurs zero wasted requests.
+        prewarmTask?.cancel()
+        prewarmTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, let self, self.playGeneration == gen, self.currentTrack?.id == track.id else { return }
+            self.enrichHDArtworkIfNeeded(for: track, generation: gen)
+            self.prewarmAdjacentArtwork()
+        }
 
         store.recordHistory(track)
         persistSnapshot()
@@ -1399,8 +1428,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
     }
 
     private func makePlayerItem(url: URL, headers: [String: String], bufferDuration: TimeInterval) -> AVPlayerItem {
-        // Enable precise duration & timing so VBR MP3 / FLAC HTTP seeks land on the exact lyric timestamp.
-        var options: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: true]
+        // Only enable precise duration scanning on local files; remote HTTP FLAC/MP3 streams start faster
+        // over a single byte-0 Range connection without multi-connection tail scanning.
+        var options: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: url.isFileURL]
         if !url.isFileURL && !headers.isEmpty {
             options["AVURLAssetHTTPHeaderFieldsKey"] = headers
         }
@@ -1417,6 +1447,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         let item = makePlayerItem(url: url, headers: headers, bufferDuration: 2.0)
 
         if let existing = player {
+            teardownCurrentItem(existing.currentItem)
             existing.volume = 1.0
             existing.replaceCurrentItem(with: item)
         } else {
@@ -1652,6 +1683,11 @@ public final class MusicPlayerCoordinator: ObservableObject {
                     incomingPlayer?.volume = inGain
                 }
                 outgoingPlayer?.pause()
+                if let outItem = outgoingPlayer?.currentItem {
+                    outItem.cancelPendingSeeks()
+                    outItem.audioMix = nil
+                    (outItem.asset as? AVURLAsset)?.cancelLoading()
+                }
                 outgoingPlayer?.replaceCurrentItem(with: nil)
                 incomingPlayer?.volume = 1.0
                 if let self, !Task.isCancelled {
@@ -1683,6 +1719,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         crossfadeTask = nil
         if let fading = fadingOutPlayer {
             fading.pause()
+            teardownCurrentItem(fading.currentItem)
             fading.replaceCurrentItem(with: nil)
             fadingOutPlayer = nil
         }
@@ -2263,7 +2300,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
             let supportedKeys = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
             let themeIsDark = animatedArtworkThemeIsDark
             let urlTag = String((track.artworkURL ?? "").hashValue & 0x7FFF_FFFF, radix: 16)
-            let baseID = "lgerkino-anim-v3-\(track.id)-\(urlTag)-\(themeIsDark ? "dark" : "paper")"
+            let baseID = "lgerkino-anim-v4-\(track.id)-\(urlTag)-\(themeIsDark ? "dark" : "paper")"
             let cacheKey = "\(track.id)|\(track.artworkURL ?? "")"
 
             if supportedKeys.contains(MPNowPlayingInfoProperty1x1AnimatedArtwork) {
@@ -2352,9 +2389,14 @@ public final class MusicPlayerCoordinator: ObservableObject {
             updateNowPlayingInfo()
             if #available(iOS 26.0, *) {
                 artworkTask = Task(priority: .utility) { [weak self] in
+                    // Wait 2.0s for track skip stabilization before starting H.264 Lock Screen MP4 synthesis.
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    guard !Task.isCancelled, let self else { return }
+                    let stillSame = await MainActor.run { self.playGeneration == gen && self.currentTrack?.id == targetTrackID }
+                    guard stillSame else { return }
                     await MusicAnimatedArtworkGenerator.shared.prewarmAndWait(source: mem, cacheKey: cacheKey, isDark: themeIsDark)
                     await MainActor.run {
-                        guard let self, !Task.isCancelled, self.playGeneration == gen, self.currentTrack?.id == targetTrackID else { return }
+                        guard !Task.isCancelled, self.playGeneration == gen, self.currentTrack?.id == targetTrackID else { return }
                         self.updateNowPlayingInfo()
                     }
                 }
@@ -2389,6 +2431,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
             self.artworkRevision &+= 1
             self.updateNowPlayingInfo()
             if #available(iOS 26.0, *) {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard !Task.isCancelled, self.playGeneration == gen, self.currentTrack?.id == targetTrackID else { return }
                 await MusicAnimatedArtworkGenerator.shared.prewarmAndWait(source: loaded, cacheKey: cacheKey, isDark: true)
                 guard !Task.isCancelled, self.playGeneration == gen, self.currentTrack?.id == targetTrackID else { return }
                 self.updateNowPlayingInfo()

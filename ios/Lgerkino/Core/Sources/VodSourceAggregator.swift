@@ -487,6 +487,9 @@ public final class VodSourceAggregator: ObservableObject {
         season: Int? = nil,
         allSites: [SiteConfig],
         excludedSourceIds: Set<String> = [],
+        totalBudgetSeconds: TimeInterval = 6.0,
+        perSiteTimeoutSeconds: TimeInterval = 3.5,
+        earlyStopMatchCount: Int = 8,
         onUpdate: @escaping @MainActor ([VodItem]) -> Void
     ) async -> [VodItem] {
         let candidates = SeasonTitles.searchCandidates(title: title, originalTitle: originalTitle, season: season)
@@ -511,6 +514,7 @@ public final class VodSourceAggregator: ObservableObject {
         let yearStr = year.map(String.init)
         var bySiteId: [String: VodItem] = [:]
         var order: [String] = []
+        let deadline = Date().addingTimeInterval(max(1.5, totalBudgetSeconds))
 
         await withTaskGroup(of: VodItem?.self) { group in
             let maxConcurrency = 5
@@ -527,13 +531,14 @@ public final class VodSourceAggregator: ObservableObject {
                         targetTitle: title,
                         originalTitle: originalTitle,
                         targetYear: yearStr,
-                        targetSeason: season
+                        targetSeason: season,
+                        perSiteTimeoutSeconds: perSiteTimeoutSeconds
                     )
                 }
             }
 
             while let matched = await group.next() {
-                if Task.isCancelled {
+                if Task.isCancelled || Date() >= deadline {
                     group.cancelAll()
                     break
                 }
@@ -541,8 +546,12 @@ public final class VodSourceAggregator: ObservableObject {
                     bySiteId[matched.siteId] = matched
                     order.append(matched.siteId)
                     onUpdate(order.compactMap { bySiteId[$0] })
+                    if order.count >= max(1, earlyStopMatchCount) {
+                        group.cancelAll()
+                        break
+                    }
                 }
-                if nextIdx < searchableSites.count {
+                if nextIdx < searchableSites.count && Date() < deadline {
                     let site = searchableSites[nextIdx]
                     nextIdx += 1
                     group.addTask {
@@ -553,7 +562,8 @@ public final class VodSourceAggregator: ObservableObject {
                             targetTitle: title,
                             originalTitle: originalTitle,
                             targetYear: yearStr,
-                            targetSeason: season
+                            targetSeason: season,
+                            perSiteTimeoutSeconds: perSiteTimeoutSeconds
                         )
                     }
                 }
@@ -562,6 +572,13 @@ public final class VodSourceAggregator: ObservableObject {
 
         let final = order.compactMap { bySiteId[$0] }
         if !normKey.isEmpty && !final.isEmpty {
+            if matchCache.count >= 96 {
+                let now = Date()
+                matchCache = matchCache.filter { $0.value.expiresAt > now }
+                if matchCache.count >= 96, let dropKey = matchCache.keys.first {
+                    matchCache.removeValue(forKey: dropKey)
+                }
+            }
             matchCache[normKey] = CachedMatches(items: final, expiresAt: Date().addingTimeInterval(cacheTTL))
         }
         return final
@@ -574,12 +591,13 @@ public final class VodSourceAggregator: ObservableObject {
         targetTitle: String,
         originalTitle: String?,
         targetYear: String?,
-        targetSeason: Int?
+        targetSeason: Int?,
+        perSiteTimeoutSeconds: TimeInterval = 3.5
     ) async -> VodItem? {
         for kw in keywords.prefix(2) {
             if Task.isCancelled { return nil }
             do {
-                let hits = try await SearchQueryHelpers.withTimeout(seconds: 6.5) {
+                let hits = try await SearchQueryHelpers.withTimeout(seconds: perSiteTimeoutSeconds) {
                     try await client.search(site: site, keyword: kw, page: 1)
                 }
                 let scored = hits.compactMap { cand -> (VodItem, Int)? in

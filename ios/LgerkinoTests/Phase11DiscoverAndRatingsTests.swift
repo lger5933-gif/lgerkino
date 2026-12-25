@@ -331,4 +331,68 @@ final class Phase11DiscoverAndRatingsTests: XCTestCase {
         )
         XCTAssertEqual(selected.map(\.id), ["valid-site"])
     }
+
+    func testTMDBDetailsFiltersSVGLogoAndDecodesTrailersAndRecommendations() throws {
+        let json = """
+        {
+          "id": 157336,
+          "title": "星际穿越",
+          "original_title": "Interstellar",
+          "release_date": "2014-11-05",
+          "overview": "穿越虫洞寻找人类新家园。",
+          "vote_average": 8.4,
+          "vote_count": 35000,
+          "images": {
+            "logos": [
+              { "iso_639_1": "zh", "file_path": "/bad_vector.svg", "vote_average": 9.9, "width": 1200 },
+              { "iso_639_1": "zh", "file_path": "/good_logo.png", "vote_average": 7.5, "width": 800 }
+            ]
+          },
+          "videos": {
+            "results": [
+              { "id": "v1", "key": "zSWdZVtXT7E", "name": "Official Trailer", "site": "YouTube", "type": "Trailer", "official": true }
+            ]
+          },
+          "recommendations": {
+            "results": [
+              { "id": 27205, "title": "盗梦空间", "release_date": "2010-07-16", "poster_path": "/inc.jpg", "vote_average": 8.3, "vote_count": 30000 }
+            ]
+          }
+        }
+        """
+        let meta = try TMDBMetadataClient.decodeTMDBDetails(data: Data(json.utf8), mediaType: .movie)
+        XCTAssertTrue(meta.logoURL?.hasSuffix("/good_logo.png") == true, "Must skip .svg logos and choose .png")
+        XCTAssertEqual(meta.trailers.count, 1)
+        XCTAssertEqual(meta.trailers.first?.key, "zSWdZVtXT7E")
+        XCTAssertEqual(meta.recommendations.count, 1)
+        XCTAssertEqual(meta.recommendations.first?.title, "盗梦空间")
+        XCTAssertEqual(StreamingBrandHub.allHubs.count, 9)
+    }
+
+    @MainActor
+    func testDiscoverWatchlistPersistenceRoundTrip() {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lgerkino-watchlist-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = LocalStore(storageDirectory: tmpDir)
+        let item = DiscoverItem(
+            id: "tmdb:movie:157336",
+            sourceKind: .tmdb,
+            mediaType: .movie,
+            title: "星际穿越",
+            year: 2014,
+            posterURL: "https://image.tmdb.org/t/p/w500/p.jpg",
+            tmdbId: 157336
+        )
+        XCTAssertTrue(store.toggleDiscoverWatchlist(item))
+        XCTAssertTrue(store.isInDiscoverWatchlist(id: item.id))
+
+        let reloaded = LocalStore(storageDirectory: tmpDir)
+        XCTAssertEqual(reloaded.discoverWatchlist.count, 1)
+        XCTAssertEqual(reloaded.discoverWatchlist.first?.title, "星际穿越")
+
+        XCTAssertFalse(reloaded.toggleDiscoverWatchlist(item))
+        XCTAssertTrue(reloaded.discoverWatchlist.isEmpty)
+    }
 }

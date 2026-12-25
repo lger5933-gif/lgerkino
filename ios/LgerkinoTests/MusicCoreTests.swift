@@ -592,4 +592,31 @@ final class MusicCoreTests: XCTestCase {
         XCTAssertEqual(resolved?.url.absoluteString, "https://example.com/lx/98765_flac.flac")
         XCTAssertEqual(resolved?.qualityLabel, "FLAC")
     }
+
+    @MainActor
+    func testRapid15xTrackSkipKeepsGenerationMonotonicAndNonBlocking() async {
+        let store = MusicStore(baseDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("lgerkino-rapid-skip-\(UUID().uuidString)", isDirectory: true))
+        let coordinator = MusicPlayerCoordinator(keychain: KeychainStore(service: "com.lgerkino.test.rapid.\(UUID().uuidString)"), store: store)
+        let tracks = (0..<20).map { idx in
+            MusicTrack(
+                sourceKind: .netease,
+                sourceID: "rapid-\(idx)",
+                title: "Song \(idx)",
+                artists: ["Singer \(idx)"],
+                duration: 210
+            )
+        }
+        coordinator.play(tracks: tracks, startingAt: 0)
+        var prevGen = coordinator.playGeneration
+        for step in 1...15 {
+            coordinator.nextTrack(userInitiated: true)
+            let curGen = coordinator.playGeneration
+            XCTAssertGreaterThan(curGen, prevGen, "Generation must strictly increase on skip \(step)")
+            prevGen = curGen
+        }
+        XCTAssertEqual(coordinator.currentIndex, 15)
+        XCTAssertEqual(coordinator.currentTrack?.id, tracks[15].id)
+        await coordinator.pluginRuntime.cancelObsoleteTransfers()
+        coordinator.pause()
+    }
 }

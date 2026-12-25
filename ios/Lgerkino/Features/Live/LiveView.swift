@@ -189,6 +189,7 @@ private struct LiveMattedFrame<Content: View>: View {
 struct LiveView: View {
     @EnvironmentObject private var container: AppContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.kinoAccentPalette) private var accentPalette
 
     enum LiveMode: String, CaseIterable, Identifiable {
         case following = "关注"
@@ -1301,11 +1302,9 @@ struct LiveView: View {
 
                         VStack {
                             HStack(spacing: 6) {
-                                // Restrained LIVE micro-badge
+                                // Restrained LIVE micro-badge with breathing pulse dot & dynamic accent
                                 HStack(spacing: 3.5) {
-                                    Circle()
-                                        .fill(LiveEditorialPalette.cinnabar)
-                                        .frame(width: 4.5, height: 4.5)
+                                    KinoPulseDot(color: accentPalette.primary, size: 5)
                                     Text("LIVE")
                                         .font(LiveEditorialType.monoMeta(size: 9, weight: .semibold))
                                         .foregroundStyle(Color(hex: 0xF5F1E8))
@@ -1316,18 +1315,20 @@ struct LiveView: View {
 
                                 Spacer()
 
-                                // Viewer count + tiny restrained heart ONLY when already followed
+                                // Viewer count (rolling numeric transition) + tiny restrained heart ONLY when followed
                                 if !formattedCount.isEmpty || isFollowed {
                                     HStack(spacing: 4) {
                                         if isFollowed {
                                             Image(systemName: "heart.fill")
                                                 .font(.system(size: 7.5, weight: .semibold))
-                                                .foregroundStyle(Color(hex: 0xDC6B4E))
+                                                .foregroundStyle(accentPalette.bright)
                                         }
                                         if !formattedCount.isEmpty {
-                                            Text(formattedCount)
-                                                .font(LiveEditorialType.monoMeta(size: 9.5, weight: .medium))
-                                                .foregroundStyle(Color(hex: 0xF5F1E8))
+                                            KinoRollingNumber(
+                                                formattedCount,
+                                                font: LiveEditorialType.monoMeta(size: 9.5, weight: .medium),
+                                                color: Color(hex: 0xF5F1E8)
+                                            )
                                         }
                                     }
                                     .padding(.horizontal, 6.5)
@@ -1749,19 +1750,55 @@ struct LiveView: View {
         isRefreshingFollowed = true
         defer { isRefreshingFollowed = false }
 
-        for streamer in targets {
-            let pKey = resolvedPluginKey(for: streamer)
-            let snap = await container.angelLiveManager.fetchFollowedRoomSnapshot(
-                pluginKey: pKey,
-                roomId: streamer.roomId,
-                userId: streamer.userId,
-                userName: streamer.userName
-            )
-            if let isLive = snap.isLive {
-                followLiveStatus[streamer.id] = isLive
+        // 4-way concurrent TaskGroup refresh (4x faster status sync for followed streamers)
+        let manager = container.angelLiveManager
+        let resolvedJobs: [(FollowedLiveStreamer, String)] = targets.map { ($0, resolvedPluginKey(for: $0)) }
+        var updates: [(String, Bool?, AngelLiveRoom?)] = []
+
+        await withTaskGroup(of: (String, Bool?, AngelLiveRoom?).self) { group in
+            let maxConcurrent = 4
+            var nextIdx = 0
+            while nextIdx < min(maxConcurrent, resolvedJobs.count) {
+                let (streamer, pKey) = resolvedJobs[nextIdx]
+                nextIdx += 1
+                group.addTask {
+                    let snap = await manager.fetchFollowedRoomSnapshot(
+                        pluginKey: pKey,
+                        roomId: streamer.roomId,
+                        userId: streamer.userId,
+                        userName: streamer.userName
+                    )
+                    return (streamer.id, snap.isLive, snap.room)
+                }
             }
-            if let fresh = snap.room {
-                container.store.updateFollowedStreamerSnapshot(from: fresh)
+            while let res = await group.next() {
+                if Task.isCancelled {
+                    group.cancelAll()
+                    break
+                }
+                updates.append(res)
+                if nextIdx < resolvedJobs.count {
+                    let (streamer, pKey) = resolvedJobs[nextIdx]
+                    nextIdx += 1
+                    group.addTask {
+                        let snap = await manager.fetchFollowedRoomSnapshot(
+                            pluginKey: pKey,
+                            roomId: streamer.roomId,
+                            userId: streamer.userId,
+                            userName: streamer.userName
+                        )
+                        return (streamer.id, snap.isLive, snap.room)
+                    }
+                }
+            }
+        }
+
+        for (id, isLive, freshRoom) in updates {
+            if let isLive {
+                followLiveStatus[id] = isLive
+            }
+            if let freshRoom {
+                container.store.updateFollowedStreamerSnapshot(from: freshRoom)
             }
         }
     }

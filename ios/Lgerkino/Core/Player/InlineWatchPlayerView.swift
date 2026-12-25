@@ -21,6 +21,7 @@ public final class InlineWatchSession: ObservableObject {
 
     private var timeObserverToken: Any?
     private var statusObservation: NSKeyValueObservation?
+    private var timeControlObservation: NSKeyValueObservation?
     private var activeURL: URL?
 
     public init() {}
@@ -47,12 +48,31 @@ public final class InlineWatchSession: ObservableObject {
         }
         let asset = AVURLAsset(url: url, options: options)
         let item = AVPlayerItem(asset: asset)
+        item.preferredForwardBufferDuration = 15.0
         let avPlayer = AVPlayer(playerItem: item)
         avPlayer.automaticallyWaitsToMinimizeStalling = true
 
-        statusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+        timeControlObservation = avPlayer.observe(\.timeControlStatus, options: [.new]) { [weak self, weak avPlayer] _, _ in
+            Task { @MainActor [weak self, weak avPlayer] in
+                guard let self, let avPlayer, self.player === avPlayer else { return }
+                switch avPlayer.timeControlStatus {
+                case .waitingToPlayAtSpecifiedRate:
+                    self.isBuffering = true
+                case .playing:
+                    self.isBuffering = false
+                    self.isPlaying = true
+                case .paused:
+                    self.isBuffering = false
+                    self.isPlaying = false
+                @unknown default:
+                    break
+                }
+            }
+        }
+
+        statusObservation = item.observe(\.status, options: [.new]) { [weak self, weak avPlayer] observed, _ in
+            Task { @MainActor [weak self, weak avPlayer] in
+                guard let self, let avPlayer, self.player === avPlayer else { return }
                 switch observed.status {
                 case .readyToPlay:
                     self.isBuffering = false
@@ -62,6 +82,7 @@ public final class InlineWatchSession: ObservableObject {
                         let target = CMTime(seconds: startPosition, preferredTimescale: 600)
                         await avPlayer.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
                     }
+                    guard self.player === avPlayer else { return }
                     if autoPlay {
                         avPlayer.rate = self.playbackRate
                         self.isPlaying = true
@@ -77,9 +98,9 @@ public final class InlineWatchSession: ObservableObject {
         }
 
         let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
-        timeObserverToken = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] cmTime in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+        timeObserverToken = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self, weak avPlayer] cmTime in
+            Task { @MainActor [weak self, weak avPlayer] in
+                guard let self, let avPlayer, self.player === avPlayer else { return }
                 let sec = cmTime.seconds
                 if sec.isFinite && sec >= 0 { self.currentTime = sec }
                 if let dur = avPlayer.currentItem?.duration.seconds, dur.isFinite, dur > 0 {
@@ -107,8 +128,9 @@ public final class InlineWatchSession: ObservableObject {
     }
 
     public func seek(to seconds: TimeInterval) {
-        let clamped = max(0, min(seconds, max(duration, seconds)))
+        let clamped = duration > 0 ? max(0, min(seconds, duration)) : max(0, seconds)
         let target = CMTime(seconds: clamped, preferredTimescale: 600)
+        player?.currentItem?.cancelPendingSeeks()
         player?.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
         currentTime = clamped
     }
@@ -136,7 +158,14 @@ public final class InlineWatchSession: ObservableObject {
         timeObserverToken = nil
         statusObservation?.invalidate()
         statusObservation = nil
+        timeControlObservation?.invalidate()
+        timeControlObservation = nil
+        if let item = player?.currentItem {
+            item.cancelPendingSeeks()
+            (item.asset as? AVURLAsset)?.cancelLoading()
+        }
         player?.pause()
+        player?.replaceCurrentItem(with: nil)
         player = nil
         isPlaying = false
         isBuffering = false

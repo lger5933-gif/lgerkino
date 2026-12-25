@@ -218,6 +218,113 @@ public enum TMDBMetadataClient {
         return try decodeTMDBList(data: data, defaultMediaType: .tv, imageBaseURL: imageBaseURL)
     }
 
+    public static func fetchDiscoverCatalog(
+        mediaType: DiscoverMediaType,
+        filter: DiscoverCatalogFilter,
+        page: Int = 1,
+        token: String,
+        baseURL: String? = nil,
+        imageBaseURL: String? = nil,
+        session: URLSession = .shared
+    ) async throws -> [DiscoverItem] {
+        let isMovie = (mediaType == .movie)
+        let path = isMovie ? "/discover/movie" : "/discover/tv"
+        var query: [URLQueryItem] = [
+            URLQueryItem(name: "language", value: "zh-CN"),
+            URLQueryItem(name: "sort_by", value: isMovie ? filter.sort.tmdbSortBy : filter.sort.tmdbTVSortBy),
+            URLQueryItem(name: "page", value: String(max(1, page)))
+        ]
+        if filter.sort == .rating {
+            query.append(URLQueryItem(name: "vote_count.gte", value: "80"))
+        } else {
+            query.append(URLQueryItem(name: "vote_count.gte", value: "10"))
+        }
+
+        var genreIds: [String] = []
+        if mediaType == .anime {
+            genreIds.append("16")
+        }
+        if let genreName = filter.genre,
+           let matched = DiscoverCatalogFilter.availableGenres.first(where: { $0.title == genreName }) {
+            let gid = String(isMovie ? matched.movieId : matched.tvId)
+            if !genreIds.contains(gid) { genreIds.append(gid) }
+        }
+        if !genreIds.isEmpty {
+            query.append(URLQueryItem(name: "with_genres", value: genreIds.joined(separator: ",")))
+        }
+
+        if let regionName = filter.region,
+           let matched = DiscoverCatalogFilter.availableRegions.first(where: { $0.title == regionName }) {
+            query.append(URLQueryItem(name: "with_origin_country", value: matched.iso))
+        }
+
+        if let yr = filter.yearRange {
+            let dateKeyGte = isMovie ? "primary_release_date.gte" : "first_air_date.gte"
+            let dateKeyLte = isMovie ? "primary_release_date.lte" : "first_air_date.lte"
+            switch yr {
+            case "2026":
+                query.append(URLQueryItem(name: dateKeyGte, value: "2026-01-01"))
+                query.append(URLQueryItem(name: dateKeyLte, value: "2026-12-31"))
+            case "2025":
+                query.append(URLQueryItem(name: dateKeyGte, value: "2025-01-01"))
+                query.append(URLQueryItem(name: dateKeyLte, value: "2025-12-31"))
+            case "2024":
+                query.append(URLQueryItem(name: dateKeyGte, value: "2024-01-01"))
+                query.append(URLQueryItem(name: dateKeyLte, value: "2024-12-31"))
+            case "2020s":
+                query.append(URLQueryItem(name: dateKeyGte, value: "2020-01-01"))
+                query.append(URLQueryItem(name: dateKeyLte, value: "2029-12-31"))
+            case "2010s":
+                query.append(URLQueryItem(name: dateKeyGte, value: "2010-01-01"))
+                query.append(URLQueryItem(name: dateKeyLte, value: "2019-12-31"))
+            case "经典":
+                query.append(URLQueryItem(name: dateKeyLte, value: "2009-12-31"))
+            default:
+                break
+            }
+        }
+
+        let data = try await requestTMDB(
+            path: path,
+            query: query,
+            token: token,
+            baseURL: baseURL,
+            session: session
+        )
+        return try decodeTMDBList(data: data, defaultMediaType: mediaType, imageBaseURL: imageBaseURL)
+    }
+
+    public static func fetchPersonCredits(
+        personId: Int,
+        token: String,
+        baseURL: String? = nil,
+        imageBaseURL: String? = nil,
+        session: URLSession = .shared
+    ) async throws -> [DiscoverItem] {
+        let data = try await requestTMDB(
+            path: "/person/\(personId)/combined_credits",
+            query: [URLQueryItem(name: "language", value: "zh-CN")],
+            token: token,
+            baseURL: baseURL,
+            session: session
+        )
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return []
+        }
+        let castRows = (root["cast"] as? [[String: Any]]) ?? []
+        let crewRows = (root["crew"] as? [[String: Any]])?.filter { ($0["job"] as? String) == "Director" } ?? []
+        var merged = castRows + crewRows
+        merged.sort { lhs, rhs in
+            let lp = (lhs["popularity"] as? NSNumber)?.doubleValue ?? 0
+            let rp = (rhs["popularity"] as? NSNumber)?.doubleValue ?? 0
+            return lp > rp
+        }
+        let wrappedData = try JSONSerialization.data(withJSONObject: ["results": Array(merged.prefix(30))])
+        let decoded = try decodeTMDBList(data: wrappedData, defaultMediaType: nil, imageBaseURL: imageBaseURL)
+        var seen = Set<String>()
+        return decoded.filter { seen.insert($0.id).inserted }
+    }
+
     public static func fetchDiscoverTV(
         networkIds: String,
         token: String,
@@ -292,20 +399,16 @@ public enum TMDBMetadataClient {
     }
 
     public static func decodePreferredLogoURL(
-        data: Data,
+        from rawLogos: [[String: Any]],
         imageBaseURL: String? = nil
     ) -> String? {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let rawLogos = root["logos"] as? [[String: Any]],
-              !rawLogos.isEmpty else {
-            return nil
-        }
-        // Prefer PNG over SVG (ImageIO renders PNGs crisply on iOS without WebKit)
+        guard !rawLogos.isEmpty else { return nil }
+        // Strictly prefer PNG over SVG (ImageIO cannot decode `.svg` logos on iOS)
         let pngLogos = rawLogos.filter { row in
             guard let path = row["file_path"] as? String, !path.isEmpty else { return false }
             return !path.lowercased().hasSuffix(".svg")
         }
-        let pool = pngLogos.isEmpty ? rawLogos : pngLogos
+        guard !pngLogos.isEmpty else { return nil }
 
         func rankLogo(_ row: [String: Any]) -> (Int, Double, Int) {
             let lang = (row["iso_639_1"] as? String)?.lowercased() ?? ""
@@ -322,7 +425,7 @@ public enum TMDBMetadataClient {
             return (langRank, vote, width)
         }
 
-        let best = pool.max { lhs, rhs in
+        let best = pngLogos.max { lhs, rhs in
             let a = rankLogo(lhs)
             let b = rankLogo(rhs)
             if a.0 != b.0 { return a.0 < b.0 }
@@ -337,6 +440,17 @@ public enum TMDBMetadataClient {
             return nil
         }
         return resolved
+    }
+
+    public static func decodePreferredLogoURL(
+        data: Data,
+        imageBaseURL: String? = nil
+    ) -> String? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rawLogos = root["logos"] as? [[String: Any]] else {
+            return nil
+        }
+        return decodePreferredLogoURL(from: rawLogos, imageBaseURL: imageBaseURL)
     }
 
     public static func fetchDetails(
@@ -354,7 +468,7 @@ public enum TMDBMetadataClient {
             path: "/\(kind)/\(tmdbId)",
             query: [
                 URLQueryItem(name: "language", value: "zh-CN"),
-                URLQueryItem(name: "append_to_response", value: "credits,images,external_ids"),
+                URLQueryItem(name: "append_to_response", value: "credits,images,external_ids,videos,recommendations"),
                 URLQueryItem(name: "include_image_language", value: "zh,en,ja,null")
             ],
             token: token,
@@ -391,7 +505,9 @@ public enum TMDBMetadataClient {
                     seasons: meta.seasons,
                     cast: meta.cast,
                     networks: meta.networks,
-                    productionCompanies: meta.productionCompanies
+                    productionCompanies: meta.productionCompanies,
+                    trailers: meta.trailers,
+                    recommendations: meta.recommendations
                 )
             }
         }
@@ -728,7 +844,7 @@ public enum TMDBMetadataClient {
             let year = releaseDate.flatMap { Int($0.prefix(4)) }
             let overview = (row["overview"] as? String) ?? ""
             let poster = imageURL(path: row["poster_path"] as? String, size: "w500", imageBaseURL: imageBaseURL) ?? ""
-            let backdrop = imageURL(path: row["backdrop_path"] as? String, size: "w1280", imageBaseURL: imageBaseURL)
+            let backdrop = imageURL(path: row["backdrop_path"] as? String, size: "w780", imageBaseURL: imageBaseURL)
             let voteAvg = (row["vote_average"] as? NSNumber)?.doubleValue
             let voteCount = (row["vote_count"] as? NSNumber)?.intValue ?? 0
             let tmdbScore: DiscoverExternalRatings.Score? = (voteAvg ?? 0) > 0 && voteCount >= 5
@@ -790,14 +906,7 @@ public enum TMDBMetadataClient {
         var logoURL: String?
         if let images = root["images"] as? [String: Any],
            let logos = images["logos"] as? [[String: Any]] {
-            let preferred = logos.first(where: { ($0["iso_639_1"] as? String) == "zh" })
-                ?? logos.first(where: { ($0["iso_639_1"] as? String) == "en" })
-                ?? logos.first
-            logoURL = imageURL(
-                path: preferred?["file_path"] as? String,
-                size: "w500",
-                imageBaseURL: imageBaseURL
-            )
+            logoURL = decodePreferredLogoURL(from: logos, imageBaseURL: imageBaseURL)
         }
 
         let externalIds = root["external_ids"] as? [String: Any]
@@ -842,6 +951,40 @@ public enum TMDBMetadataClient {
             imageBaseURL: imageBaseURL
         )
 
+        // Parse official trailers / teasers from `videos` append_to_response
+        var trailers: [DiscoverVideoClip] = []
+        if let videos = root["videos"] as? [String: Any],
+           let videoRows = videos["results"] as? [[String: Any]] {
+            trailers = videoRows.compactMap { v -> DiscoverVideoClip? in
+                guard let key = v["key"] as? String, !key.isEmpty,
+                      let name = v["name"] as? String, !name.isEmpty else { return nil }
+                let site = (v["site"] as? String) ?? "YouTube"
+                let type = (v["type"] as? String) ?? "Trailer"
+                guard site.lowercased() == "youtube" else { return nil }
+                let vid = (v["id"] as? String) ?? key
+                let official = (v["official"] as? Bool) ?? false
+                let pub = v["published_at"] as? String
+                return DiscoverVideoClip(id: vid, key: key, name: name, site: site, type: type, official: official, publishedAt: pub)
+            }
+            .sorted { lhs, rhs in
+                let lt = lhs.type.lowercased() == "trailer" ? 0 : 1
+                let rt = rhs.type.lowercased() == "trailer" ? 0 : 1
+                if lt != rt { return lt < rt }
+                if lhs.official != rhs.official { return lhs.official && !rhs.official }
+                return false
+            }
+            .prefix(8)
+            .map { $0 }
+        }
+
+        // Parse similar recommendations from `recommendations` append_to_response
+        var recommendations: [DiscoverItem] = []
+        if let recs = root["recommendations"] as? [String: Any],
+           let recData = try? JSONSerialization.data(withJSONObject: recs),
+           let parsedRecs = try? decodeTMDBList(data: recData, defaultMediaType: mediaType, imageBaseURL: imageBaseURL) {
+            recommendations = Array(parsedRecs.prefix(14))
+        }
+
         return DiscoverDetailMetadata(
             itemId: "tmdb:\(mediaType.rawValue):\(id)",
             title: title,
@@ -862,7 +1005,9 @@ public enum TMDBMetadataClient {
             seasons: seasons,
             cast: cast,
             networks: networks,
-            productionCompanies: productionCompanies
+            productionCompanies: productionCompanies,
+            trailers: trailers,
+            recommendations: recommendations
         )
     }
 

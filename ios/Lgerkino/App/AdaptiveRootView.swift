@@ -192,27 +192,54 @@ struct AdaptiveRootView: View {
                     .transition(.opacity)
             }
 
+            // Subtle cross-domain music capsule (only visible when music is actively playing or video just paused it)
             if showDock {
-                FloatingGlassDock(
-                    tabs: container.dockTabs,
-                    selectedTab: container.selectedTab,
-                    accentPalette: container.accentPalette,
-                    namespace: dockNamespace,
-                    dockWidth: resolvedDockWidth,
-                    isWideIsland: isCenteredIsland,
-                    onSelect: { tab in
-                        selectOrPop(tab)
+                VStack(spacing: 8) {
+                    if let resumeTrack = container.musicResumePromptTrack {
+                        MusicResumeToast(
+                            track: resumeTrack,
+                            onResume: {
+                                KinoHaptics.shared.tap()
+                                container.resumeMusicAfterVideo()
+                            },
+                            onDismiss: {
+                                container.dismissMusicResumePrompt()
+                            }
+                        )
+                        .transition(.move(edge: .bottom).combined(with: .scale(scale: 0.88)).combined(with: .opacity))
+                    } else if container.musicCoordinator.isPlaying {
+                        MicroVinylCapsuleHost(
+                            coordinator: container.musicCoordinator,
+                            namespace: dockNamespace,
+                            onOpenMusic: {
+                                container.enterMusicMode()
+                            }
+                        )
+                        .transition(.move(edge: .bottom).combined(with: .scale(scale: 0.85)).combined(with: .opacity))
                     }
-                )
-                .frame(maxWidth: isCenteredIsland ? 420 : .infinity)
+
+                    FloatingGlassDock(
+                        tabs: container.dockTabs,
+                        selectedTab: container.selectedTab,
+                        accentPalette: container.accentPalette,
+                        namespace: dockNamespace,
+                        dockWidth: resolvedDockWidth,
+                        isWideIsland: isCenteredIsland,
+                        onSelect: { tab in
+                            selectOrPop(tab)
+                        }
+                    )
+                    .frame(maxWidth: isCenteredIsland ? 420 : .infinity)
+                }
                 .padding(.horizontal, horizontalInset)
                 .padding(.bottom, dockBottomPadding)
                 .ignoresSafeArea(.keyboard, edges: .bottom)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(KinoTheme.Motion.standard, value: showDock)
-        .animation(KinoTheme.Motion.standard, value: container.selectedTab)
+        .animation(KinoTheme.Motion.control, value: showDock)
+        .animation(KinoTheme.Motion.glide, value: container.selectedTab)
+        .animation(KinoTheme.Motion.reveal, value: container.musicResumePromptTrack?.id)
         // Tab content follows the keyboard; the dock hides while typing instead of floating over it.
     }
 
@@ -473,6 +500,7 @@ struct AdaptiveRootView: View {
 private struct FloatingGlassDock: View {
     @Environment(\.kinoGlassTheme) private var rawGlassTheme
     @Environment(\.colorScheme) private var dockScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let tabs: [AppTab]
     let selectedTab: AppTab
@@ -487,8 +515,8 @@ private struct FloatingGlassDock: View {
     @State private var scrubStartIndex: Int?
 
     private var glassTheme: KinoGlassTheme { rawGlassTheme.resolved(for: dockScheme) }
-    /// Critically-damped glide spring for fluid, bounce-free pill transitions.
-    private static let glide = Animation.spring(response: 0.30, dampingFraction: 0.82)
+    /// Unified glide curve respecting Reduce Motion.
+    private var glideAnim: Animation { KinoMotion.resolve(KinoTheme.Motion.glide, reduceMotion: reduceMotion) }
 
     var body: some View {
         let isDaylight = glassTheme == .daylight
@@ -528,6 +556,7 @@ private struct FloatingGlassDock: View {
                                     isTranslucent: isTranslucent,
                                     scrubbing: isScrubbing
                                 )
+                                .scaleEffect(x: (isScrubbing && !reduceMotion) ? 1.08 : 1.0, y: 1.0)
                             }
                         }
                         .contentShape(Rectangle())
@@ -536,8 +565,8 @@ private struct FloatingGlassDock: View {
                     .accessibilityAddTraits(idx == selectedIndex ? .isSelected : [])
                 }
             }
-            .animation(Self.glide, value: highlighted)
-            .animation(Self.glide, value: isScrubbing)
+            .animation(glideAnim, value: highlighted)
+            .animation(glideAnim, value: isScrubbing)
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
             .simultaneousGesture(scrubGesture)

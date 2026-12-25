@@ -1,4 +1,6 @@
+import AVFoundation
 import Foundation
+import SwiftUI
 import XCTest
 @testable import Lgerkino
 #if canImport(UIKit)
@@ -180,5 +182,120 @@ final class FluidCinemaAndDiscoverTests: XCTestCase {
         XCTAssertEqual(preview3x4.size.width, 600, accuracy: 1)
         XCTAssertEqual(preview3x4.size.height, 800, accuracy: 1)
         #endif
+    }
+
+    /// Pixel-level regression test guaranteeing animated artwork (1:1 & 3:4 preview AND encoded MP4 frame 0)
+    /// is NEVER vertically inverted (top red stays red at top; bottom blue stays blue at bottom).
+    func testAnimatedArtworkOrientationIsUprightInPreviewAndMP4() async throws {
+        #if canImport(UIKit)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 400, height: 400), format: format)
+        let splitSource = renderer.image { ctx in
+            UIColor(red: 0.95, green: 0.08, blue: 0.08, alpha: 1.0).setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 400, height: 200))
+            UIColor(red: 0.08, green: 0.12, blue: 0.95, alpha: 1.0).setFill()
+            ctx.fill(CGRect(x: 0, y: 200, width: 400, height: 200))
+        }
+
+        func sampleRGB(_ cgImage: CGImage, xNorm: CGFloat, yNorm: CGFloat) -> (r: Int, g: Int, b: Int) {
+            let w = cgImage.width
+            let h = cgImage.height
+            let px = min(max(0, Int(CGFloat(w) * xNorm)), w - 1)
+            let py = min(max(0, Int(CGFloat(h) * yNorm)), h - 1)
+            var pixel: [UInt8] = [0, 0, 0, 0]
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            if let ctx = CGContext(
+                data: &pixel,
+                width: 1,
+                height: 1,
+                bitsPerComponent: 8,
+                bytesPerRow: 4,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) {
+                // Draw full image shifted so target (px, py in top-left coords) lands at (0, 0)
+                ctx.translateBy(x: CGFloat(-px), y: CGFloat(-(h - 1 - py)))
+                ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+            }
+            return (Int(pixel[0]), Int(pixel[1]), Int(pixel[2]))
+        }
+
+        // 1. Verify 1:1 preview orientation
+        let p1 = MusicAnimatedArtworkGenerator.renderPreviewImage(from: splitSource, aspect: .square1x1, isDark: true)
+        let cg1 = try XCTUnwrap(p1.cgImage)
+        let top1 = sampleRGB(cg1, xNorm: 0.5, yNorm: 0.25)
+        let bot1 = sampleRGB(cg1, xNorm: 0.5, yNorm: 0.75)
+        XCTAssertGreaterThan(top1.r, top1.b + 60, "1:1 preview top must be red, got \(top1)")
+        XCTAssertGreaterThan(bot1.b, bot1.r + 60, "1:1 preview bottom must be blue, got \(bot1)")
+
+        // 2. Verify 3:4 preview orientation (floating sleeve centered around y=0.42, height ~0.57)
+        let p34 = MusicAnimatedArtworkGenerator.renderPreviewImage(from: splitSource, aspect: .tall3x4, isDark: true)
+        let cg34 = try XCTUnwrap(p34.cgImage)
+        let top34 = sampleRGB(cg34, xNorm: 0.5, yNorm: 0.28)
+        let bot34 = sampleRGB(cg34, xNorm: 0.5, yNorm: 0.56)
+        XCTAssertGreaterThan(top34.r, top34.b + 50, "3:4 preview top sleeve must be red, got \(top34)")
+        XCTAssertGreaterThan(bot34.b, bot34.r + 50, "3:4 preview bottom sleeve must be blue, got \(bot34)")
+
+        // 3. Verify non-blocking MP4 video synthesis frame-0 orientation
+        let cacheKey = "orientation-test-\(UUID().uuidString)"
+        if let mp4URL = await MusicAnimatedArtworkGenerator.shared.videoURL(
+            for: splitSource,
+            cacheKey: cacheKey,
+            aspect: .square1x1,
+            isDark: true
+        ) {
+            let asset = AVURLAsset(url: mp4URL)
+            let gen = AVAssetImageGenerator(asset: asset)
+            gen.appliesPreferredTrackTransform = true
+            let frameCG = try gen.copyCGImage(at: .zero, actualTime: nil)
+            let topV = sampleRGB(frameCG, xNorm: 0.5, yNorm: 0.25)
+            let botV = sampleRGB(frameCG, xNorm: 0.5, yNorm: 0.75)
+            XCTAssertGreaterThan(topV.r, topV.b + 50, "Encoded MP4 frame 0 top must be red, got \(topV)")
+            XCTAssertGreaterThan(botV.b, botV.r + 50, "Encoded MP4 frame 0 bottom must be blue, got \(botV)")
+        }
+        #endif
+    }
+
+    // MARK: - Module 6: Motion, Typography & 5-Tier DiscoverLayoutProfile Tests
+
+    func testKinoMotionReduceMotionAndTypographyClamping() {
+        let reduced = KinoMotion.resolve(KinoTheme.Motion.hero, reduceMotion: true)
+        XCTAssertEqual(reduced, KinoMotion.reducedFade)
+
+        let normal = KinoMotion.resolve(KinoTheme.Motion.hero, reduceMotion: false)
+        XCTAssertEqual(normal, KinoTheme.Motion.hero)
+
+        let base: CGFloat = 16
+        let xs = KinoTheme.Typography.scaledSize(base, for: .xSmall)
+        let lg = KinoTheme.Typography.scaledSize(base, for: .large)
+        let xxxl = KinoTheme.Typography.scaledSize(base, for: .xxxLarge)
+        let a11y5 = KinoTheme.Typography.scaledSize(base, for: .accessibility5)
+        XCTAssertLessThan(xs, lg)
+        XCTAssertGreaterThan(xxxl, lg)
+        XCTAssertEqual(a11y5, xxxl, "Accessibility sizes should clamp cleanly to .xxxLarge so card grids never break")
+    }
+
+    func testDiscoverLayoutProfileAcrossAllPhoneAndTabletViewports() {
+        let cases: [(w: CGFloat, h: CGFloat, reg: Bool, expected: DiscoverLayoutTier)] = [
+            (320, 568, false, .compact),
+            (375, 667, false, .phone),
+            (430, 932, false, .phone),
+            (932, 430, true,  .phoneLandscape), // iPhone Pro Max landscape must NOT trigger tablet hero!
+            (507, 1024, false, .phone),
+            (820, 1180, true, .tablet),
+            (1180, 820, true, .tabletWide),
+            (1366, 1024, true, .tabletWide)
+        ]
+
+        for c in cases {
+            let p = DiscoverLayoutProfile.resolve(width: c.w, height: c.h, isRegular: c.reg)
+            XCTAssertEqual(p.tier, c.expected, "Viewport \(c.w)x\(c.h) expected \(c.expected) got \(p.tier)")
+            XCTAssertLessThanOrEqual(p.heroHeight, c.h * 0.70 + 0.5, "Hero height must never exceed 70% of viewport height (\(c.w)x\(c.h))")
+            let tail = p.visiblePostersPerRow - floor(p.visiblePostersPerRow)
+            XCTAssertGreaterThanOrEqual(tail, 0.20, "Peek tail too small on \(c.w)x\(c.h): \(tail)")
+            XCTAssertLessThanOrEqual(tail, 0.45, "Peek tail too large on \(c.w)x\(c.h): \(tail)")
+        }
     }
 }

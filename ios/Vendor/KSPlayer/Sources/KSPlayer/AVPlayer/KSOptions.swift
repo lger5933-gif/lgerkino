@@ -15,9 +15,11 @@ import OSLog
 import UIKit
 #endif
 open class KSOptions {
-    /// 最低缓存视频时间
+    /// 最低缓存视频时间（用于恢复播放阈值）
     @Published
     public var preferredForwardBufferDuration = KSOptions.preferredForwardBufferDuration
+    /// AVPlayerItem 后台持续预读目标（与恢复播放阈值解耦，0 表示跟随 preferredForwardBufferDuration）
+    public var avForwardBufferTarget: TimeInterval = 0
     /// 最大缓存视频时间
     public var maxBufferDuration = KSOptions.maxBufferDuration
     /// 是否开启秒开

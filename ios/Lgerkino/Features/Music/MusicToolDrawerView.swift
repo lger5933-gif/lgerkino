@@ -22,6 +22,7 @@ struct MusicToolDrawerView: View {
         case comments
     }
 
+    @AppStorage(MusicDynamicMotionIntensity.storageKey) private var dynamicMotionIntensityRaw: String = MusicDynamicMotionIntensity.standard.rawValue
     @State private var activePanel: InlinePanel = .none
     @State private var alternateCandidates: [MusicTrack] = []
     @State private var isLoadingAlternates: Bool = false
@@ -133,12 +134,43 @@ struct MusicToolDrawerView: View {
                     }
 
                     LazyVGrid(columns: columns, spacing: 14) {
-                        ForEach(visibleTools) { tool in
+                        ForEach(Array(visibleTools.enumerated()), id: \.element.id) { idx, tool in
                             toolTile(tool.kind)
+                                .kinoStaggeredReveal(index: idx)
                         }
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 16)
+
+                    // Motion intensity 3-tier selector when Full-Screen Dynamic Cover is active
+                    if coordinator.store.config.isFullScreenDynamicCoverEnabled {
+                        HStack(spacing: 10) {
+                            Text("律动强度")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(palette.textSecondary)
+                            Spacer()
+                            HStack(spacing: 6) {
+                                ForEach(MusicDynamicMotionIntensity.allCases) { level in
+                                    let active = dynamicMotionIntensityRaw == level.rawValue
+                                    Button {
+                                        KinoHaptics.shared.selection()
+                                        withAnimation(KinoTheme.Motion.control) {
+                                            dynamicMotionIntensityRaw = level.rawValue
+                                        }
+                                    } label: {
+                                        Text(level.title)
+                                            .font(.system(size: 12, weight: active ? .semibold : .regular))
+                                            .foregroundStyle(active ? palette.textPrimary : palette.textSecondary)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 5.5)
+                                            .background(active ? palette.inkStroke.opacity(0.16) : palette.tile, in: Capsule())
+                                    }
+                                    .buttonStyle(KinoPressButtonStyle(scale: 0.94))
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 18)
+                    }
 
                     // Inline expanded sub-panel (zero layered popup fatigue)
                     if activePanel != .none {

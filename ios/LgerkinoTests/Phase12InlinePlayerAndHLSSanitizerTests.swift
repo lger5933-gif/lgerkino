@@ -157,4 +157,36 @@ final class Phase12InlinePlayerAndHLSSanitizerTests: XCTestCase {
         XCTAssertEqual(page.items[0].subReplies.count, 1)
         XCTAssertEqual(page.items[0].subReplies[0].content, "确实！")
     }
+
+    func testHLSSanitizerRewritesKeyMapAndMasterVariantPlaylists() {
+        let baseURL = URL(string: "https://cdn.example.com/live/show/master.m3u8")!
+        let master = """
+        #EXTM3U
+        #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="Chinese",URI="audio/zh.m3u8"
+        #EXT-X-STREAM-INF:BANDWIDTH=4800000,RESOLUTION=1920x1080
+        1080p/index.m3u8
+        """
+        var rewrittenChildren: [URL] = []
+        let masterRes = HLSM3U8Sanitizer.sanitize(playlist: master, baseURL: baseURL) { childURL in
+            rewrittenChildren.append(childURL)
+            return "http://127.0.0.1:50000/hls/child_\(rewrittenChildren.count).m3u8"
+        }
+        XCTAssertEqual(rewrittenChildren.count, 2)
+        XCTAssertTrue(masterRes.sanitizedPlaylist.contains("URI=\"http://127.0.0.1:50000/hls/child_1.m3u8\""))
+        XCTAssertTrue(masterRes.sanitizedPlaylist.contains("http://127.0.0.1:50000/hls/child_2.m3u8"))
+
+        let encryptedMedia = """
+        #EXTM3U
+        #EXT-X-VERSION:6
+        #EXT-X-MAP:URI="init.mp4"
+        #EXT-X-KEY:METHOD=AES-128,URI="keys/enc.key"
+        #EXTINF:6.0,
+        seg001.m4s
+        #EXT-X-ENDLIST
+        """
+        let mediaRes = HLSM3U8Sanitizer.sanitize(playlist: encryptedMedia, baseURL: URL(string: "https://cdn.example.com/vod/ep1/index.m3u8")!)
+        XCTAssertTrue(mediaRes.sanitizedPlaylist.contains("URI=\"https://cdn.example.com/vod/ep1/init.mp4\""))
+        XCTAssertTrue(mediaRes.sanitizedPlaylist.contains("URI=\"https://cdn.example.com/vod/ep1/keys/enc.key\""))
+        XCTAssertTrue(mediaRes.sanitizedPlaylist.contains("https://cdn.example.com/vod/ep1/seg001.m4s"))
+    }
 }

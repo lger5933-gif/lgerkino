@@ -9,6 +9,7 @@ struct DiscoverDetailView: View {
     @Environment(\.kinoGlassTheme) private var rawGlassTheme
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
     @EnvironmentObject private var container: AppContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.kinoAccentPalette) private var accentPalette
@@ -33,10 +34,13 @@ struct DiscoverDetailView: View {
     @State private var heroPaint: KinoCoverPaint?
     @State private var heroScrollBox = KinoHeroScrollBox()
     @State private var gyroMotion = EditorialGyroMotionModel()
-    @State private var viewportWidth: CGFloat = 393
+    @State private var viewportSize: CGSize = CGSize(width: 393, height: 852)
     @State private var showCompactNavTitle: Bool = false
     @State private var isSynopsisExpanded: Bool = false
     @State private var didTrackDetailPush: Bool = false
+    @State private var watchlistBurstCount: Int = 0
+    @State private var selectedPerson: DiscoverPerson?
+    @State private var selectedSimilarItem: DiscoverItem?
 
     // Silent background cross-source discovery
     @State private var matchedVodSources: [VodItem] = []
@@ -48,8 +52,22 @@ struct DiscoverDetailView: View {
     @State private var selectedVodRoute: VodDetailRoute?
     @State private var selectedBiliTarget: BiliDetailTarget?
 
+    private var profile: DiscoverLayoutProfile {
+        DiscoverLayoutProfile.resolve(
+            width: viewportSize.width,
+            height: viewportSize.height,
+            isRegular: horizontalSizeClass == .regular
+        )
+    }
+
+    private var viewportWidth: CGFloat { profile.viewportWidth }
+
     private var heroHeight: CGFloat {
-        horizontalSizeClass == .regular ? 520 : 460
+        profile.detailHeroHeight
+    }
+
+    private var isInWatchlist: Bool {
+        container.store.isInDiscoverWatchlist(id: item.id)
     }
 
     private var canvasColor: Color {
@@ -117,54 +135,15 @@ struct DiscoverDetailView: View {
         ZStack {
             canvasColor
                 .ignoresSafeArea()
-                .animation(.easeInOut(duration: 0.35), value: heroPaint?.red)
+                .animation(KinoTheme.Motion.ambient, value: heroPaint?.red)
 
-            ScrollView(showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    heroHeader
-                        .kinoLegacyScrollOffsetProbe(coordinateSpace: "discoverDetailScroll")
-
-                    VStack(alignment: .leading, spacing: 22) {
-                        matchedSourcesSection
-
-                        if !effectiveOverview.isEmpty {
-                            synopsisSection
-                        }
-
-                        if !seasons.isEmpty {
-                            seasonsAndEpisodesSection
-                        }
-
-                        if let cast = metadata?.cast, !cast.isEmpty {
-                            castCarouselSection(cast)
-                        }
-
-                        if let metadata {
-                            KinoStudioCardsSection(
-                                networks: metadata.networks,
-                                productionCompanies: metadata.productionCompanies
-                            )
-                            KinoGenreChipsSection(genres: metadata.genres)
-                        }
-                    }
-                    .frame(maxWidth: 1080, alignment: .leading)
-                    .padding(.horizontal, KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular))
-                    .padding(.top, 12)
-                    .padding(.bottom, 52)
-                    .frame(maxWidth: .infinity)
-                }
+            if profile.usesTwoColumnDetail {
+                twoColumnTabletBody
+            } else {
+                singleColumnBody
             }
-            .kinoTrackScrollOffset(coordinateSpace: "discoverDetailScroll") { val in
-                heroScrollBox.model.updateDetailOffset(val, heroHeight: heroHeight)
-                let shouldShow = val < -(heroHeight * 0.50)
-                if showCompactNavTitle != shouldShow {
-                    showCompactNavTitle = shouldShow
-                }
-            }
-            .ignoresSafeArea(edges: .top)
-            .kinoSoftScrollEdge(edges: .top)
         }
-        .readViewportWidth($viewportWidth)
+        .readViewportSize($viewportSize)
         .navigationTitle(showCompactNavTitle ? effectiveTitle : "")
         .navigationBarTitleDisplayMode(.inline)
         .kinoRestoreNavigationPop()
@@ -187,6 +166,22 @@ struct DiscoverDetailView: View {
             if let target = selectedBiliTarget {
                 BilibiliDetailView(target: target)
             }
+        }
+        .navigationDestination(isPresented: Binding(
+            get: { selectedSimilarItem != nil },
+            set: { if !$0 { selectedSimilarItem = nil } }
+        )) {
+            if let similar = selectedSimilarItem {
+                DiscoverDetailView(item: similar)
+            }
+        }
+        .sheet(item: $selectedPerson) { person in
+            PersonFilmographySheet(person: person) { pickedWork in
+                selectedSimilarItem = pickedWork
+            }
+            .environmentObject(container)
+            .environment(\.kinoGlassTheme, container.glassTheme)
+            .environment(\.kinoAccentPalette, container.accentPalette)
         }
         .task(id: item.id) {
             selectedSeason = SeasonTitles.parse(item.title).season ?? 1
@@ -250,6 +245,155 @@ struct DiscoverDetailView: View {
                 container.popDetailView()
             }
         }
+    }
+
+    // MARK: - Single-Column (Phone / Tablet Portrait) & Two-Column (iPad Wide) Bodies
+
+    private var singleColumnBody: some View {
+        ScrollView(showsIndicators: false) {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                heroHeader
+                    .kinoLegacyScrollOffsetProbe(coordinateSpace: "discoverDetailScroll")
+
+                VStack(alignment: .leading, spacing: 24) {
+                    matchedSourcesSection
+
+                    if !effectiveOverview.isEmpty {
+                        synopsisSection
+                    }
+
+                    if !seasons.isEmpty {
+                        seasonsAndEpisodesSection
+                    }
+
+                    if let trailers = metadata?.trailers, !trailers.isEmpty {
+                        trailersSection(trailers)
+                    }
+
+                    if let cast = metadata?.cast, !cast.isEmpty {
+                        castCarouselSection(cast)
+                    }
+
+                    if let recs = metadata?.recommendations, !recs.isEmpty {
+                        recommendationsSection(recs)
+                    }
+
+                    if let metadata {
+                        KinoStudioCardsSection(
+                            networks: metadata.networks,
+                            productionCompanies: metadata.productionCompanies
+                        )
+                        KinoGenreChipsSection(genres: metadata.genres)
+                    }
+                }
+                .frame(maxWidth: profile.maxContentWidth, alignment: .leading)
+                .padding(.horizontal, profile.horizontalPadding)
+                .padding(.top, 12)
+                .padding(.bottom, 56)
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .kinoTrackScrollOffset(coordinateSpace: "discoverDetailScroll") { val in
+            heroScrollBox.model.updateDetailOffset(val, heroHeight: heroHeight)
+            let shouldShow = val < -(heroHeight * 0.50)
+            if showCompactNavTitle != shouldShow {
+                showCompactNavTitle = shouldShow
+            }
+        }
+        .ignoresSafeArea(edges: .top)
+        .kinoSoftScrollEdge(edges: .top)
+    }
+
+    private var twoColumnTabletBody: some View {
+        let leftWidth = min(410, max(320, viewportWidth * 0.36))
+        return HStack(alignment: .top, spacing: 28) {
+            // Left sticky column (38%): Poster, Logo, Ratings, Action CTAs, Sources
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 16) {
+                    EditorialGyroPosterCard(
+                        urlString: effectivePosterURL,
+                        motion: gyroMotion,
+                        theme: glassTheme,
+                        width: leftWidth - 16,
+                        height: (leftWidth - 16) * 1.42,
+                        cornerRadius: 18,
+                        placeholderIcon: item.mediaType == .anime ? "sparkles.tv" : "film"
+                    )
+
+                    KinoClearLogo(
+                        urlString: metadata?.logoURL ?? item.logoURL,
+                        fallbackTitle: effectiveTitle,
+                        maxWidth: leftWidth - 20,
+                        maxHeight: 68,
+                        fallbackSize: 28,
+                        ink: primaryInk
+                    )
+
+                    metadataFactsLine
+
+                    if !allRatings.isEmpty {
+                        KinoRatingBadgeRow(values: allRatings, size: 12, onPicture: isDarkCanvas)
+                    }
+
+                    matchedSourcesSection
+                }
+                .padding(.bottom, 48)
+            }
+            .frame(width: leftWidth)
+
+            // Right independent scroll column (62%): Backdrop, Synopsis, Seasons, Trailers, Cast, Recommendations
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 24) {
+                    if !effectiveArtworkURL.isEmpty {
+                        KinoPosterImage(
+                            urlString: effectiveArtworkURL,
+                            cornerRadius: 18,
+                            placeholderIcon: "film",
+                            maxPixelSize: 1024,
+                            fallbackTitle: effectiveTitle
+                        )
+                        .aspectRatio(16 / 9, contentMode: .fit)
+                        .task(id: effectiveArtworkURL) {
+                            heroPaint = await KinoCoverPainter.shared.paint(for: effectiveArtworkURL)
+                        }
+                    }
+
+                    if !effectiveOverview.isEmpty {
+                        synopsisSection
+                    }
+
+                    if !seasons.isEmpty {
+                        seasonsAndEpisodesSection
+                    }
+
+                    if let trailers = metadata?.trailers, !trailers.isEmpty {
+                        trailersSection(trailers)
+                    }
+
+                    if let cast = metadata?.cast, !cast.isEmpty {
+                        castCarouselSection(cast)
+                    }
+
+                    if let recs = metadata?.recommendations, !recs.isEmpty {
+                        recommendationsSection(recs)
+                    }
+
+                    if let metadata {
+                        KinoStudioCardsSection(
+                            networks: metadata.networks,
+                            productionCompanies: metadata.productionCompanies
+                        )
+                        KinoGenreChipsSection(genres: metadata.genres)
+                    }
+                }
+                .padding(.bottom, 56)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .frame(maxWidth: profile.maxContentWidth)
+        .padding(.horizontal, profile.horizontalPadding)
+        .padding(.top, 12)
+        .frame(maxWidth: .infinity)
     }
 
     // MARK: - Hero Header
@@ -342,13 +486,14 @@ struct DiscoverDetailView: View {
 
     private var matchedSourcesSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 if let primaryVod = matchedVodSources.first {
                     KinoCapsulePlayButton(
                         title: "立即播放 · \(primaryVod.siteName)",
                         systemImage: "play.fill",
                         accentColor: accentPalette.primary
                     ) {
+                        stopSourceDiscovery()
                         selectedVodRoute = VodDetailRoute(item: primaryVod, initialAlternatives: matchedVodSources)
                     }
                 } else if let primaryBili = matchedBiliTargets.first {
@@ -357,6 +502,7 @@ struct DiscoverDetailView: View {
                         systemImage: "play.tv.fill",
                         accentColor: accentPalette.primary
                     ) {
+                        stopSourceDiscovery()
                         selectedBiliTarget = primaryBili.target
                     }
                 } else if isDiscoveringSources {
@@ -366,7 +512,7 @@ struct DiscoverDetailView: View {
                             .font(.system(size: 14, weight: .semibold, design: .rounded))
                             .foregroundStyle(primaryInk)
                     }
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, 18)
                     .padding(.vertical, 12)
                     .kinoLiquidGlass(interactive: false, in: Capsule(style: .continuous))
                 } else {
@@ -378,34 +524,61 @@ struct DiscoverDetailView: View {
                             Image(systemName: "arrow.clockwise")
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(primaryInk)
-                            Text("暂无自动匹配结果 · 点击重试")
+                            Text("暂无匹配 · 点击重试")
                                 .font(.system(size: 14, weight: .semibold, design: .rounded))
                                 .foregroundStyle(primaryInk)
                         }
-                        .padding(.horizontal, 18)
+                        .padding(.horizontal, 16)
                         .padding(.vertical, 12)
                         .kinoLiquidGlass(interactive: true, in: Capsule(style: .continuous))
                     }
                     .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
                 }
 
-                Spacer()
+                Spacer(minLength: 4)
+
+                // Independent Watchlist toggle button with celebration burst
+                Button {
+                    let added = container.store.toggleDiscoverWatchlist(item)
+                    if added {
+                        watchlistBurstCount &+= 1
+                        KinoHaptics.shared.success()
+                    } else {
+                        KinoHaptics.shared.selection()
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: isInWatchlist ? "checkmark" : "plus")
+                            .font(.system(size: 12.5, weight: .bold))
+                        Text(isInWatchlist ? "已在想看" : "想看")
+                    }
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundStyle(isInWatchlist ? Color(hex: 0xFAF6EE) : primaryInk)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 10)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(isInWatchlist ? accentPalette.primary : primaryInk.opacity(0.09))
+                    )
+                    .overlay {
+                        KinoCelebrateBurstOverlay(trigger: watchlistBurstCount, color: accentPalette.primary)
+                    }
+                }
+                .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
 
                 Button {
                     KinoHaptics.shared.tap()
+                    stopSourceDiscovery()
                     container.triggerVodSearch(keyword: SeasonTitles.query(for: effectiveTitle))
                 } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass")
-                        Text("全网搜")
-                    }
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
-                    .foregroundStyle(primaryInk)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .kinoLiquidGlass(interactive: true, in: Capsule(style: .continuous))
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(primaryInk)
+                        .frame(width: 38, height: 38)
+                        .kinoLiquidGlass(interactive: true, in: Circle())
                 }
-                .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+                .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
+                .accessibilityLabel("全网搜索")
             }
 
             if !matchedVodSources.isEmpty || !matchedBiliTargets.isEmpty {
@@ -622,14 +795,14 @@ struct DiscoverDetailView: View {
                             } label: {
                                 Text("\(ep.number)")
                                     .font(.system(size: 13, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(selectedEpisodeNumber == ep.number ? Color.black : primaryInk)
+                                    .foregroundStyle(selectedEpisodeNumber == ep.number ? Color(hex: 0xFAF6EE) : primaryInk)
                                     .frame(maxWidth: .infinity)
                                     .frame(height: 38)
                                     .background(
                                         Capsule(style: .continuous)
                                             .fill(selectedEpisodeNumber == ep.number
-                                                ? Color.white.opacity(0.92)
-                                                : Color.white.opacity(0.08))
+                                                ? accentPalette.primary
+                                                : primaryInk.opacity(0.08))
                                     )
                             }
                             .buttonStyle(.plain)
@@ -642,10 +815,99 @@ struct DiscoverDetailView: View {
         }
     }
 
-    // MARK: - Cast Carousel
+    // MARK: - Trailers, Cast (with Filmography Drill-Down) & Similar Recommendations
+
+    private func trailersSection(_ trailers: [DiscoverVideoClip]) -> some View {
+        let cardW = profile.trailerCardWidth
+        let cardH = (cardW * 9.0 / 16.0).rounded()
+        return VStack(alignment: .leading, spacing: 12) {
+            KinoSectionHeader("预告与片花", subtitle: "\(trailers.count) 支")
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 12) {
+                    ForEach(trailers) { clip in
+                        Button {
+                            KinoHaptics.shared.tap()
+                            if let url = clip.watchURL {
+                                openURL(url)
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ZStack {
+                                    KinoPosterImage(
+                                        urlString: clip.thumbnailURL ?? effectiveArtworkURL,
+                                        cornerRadius: 12,
+                                        placeholderIcon: "play.rectangle",
+                                        maxPixelSize: 480
+                                    )
+                                    .frame(width: cardW, height: cardH)
+
+                                    Circle()
+                                        .fill(Color.black.opacity(0.56))
+                                        .frame(width: 42, height: 42)
+                                        .overlay {
+                                            Image(systemName: "play.fill")
+                                                .font(.system(size: 15, weight: .semibold))
+                                                .foregroundStyle(Color(hex: 0xFAF6EE))
+                                                .offset(x: 1.5)
+                                        }
+                                }
+                                Text(clip.name)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(primaryInk)
+                                    .lineLimit(1)
+                                    .frame(width: cardW, alignment: .leading)
+                            }
+                        }
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
+                    }
+                }
+            }
+        }
+    }
 
     private func castCarouselSection(_ cast: [DiscoverPerson]) -> some View {
-        KinoPeopleCarouselSection(title: "演员", people: cast)
+        KinoPeopleCarouselSection(
+            title: "演员",
+            people: cast,
+            avatarSize: profile.castCardWidth - 22,
+            onSelectPerson: { person in
+                selectedPerson = person
+            }
+        )
+    }
+
+    private func recommendationsSection(_ recs: [DiscoverItem]) -> some View {
+        let cardW = min(136, max(108, profile.posterCardWidth))
+        return VStack(alignment: .leading, spacing: 12) {
+            KinoSectionHeader("相似佳作推荐", subtitle: "探索更多")
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 12) {
+                    ForEach(recs) { rec in
+                        Button {
+                            KinoHaptics.shared.tap()
+                            selectedSimilarItem = rec
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                KinoPosterImage(
+                                    urlString: rec.posterURL,
+                                    cornerRadius: 11,
+                                    placeholderIcon: "film",
+                                    maxPixelSize: 360,
+                                    fallbackTitle: rec.title
+                                )
+                                .frame(width: cardW, height: cardW * 1.48)
+                                Text(rec.title)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(primaryInk)
+                                    .lineLimit(2)
+                                    .frame(width: cardW, alignment: .leading)
+                            }
+                        }
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+                    }
+                }
+            }
+        }
     }
 
     private func selectEpisode(_ number: Int) {

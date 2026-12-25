@@ -172,19 +172,25 @@ open class KSPlayerLayer: NSObject {
         }
     }
 
-    private lazy var timer: Timer = .scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-        guard let self, self.player.isReadyToPlay else {
-            return
+    private var hasCreatedTimer = false
+    private lazy var timer: Timer = {
+        hasCreatedTimer = true
+        let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            guard let self, self.player.isReadyToPlay else {
+                return
+            }
+            self.delegate?.player(layer: self, currentTime: self.player.currentPlaybackTime, totalTime: self.player.duration)
+            if self.player.playbackState == .playing, self.player.loadState == .playable, self.state == .buffering {
+                // 一个兜底保护，正常不能走到这里
+                self.state = .bufferFinished
+            }
+            if self.player.isPlaying, self.options.registerRemoteControll {
+                MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyElapsedPlaybackTime] = self.player.currentPlaybackTime
+            }
         }
-        self.delegate?.player(layer: self, currentTime: self.player.currentPlaybackTime, totalTime: self.player.duration)
-        if self.player.playbackState == .playing, self.player.loadState == .playable, self.state == .buffering {
-            // 一个兜底保护，正常不能走到这里
-            self.state = .bufferFinished
-        }
-        if self.player.isPlaying {
-            MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyElapsedPlaybackTime] = self.player.currentPlaybackTime
-        }
-    }
+        RunLoop.main.add(t, forMode: .common)
+        return t
+    }()
 
     private var urls = [URL]()
     private var isAutoPlay: Bool
@@ -238,23 +244,28 @@ open class KSPlayerLayer: NSObject {
     }
 
     deinit {
+        if hasCreatedTimer {
+            timer.invalidate()
+        }
         if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *) {
             player.pipController?.contentSource = nil
         }
         NotificationCenter.default.removeObserver(self)
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        MPRemoteCommandCenter.shared().playCommand.removeTarget(nil)
-        MPRemoteCommandCenter.shared().pauseCommand.removeTarget(nil)
-        MPRemoteCommandCenter.shared().togglePlayPauseCommand.removeTarget(nil)
-        MPRemoteCommandCenter.shared().stopCommand.removeTarget(nil)
-        MPRemoteCommandCenter.shared().nextTrackCommand.removeTarget(nil)
-        MPRemoteCommandCenter.shared().previousTrackCommand.removeTarget(nil)
-        MPRemoteCommandCenter.shared().changeRepeatModeCommand.removeTarget(nil)
-        MPRemoteCommandCenter.shared().changePlaybackRateCommand.removeTarget(nil)
-        MPRemoteCommandCenter.shared().skipForwardCommand.removeTarget(nil)
-        MPRemoteCommandCenter.shared().skipBackwardCommand.removeTarget(nil)
-        MPRemoteCommandCenter.shared().changePlaybackPositionCommand.removeTarget(nil)
-        MPRemoteCommandCenter.shared().enableLanguageOptionCommand.removeTarget(nil)
+        if options.registerRemoteControll {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            MPRemoteCommandCenter.shared().playCommand.removeTarget(nil)
+            MPRemoteCommandCenter.shared().pauseCommand.removeTarget(nil)
+            MPRemoteCommandCenter.shared().togglePlayPauseCommand.removeTarget(nil)
+            MPRemoteCommandCenter.shared().stopCommand.removeTarget(nil)
+            MPRemoteCommandCenter.shared().nextTrackCommand.removeTarget(nil)
+            MPRemoteCommandCenter.shared().previousTrackCommand.removeTarget(nil)
+            MPRemoteCommandCenter.shared().changeRepeatModeCommand.removeTarget(nil)
+            MPRemoteCommandCenter.shared().changePlaybackRateCommand.removeTarget(nil)
+            MPRemoteCommandCenter.shared().skipForwardCommand.removeTarget(nil)
+            MPRemoteCommandCenter.shared().skipBackwardCommand.removeTarget(nil)
+            MPRemoteCommandCenter.shared().changePlaybackPositionCommand.removeTarget(nil)
+            MPRemoteCommandCenter.shared().enableLanguageOptionCommand.removeTarget(nil)
+        }
         options.playerLayerDeinit()
     }
 
@@ -318,12 +329,17 @@ open class KSPlayerLayer: NSObject {
     public func stop() {
         KSLog("stop Player")
         state = .initialized
+        if hasCreatedTimer {
+            timer.fireDate = Date.distantFuture
+        }
         player.shutdown()
         bufferedCount = 0
         shouldSeekTo = 0
         player.playbackRate = 1
         player.playbackVolume = 1
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        if options.registerRemoteControll {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        }
         runOnMainThread {
             UIApplication.shared.isIdleTimerDisabled = false
         }
@@ -332,6 +348,7 @@ open class KSPlayerLayer: NSObject {
     open func seek(time: TimeInterval, autoPlay: Bool, completion: @escaping ((Bool) -> Void)) {
         if time.isInfinite || time.isNaN {
             completion(false)
+            return
         }
         if player.isReadyToPlay, player.seekable {
             player.seek(time: time) { [weak self] finished in
@@ -445,7 +462,17 @@ extension KSPlayerLayer: MediaPlayerDelegate {
     public func finish(player: some MediaPlayerProtocol, error: Error?) {
         if let error {
             if type(of: player) != KSOptions.secondPlayerType, let secondPlayerType = KSOptions.secondPlayerType {
-                self.player = secondPlayerType.init(url: url, options: options)
+                // Always switch fallback engine on MainActor after cleanly shutting down the failed player
+                // (prevents background-thread Timer/MetalPlayView deadlocks or MainActor.assumeIsolated crashes).
+                runOnMainThread { [weak self] in
+                    guard let self else { return }
+                    player.delegate = nil
+                    player.shutdown()
+                    if self.options.isAccurateSeek {
+                        self.options.isAccurateSeek = false
+                    }
+                    self.player = secondPlayerType.init(url: self.url, options: self.options)
+                }
                 return
             }
             state = .error
@@ -458,7 +485,11 @@ extension KSPlayerLayer: MediaPlayerDelegate {
             }
             state = .playedToTheEnd
         }
-        timer.fireDate = Date.distantFuture
+        if hasCreatedTimer {
+            runOnMainThread { [weak self] in
+                self?.timer.fireDate = Date.distantFuture
+            }
+        }
         bufferedCount = 1
         runOnMainThread { [weak self] in
             guard let self else { return }

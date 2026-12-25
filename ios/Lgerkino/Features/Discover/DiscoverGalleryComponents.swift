@@ -12,9 +12,15 @@ struct DiscoverCinemaHeroCarousel: View {
     let isRegularLayout: Bool
     let glassTheme: KinoGlassTheme
     let accentColor: Color
+    var profile: DiscoverLayoutProfile? = nil
+    var isWatchlisted: ((DiscoverItem) -> Bool)? = nil
+    var onToggleWatchlist: ((DiscoverItem) -> Void)? = nil
     let onSelect: (DiscoverItem) -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.kinoIsTabActive) private var isTabActive
     @State private var livePageOffset: CGFloat = 0
+    @State private var userInteractedAt: Date = .distantPast
 
     private var safeIndex: Int {
         guard !items.isEmpty else { return 0 }
@@ -22,6 +28,15 @@ struct DiscoverCinemaHeroCarousel: View {
     }
 
     private var cardWidth: CGFloat {
+        if let profile {
+            if profile.tier == .tablet || profile.tier == .tabletWide {
+                return min(720, max(440, profile.viewportWidth * 0.78))
+            }
+            if profile.tier == .phoneLandscape {
+                return min(540, profile.viewportWidth * 0.72)
+            }
+            return max(260, profile.viewportWidth * 0.855)
+        }
         if isRegularLayout {
             return min(680, max(440, viewportWidth * 0.78))
         }
@@ -29,6 +44,9 @@ struct DiscoverCinemaHeroCarousel: View {
     }
 
     private var cardHeight: CGFloat {
+        if let profile {
+            return profile.heroHeight
+        }
         if isRegularLayout {
             return min(440, cardWidth * 0.62)
         }
@@ -95,18 +113,58 @@ struct DiscoverCinemaHeroCarousel: View {
                         Capsule(style: .continuous)
                             .fill(
                                 isCurrent
-                                    ? EditorialPalette.primaryInk(for: glassTheme)
+                                    ? accentColor
                                     : EditorialPalette.tertiaryInk(for: glassTheme).opacity(0.45)
                             )
-                            .frame(width: isCurrent ? 18 : 5, height: 4.5)
+                            .frame(width: isCurrent ? 22 : 5, height: 4.5)
                             .contentShape(Rectangle().inset(by: -6))
                             .onTapGesture {
                                 guard idx != safeIndex else { return }
+                                userInteractedAt = Date()
                                 KinoHaptics.shared.selection()
                                 selectedIndex = idx
                             }
-                            .animation(.spring(response: 0.28, dampingFraction: 0.82), value: safeIndex)
+                            .animation(KinoMotion.resolve(KinoTheme.Motion.glide, reduceMotion: reduceMotion), value: safeIndex)
                     }
+                }
+            }
+
+            // Dual quick-action strip for the focused Hero title (`立即观看` + `想看`)
+            if items.indices.contains(safeIndex), let onToggleWatchlist {
+                let focused = items[safeIndex]
+                let saved = isWatchlisted?(focused) ?? false
+                HStack(spacing: 10) {
+                    Button {
+                        userInteractedAt = Date()
+                        KinoHaptics.shared.tap()
+                        onSelect(focused)
+                    } label: {
+                        Label("立即观看", systemImage: "play.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color(hex: 0xFAF6EE))
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 8.5)
+                            .background(accentColor, in: Capsule(style: .continuous))
+                    }
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+
+                    Button {
+                        userInteractedAt = Date()
+                        KinoHaptics.shared.success()
+                        onToggleWatchlist(focused)
+                    } label: {
+                        Label(saved ? "已在想看" : "想看", systemImage: saved ? "checkmark" : "plus")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(EditorialPalette.primaryInk(for: glassTheme))
+                            .padding(.horizontal, 15)
+                            .padding(.vertical, 8.5)
+                            .background(EditorialPalette.cardSurface(for: glassTheme), in: Capsule(style: .continuous))
+                            .overlay {
+                                Capsule(style: .continuous)
+                                    .strokeBorder(EditorialPalette.hairline(for: glassTheme), lineWidth: 0.6)
+                            }
+                    }
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
                 }
             }
         }
@@ -116,6 +174,20 @@ struct DiscoverCinemaHeroCarousel: View {
         }
         .onChange(of: safeIndex) { newIdx in
             prefetchHeroNeighbors(around: newIdx)
+        }
+        .task(id: "\(items.count)-\(isTabActive)-\(reduceMotion)") {
+            guard items.count > 1, isTabActive, !reduceMotion else { return }
+            let count = min(items.count, 10)
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                guard !Task.isCancelled else { break }
+                if Date().timeIntervalSince(userInteractedAt) < 10 { continue }
+                await MainActor.run {
+                    withAnimation(KinoTheme.Motion.hero) {
+                        selectedIndex = (safeIndex + 1) % count
+                    }
+                }
+            }
         }
         .onChange(of: items.count) { _ in
             let clamped = safeIndex
@@ -531,7 +603,7 @@ private struct DiscoverTopAlignedPosterImage: View {
     }
 }
 
-// MARK: - Equatable 120Hz Today's Anime Horizontal Timeline Card (Zero Truncation)
+// MARK: - Equatable 120Hz Today's Anime Uncropped 2:3 Two-Column Magazine Card
 
 struct DiscoverAnimeTimelineCard: View, Equatable {
     let item: DiscoverItem
@@ -547,96 +619,108 @@ struct DiscoverAnimeTimelineCard: View, Equatable {
     var body: some View {
         let primaryInk = EditorialPalette.primaryInk(for: glassTheme)
         let secondaryInk = EditorialPalette.secondaryInk(for: glassTheme)
+        let tertiaryInk = EditorialPalette.tertiaryInk(for: glassTheme)
         let accentColor = EditorialPalette.accent(for: glassTheme)
-        let strokeColor = EditorialPalette.innerStroke(for: glassTheme)
-        let frameHeight = (width * 9.0 / 16.0).rounded()
+        let cardSurface = EditorialPalette.cardSurface(for: glassTheme)
+        let hairline = EditorialPalette.hairline(for: glassTheme)
+        let posterW = min(98, max(78, (width * 0.34).rounded()))
+        let posterH = (posterW * 1.46).rounded()
         let primaryRating = DiscoverRatingValue.compact(from: item.ratings).first
         let timeLabel: String = {
             if let air = item.airTimeLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !air.isEmpty {
                 return air
             }
-            return item.isAiringSoon ? "今日更新" : "放送中"
+            return "今日放送"
         }()
 
-        VStack(alignment: .leading, spacing: 8) {
-            // Broadcast timeline ruler marker (e.g. `● 22:30 ─────────`)
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(item.isAiringSoon ? accentColor : secondaryInk.opacity(0.55))
-                    .frame(width: 5.5, height: 5.5)
-
-                Text(timeLabel)
-                    .font(EditorialTypography.monoMeta(size: 11, weight: .semibold))
-                    .foregroundStyle(item.isAiringSoon ? accentColor : primaryInk)
-                    .lineLimit(1)
-
-                Rectangle()
-                    .fill(EditorialPalette.hairline(for: glassTheme))
-                    .frame(height: 0.75)
+        HStack(alignment: .top, spacing: 12) {
+            // Left: uncropped 2:3 vertical Bangumi cover art
+            if !item.posterURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                KinoPosterImage(
+                    urlString: item.posterURL,
+                    cornerRadius: 10,
+                    placeholderIcon: "sparkles.tv",
+                    maxPixelSize: 360,
+                    showBorder: false,
+                    fallbackTitle: item.title
+                )
+                .frame(width: posterW, height: posterH)
+            } else {
+                EditorialGrainPlaceholder(
+                    theme: glassTheme,
+                    icon: "sparkles.tv",
+                    cornerRadius: 10,
+                    showBorder: false
+                )
+                .frame(width: posterW, height: posterH)
             }
 
-            // Wide horizontal still/cover frame — zero heavy drop shadow, crisp 0.5pt border
-            ZStack(alignment: .bottomTrailing) {
-                let artURL = item.heroArtworkURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !artURL.isEmpty {
-                    DiscoverTopAlignedPosterImage(
-                        urlString: artURL,
-                        placeholderIcon: "sparkles.tv",
-                        maxPixelSize: 520
-                    )
-                    .frame(width: width, height: frameHeight)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                } else {
-                    EditorialGrainPlaceholder(
-                        theme: glassTheme,
-                        icon: "sparkles.tv",
-                        cornerRadius: 14,
-                        showBorder: false
-                    )
-                    .frame(width: width, height: frameHeight)
+            // Right: clean magazine typography info card
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(accentColor)
+                        .frame(width: 5, height: 5)
+                    Text(timeLabel)
+                        .font(EditorialTypography.monoMeta(size: 10.5, weight: .semibold))
+                        .foregroundStyle(accentColor)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if let rating = primaryRating {
+                        HStack(spacing: 2) {
+                            Text(rating.score)
+                                .font(EditorialTypography.monoMeta(size: 12, weight: .bold))
+                                .foregroundStyle(primaryInk)
+                            Text("BGM")
+                                .font(EditorialTypography.monoMeta(size: 8.5, weight: .medium))
+                                .foregroundStyle(tertiaryInk)
+                        }
+                    }
                 }
 
-                if item.isAiringSoon {
-                    Text("即将播出")
-                        .font(EditorialTypography.monoMeta(size: 9.5, weight: .semibold))
-                        .foregroundStyle(Color(hex: 0xFAF8F4))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Color(hex: 0x1A1816, opacity: 0.76), in: Capsule(style: .continuous))
-                        .padding(8)
-                }
-            }
-            .frame(width: width, height: frameHeight)
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(strokeColor, lineWidth: 0.5)
-                    .allowsHitTesting(false)
-            }
-
-            // Full 2-line anime title (NEVER truncates after 6 chars) + mono rating on right
-            HStack(alignment: .top, spacing: 8) {
                 Text(item.title)
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(EditorialTypography.serifTitle(size: 15, weight: .bold))
                     .foregroundStyle(primaryInk)
                     .lineLimit(2)
                     .lineSpacing(1.5)
                     .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, minHeight: 36, alignment: .topLeading)
 
-                if let rating = primaryRating {
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text(rating.score)
-                            .font(EditorialTypography.monoMeta(size: 12.5, weight: .bold))
-                            .foregroundStyle(primaryInk)
-                        Text(EditorialMonochromeRatingBadge.shortLabel(for: rating.site))
-                            .font(EditorialTypography.monoMeta(size: 8.5, weight: .medium))
-                            .foregroundStyle(secondaryInk)
+                if !item.subtitle.isEmpty {
+                    Text(item.subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(secondaryInk)
+                        .lineLimit(2)
+                } else if !item.overview.isEmpty {
+                    Text(item.overview)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(secondaryInk)
+                        .lineLimit(2)
+                }
+
+                Spacer(minLength: 0)
+
+                if !item.genres.isEmpty {
+                    HStack(spacing: 5) {
+                        ForEach(item.genres.prefix(2), id: \.self) { g in
+                            Text(g)
+                                .font(EditorialTypography.monoMeta(size: 9.5, weight: .medium))
+                                .foregroundStyle(secondaryInk)
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 2.5)
+                                .background(EditorialPalette.canvas(for: glassTheme), in: Capsule())
+                        }
                     }
-                    .padding(.top, 1)
                 }
             }
+            .frame(maxWidth: .infinity, minHeight: posterH, maxHeight: posterH, alignment: .topLeading)
         }
+        .padding(10)
         .frame(width: width, alignment: .leading)
+        .background(cardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(hairline, lineWidth: 0.6)
+        }
     }
 }
 

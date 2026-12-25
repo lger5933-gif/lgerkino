@@ -34,6 +34,12 @@ public actor MusicAnimatedArtworkGenerator {
     private let fm = FileManager.default
     private var inflight: [String: Task<URL?, Never>] = [:]
     private let maxCachedFiles = 28
+    private var isEncoding: Bool = false
+    private var encodeWaiters: [CheckedContinuation<Void, Never>] = []
+    private nonisolated static let encoderQueue = DispatchQueue(
+        label: "com.lgerkino.music.artwork-encoder",
+        qos: .utility
+    )
 
     private init() {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
@@ -41,6 +47,43 @@ public actor MusicAnimatedArtworkGenerator {
         let dir = caches.appendingPathComponent("MusicAnimatedArtwork", isDirectory: true)
         self.cacheDirectory = dir
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        // Purge legacy v3 (pre-orientation-fix) cached MP4s in the background so users never see upside-down art.
+        DispatchQueue.global(qos: .utility).async {
+            let fileMgr = FileManager.default
+            guard let files = try? fileMgr.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
+            for file in files {
+                let name = file.lastPathComponent
+                if name.hasSuffix(".mp4") && !name.hasPrefix("v4-") {
+                    try? fileMgr.removeItem(at: file)
+                }
+            }
+        }
+    }
+
+    private func acquireEncoderSlot() async -> Bool {
+        if Task.isCancelled { return false }
+        if !isEncoding {
+            isEncoding = true
+            return true
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            encodeWaiters.append(continuation)
+        }
+        if Task.isCancelled {
+            releaseEncoderSlot()
+            return false
+        }
+        return true
+    }
+
+    private func releaseEncoderSlot() {
+        if !encodeWaiters.isEmpty {
+            let next = encodeWaiters.removeFirst()
+            next.resume()
+        } else {
+            isEncoding = false
+        }
     }
 
     /// Deterministic frame-0 preview image matching the generated looping video's first frame (zero pop on Lock Screen).
@@ -75,8 +118,8 @@ public actor MusicAnimatedArtworkGenerator {
         aspect: MusicAnimatedArtworkAspect,
         isDark: Bool
     ) async -> URL? {
-        let safeKey = Self.sha256Hex("\(cacheKey)|\(aspect.rawValue)|rhythm-aurora|v3")
-        let targetURL = cacheDirectory.appendingPathComponent("\(safeKey).mp4")
+        let safeKey = Self.sha256Hex("\(cacheKey)|\(aspect.rawValue)|rhythm-aurora|v4")
+        let targetURL = cacheDirectory.appendingPathComponent("v4-\(safeKey).mp4")
 
         if fm.fileExists(atPath: targetURL.path),
            let attrs = try? fm.attributesOfItem(atPath: targetURL.path),
@@ -90,21 +133,28 @@ public actor MusicAnimatedArtworkGenerator {
             return await existing.value
         }
 
-        guard let cgSource = Self.normalizedCGImage(from: source) else {
+        guard !Task.isCancelled, let cgSource = Self.normalizedCGImage(from: source) else {
             return nil
         }
 
         let dir = cacheDirectory
-        let task = Task.detached(priority: .userInitiated) { () -> URL? in
-            Self.encodeLoopingMP4(
+        let task = Task<URL?, Never>(priority: .utility) {
+            guard await self.acquireEncoderSlot() else { return nil }
+            let encoded = await Self.encodeLoopingMP4Async(
                 cgSource: cgSource,
                 aspect: aspect,
                 destinationURL: targetURL,
                 directory: dir
             )
+            await self.releaseEncoderSlot()
+            return encoded
         }
         inflight[safeKey] = task
-        let result = await task.value
+        let result = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
         inflight.removeValue(forKey: safeKey)
         if result != nil {
             pruneOldCacheFilesIfNeeded()
@@ -159,12 +209,22 @@ public actor MusicAnimatedArtworkGenerator {
         let accent: (r: CGFloat, g: CGFloat, b: CGFloat)
     }
 
-    private nonisolated static func encodeLoopingMP4(
+    /// Draws a `CGImage` right-side up inside a flipped (UIKit top-left origin) `CGContext`.
+    private nonisolated static func drawUprightCGImage(_ image: CGImage, in rect: CGRect, context ctx: CGContext) {
+        ctx.saveGState()
+        ctx.translateBy(x: rect.minX, y: rect.maxY)
+        ctx.scaleBy(x: 1.0, y: -1.0)
+        ctx.draw(image, in: CGRect(origin: .zero, size: rect.size))
+        ctx.restoreGState()
+    }
+
+    private nonisolated static func encodeLoopingMP4Async(
         cgSource: CGImage,
         aspect: MusicAnimatedArtworkAspect,
         destinationURL: URL,
         directory: URL
-    ) -> URL? {
+    ) async -> URL? {
+        guard !Task.isCancelled else { return nil }
         let fm = FileManager.default
         try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
 
@@ -175,7 +235,7 @@ public actor MusicAnimatedArtworkGenerator {
         let width = Int(size.width)
         let height = Int(size.height)
         let fps: Int32 = 24
-        let totalFrames = 96 // 4.0s seamless 120-BPM 8-beat loop (fast encode + instant Lock Screen playback)
+        let totalFrames = 96
         let palette = extractVibrantPalette(from: cgSource)
         let isTall = aspect == .tall3x4
 
@@ -218,78 +278,120 @@ public actor MusicAnimatedArtworkGenerator {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
 
-        for frameIdx in 0..<totalFrames {
-            if Task.isCancelled {
+        final class EncodeState: @unchecked Sendable {
+            private let lock = NSLock()
+            private var cancelled = false
+            private var finished = false
+            var frameIndex = 0
+            func markCancelled() {
+                lock.lock()
+                cancelled = true
+                lock.unlock()
+            }
+            var isCancelled: Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                return cancelled
+            }
+            func claimFinish() -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                if finished { return false }
+                finished = true
+                return true
+            }
+        }
+        let state = EncodeState()
+
+        let fedAllFrames: Bool = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                input.requestMediaDataWhenReady(on: Self.encoderQueue) {
+                    while input.isReadyForMoreMediaData {
+                        if state.isCancelled || writer.status == .failed || writer.status == .cancelled {
+                            if state.claimFinish() {
+                                input.markAsFinished()
+                                continuation.resume(returning: false)
+                            }
+                            return
+                        }
+                        if state.frameIndex >= totalFrames {
+                            if state.claimFinish() {
+                                input.markAsFinished()
+                                continuation.resume(returning: true)
+                            }
+                            return
+                        }
+
+                        let frameIdx = state.frameIndex
+                        state.frameIndex += 1
+
+                        var pixelBuffer: CVPixelBuffer?
+                        if let pool = adaptor.pixelBufferPool {
+                            CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pixelBuffer)
+                        } else {
+                            CVPixelBufferCreate(
+                                kCFAllocatorDefault,
+                                width,
+                                height,
+                                kCVPixelFormatType_32BGRA,
+                                pixelAttrs as CFDictionary,
+                                &pixelBuffer
+                            )
+                        }
+                        guard let pb = pixelBuffer else { continue }
+
+                        CVPixelBufferLockBaseAddress(pb, [])
+                        if let baseAddr = CVPixelBufferGetBaseAddress(pb),
+                           let cgCtx = CGContext(
+                            data: baseAddr,
+                            width: width,
+                            height: height,
+                            bitsPerComponent: 8,
+                            bytesPerRow: CVPixelBufferGetBytesPerRow(pb),
+                            space: colorSpace,
+                            bitmapInfo: bitmapInfo.rawValue
+                           ) {
+                            // Flip CoreGraphics coordinate space to UIKit top-left origin so drawing matches preview 1:1.
+                            cgCtx.translateBy(x: 0, y: CGFloat(height))
+                            cgCtx.scaleBy(x: 1, y: -1)
+                            cgCtx.interpolationQuality = .high
+
+                            let phase = (2.0 * Double.pi * Double(frameIdx)) / Double(totalFrames)
+                            drawFrame(
+                                in: cgCtx,
+                                canvasSize: size,
+                                source: cgSource,
+                                palette: palette,
+                                phase: phase,
+                                isTall: isTall
+                            )
+                        }
+                        CVPixelBufferUnlockBaseAddress(pb, [])
+
+                        let pts = CMTime(value: CMTimeValue(frameIdx), timescale: fps)
+                        _ = adaptor.append(pb, withPresentationTime: pts)
+                    }
+                }
+            }
+        } onCancel: {
+            state.markCancelled()
+            Self.encoderQueue.async {
+                if state.claimFinish() {
+                    input.markAsFinished()
+                }
                 writer.cancelWriting()
-                try? fm.removeItem(at: tempURL)
-                return nil
             }
-            var waitCount = 0
-            while !input.isReadyForMoreMediaData && waitCount < 400 {
-                Thread.sleep(forTimeInterval: 0.005)
-                waitCount += 1
-            }
-            guard input.isReadyForMoreMediaData else {
-                writer.cancelWriting()
-                try? fm.removeItem(at: tempURL)
-                return nil
-            }
-
-            var pixelBuffer: CVPixelBuffer?
-            if let pool = adaptor.pixelBufferPool {
-                CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pixelBuffer)
-            } else {
-                CVPixelBufferCreate(
-                    kCFAllocatorDefault,
-                    width,
-                    height,
-                    kCVPixelFormatType_32BGRA,
-                    pixelAttrs as CFDictionary,
-                    &pixelBuffer
-                )
-            }
-            guard let pb = pixelBuffer else { continue }
-
-            CVPixelBufferLockBaseAddress(pb, [])
-            if let baseAddr = CVPixelBufferGetBaseAddress(pb),
-               let cgCtx = CGContext(
-                data: baseAddr,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: CVPixelBufferGetBytesPerRow(pb),
-                space: colorSpace,
-                bitmapInfo: bitmapInfo.rawValue
-               ) {
-                // Flip CoreGraphics coordinate space to UIKit top-left origin so drawing matches preview 1:1.
-                cgCtx.translateBy(x: 0, y: CGFloat(height))
-                cgCtx.scaleBy(x: 1, y: -1)
-                cgCtx.interpolationQuality = .high
-
-                let phase = (2.0 * Double.pi * Double(frameIdx)) / Double(totalFrames)
-                drawFrame(
-                    in: cgCtx,
-                    canvasSize: size,
-                    source: cgSource,
-                    palette: palette,
-                    phase: phase,
-                    isTall: isTall
-                )
-            }
-            CVPixelBufferUnlockBaseAddress(pb, [])
-
-            let pts = CMTime(value: CMTimeValue(frameIdx), timescale: fps)
-            _ = adaptor.append(pb, withPresentationTime: pts)
         }
 
-        input.markAsFinished()
-        let sema = DispatchSemaphore(value: 0)
-        writer.finishWriting {
-            sema.signal()
+        guard fedAllFrames, !Task.isCancelled, !state.isCancelled else {
+            writer.cancelWriting()
+            try? fm.removeItem(at: tempURL)
+            return nil
         }
-        _ = sema.wait(timeout: .now() + 12.0)
 
-        guard writer.status == .completed else {
+        await writer.finishWriting()
+
+        guard writer.status == .completed, !Task.isCancelled else {
             try? fm.removeItem(at: tempURL)
             return nil
         }
@@ -381,34 +483,44 @@ public actor MusicAnimatedArtworkGenerator {
         let sourceRatio = imgW / imgH
 
         if isTall && sourceRatio >= 0.85 {
-            // 3:4 Lock Screen with 1:1 album cover: floating beat-dancing sleeve + shockwave rings + rhythm bars
+            // Restrained, silky floating album sleeve with soft optical floor reflection
             let baseSide = w * 0.76
-            let pulseScale: CGFloat = 1.0 + beatKick * 0.075 + grooveWave * 0.022
+            let pulseScale: CGFloat = 1.0 + beatKick * 0.032 + grooveWave * 0.014
             let sleeveSide = baseSide * pulseScale
-            let centerX = w * 0.5 + sinP * 14.0
-            let centerY = h * 0.43 + cos2P * 11.0 - beatKick * 6.0
-            let tiltAngle = CGFloat(sin(phase)) * 0.058 + CGFloat(sin(phase * 2.0)) * 0.022 // ±4.2° rhythmic groove rock
+            let centerX = w * 0.5 + sinP * 6.0
+            let centerY = h * 0.42 + cos2P * 5.0 - beatKick * 2.5
+            let tiltAngle = CGFloat(sin(phase)) * 0.018 + CGFloat(sin(phase * 2.0)) * 0.008
 
-            // Expanding beat shockwave rings behind the cover
-            let ringExpansion = CGFloat(beatFrac)
-            let ringRadius = baseSide * (0.46 + ringExpansion * 0.34)
-            let ringAlpha = max(0, (1.0 - ringExpansion) * 0.46)
+            // Subtle optical floor reflection beneath the floating album sleeve
+            let reflTop = centerY + sleeveSide * 0.5 + 14.0
+            let reflH = min(sleeveSide * 0.34, max(40, h - reflTop - 24))
+            let reflRect = CGRect(x: centerX - sleeveSide * 0.48, y: reflTop, width: sleeveSide * 0.96, height: reflH)
             ctx.saveGState()
-            ctx.setStrokeColor(UIColor(red: p3.r, green: p3.g, blue: p3.b, alpha: ringAlpha).cgColor)
-            ctx.setLineWidth(2.6 + (1.0 - ringExpansion) * 3.0)
-            ctx.addArc(center: CGPoint(x: centerX, y: centerY), radius: ringRadius, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-            ctx.strokePath()
-
-            let ring2Frac = (beatFrac + 0.5).truncatingRemainder(dividingBy: 1.0)
-            let ring2Radius = baseSide * (0.44 + CGFloat(ring2Frac) * 0.32)
-            let ring2Alpha = max(0, (1.0 - CGFloat(ring2Frac)) * 0.34)
-            ctx.setStrokeColor(UIColor(red: p1.r, green: p1.g, blue: p1.b, alpha: ring2Alpha).cgColor)
-            ctx.setLineWidth(1.8)
-            ctx.addArc(center: CGPoint(x: centerX, y: centerY), radius: ring2Radius, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-            ctx.strokePath()
+            let reflPath = UIBezierPath(roundedRect: reflRect, cornerRadius: sleeveSide * 0.06).cgPath
+            ctx.addPath(reflPath)
+            ctx.clip()
+            ctx.setAlpha(0.24)
+            // Intentional optical mirror flip (directly drawing CGImage in flipped CGContext mirrors top<->bottom)
+            ctx.draw(source, in: CGRect(x: reflRect.minX, y: reflRect.minY, width: reflRect.width, height: sleeveSide * 0.96))
+            ctx.setAlpha(1.0)
+            if let reflFade = CGGradient(
+                colorsSpace: colorSpace,
+                colors: [
+                    UIColor(red: 0.032, green: 0.030, blue: 0.042, alpha: 0.25).cgColor,
+                    UIColor(red: 0.032, green: 0.030, blue: 0.042, alpha: 0.92).cgColor
+                ] as CFArray,
+                locations: [0.0, 1.0]
+            ) {
+                ctx.drawLinearGradient(
+                    reflFade,
+                    start: CGPoint(x: reflRect.midX, y: reflRect.minY),
+                    end: CGPoint(x: reflRect.midX, y: reflRect.maxY),
+                    options: []
+                )
+            }
             ctx.restoreGState()
 
-            // Rotating beat-dancing album sleeve
+            // Rotating beat-breathing album sleeve
             ctx.saveGState()
             ctx.translateBy(x: centerX, y: centerY)
             ctx.rotate(by: tiltAngle)
@@ -417,12 +529,12 @@ public actor MusicAnimatedArtworkGenerator {
             let radius = sleeveSide * 0.07
             let clipPath = UIBezierPath(roundedRect: sleeveRect, cornerRadius: radius).cgPath
 
-            // Vivid beat-reactive pigment glow shadow
+            // Soft pigment ambient shadow
             ctx.saveGState()
             ctx.setShadow(
-                offset: CGSize(width: -sinP * 10, height: 18),
-                blur: 34 + beatKick * 18,
-                color: UIColor(red: p1.r, green: p1.g, blue: p1.b, alpha: 0.65).cgColor
+                offset: CGSize(width: -sinP * 5, height: 16),
+                blur: 32 + beatKick * 10,
+                color: UIColor(red: p1.r, green: p1.g, blue: p1.b, alpha: 0.58).cgColor
             )
             ctx.addPath(clipPath)
             ctx.setFillColor(UIColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1).cgColor)
@@ -432,7 +544,7 @@ public actor MusicAnimatedArtworkGenerator {
             ctx.saveGState()
             ctx.addPath(clipPath)
             ctx.clip()
-            ctx.draw(source, in: sleeveRect)
+            drawUprightCGImage(source, in: sleeveRect, context: ctx)
 
             // Sweeping holographic prism sheen across sleeve glass
             let sheenShift = sinP * sleeveSide * 0.72
@@ -485,14 +597,14 @@ public actor MusicAnimatedArtworkGenerator {
                 ctx.fillPath()
             }
         } else {
-            // 1:1 Lock Screen widget/compact slot or tall 3:4 full-bleed cover: bold beat zoom + sway + prism sheen
-            let scale: CGFloat = 1.06 + beatKick * 0.085 + grooveWave * 0.025
+            // 1:1 Lock Screen widget/compact slot or tall 3:4 full-bleed cover: restrained beat breathing + sway
+            let scale: CGFloat = 1.03 + beatKick * 0.032 + grooveWave * 0.014
             let coverScale = max(w / imgW, h / imgH) * scale
             let drawW = imgW * coverScale
             let drawH = imgH * coverScale
-            let swayX = sinP * w * 0.026
-            let swayY = cos2P * h * 0.018
-            let tiltAngle = CGFloat(sin(phase)) * 0.032
+            let swayX = sinP * w * 0.012
+            let swayY = cos2P * h * 0.009
+            let tiltAngle = CGFloat(sin(phase)) * 0.014
 
             ctx.saveGState()
             ctx.translateBy(x: w * 0.5 + swayX, y: h * 0.5 + swayY)
@@ -503,7 +615,7 @@ public actor MusicAnimatedArtworkGenerator {
                 width: drawW,
                 height: drawH
             )
-            ctx.draw(source, in: drawRect)
+            drawUprightCGImage(source, in: drawRect, context: ctx)
             ctx.restoreGState()
 
             // Luminous sweeping aurora light leak over the cover on every beat

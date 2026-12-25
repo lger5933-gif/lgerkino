@@ -315,37 +315,18 @@ struct BilibiliView: View {
         } else if isLoading && isCurrentFeedEmpty {
             LazyVGrid(columns: videoGridColumns, spacing: 14) {
                 ForEach(0..<6, id: \.self) { _ in
-                    VStack(alignment: .leading, spacing: 8) {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(KinoTheme.Palette.surfaceInteractive.opacity(0.70))
-                            .aspectRatio(16 / 9, contentMode: .fit)
-                            .kinoShimmer()
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(KinoTheme.Palette.surfaceInteractive.opacity(0.65))
-                            .frame(height: 11)
-                            .kinoShimmer()
-                        RoundedRectangle(cornerRadius: 3, style: .continuous)
-                            .fill(KinoTheme.Palette.surfaceInteractive.opacity(0.45))
-                            .frame(width: 72, height: 9)
-                    }
+                    KinoWideSkeletonCard()
                 }
             }
         } else if let errorMessage, isCurrentFeedEmpty {
-            VStack(spacing: 12) {
-                Image(systemName: "wifi.exclamationmark")
-                    .font(.system(size: 24))
-                    .foregroundStyle(KinoTheme.Palette.amber)
-                Text(errorMessage)
-                    .font(KinoTheme.Typography.body)
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
-                    .multilineTextAlignment(.center)
-                KinoGlassButton("重试", icon: "arrow.clockwise") {
-                    Task { await loadFeed(activeFeed, reset: true) }
-                }
+            KinoEmptyState(
+                systemImage: "wifi.exclamationmark",
+                title: "内容暂时无法加载",
+                subtitle: errorMessage,
+                actionTitle: "重试"
+            ) {
+                Task { await loadFeed(activeFeed, reset: true) }
             }
-            .frame(maxWidth: .infinity)
-            .padding(24)
-            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.72)
         } else {
             switch activeFeed {
             case .recommend:
@@ -406,14 +387,14 @@ struct BilibiliView: View {
             KinoSectionHeader(title, badge: badge)
 
             if items.isEmpty {
-                Text("暂无内容，下拉可刷新")
-                    .font(KinoTheme.Typography.body)
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 36)
+                KinoEmptyState(
+                    systemImage: "play.tv",
+                    title: "暂无内容",
+                    subtitle: "下拉即可刷新最新推荐视频"
+                )
             } else {
                 LazyVGrid(columns: videoGridColumns, spacing: 14) {
-                    ForEach(items) { card in
+                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, card in
                         Button {
                             KinoHaptics.shared.tap()
                             openCard(card)
@@ -421,6 +402,13 @@ struct BilibiliView: View {
                             BilibiliVideoGridCard(card: card)
                         }
                         .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
+                        .kinoStaggeredReveal(index: idx)
+                        .onAppear {
+                            let nextSlice = items.dropFirst(idx + 1).prefix(4).map(\.cover).filter { !$0.isEmpty }
+                            if !nextSlice.isEmpty {
+                                KinoImageCache.shared.prefetch(urls: nextSlice, maxPixelSize: 480)
+                            }
+                        }
                     }
                 }
 
