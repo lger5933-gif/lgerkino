@@ -10,15 +10,17 @@ final class MusicCoreTests: XCTestCase {
         let studio = MusicTrack(sourceKind: .netease, sourceID: "2", title: "太聪明", artists: ["陈绮贞"])
         let duplicate = MusicTrack(sourceKind: .appleMusic, sourceID: "3", title: "太聰明", artists: ["陳綺貞"])
         let cover = MusicTrack(sourceKind: .plugin, sourceID: "4", title: "太聪明", artists: ["其他歌手"])
-        let tracks = [live, studio, duplicate, cover]
-        XCTAssertEqual(MusicResults.merged(tracks, query: "太聪明"), [studio])
-        XCTAssertTrue(MusicResults.merged(tracks, query: "太聪明 Live").contains(live))
+        let related = MusicTrack(sourceKind: .netease, sourceID: "5", title: "太聪明·2024", artists: ["歌手"])
+        let tracks = [live, studio, duplicate, cover, related]
+        XCTAssertEqual(MusicResults(tracks, query: "太聪明").visible(expanded: true), [studio, related])
+        XCTAssertEqual(MusicResults(tracks, query: "太聪明").visible(expanded: false), [studio])
+        XCTAssertTrue(MusicResults(tracks, query: "太聪明 Live").tracks.contains(live))
     }
 
     func testArtistSearchKeepsDifferentSongs() {
         let a = MusicTrack(sourceKind: .netease, sourceID: "1", title: "太聪明", artists: ["陈绮贞"])
         let b = MusicTrack(sourceKind: .plugin, sourceID: "2", title: "旅行的意义", artists: ["陈绮贞"])
-        XCTAssertEqual(MusicResults.merged([a, b, a], query: "陈绮贞"), [a, b])
+        XCTAssertEqual(MusicResults([a, b, a], query: "陈绮贞").tracks, [a, b])
     }
 
     func testYRCLyricsParseAndBinarySearch() {

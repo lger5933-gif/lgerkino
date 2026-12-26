@@ -1309,31 +1309,42 @@ enum RadioPreference: String, CaseIterable {
     case apple = "Apple Music 热榜"
 }
 
-enum MusicResults {
-    static func merged(_ tracks: [MusicTrack], query: String) -> [MusicTrack] {
+struct MusicResults {
+    let top: MusicTrack?
+    let tracks: [MusicTrack]
+
+    init(_ candidates: [MusicTrack] = [], query: String = "") {
         let anchor = MusicTrack(sourceKind: .netease, sourceID: "query", title: query, artists: [])
         let key = MusicTrack.normalizeToken(query)
+        let raw = MusicTrack.toSimplifiedChinese(query).lowercased()
         let versions = ["live", "现场", "伴奏", "翻唱", "remix", "cover", "演唱会", "纯音乐", "dj", "改编", "重制", "remaster"]
-        let explicit = versions.contains { query.lowercased().contains($0) }
-        let plain = tracks.first { MusicTrack.toSimplifiedChinese($0.title).lowercased().trimmingCharacters(in: .whitespaces) == MusicTrack.toSimplifiedChinese(query).lowercased() }
+        let explicit = versions.contains { raw.contains($0) }
+        var best: MusicTrack?
+        var hasPlainTitle = false
         var seen = Set<String>()
-        var exact = [MusicTrack]()
         var other = [MusicTrack]()
-        for track in tracks {
+        for track in candidates {
             let title = MusicTrack.normalizeToken(track.title)
-            if !explicit && title == key, let plain, track.id != plain.id { continue }
             guard !title.isEmpty else { continue }
-            if !explicit && title.hasPrefix(key) && title != key &&
-                versions.contains(where: { title.dropFirst(key.count).contains($0) }) { continue }
-            if !explicit && title != key && MusicSourceRouter.isUnwantedDerivative(candidate: track, for: anchor) { continue }
-            let identity = title + "|" + MusicTrack.normalizeToken(track.artists.first ?? "")
-            guard seen.insert(identity).inserted else { continue }
-            if title == key {
-                if explicit || exact.isEmpty { exact.append(track) }
-            } else {
-                other.append(track)
+            if !explicit && title == key {
+                let plain = MusicTrack.toSimplifiedChinese(track.title).lowercased().trimmingCharacters(in: .whitespaces)
+                if best == nil || (plain == raw && !hasPlainTitle) {
+                    hasPlainTitle = plain == raw
+                    best = track
+                }
+                continue
             }
+            if !explicit && title.hasPrefix(key) && versions.contains(where: { String(title.dropFirst(key.count)).contains($0) }) { continue }
+            if !explicit && MusicSourceRouter.isUnwantedDerivative(candidate: track, for: anchor) { continue }
+            let identity = title + "|" + MusicTrack.normalizeToken(track.artists.first ?? "")
+            if seen.insert(identity).inserted { other.append(track) }
         }
-        return exact + other
+        top = best
+        tracks = (best.map { [$0] } ?? []) + other
+    }
+
+    func visible(expanded: Bool) -> [MusicTrack] {
+        if !expanded, let top { return [top] }
+        return tracks
     }
 }

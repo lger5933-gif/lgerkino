@@ -101,6 +101,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
     @Published private(set) var radioMode = RadioPreference(rawValue: UserDefaults.standard.string(forKey: "music.radio.mode") ?? "") ?? .mix
     @Published private(set) var recommendedLists: [MusicPlaylist] = []
     private var radioStarting = false
+    private var radioRevision = 0
+    private var radioDislikes = Set<String>()
     private var fmPrefetchTask: Task<Void, Never>?
     internal private(set) var playGeneration: UInt64 = 0
     internal var trackSwitchDebounceNanoseconds: UInt64 = 200_000_000
@@ -551,7 +553,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
     public func play(tracks: [MusicTrack], startingAt index: Int = 0, exitFM: Bool = true) {
         guard !tracks.isEmpty else { return }
-        if exitFM && isPrivateFM {
+        if exitFM && (isPrivateFM || radioStarting) {
             stopRadioRequests()
             isPrivateFM = false
         }
@@ -1158,6 +1160,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     }
 
     private func stopRadioRequests() {
+        radioRevision &+= 1
         fmPrefetchTask?.cancel()
         fmPrefetchTask = nil
         radioStarting = false
@@ -1169,24 +1172,20 @@ public final class MusicPlayerCoordinator: ObservableObject {
             savedStandardQueue = queue
             savedStandardIndex = currentIndex
         }
-        let previous = radioMode
-        let wasRadio = isPrivateFM
-        isPrivateFM = true
         radioStarting = true
-        radioMode = mode
         showBanner(mode.rawValue)
         fmPrefetchTask = Task { [weak self] in
             guard let self else { return }
-            let tracks = await self.radioBatch(initial: true)
-            guard !Task.isCancelled, self.isPrivateFM else { return }
+            let tracks = await self.radioBatch(mode: mode, initial: true)
+            guard !Task.isCancelled else { return }
             self.fmPrefetchTask = nil
             self.radioStarting = false
             guard !tracks.isEmpty else {
-                self.isPrivateFM = wasRadio
-                self.radioMode = previous
                 self.showBanner(mode == .familiar ? "先收藏或播放几首喜欢的歌" : "暂时没有新曲目，请稍后重试")
                 return
             }
+            self.radioMode = mode
+            self.isPrivateFM = true
             UserDefaults.standard.set(mode.rawValue, forKey: "music.radio.mode")
             self.play(tracks: tracks, exitFM: false)
         }
@@ -1198,12 +1197,12 @@ public final class MusicPlayerCoordinator: ObservableObject {
         if track.sourceKind == .netease {
             Task { await netease.reportFMTrash(trackSourceID: track.sourceID) }
         }
+        radioDislikes.insert(track.normalizedSearchKey)
         showBanner("已标记不喜欢，切下一首")
         nextTrack(userInitiated: true)
     }
 
-    private func radioBatch(initial: Bool) async -> [MusicTrack] {
-        let mode = radioMode
+    private func radioBatch(mode: RadioPreference, initial: Bool) async -> [MusicTrack] {
         let history = store.historyTracks
         let recent = Set(history.prefix(mode == .explore ? 100 : 30).map(\.normalizedSearchKey))
         var seen = Set(queue.suffix(initial ? 0 : 80).map(\.normalizedSearchKey))
@@ -1225,6 +1224,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 pool += discoverDailyTracks.shuffled().prefix(6)
             }
             if mode == .explore || !pool.contains(where: { !recent.contains($0.normalizedSearchKey) && !seen.contains($0.normalizedSearchKey) }) {
+                async let apple = try? appleCatalog.fetchTopSongs(storefront: store.config.appleStorefront, limit: 50)
                 var lists = recommendedLists
                 if lists.isEmpty { lists = (try? await netease.recommendedPlaylists()) ?? [] }
                 if let id = lists.randomElement()?.remoteID, let tracks = await fetchPlaylistTracksSWR(playlistID: id) {
@@ -1234,10 +1234,12 @@ public final class MusicPlayerCoordinator: ObservableObject {
                     let chart = ["3779629", "19723756", "3778678"].randomElement() ?? "3779629"
                     pool += (try? await netease.fetchOfficialChartTracks(chartPlaylistID: chart, limit: 50)) ?? []
                 }
-                pool += (try? await appleCatalog.fetchTopSongs(storefront: store.config.appleStorefront, limit: 50)) ?? []
+                let appleTracks = await apple ?? []
+                pool += appleTracks
                 pool.shuffle()
             }
         }
+        seen.formUnion(radioDislikes)
         let available = pool.filter { seen.insert($0.normalizedSearchKey).inserted }
         let fresh = available.filter { !recent.contains($0.normalizedSearchKey) }
         return Array((fresh.isEmpty || mode == .familiar ? available : fresh).prefix(12))
@@ -1246,9 +1248,10 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private func fetchAndAdvanceFM() async {
         guard isPrivateFM, !radioStarting else { return }
         let index = currentIndex
+        let revision = radioRevision
         prefetchPrivateFMBatchIfNeeded()
         await fmPrefetchTask?.value
-        guard isPrivateFM, !radioStarting, currentIndex == index else { return }
+        guard revision == radioRevision, isPrivateFM, !radioStarting, currentIndex == index else { return }
         if queue.indices.contains(index + 1) {
             advanceToIndex(index + 1, microCrossfade: false)
         } else {
@@ -1260,7 +1263,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         guard isPrivateFM, fmPrefetchTask == nil else { return }
         fmPrefetchTask = Task { [weak self] in
             guard let self else { return }
-            let more = await self.radioBatch(initial: false)
+            let more = await self.radioBatch(mode: self.radioMode, initial: false)
             guard !Task.isCancelled, self.isPrivateFM else { return }
             self.fmPrefetchTask = nil
             self.queue.append(contentsOf: more)

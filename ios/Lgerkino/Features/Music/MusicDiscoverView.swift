@@ -10,7 +10,8 @@ struct MusicDiscoverView: View {
     @State private var searchText: String = ""
     @State private var isSearching: Bool = false
     @State private var searchResults: [MusicTrack] = []
-    @State private var mergedResults: [MusicTrack] = []
+    @State private var mergedResults = MusicResults()
+    @State private var showRelated = false
     @State private var searchTask: Task<Void, Never>?
     @State private var nextOffset: Int?
     @State private var searchFailed = false
@@ -34,7 +35,7 @@ struct MusicDiscoverView: View {
 
     private var filteredSearchResults: [MusicTrack] {
         switch searchScope {
-        case .all: return mergedResults
+        case .all: return mergedResults.visible(expanded: showRelated)
         case .netease: return searchResults.filter { $0.sourceKind == .netease }
         case .apple: return searchResults.filter { $0.sourceKind == .appleMusic }
         case .plugins: return searchResults.filter { $0.sourceKind == .plugin }
@@ -115,7 +116,8 @@ struct MusicDiscoverView: View {
         .onChange(of: searchText) { _ in
             searchTask?.cancel()
             searchResults = []
-            mergedResults = []
+            mergedResults = MusicResults()
+            showRelated = false
             nextOffset = nil
             searchFailed = false
             isSearching = false
@@ -199,9 +201,14 @@ struct MusicDiscoverView: View {
                             }
                             .buttonStyle(.plain)
                         }
+                        if searchScope == .all && mergedResults.top != nil && mergedResults.tracks.count > 1 {
+                            Button(showRelated ? "收起相关歌曲" : "查看其他相关歌曲") {
+                                showRelated.toggle()
+                            }.padding()
+                        }
                         if isSearching {
                             ProgressView().padding()
-                        } else if let offset = nextOffset, searchScope == .all || searchScope == .netease {
+                        } else if let offset = nextOffset, searchScope == .netease || (searchScope == .all && (showRelated || mergedResults.tracks.count <= 1)) {
                             Button(searchFailed ? "重新加载网易云" : "加载更多网易云歌曲") {
                                 performSearch(offset: offset)
                             }.padding()
@@ -291,7 +298,7 @@ struct MusicDiscoverView: View {
                 let cardSize: CGFloat = style == .largeCard ? 154 : 114
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 18) {
-                        ForEach(Array(tracks.prefix(16).enumerated()), id: \.element.id) { idx, track in
+                        ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
                             Button {
                                 coordinator.play(tracks: tracks, startingAt: idx)
                                 onDismissToPlayer()
@@ -325,7 +332,7 @@ struct MusicDiscoverView: View {
 
             case .compactList:
                 VStack(spacing: 0) {
-                    ForEach(Array(tracks.prefix(8).enumerated()), id: \.element.id) { idx, track in
+                    ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
                         let isCurrent = coordinator.currentTrack?.id == track.id
                         Button {
                             coordinator.play(tracks: tracks, startingAt: idx)
@@ -497,6 +504,7 @@ struct MusicDiscoverView: View {
 
     private func performSearch(offset: Int = 0, debounce: Bool = false) {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if offset == 0 { showRelated = false }
         guard !query.isEmpty else { return }
         searchTask?.cancel()
         isSearching = true
@@ -518,14 +526,19 @@ struct MusicDiscoverView: View {
             let primary = existing + added
             if offset == 0 {
                 searchResults = primary
-                mergedResults = MusicResults.merged(primary, query: query)
+                mergedResults = MusicResults(primary, query: query)
             }
             let supplement = await extras
             guard !Task.isCancelled else { return }
             var allIDs = Set(primary.map(\.id))
             let secondary = offset == 0 ? supplement : searchResults.filter { $0.sourceKind != .netease }
             searchResults = primary + secondary.filter { allIDs.insert($0.id).inserted }
-            mergedResults = MusicResults.merged(searchResults, query: query)
+            let snapshot = searchResults
+            let results = await Task.detached(priority: .userInitiated) {
+                MusicResults(snapshot, query: query)
+            }.value
+            guard !Task.isCancelled else { return }
+            mergedResults = results
             isSearching = false
         }
     }

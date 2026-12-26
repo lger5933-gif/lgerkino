@@ -322,9 +322,24 @@ public final class NeteaseMusicClient: ObservableObject {
         return []
     }
 
+    // Only public metadata requests use this fallback. Never forward login credentials.
+    private func catalogResponse(path: String, parameters: [String: Any]) async throws -> [String: Any] {
+        if let data = try? await eapiPost(apiPath: path, payload: parameters), data["result"] != nil {
+            return data
+        }
+        try Task.checkCancellation()
+        var url = URLComponents(string: "https://music.163.com" + path)
+        url?.queryItems = parameters.map { URLQueryItem(name: $0.key, value: String(describing: $0.value)) }
+        guard let endpoint = url?.url else { throw NeteaseMusicError.invalidURL }
+        let (data, _) = try await session.data(from: endpoint)
+        guard let response = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              Self.intValue(response["code"]) == 200 else { throw NeteaseMusicError.invalidResponse }
+        return response
+    }
+
     public func recommendedPlaylists() async throws -> [MusicPlaylist] {
-        let json = try await eapiPost(apiPath: "/api/personalized/playlist",
-                                      payload: ["limit": 24, "total": true, "n": 1000])
+        let json = try await catalogResponse(path: "/api/personalized/playlist",
+                                             parameters: ["limit": 24, "total": true, "n": 1000])
         return (json["result"] as? [[String: Any]] ?? []).compactMap { item in
             guard let id = Self.int64Value(item["id"]), let title = item["name"] as? String else { return nil }
             let count = Self.intValue(item["trackCount"]) ?? 0
@@ -357,10 +372,8 @@ public final class NeteaseMusicClient: ObservableObject {
     public func searchTracks(keyword: String, limit: Int = 25, offset: Int = 0) async throws -> [MusicTrack] {
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
-        let json = try await eapiPost(
-            apiPath: "/api/cloudsearch/pc",
-            payload: ["s": trimmed, "type": 1, "limit": limit, "offset": offset, "total": true]
-        )
+        let json = try await catalogResponse(path: "/api/cloudsearch/pc",
+                                             parameters: ["s": trimmed, "type": 1, "limit": limit, "offset": offset, "total": true])
         if let result = json["result"] as? [String: Any],
            let songs = result["songs"] as? [[String: Any]] {
             return songs.compactMap(Self.parseSongObject)
