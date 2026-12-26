@@ -145,6 +145,43 @@ final class Phase5SearchAndOptimizationTests: XCTestCase {
     }
 
     @MainActor
+    func testRetryPreservesSuccessfulSourcesAndHistory() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let fastSite = makeSite(id: "fast", name: "极速源")
+        let slowSite = makeSite(id: "slow", name: "卡顿死站")
+
+        let providers = SearchSourceProviders(
+            listVodSites: { [fastSite, slowSite] },
+            listLivePlugins: { [] },
+            searchVodSite: { site, keyword in
+                if site.id == "slow" {
+                    throw URLError(.timedOut)
+                }
+                return [
+                    VodItem(siteId: site.id, siteName: site.name, vodId: "v1", vodName: keyword, vodPic: "")
+                ]
+            },
+            searchLivePlugin: { _, _ in [] },
+            searchBiliVideos: { _ in [] },
+            searchBiliBangumi: { _ in [] }
+        )
+
+        let aggregator = SearchAggregator(providers: providers, userDefaults: defaults, config: SearchAggregatorConfig())
+        aggregator.search(keyword: "测试", scope: .vod)
+        await aggregator.waitForCurrentSearch()
+        let history = aggregator.recentQueries
+        aggregator.retryIncomplete(in: .vod)
+        XCTAssertTrue(aggregator.isSearching)
+        XCTAssertEqual(aggregator.hitCount(for: .vod), 1)
+        await aggregator.waitForCurrentSearch()
+        XCTAssertEqual(aggregator.hitCount(for: .vod), 1)
+        XCTAssertEqual(aggregator.recentQueries, history)
+        XCTAssertFalse(aggregator.isSearching)
+    }
+
+    @MainActor
     func testTimeoutCircuitBreakerDoesNotBlockFastSources() async {
         let (defaults, suite) = makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }

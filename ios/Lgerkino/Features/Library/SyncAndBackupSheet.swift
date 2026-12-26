@@ -364,6 +364,8 @@ struct SyncAndBackupSheet: View {
                     if let data = try? CinemaBackupCodec.encode(container.store.document) {
                         driveExportDoc = CinemaBackupFileDocument(data: data)
                         showingDriveCreator = true
+                    } else {
+                        showStatus("无法生成云盘备份，请检查当前配置后重试。", isError: true)
                     }
                 }
 

@@ -28,6 +28,9 @@ struct MusicToolDrawerView: View {
     @State private var isLoadingAlternates: Bool = false
     @State private var comments: [MusicComment] = []
     @State private var isLoadingComments: Bool = false
+    @State private var commentFailed = false
+    @State private var commentTask: Task<Void, Never>?
+    @State private var alternateTask: Task<Void, Never>?
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
 
@@ -198,6 +201,17 @@ struct MusicToolDrawerView: View {
                 .padding(.bottom, 26)
             }
         }
+        .onChange(of: coordinator.currentTrack?.id) { _ in
+            alternateTask?.cancel()
+            commentTask?.cancel()
+            comments = []
+            alternateCandidates = []
+            isLoadingComments = false
+            isLoadingAlternates = false
+            if activePanel == .sourceSwitch { loadAlternateSources() }
+            if activePanel == .comments { loadComments() }
+        }
+        .onDisappear { alternateTask?.cancel(); commentTask?.cancel() }
         .background(palette.surface.ignoresSafeArea())
         .overlay(alignment: .top) {
             Rectangle().fill(palette.hairline).frame(height: 0.5)
@@ -288,7 +302,10 @@ struct MusicToolDrawerView: View {
         case .dynamicCover:
             return coordinator.store.config.isFullScreenDynamicCoverEnabled ? "动效已开" : "全屏动效"
         case .playMode: return coordinator.playbackMode.displayName
-        case .speed: return String(format: "%.2gx 倍速", coordinator.playbackRate)
+        case .download:
+            if coordinator.isDownloadingCurrent { return "下载中…" }
+            return coordinator.currentTrack.map { coordinator.store.isDownloaded($0) } == true ? "已下载" : kind.title
+        case .speed: return String(format: "%.3g× 倍速", coordinator.playbackRate)
         case .quality: return coordinator.store.config.preferredQuality.shortBadge
         case .sleepTimer:
             if let mins = coordinator.sleepTimerRemainingMinutes { return "\(mins) 分钟" }
@@ -559,6 +576,9 @@ struct MusicToolDrawerView: View {
                 .foregroundStyle(palette.textPrimary)
             if isLoadingComments {
                 ProgressView().tint(palette.textSecondary)
+            } else if commentFailed {
+                Button("评论加载失败，轻点重试") { loadComments() }
+                    .foregroundStyle(palette.textPrimary).frame(minHeight: 44)
             } else if comments.isEmpty {
                 Text("暂无评论或当前非网易云曲目")
                     .font(.system(size: 13))
@@ -589,25 +609,41 @@ struct MusicToolDrawerView: View {
 
     private func loadAlternateSources() {
         guard let track = coordinator.currentTrack else { return }
+        alternateTask?.cancel()
         isLoadingAlternates = true
-        Task {
-            alternateCandidates = await coordinator.router.searchAlternateCandidates(for: track)
+        alternateTask = Task { @MainActor in
+            let result = await coordinator.router.searchAlternateCandidates(for: track)
+            guard !Task.isCancelled, coordinator.currentTrack?.id == track.id else { return }
+            alternateCandidates = result
             isLoadingAlternates = false
         }
     }
 
     private func loadComments() {
         guard let track = coordinator.currentTrack else { return }
+        commentTask?.cancel()
         isLoadingComments = true
-        Task {
-            defer { isLoadingComments = false }
-            if track.sourceKind == .netease {
-                comments = (try? await coordinator.netease.fetchHotComments(songID: track.sourceID)) ?? []
-            } else if let matches = try? await coordinator.netease.searchTracks(keyword: "\(track.title) \(track.artists.first ?? "")", limit: 3),
-                      let best = MusicSourceRouter.pickBestMatch(for: track, in: matches) {
-                comments = (try? await coordinator.netease.fetchHotComments(songID: best.sourceID)) ?? []
-            } else {
-                comments = []
+        commentFailed = false
+        commentTask = Task { @MainActor in
+            defer { if !Task.isCancelled { isLoadingComments = false } }
+            do {
+                var id = track.sourceID
+                if track.sourceKind != .netease {
+                    let query = "\(track.title) \(track.artists.first ?? "")"
+                    let matches = try await coordinator.netease.searchTracks(keyword: query, limit: 3)
+                    guard !Task.isCancelled else { return }
+                    guard let best = MusicSourceRouter.pickBestMatch(for: track, in: matches) else {
+                        comments = []
+                        return
+                    }
+                    id = best.sourceID
+                }
+                let result = try await coordinator.netease.fetchHotComments(songID: id)
+                guard !Task.isCancelled, coordinator.currentTrack?.id == track.id else { return }
+                comments = result
+            } catch {
+                guard !Task.isCancelled, coordinator.currentTrack?.id == track.id else { return }
+                commentFailed = true
             }
         }
     }

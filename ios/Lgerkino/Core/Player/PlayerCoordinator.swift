@@ -814,7 +814,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         }
 
         let hostLowerForHLS = (request.url.host ?? "").lowercased()
-        let isRemoteVODHLS = !request.isLive
+        let isRemoteVODHLS = !request.isLive && !request.url.isFileURL
             && hostLowerForHLS != "127.0.0.1"
             && hostLowerForHLS != "localhost"
             && (request.url.pathExtension.lowercased() == "m3u8" || request.url.absoluteString.lowercased().contains(".m3u8"))

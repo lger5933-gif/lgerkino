@@ -721,6 +721,8 @@ public enum IPTVServiceError: Error, LocalizedError {
 
 @MainActor
 public final class IPTVService: ObservableObject {
+    private var sourceRequest = UUID()
+    private var epgRequest = UUID()
     @Published public private(set) var activeData: LiveSourceData?
     @Published public private(set) var activeEPG: EPGSchedule = EPGSchedule(programs: [])
     @Published public private(set) var isLoading: Bool = false
@@ -802,18 +804,29 @@ public final class IPTVService: ObservableObject {
             throw IPTVServiceError.sourceNotFound
         }
 
-        if !force, let cached = memoryCache[sourceId] {
+        let token = UUID()
+        sourceRequest = token
+        epgRequest = UUID()
+        isLoadingEPG = false
+        if activeData?.sourceId != sourceId {
+            activeData = nil
+            activeEPG = EPGSchedule(programs: [])
+        }
+        if !force, let cached = memoryCache[sourceId],
+           Date().timeIntervalSince1970 * 1000 - cached.updatedAt < 1_800_000 {
+            isLoading = false
+            store.selectLastLiveSource(sourceId)
             activeData = cached
             lastError = nil
             if let epg = cached.epgUrl ?? source.epgUrl, !epg.isEmpty {
-                Task { await self.loadEPGIfNeeded(epgURLString: epg) }
+                Task { if self.sourceRequest == token { await self.loadEPGIfNeeded(epgURLString: epg) } }
             }
             return cached
         }
 
         isLoading = true
         lastError = nil
-        defer { isLoading = false }
+        defer { if sourceRequest == token { isLoading = false } }
 
         let cacheURL = cacheFileURL(for: sourceId)
         var rawText = ""
@@ -858,6 +871,7 @@ public final class IPTVService: ObservableObject {
                         req.setValue(v, forHTTPHeaderField: k)
                     }
                     let (data, resp) = try await session.data(for: req)
+                    guard sourceRequest == token, !Task.isCancelled else { throw CancellationError() }
                     guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                         let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
                         throw IPTVServiceError.remoteFetchFailed("HTTP \(code)")
@@ -867,8 +881,10 @@ public final class IPTVService: ObservableObject {
                         || text.range(of: "#EXT-X-STREAM-INF", options: .caseInsensitive) != nil)
                         && text.range(of: "#EXTINF:-1", options: .caseInsensitive) == nil
                     rawText = isSingleHLS ? "\(source.name),\(source.url)" : text
+                    guard !IPTVParser.parse(content: rawText).channels.isEmpty else { throw IPTVServiceError.emptyPlaylist }
                     try? Data(rawText.utf8).write(to: cacheURL, options: .atomic)
                 } catch {
+                    guard sourceRequest == token, !Task.isCancelled else { throw CancellationError() }
                     if hasCache, let data = try? Data(contentsOf: cacheURL) {
                         rawText = String(decoding: data, as: UTF8.self)
                         warning = "远程更新失败，已使用上次缓存 (\(error.localizedDescription))"
@@ -896,7 +912,7 @@ public final class IPTVService: ObservableObject {
         updatedSource.epgUrl = resolvedEPG
         updatedSource.channelCount = parsed.channels.count
         updatedSource.groupCount = parsed.groups.count
-        updatedSource.lastUpdatedAt = now
+        if warning == nil { updatedSource.lastUpdatedAt = now }
         updatedSource.lastError = warning
         store.upsertLiveSource(updatedSource)
         store.selectLastLiveSource(source.id)
@@ -910,11 +926,11 @@ public final class IPTVService: ObservableObject {
             updatedAt: now,
             warning: warning
         )
-        memoryCache[sourceId] = result
+        if warning == nil { memoryCache[sourceId] = result } else { memoryCache[sourceId] = nil }
         activeData = result
 
         if let epg = resolvedEPG, !epg.isEmpty {
-            Task { await self.loadEPGIfNeeded(epgURLString: epg) }
+            Task { if self.sourceRequest == token { await self.loadEPGIfNeeded(epgURLString: epg) } }
         } else {
             activeEPG = EPGSchedule(programs: [])
         }
@@ -922,6 +938,9 @@ public final class IPTVService: ObservableObject {
     }
 
     public func loadEPGIfNeeded(epgURLString: String) async {
+        let request = UUID()
+        epgRequest = request
+        isLoadingEPG = false
         let trimmed = epgURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed) else { return }
 
@@ -931,7 +950,7 @@ public final class IPTVService: ObservableObject {
         }
 
         isLoadingEPG = true
-        defer { isLoadingEPG = false }
+        defer { if epgRequest == request { isLoadingEPG = false } }
 
         do {
             var req = URLRequest(url: url, timeoutInterval: 15)
@@ -939,6 +958,7 @@ public final class IPTVService: ObservableObject {
             let (data, resp) = try await session.data(for: req)
             guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return }
 
+            guard epgRequest == request, !Task.isCancelled else { return }
             let schedule: EPGSchedule
             if trimmed.lowercased().contains(".json") || data.first == 0x7B {
                 schedule = EPGParser.parseJSONEPG(data: data)

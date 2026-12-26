@@ -43,6 +43,50 @@ public struct CloudBrowserEntry: Identifiable, Hashable, Sendable {
     }
 }
 
+final class DAVDirectoryParser: NSObject, XMLParserDelegate {
+    private var href = ""
+    private var text = ""
+    private var size: Int64 = 0
+    private var collection = false
+    private var rows: [(String, Bool, Int64)] = []
+
+    func parse(_ data: Data, parent: URL, relativePath: String, headers: [String: String]) throws -> [CloudBrowserEntry] {
+        rows.removeAll()
+        let parser = XMLParser(data: data)
+        parser.shouldProcessNamespaces = true
+        parser.delegate = self
+        guard parser.parse() else { throw URLError(.cannotParseResponse) }
+        let directory = parent.hasDirectoryPath ? parent : parent.appendingPathComponent("", isDirectory: true)
+        let path = directory.standardized.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var seen = Set<String>()
+        return rows.compactMap { raw, folder, size in
+            guard !raw.isEmpty, let url = URL(string: raw, relativeTo: directory)?.absoluteURL.standardized,
+                  url.scheme == parent.scheme, url.host == parent.host, url.port == parent.port,
+                  url.deletingLastPathComponent().path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) == path,
+                  !url.lastPathComponent.isEmpty, url.path != parent.path,
+                  seen.insert(url.path).inserted else { return nil }
+            let name = url.lastPathComponent
+            let child = (relativePath as NSString).appendingPathComponent(name)
+            return CloudBrowserEntry(id: child, name: name, isFolder: folder || url.hasDirectoryPath,
+                                     sizeBytes: size, path: child, directURL: url, headers: headers)
+        }
+    }
+
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+                qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        text = ""
+        if elementName == "response" { href = ""; size = 0; collection = false }
+        if elementName == "collection" { collection = true }
+    }
+    func parser(_ parser: XMLParser, foundCharacters string: String) { text += string }
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if elementName == "href" && href.isEmpty { href = value }
+        if elementName == "getcontentlength" { size = Int64(value) ?? 0 }
+        if elementName == "response" { rows.append((href, collection, size)) }
+    }
+}
+
 // MARK: - Cloud Files Browser View (WebDAV / Alist / Mounted Cloud Drives)
 
 struct CloudFilesBrowserView: View {
@@ -55,6 +99,10 @@ struct CloudFilesBrowserView: View {
     @State private var isLoading: Bool = false
     @State private var errorMessage: String?
     @State private var showingConfigCenter: Bool = false
+    @State private var directoryRequest = UUID()
+    @State private var selectedSubtitle: CloudBrowserEntry?
+    @State private var fileMessage: String?
+    @State private var subtitleTask: Task<Void, Never>?
 
     private struct MountTarget: Identifiable, Hashable {
         let id: String
@@ -104,6 +152,14 @@ struct CloudFilesBrowserView: View {
                 VStack(spacing: 0) {
                     mountSelectorBar
                     breadcrumbBar
+                    if let selectedSubtitle {
+                        Button {
+                            self.selectedSubtitle = nil
+                        } label: {
+                            Label("待加载字幕 · " + selectedSubtitle.name + "  ×", systemImage: "captions.bubble")
+                                .font(.footnote).lineLimit(1).padding(.vertical, 8)
+                        }.tint(accentPalette.bright)
+                    }
 
                     if isLoading && entries.isEmpty {
                         Spacer()
@@ -130,6 +186,10 @@ struct CloudFilesBrowserView: View {
                     } else {
                         ScrollView(showsIndicators: false) {
                             LazyVStack(spacing: 10) {
+                                if entries.isEmpty && !isLoading {
+                                    Label("此目录为空", systemImage: "folder").padding(.top, 48)
+                                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                                }
                                 ForEach(entries) { entry in
                                     entryRow(entry)
                                 }
@@ -166,7 +226,13 @@ struct CloudFilesBrowserView: View {
                 .environment(\.kinoGlassTheme, container.glassTheme)
                 .environment(\.kinoAccentPalette, container.accentPalette)
         }
-        .task(id: "\(selectedMountIndex)|\(currentPath)") {
+        .alert("网盘文件", isPresented: Binding(get: { fileMessage != nil }, set: { if !$0 { fileMessage = nil } })) {
+            Button("知道了", role: .cancel) {}
+        } message: { Text(fileMessage ?? "") }
+        .onDisappear { subtitleTask?.cancel() }
+        .task(id: "\(activeMount?.id ?? "")|\(currentPath)") {
+            entries = []
+            selectedSubtitle = nil
             await loadCurrentDirectory()
         }
     }
@@ -252,8 +318,12 @@ struct CloudFilesBrowserView: View {
             KinoHaptics.shared.tap()
             if entry.isFolder {
                 breadcrumbs.append(entry.path)
-            } else {
+            } else if CloudFileNaturalSorter.isSubtitleFileName(entry.name) {
+                selectedSubtitle = selectedSubtitle?.id == entry.id ? nil : entry
+            } else if CloudFileNaturalSorter.isAudioFileName(entry.name) || CloudFileNaturalSorter.isVideoFileName(entry.name) {
                 playCloudEntry(entry)
+            } else {
+                fileMessage = "此文件不能直接播放。请选择音视频，或先点选字幕再打开视频。"
             }
         } label: {
             HStack(spacing: 12) {
@@ -290,20 +360,24 @@ struct CloudFilesBrowserView: View {
     }
 
     private func loadCurrentDirectory() async {
-        guard let mount = activeMount else { return }
+        let token = UUID()
+        directoryRequest = token
+        subtitleTask?.cancel()
+        guard let mount = activeMount else { isLoading = false; return }
+        let path = currentPath
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
-
+        defer { if directoryRequest == token { isLoading = false } }
         do {
-            if mount.isAlist {
-                entries = try await fetchAlistDirectory(mount: mount, path: currentPath)
-            } else {
-                entries = try await fetchWebDAVDirectory(mount: mount, path: currentPath)
-            }
+            let result: [CloudBrowserEntry]
+            if mount.isAlist { result = try await fetchAlistDirectory(mount: mount, path: path) }
+            else { result = try await fetchWebDAVDirectory(mount: mount, path: path) }
+            guard !Task.isCancelled, token == directoryRequest, mount == activeMount, path == currentPath else { return }
+            entries = result
         } catch {
-            errorMessage = error.localizedDescription
-            entries = []
+            guard !Task.isCancelled, token == directoryRequest else { return }
+            if entries.isEmpty { errorMessage = error.localizedDescription }
+            else { fileMessage = "刷新失败，保留原列表。\(error.localizedDescription)" }
         }
     }
 
@@ -315,14 +389,25 @@ struct CloudFilesBrowserView: View {
         req.httpMethod = "POST"
         req.timeoutInterval = 15
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let body: [String: Any] = ["path": path, "password": mount.password, "page": 1, "per_page": 100, "refresh": false]
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        let (data, _) = try await URLSession.shared.data(for: req)
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let d = root["data"] as? [String: Any],
-              let content = d["content"] as? [[String: Any]] else {
-            return []
+        var content: [[String: Any]] = []
+        var seen = Set<String>()
+        var page = 1
+        while true {
+            try Task.checkCancellation()
+            let body: [String: Any] = ["path": path, "password": mount.password, "page": page, "per_page": 100, "refresh": false]
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+            let (data, response) = try await URLSession.shared.data(for: req)
+            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                  let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let result = root["data"] as? [String: Any] else { throw URLError(.badServerResponse) }
+            let batch = result["content"] as? [[String: Any]] ?? []
+            let fresh = batch.filter { item in
+                guard let name = item["name"] as? String else { return false }
+                return seen.insert(name).inserted
+            }
+            content.append(contentsOf: fresh)
+            if fresh.isEmpty || content.count >= (result["total"] as? Int ?? content.count) { break }
+            page += 1
         }
 
         let mapped: [CloudBrowserEntry] = content.compactMap { item in
@@ -330,9 +415,13 @@ struct CloudFilesBrowserView: View {
             let isDir = (item["is_dir"] as? Bool) ?? false
             let size = (item["size"] as? NSNumber)?.int64Value ?? 0
             let fullPath = path.hasSuffix("/") ? "\(path)\(name)" : "\(path)/\(name)"
-            let rawURLStr = item["raw_url"] as? String
-            let directURL = rawURLStr.flatMap(URL.init(string:))
-                ?? URL(string: "/d\(fullPath.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? fullPath)", relativeTo: mount.baseURL)
+            var components = URLComponents(url: mount.baseURL, resolvingAgainstBaseURL: true)
+            components?.path = "/d" + fullPath
+            if let sign = item["sign"] as? String, !sign.isEmpty {
+                components?.queryItems = [URLQueryItem(name: "sign", value: sign)]
+            }
+            let raw = (item["raw_url"] as? String).flatMap { URL(string: $0) }
+            let directURL = raw?.host == nil ? components?.url : raw
             return CloudBrowserEntry(
                 id: fullPath,
                 name: name,
@@ -365,31 +454,11 @@ struct CloudFilesBrowserView: View {
             headers["Authorization"] = "Basic \(token)"
         }
 
-        let (data, _) = try await URLSession.shared.data(for: req)
-        let xml = String(data: data, encoding: .utf8) ?? ""
-        let hrefRegex = try NSRegularExpression(pattern: #"<(?:[a-zA-Z0-9_-]+:)?href>([^<]+)</(?:[a-zA-Z0-9_-]+:)?href>"#)
-        let matches = hrefRegex.matches(in: xml, range: NSRange(xml.startIndex..., in: xml))
-
-        var result: [CloudBrowserEntry] = []
-        for match in matches.dropFirst() {
-            guard let range = Range(match.range(at: 1), in: xml) else { continue }
-            let rawHref = String(xml[range]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let decoded = rawHref.removingPercentEncoding ?? rawHref
-            let isFolder = decoded.hasSuffix("/")
-            let trimmed = decoded.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let name = (trimmed as NSString).lastPathComponent
-            if name.isEmpty { continue }
-            let resolvedURL = URL(string: rawHref, relativeTo: targetURL)
-            result.append(CloudBrowserEntry(
-                id: decoded,
-                name: name,
-                isFolder: isFolder,
-                sizeBytes: 0,
-                path: decoded.hasPrefix("/") ? decoded : "/\(decoded)",
-                directURL: resolvedURL,
-                headers: headers
-            ))
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
         }
+        let result = try DAVDirectoryParser().parse(data, parent: targetURL, relativePath: path, headers: headers)
         return sortEntries(result)
     }
 
@@ -401,9 +470,10 @@ struct CloudFilesBrowserView: View {
     }
 
     private func playCloudEntry(_ entry: CloudBrowserEntry) {
-        guard let url = entry.directURL else { return }
+        guard let url = entry.directURL else { fileMessage = "文件链接无效，请刷新目录。"; return }
+        subtitleTask?.cancel()
         if CloudFileNaturalSorter.isAudioFileName(entry.name) {
-            let audioSiblings = entries.filter { !$0.isFolder && CloudFileNaturalSorter.isAudioFileName($0.name) }
+            let audioSiblings = entries.filter { !$0.isFolder && $0.directURL != nil && CloudFileNaturalSorter.isAudioFileName($0.name) }
             let tracks: [MusicTrack] = audioSiblings.compactMap { item in
                 guard let itemURL = item.directURL else { return nil }
                 let cleanTitle = (item.name as NSString).deletingPathExtension
@@ -444,6 +514,26 @@ struct CloudFilesBrowserView: View {
             episodes: episodes.isEmpty ? [PlaybackEpisode(id: entry.id, title: entry.name, url: url, headers: entry.headers)] : episodes,
             currentEpisodeIndex: currentIdx
         )
-        container.presentPlayer(request: req)
+        guard let subtitle = selectedSubtitle, let subtitleURL = subtitle.directURL else {
+            container.presentPlayer(request: req)
+            return
+        }
+        subtitleTask = Task { @MainActor in
+            do {
+                var request = URLRequest(url: subtitleURL, timeoutInterval: 15)
+                for (key, value) in subtitle.headers { request.setValue(value, forHTTPHeaderField: key) }
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard !Task.isCancelled else { return }
+                try OfflineValidation.check(response, bytes: Int64(data.count))
+                let keys = SubtitleQueryBuilder.keys(for: req)
+                try ExternalSubtitleManager.shared.loadFromData(data, trackName: subtitle.name, source: .remote,
+                                                               mediaKey: keys.media, showKey: keys.show)
+                selectedSubtitle = nil
+                container.presentPlayer(request: req)
+            } catch {
+                guard !Task.isCancelled else { return }
+                fileMessage = "字幕加载失败，取消选中后可单独播放视频。\(error.localizedDescription)"
+            }
+        }
     }
 }

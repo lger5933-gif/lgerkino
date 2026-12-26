@@ -478,6 +478,16 @@ public struct FullScreenPlayerView: View {
             case .iptv:
                 container.liveDanmuService.setUnsupported()
             }
+        } else if req.url.isFileURL && req.id.hasPrefix("offline-") {
+            container.liveDanmuService.disconnect()
+            danmuEngine.clear()
+            let manager = OfflineDownloadManager.shared
+            if let record = manager.records.first(where: { "offline-" + $0.id == req.id }) {
+                let items = manager.loadDanmuSnapshot(for: record).map {
+                    DanmuItem(time: $0.time, color: String(format: "#%06X", $0.colorHex), text: $0.text)
+                }
+                if !items.isEmpty { danmuEngine.loadTimeline(items, label: "离线弹幕") }
+            }
         } else if let biliCtx = req.bilibiliContext {
             container.liveDanmuService.disconnect()
             danmuEngine.clear()

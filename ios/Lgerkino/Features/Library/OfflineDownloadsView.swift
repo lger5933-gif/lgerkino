@@ -11,6 +11,21 @@ struct OfflineDownloadsView: View {
 
     @State private var exportFileURL: URL?
     @State private var showingExportSheet: Bool = false
+    @State private var pendingDelete: OfflineDownloadRecord?
+    @State private var exportError: String?
+    @State private var preparingExport: String?
+    @State private var selectedFilter = 0
+
+    private var filtered: [OfflineDownloadRecord] {
+        manager.records.filter {
+            switch selectedFilter {
+            case 1: return $0.status == .completed
+            case 2: return $0.status == .queued || $0.status == .downloading
+            case 3: return $0.status == .failed || $0.status == .paused
+            default: return true
+            }
+        }
+    }
 
     var body: some View {
         ZStack {
@@ -32,10 +47,20 @@ struct OfflineDownloadsView: View {
                 }
             } else {
                 ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 14) {
+                    LazyVStack(alignment: .leading, spacing: 14) {
                         storageSummaryCard
-
-                        ForEach(manager.records) { record in
+                        Picker("任务状态", selection: $selectedFilter) {
+                            Text("全部").tag(0)
+                            Text("已完成").tag(1)
+                            Text("下载中").tag(2)
+                            Text("待处理").tag(3)
+                        }
+                        .pickerStyle(.segmented)
+                        if filtered.isEmpty {
+                            Text("此分类暂无任务").foregroundStyle(KinoTheme.Palette.textSecondary)
+                                .frame(maxWidth: .infinity).padding(.vertical, 36)
+                        }
+                        ForEach(filtered) { record in
                             downloadRow(record)
                         }
                     }
@@ -49,7 +74,21 @@ struct OfflineDownloadsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .kinoRestoreNavigationPop()
         #if canImport(UIKit)
-        .sheet(isPresented: $showingExportSheet) {
+        .confirmationDialog("删除缓存及其离线弹幕？", isPresented: Binding(
+            get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }
+        ), titleVisibility: .visible, presenting: pendingDelete) { record in
+            Button("删除", role: .destructive) { manager.cancelOrDelete(id: record.id) }
+            Button("取消", role: .cancel) {}
+        } message: { record in Text(record.title + " · " + record.subtitle) }
+        .alert("无法导出", isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
+            Button("知道了", role: .cancel) {}
+        } message: { Text(exportError ?? "") }
+        .sheet(isPresented: $showingExportSheet, onDismiss: {
+            if let url = exportFileURL, url.pathExtension == "zip", url.deletingLastPathComponent() == FileManager.default.temporaryDirectory {
+                try? FileManager.default.removeItem(at: url)
+            }
+            exportFileURL = nil
+        }) {
             if let exportFileURL {
                 CachedExportSheet(items: [exportFileURL])
             }
@@ -96,14 +135,20 @@ struct OfflineDownloadsView: View {
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
                     .lineLimit(1)
 
+                if !record.subtitle.isEmpty {
+                    Text(record.subtitle).font(.caption).lineLimit(1).foregroundStyle(KinoTheme.Palette.textSecondary)
+                }
                 Text(statusDescription(record))
                     .font(.system(size: 11.5, design: .rounded).monospacedDigit())
                     .foregroundStyle(record.status == .failed ? KinoTheme.Palette.liveRed : KinoTheme.Palette.textSecondary)
-                    .lineLimit(1)
+                    .lineLimit(record.status == .failed ? 4 : 2)
 
                 if record.status == .downloading || record.status == .queued {
-                    ProgressView(value: record.progress)
-                        .tint(accentPalette.primary)
+                    if record.progress > 0 {
+                        ProgressView(value: record.progress).tint(accentPalette.primary)
+                    } else {
+                        ProgressView().controlSize(.small)
+                    }
                 }
             }
 
@@ -125,16 +170,23 @@ struct OfflineDownloadsView: View {
 
                     Button {
                         KinoHaptics.shared.tap()
-                        exportFileURL = fileURL
-                        showingExportSheet = true
+                        export(fileURL, id: record.id)
                     } label: {
-                        Image(systemName: "square.and.arrow.up")
+                        Image(systemName: preparingExport == record.id ? "hourglass" : "square.and.arrow.up")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(KinoTheme.Palette.textPrimary)
                             .frame(width: 34, height: 34)
                             .kinoLiquidGlass(interactive: true, in: Circle())
                     }
                     .buttonStyle(.plain)
+                    .disabled(preparingExport != nil)
+                    .accessibilityLabel(fileURL.pathExtension == "m3u8" ? "导出完整分片压缩包" : "导出视频")
+                } else if record.status == .downloading || record.status == .queued {
+                    Button { manager.pause(id: record.id) } label: {
+                        Image(systemName: "pause.fill").frame(width: 40, height: 40)
+                    }
+                    .foregroundStyle(accentPalette.bright)
+                    .accessibilityLabel("暂停下载")
                 } else if record.status == .failed || record.status == .paused {
                     Button {
                         KinoHaptics.shared.tap()
@@ -151,7 +203,7 @@ struct OfflineDownloadsView: View {
 
                 Button(role: .destructive) {
                     KinoHaptics.shared.tap()
-                    manager.cancelOrDelete(id: record.id)
+                    pendingDelete = record
                 } label: {
                     Image(systemName: "trash")
                         .font(.system(size: 13, weight: .semibold))
@@ -169,8 +221,9 @@ struct OfflineDownloadsView: View {
     private func statusDescription(_ record: OfflineDownloadRecord) -> String {
         switch record.status {
         case .queued:
-            return "等待队列中 · \(record.subtitle)"
+            return "等待下载"
         case .downloading:
+            if record.progress <= 0 { return "正在下载 · " + record.formattedSize }
             return String(format: "缓存中 %d%% · %@", Int((record.progress * 100).rounded()), record.formattedSize)
         case .completed:
             let danmuTag = record.danmuRelativePath != nil ? " · 含离线弹幕" : ""
@@ -179,6 +232,31 @@ struct OfflineDownloadsView: View {
             return "已暂停 · \(Int((record.progress * 100).rounded()))%"
         case .failed:
             return "失败：\(record.errorMessage ?? "未知错误")"
+        }
+    }
+
+    private func export(_ url: URL, id: String) {
+        guard preparingExport == nil else { return }
+        preparingExport = id
+        Task {
+            defer { preparingExport = nil }
+            do {
+                exportFileURL = try await Task.detached(priority: .userInitiated) {
+                    guard FileManager.default.fileExists(atPath: url.path) else { throw OfflineIssue.missing }
+                    guard url.pathExtension == "m3u8" else { return url }
+                    guard OfflineValidation.localPlaylistComplete(url) else { throw OfflineIssue.missing }
+                    let archive = FileManager.default.temporaryDirectory.appendingPathComponent("Lgerkino-\(UUID()).zip")
+                    var coordinationError: NSError?
+                    var copyError: Error?
+                    NSFileCoordinator().coordinate(readingItemAt: url.deletingLastPathComponent(), options: .forUploading, error: &coordinationError) { zipped in
+                        do { try FileManager.default.copyItem(at: zipped, to: archive) } catch { copyError = error }
+                    }
+                    if let error = coordinationError { throw error }
+                    if let error = copyError { throw error }
+                    return archive
+                }.value
+                showingExportSheet = true
+            } catch { exportError = error.localizedDescription }
         }
     }
 
@@ -192,7 +270,7 @@ struct OfflineDownloadsView: View {
             headers: [:],
             isLive: false,
             startTime: 0,
-            preferredEngine: .auto,
+            preferredEngine: fileURL.pathExtension == "m3u8" ? .ffmpeg : .auto,
             episodes: [ep],
             currentEpisodeIndex: 0
         )

@@ -15,6 +15,9 @@ struct MusicDiscoverView: View {
     @State private var searchTask: Task<Void, Never>?
     @State private var nextOffset: Int?
     @State private var searchFailed = false
+    @State private var albumTask: Task<Void, Never>?
+    @State private var openingAlbum: String?
+    @State private var failedAlbum: AppleMusicAlbumCard?
     @State private var selectedList: MusicPlaylist?
     @State private var searchScope: SearchScope = .all
     @State private var showingLayoutEditor: Bool = false
@@ -114,6 +117,8 @@ struct MusicDiscoverView: View {
             await coordinator.loadDiscoverFeedIfNeeded(force: false)
         }
         .onChange(of: searchText) { _ in
+            albumTask?.cancel()
+            openingAlbum = nil
             searchTask?.cancel()
             searchResults = []
             mergedResults = MusicResults()
@@ -123,7 +128,17 @@ struct MusicDiscoverView: View {
             isSearching = false
             performSearch(debounce: true)
         }
-        .onDisappear { searchTask?.cancel() }
+        .onDisappear {
+            searchTask?.cancel()
+            albumTask?.cancel()
+            openingAlbum = nil
+            isSearching = false
+        }
+        .alert("专辑加载失败", isPresented: Binding(get: { failedAlbum != nil }, set: { if !$0 { failedAlbum = nil } }),
+               presenting: failedAlbum) { album in
+            Button("重试") { openAlbumAndPlay(album) }
+            Button("取消", role: .cancel) {}
+        } message: { album in Text("未能获取《\(album.title)》的曲目，请检查网络或切换音乐地区。") }
         .sheet(item: $selectedList) { list in
             RecommendedListView(coordinator: coordinator, list: list) {
                 selectedList = nil
@@ -167,9 +182,14 @@ struct MusicDiscoverView: View {
                 Spacer()
             } else if filteredSearchResults.isEmpty {
                 Spacer()
-                Text(searchFailed ? "网易云暂时不可用，轻点搜索重试" : "没有匹配的歌曲，试试其他关键词或音源")
-                    .font(.system(size: 14))
-                    .foregroundStyle(palette.textTertiary)
+                VStack(spacing: 14) {
+                    Image(systemName: "music.note.list").font(.title)
+                    Text(searchFailed && (searchScope == .all || searchScope == .netease)
+                         ? "网易云暂时不可用" : "没有匹配的歌曲，试试其他关键词或音源")
+                    Button("重新搜索") { performSearch() }.buttonStyle(.bordered)
+                }
+                .font(.system(size: 14))
+                .foregroundStyle(palette.textSecondary)
                 Spacer()
             } else {
                 ScrollView(showsIndicators: false) {
@@ -401,6 +421,11 @@ struct MusicDiscoverView: View {
                                     discPeekingRatio: 0.22,
                                     allowDiscSpin: false
                                 )
+                                .overlay {
+                                    if openingAlbum == album.id {
+                                        ProgressView().tint(.white).padding(12).background(.black.opacity(0.65), in: Circle())
+                                    }
+                                }
                                 Text(album.title)
                                     .font(.system(size: 13.5, weight: .medium))
                                     .foregroundStyle(palette.textPrimary)
@@ -559,12 +584,16 @@ struct MusicDiscoverView: View {
     }
 
     private func openAlbumAndPlay(_ album: AppleMusicAlbumCard) {
-        Task {
-            if let tracks = try? await coordinator.appleCatalog.fetchAlbumTracks(collectionID: album.id, country: coordinator.store.config.appleStorefront),
-               !tracks.isEmpty {
-                coordinator.play(tracks: tracks, startingAt: 0)
-                onDismissToPlayer()
-            }
+        albumTask?.cancel()
+        openingAlbum = album.id
+        albumTask = Task { @MainActor in
+            let tracks = try? await coordinator.appleCatalog.fetchAlbumTracks(
+                collectionID: album.id, country: coordinator.store.config.appleStorefront)
+            guard !Task.isCancelled, openingAlbum == album.id else { return }
+            openingAlbum = nil
+            guard let tracks, !tracks.isEmpty else { failedAlbum = album; return }
+            coordinator.play(tracks: tracks, startingAt: 0)
+            onDismissToPlayer()
         }
     }
 }

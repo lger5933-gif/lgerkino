@@ -42,6 +42,9 @@ struct CinemaView: View {
     @State private var isLoading: Bool = false
     @State private var isRefreshingSWR: Bool = false
     @State private var isLoadingMore: Bool = false
+    @State private var homeRequest = UUID()
+    @State private var pageRequest = UUID()
+    @State private var pageError: String?
     @State private var errorMessage: String?
     @State private var loadedKey: String?
 
@@ -951,6 +954,8 @@ struct CinemaView: View {
 
             if isLoading && items.isEmpty {
                 skeletonGrid
+            } else if items.isEmpty, let errorMessage {
+                errorStateCard(message: errorMessage)
             } else if items.isEmpty {
                 emptyResultsCard
             } else {
@@ -1125,7 +1130,7 @@ struct CinemaView: View {
                             .onAppear {
                                 if selectedCategoryId != "__HOME__",
                                    index >= displayedSingleSiteItems.count - 4,
-                                   !isLoadingMore,
+                                   !isLoadingMore, !isLoading, pageError == nil,
                                    currentPage < totalPages {
                                     Task {
                                         await loadCategoryPage(typeId: selectedCategoryId, page: currentPage + 1, reset: false)
@@ -1135,7 +1140,15 @@ struct CinemaView: View {
                     }
                 }
 
-                if isLoadingMore {
+                if let pageError {
+                    VStack(spacing: 8) {
+                        Text(pageError).font(.footnote).foregroundStyle(KinoTheme.Palette.textSecondary)
+                        Button("重新加载第 \(currentPage + 1) 页") {
+                            Task { await loadCategoryPage(typeId: selectedCategoryId, page: currentPage + 1, reset: false) }
+                        }
+                        .buttonStyle(.bordered)
+                    }.frame(maxWidth: .infinity)
+                } else if isLoadingMore {
                     HStack {
                         Spacer()
                         KinoIrisLoader()
@@ -1343,6 +1356,12 @@ struct CinemaView: View {
     // MARK: - Data Loading Logic
 
     private func selectCategory(_ typeId: String) {
+        pageRequest = UUID()
+        isLoadingMore = false
+        isLoading = false
+        pageError = nil
+        errorMessage = nil
+        categoryItems = []
         withAnimation(KinoTheme.Motion.pillGlide) {
             selectedCategoryId = typeId
             activeFilters = [:]
@@ -1356,6 +1375,10 @@ struct CinemaView: View {
     }
 
     private func reloadContent(forceRefresh: Bool) async {
+        if forceRefresh, !isAggregatedActive, selectedCategoryId != "__HOME__", loadedKey == reloadTaskID {
+            await loadCategoryPage(typeId: selectedCategoryId, page: 1, reset: true)
+            return
+        }
         if isAggregatedActive {
             await reloadAggregatedHome(forceRefresh: forceRefresh)
         } else {
@@ -1364,9 +1387,13 @@ struct CinemaView: View {
     }
 
     private func reloadAggregatedHome(forceRefresh: Bool) async {
+        let token = UUID()
+        homeRequest = token
+        pageRequest = UUID()
         let sites = allVisibleSites
         let key = reloadTaskID
         if loadedKey != key {
+            aggregatedItems = []
             loadedKey = key
             selectedAggSourceFilterId = "__ALL__"
             heroIndex = 0
@@ -1375,6 +1402,7 @@ struct CinemaView: View {
 
         if !forceRefresh {
             let cached = await container.vodSourceAggregator.cachedAggregatedHome(sites: sites)
+            guard token == homeRequest, isAggregatedActive, key == reloadTaskID else { return }
             if !cached.isEmpty {
                 aggregatedItems = cached
                 isRefreshingSWR = true
@@ -1391,19 +1419,26 @@ struct CinemaView: View {
             sites: sites,
             forceRefresh: forceRefresh
         ) { partial in
-            guard isAggregatedActive else { return }
+            guard token == homeRequest, isAggregatedActive, key == reloadTaskID else { return }
             aggregatedItems = partial
             isLoading = false
         }
-        guard isAggregatedActive else { return }
+        guard token == homeRequest, isAggregatedActive, key == reloadTaskID else { return }
         if !merged.isEmpty {
             aggregatedItems = merged
+        } else if aggregatedItems.isEmpty && !sites.isEmpty {
+            errorMessage = "已启用的站点没有返回影片，请重试或切换站点。"
         }
         isLoading = false
         isRefreshingSWR = false
     }
 
     private func reloadActiveSite(forceRefresh: Bool) async {
+        let token = UUID()
+        homeRequest = token
+        pageRequest = UUID()
+        pageError = nil
+        isLoadingMore = false
         guard let site = container.activeSite else {
             loadedKey = nil
             categories = []
@@ -1424,6 +1459,7 @@ struct CinemaView: View {
         heroIndex = 0
 
         if !forceRefresh, let cached = await container.tvboxClient.cachedHome(for: site.id) {
+            guard homeRequest == token, !isAggregatedActive, key == reloadTaskID else { return }
             categories = cached.categories
             filtersByType = cached.filters
             homeItems = cached.list
@@ -1443,19 +1479,19 @@ struct CinemaView: View {
 
         do {
             let live = try await container.tvboxClient.fetchHome(site: site, forceRefresh: forceRefresh)
-            guard !isAggregatedActive, container.activeSite?.id == site.id else { return }
+            guard token == homeRequest, !isAggregatedActive, container.activeSite?.id == site.id else { return }
             categories = live.categories
             filtersByType = live.filters
             homeItems = live.list
             isLoading = false
             isRefreshingSWR = false
 
-            if live.list.isEmpty, let firstCat = live.categories.first {
+            if selectedCategoryId == "__HOME__", live.list.isEmpty, let firstCat = live.categories.first {
                 selectedCategoryId = firstCat.typeId
                 await loadCategoryPage(typeId: firstCat.typeId, page: 1, reset: true)
             }
         } catch {
-            guard !isAggregatedActive, container.activeSite?.id == site.id else { return }
+            guard token == homeRequest, !isAggregatedActive, container.activeSite?.id == site.id else { return }
             isLoading = false
             isRefreshingSWR = false
             if homeItems.isEmpty {
@@ -1465,8 +1501,14 @@ struct CinemaView: View {
     }
 
     private func loadCategoryPage(typeId: String, page: Int, reset: Bool) async {
-        guard let site = container.activeSite else { return }
+        guard let site = container.activeSite, !isAggregatedActive, selectedCategoryId == typeId,
+              reset || (!isLoading && !isLoadingMore && page == currentPage + 1) else { return }
+        let token = UUID()
+        pageRequest = token
+        pageError = nil
         if reset {
+            categoryItems = []
+            isLoadingMore = false
             isLoading = true
             errorMessage = nil
         } else {
@@ -1480,25 +1522,21 @@ struct CinemaView: View {
                 page: page,
                 filters: activeFilters
             )
-            guard container.activeSite?.id == site.id && selectedCategoryId == typeId else { return }
-            if reset {
-                categoryItems = res.list
-            } else {
-                let existingIds = Set(categoryItems.map(\.id))
-                let deduped = res.list.filter { !existingIds.contains($0.id) }
-                categoryItems.append(contentsOf: deduped)
-            }
-            currentPage = res.page
-            totalPages = max(res.pagecount, res.page)
+            guard pageRequest == token, container.activeSite?.id == site.id && selectedCategoryId == typeId else { return }
+            var existingIDs = Set(categoryItems.map(\.id))
+            let fresh = res.list.filter { existingIDs.insert($0.id).inserted }
+            categoryItems.append(contentsOf: fresh)
+            currentPage = max(page, res.page)
+            totalPages = fresh.isEmpty ? currentPage : max(res.pagecount, currentPage)
             isLoading = false
             isLoadingMore = false
         } catch {
-            guard container.activeSite?.id == site.id else { return }
+            guard pageRequest == token, container.activeSite?.id == site.id, selectedCategoryId == typeId else { return }
             isLoading = false
             isLoadingMore = false
             if reset {
                 errorMessage = error.localizedDescription
-            }
+            } else { pageError = "未能加载更多影片，请检查网络后重试。" }
         }
     }
 }

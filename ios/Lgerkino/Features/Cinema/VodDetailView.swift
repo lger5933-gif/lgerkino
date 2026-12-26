@@ -54,6 +54,9 @@ struct VodDetailView: View {
     @Environment(\.kinoIsTabActive) private var tabActive
     @State private var isResolvingPlayURL: Bool = false
     @State private var playError: String?
+    @State private var pickingDownload = false
+    @State private var resolvingDownload = false
+    @State private var cacheMessage: String?
     @State private var missingCloudProvider: CloudDriveProvider?
     @State private var showingMemorySheet: Bool = false
     @State private var showingConfigCenter: Bool = false
@@ -217,14 +220,17 @@ struct VodDetailView: View {
             )
         }
         #endif
-        .alert(missingCloudProvider != nil ? "请先挂载网盘" : "无法起播", isPresented: Binding(
+        .alert("离线缓存", isPresented: Binding(get: { cacheMessage != nil }, set: { if !$0 { cacheMessage = nil } })) {
+            Button("知道了", role: .cancel) {}
+        } message: { Text(cacheMessage ?? "") }
+        .alert(missingCloudProvider != nil ? "请先挂载网盘" : (resolvingDownload ? "无法缓存" : "无法起播"), isPresented: Binding(
             get: { playError != nil },
             set: { if !$0 { playError = nil } }
         )) {
             if let alternate = alternateEpisode {
                 Button("换到 " + routes[alternate.route].name) {
                     selectedRouteIndex = alternate.route
-                    startPlayback(routeIndex: alternate.route, episodeIndex: alternate.episode)
+                    startPlayback(routeIndex: alternate.route, episodeIndex: alternate.episode, download: resolvingDownload)
                 }
             }
             if missingCloudProvider != nil {
@@ -739,8 +745,19 @@ struct VodDetailView: View {
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                KinoSectionHeader("选集", badge: route.episodes.count > 1 ? "\(route.episodes.count)" : nil)
+                KinoSectionHeader(pickingDownload ? "选集缓存" : "选集", badge: route.episodes.count > 1 ? "\(route.episodes.count)" : nil)
                 Spacer()
+                Button {
+                    KinoHaptics.shared.selection()
+                    pickingDownload.toggle()
+                } label: {
+                    Label(pickingDownload ? "完成" : "缓存", systemImage: pickingDownload ? "checkmark.circle.fill" : "arrow.down.circle")
+                        .font(KinoTheme.Typography.metaMedium)
+                        .foregroundStyle(KinoTheme.Palette.amberBright)
+                        .fixedSize()
+                        .frame(minHeight: 36)
+                }
+                .buttonStyle(.plain)
                 if !tmdbEpisodes.isEmpty, route.episodes.count > 1 {
                     Button {
                         KinoHaptics.shared.selection()
@@ -810,6 +827,12 @@ struct VodDetailView: View {
                 }
             }
 
+            if pickingDownload {
+                Text("点选下方剧集加入离线缓存，可连续选择。任务可在「更多」的离线缓存中管理。")
+                    .font(.footnote)
+                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if !tmdbEpisodes.isEmpty && showsTMDBStills && route.episodes.count > 1 {
                 if horizontalSizeClass == .regular {
                     LazyVGrid(columns: tmdbStillGridColumns, alignment: .leading, spacing: 14) {
@@ -824,7 +847,7 @@ struct VodDetailView: View {
                                 durationText: info?.runtimeMinutes.map { "\($0) 分钟" },
                                 progress: episodeProgress(for: ep)
                             ) {
-                                startPlayback(routeIndex: selectedRouteIndex, episodeIndex: ep.index)
+                                startPlayback(routeIndex: selectedRouteIndex, episodeIndex: ep.index, download: pickingDownload)
                             }
                         }
                     }
@@ -842,7 +865,7 @@ struct VodDetailView: View {
                                     durationText: info?.runtimeMinutes.map { "\($0) 分钟" },
                                     progress: episodeProgress(for: ep)
                                 ) {
-                                    startPlayback(routeIndex: selectedRouteIndex, episodeIndex: ep.index)
+                                    startPlayback(routeIndex: selectedRouteIndex, episodeIndex: ep.index, download: pickingDownload)
                                 }
                             }
                         }
@@ -854,7 +877,7 @@ struct VodDetailView: View {
                         let isLastWatched = watchHistory?.routeName == currentRoute?.name
                             && watchHistory?.episodeIndex == ep.index
                         Button {
-                            startPlayback(routeIndex: selectedRouteIndex, episodeIndex: ep.index)
+                            startPlayback(routeIndex: selectedRouteIndex, episodeIndex: ep.index, download: pickingDownload)
                         } label: {
                             HStack(spacing: 5) {
                                 if isLastWatched {
@@ -909,7 +932,7 @@ struct VodDetailView: View {
                 KinoIrisLoader()
                     .tint(KinoTheme.Palette.amber)
                     .scaleEffect(1.1)
-                Text("正在准备播放…")
+                Text(resolvingDownload ? "正在获取缓存地址…" : "正在准备播放…")
                     .font(KinoTheme.Typography.cardTitle)
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
                 Button("取消") { cancelResolution() }
@@ -1099,7 +1122,7 @@ struct VodDetailView: View {
         }
     }
 
-    private func startPlayback(routeIndex: Int, episodeIndex: Int) {
+    private func startPlayback(routeIndex: Int, episodeIndex: Int, download: Bool = false) {
         guard let site = activeSite,
               routes.indices.contains(routeIndex),
               routes[routeIndex].episodes.indices.contains(episodeIndex) else { return }
@@ -1119,6 +1142,7 @@ struct VodDetailView: View {
 
         cancelResolution()
         let token = resolutionID
+        resolvingDownload = download
         failedEpisode = episode
         isResolvingPlayURL = true
         playError = nil
@@ -1135,6 +1159,21 @@ struct VodDetailView: View {
                 guard let finalURL = TVBoxClient.playableURL(from: resolved.url, site: site),
                       !resolved.url.isEmpty else {
                     throw TVBoxClientError.playURLNotFound
+                }
+
+                if download {
+                    guard ["http", "https"].contains(finalURL.scheme?.lowercased() ?? ""),
+                          finalURL.pathExtension.lowercased() != "mpd" else { throw OfflineIssue.unsupported }
+                    let record = OfflineDownloadManager.shared.enqueue(
+                        title: detail?.vodName ?? currentItem.vodName,
+                        subtitle: "\(KinoEpisodeTitle.clean(episode.name)) · \(route.name)",
+                        posterURL: detail?.vodPic ?? currentItem.vodPic,
+                        url: finalURL, headers: resolved.headers ?? [:]
+                    )
+                    isResolvingPlayURL = false
+                    failedEpisode = nil
+                    cacheMessage = record.status == .completed ? "本集已缓存。" : "已在离线队列中 · \(record.subtitle)"
+                    return
                 }
 
                 let playbackEpisodes: [PlaybackEpisode] = route.episodes.map { ep in

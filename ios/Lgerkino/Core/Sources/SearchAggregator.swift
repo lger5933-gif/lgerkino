@@ -52,6 +52,13 @@ public enum SearchSourceStatus: Equatable, Hashable, Sendable {
     case failed(String)
     case skipped(String)
 
+    var canRetry: Bool {
+        switch self {
+        case .failed, .timedOut, .skipped: return true
+        case .succeeded, .searching: return false
+        }
+    }
+
     public var isTerminal: Bool {
         if case .searching = self { return false }
         return true
@@ -64,7 +71,7 @@ public enum SearchSourceStatus: Equatable, Hashable, Sendable {
         case .succeeded(let count, let ms):
             return "\(count) 条 · \(ms)ms"
         case .timedOut:
-            return "已熔断"
+            return "超时"
         case .failed:
             return "失败"
         case .skipped(let reason):
@@ -569,7 +576,31 @@ public final class SearchAggregator: ObservableObject {
         activeTask?.cancel()
         activeTask = nil
         generation &+= 1
+        for index in sourceProgress.indices where !sourceProgress[index].status.isTerminal {
+            sourceProgress[index].status = .skipped("已停止")
+        }
         isSearching = false
+    }
+
+    func retryIncomplete(in scope: GlobalSearchScope) {
+        guard !isSearching, !activeQuery.isEmpty else { return }
+        let ids = Set(sourceProgress.filter {
+            $0.status.canRetry && (scope == .all || $0.kind.scope == scope)
+        }.map(\.sourceId))
+        let query = activeQuery
+        let jobs = buildJobs(keyword: query, scope: scope).filter { ids.contains($0.sourceId) }
+        guard !jobs.isEmpty else { return }
+        let started = Set(jobs.map(\.sourceId))
+        for index in sourceProgress.indices where started.contains(sourceProgress[index].sourceId) {
+            sourceProgress[index].status = .searching
+        }
+        generation &+= 1
+        let run = generation
+        isSearching = true
+        let limit = max(1, config.maxConcurrentSources)
+        activeTask = Task { [weak self] in
+            await self?.runBoundedStream(jobs: jobs, maxConcurrency: limit, generation: run, query: query)
+        }
     }
 
     public func resetResults() {
@@ -616,7 +647,7 @@ public final class SearchAggregator: ObservableObject {
             return
         }
 
-        let maxConcurrency = config.maxConcurrentSources
+        let maxConcurrency = max(1, config.maxConcurrentSources)
         activeTask = Task { [weak self] in
             await self?.runBoundedStream(jobs: jobs, maxConcurrency: maxConcurrency, generation: runGeneration, query: trimmed)
         }

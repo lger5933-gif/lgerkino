@@ -1159,6 +1159,20 @@ public struct AngelLivePlaybackRoute: Codable, Identifiable, Hashable, Sendable 
     }
 }
 
+enum LiveStreamSelection {
+    static func firstPlayable(_ routes: [AngelLivePlaybackRoute]) -> (route: Int, quality: Int, url: URL)? {
+        for (r, route) in routes.enumerated() {
+            for (q, quality) in route.qualitys.enumerated() {
+                guard let url = URL(string: quality.url.trimmingCharacters(in: .whitespacesAndNewlines)),
+                      let scheme = url.scheme?.lowercased(), ["http","https","rtmp","rtmps","rtsp"].contains(scheme),
+                      url.host?.isEmpty == false else { continue }
+                return (r, q, url)
+            }
+        }
+        return nil
+    }
+}
+
 public enum LiveDanmuConnectionState: String, Codable, Hashable, Sendable {
     case idle
     case connecting

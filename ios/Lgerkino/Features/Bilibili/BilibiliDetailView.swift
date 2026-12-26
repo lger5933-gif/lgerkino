@@ -1304,7 +1304,8 @@ struct BilibiliDetailView: View {
                 bvid: targetPart.bvid, cid: targetPart.cid, epId: targetPart.epId,
                 isBangumi: detail.isBangumi, qn: preferredQn
             )
-            OfflineDownloadManager.shared.enqueue(
+            guard !Task.isCancelled, tabActive, self.detail?.id == detail.id else { return }
+            let record = OfflineDownloadManager.shared.enqueue(
                 title: detail.title,
                 subtitle: targetPart.title,
                 posterURL: detail.cover,
@@ -1312,7 +1313,19 @@ struct BilibiliDetailView: View {
                 headers: BilibiliClient.playbackHeaders,
                 kind: .bilibili
             )
-            showToast("已加入离线队列（最高 1080P）")
+            showToast(record.status == .completed ? "本集已缓存" : "已在离线队列中（最高 1080P）")
+            if record.danmuRelativePath == nil && container.store.danmuSettings.enabled {
+                Task { @MainActor [bili] in
+                    let items = await bili.fetchAllDanmuSegments(cid: targetPart.cid, durationSeconds: Double(targetPart.durationSeconds))
+                    let manager = OfflineDownloadManager.shared
+                    guard !items.isEmpty, manager.records.contains(where: { $0.id == record.id }) else { return }
+                    let snapshot = items.map { item in
+                        OfflineDanmuSnapshotItem(time: item.time, text: item.text,
+                            colorHex: UInt32(item.color.trimmingCharacters(in: CharacterSet(charactersIn: "#")), radix: 16) ?? 0xFFFFFF)
+                    }
+                    _ = try? manager.saveDanmuSnapshot(snapshot, for: record.id)
+                }
+            }
         } catch {
             showToast("未能获取完整视频文件，请稍后重试或在线播放")
         }

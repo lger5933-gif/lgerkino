@@ -34,6 +34,12 @@ struct SearchView: View {
     @State private var showingExclusionSheet: Bool = false
     @State private var exclusionSnapshotBeforeSheet: Set<String> = []
     @State private var customModeSnapshotBeforeSheet: Bool = false
+    @Environment(\.kinoIsTabActive) private var tabActive
+    @State private var liveLaunchID = UUID()
+    private func cancelLiveLaunch() {
+        liveLaunchID = UUID()
+        resolvingLiveTitle = nil
+    }
     @State private var resolvingLiveTitle: String?
     @State private var liveLaunchError: String?
 
@@ -60,6 +66,7 @@ struct SearchView: View {
 
                         if !aggregator.activeQuery.isEmpty {
                             streamingTelemetryStrip
+                            incompleteSources
                         }
 
                         if let bvid = aggregator.directBvidMatch, (scope == .all || scope == .bilibili) {
@@ -114,6 +121,7 @@ struct SearchView: View {
             container.setTabNavigationDepth(navPath.count, for: .search)
         }
         .onChange(of: navPath) { newPath in
+            if !newPath.isEmpty { cancelLiveLaunch() }
             container.setTabNavigationDepth(newPath.count, for: .search)
         }
         .sheet(isPresented: $showingExclusionSheet, onDismiss: {
@@ -136,7 +144,10 @@ struct SearchView: View {
         } message: {
             Text(liveLaunchError ?? "")
         }
+        .onDisappear { cancelLiveLaunch() }
+        .onChange(of: tabActive) { if !$0 { cancelLiveLaunch() } }
         .task(id: aggregator.requestID) {
+            cancelLiveLaunch()
             guard !aggregator.activeQuery.isEmpty, aggregator.requestID != appliedSearchID else { return }
             appliedSearchID = aggregator.requestID
             navPath.removeAll()
@@ -294,6 +305,41 @@ struct SearchView: View {
     }
 
     // MARK: - Compact Search Status Strip
+
+    @ViewBuilder
+    private var incompleteSources: some View {
+        let incomplete = aggregator.sourceProgress.filter {
+            $0.status.canRetry && (scope == .all || $0.kind.scope == scope)
+        }
+        if !incomplete.isEmpty && !aggregator.isSearching {
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 9) {
+                    ForEach(incomplete) { source in
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(source.sourceName).lineLimit(1)
+                            Spacer()
+                            Text(source.status.shortTelemetry).foregroundStyle(mutedInk)
+                        }
+                    }
+                    Button {
+                        aggregator.retryIncomplete(in: scope)
+                    } label: {
+                        Label("仅重试未完成的来源", systemImage: "arrow.clockwise")
+                            .frame(maxWidth: .infinity, minHeight: 42)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .padding(.top, 8)
+            } label: {
+                Label("\(incomplete.count) 个来源未完成", systemImage: "exclamationmark.circle")
+            }
+            .font(.subheadline)
+            .foregroundStyle(ink)
+            .tint(tint)
+            .padding(12)
+            .kinoGlassCard(cornerRadius: 14, tintOpacity: 0.65)
+        }
+    }
 
     private var streamingTelemetryStrip: some View {
         let relevantProgress = scope == .all
@@ -810,6 +856,7 @@ struct SearchView: View {
             Color.black.opacity(0.55).ignoresSafeArea()
             VStack(spacing: 12) {
                 KinoIrisLoader().tint(KinoTheme.Palette.amber)
+                Button("取消") { cancelLiveLaunch() }.foregroundStyle(tint)
                 Text("正在解析直播流…")
                     .font(KinoTheme.Typography.cardTitle)
                     .foregroundStyle(ink)
@@ -922,7 +969,9 @@ struct SearchView: View {
         guard resolvingLiveTitle == nil else { return }
         KinoHaptics.shared.tap()
         resolvingLiveTitle = room.roomTitle
-        defer { resolvingLiveTitle = nil }
+        let launch = UUID()
+        liveLaunchID = launch
+        defer { if liveLaunchID == launch { resolvingLiveTitle = nil } }
 
         do {
             let routes = try await container.angelLiveManager.getPlayback(
@@ -930,11 +979,12 @@ struct SearchView: View {
                 roomId: room.roomId,
                 userId: room.userId
             )
-            guard let firstRoute = routes.first,
-                  let firstQuality = firstRoute.qualitys.first,
-                  let streamURL = URL(string: firstQuality.url) else {
+            guard liveLaunchID == launch, tabActive, !Task.isCancelled else { return }
+            guard let choice = LiveStreamSelection.firstPlayable(routes) else {
                 throw AngelLiveError.emptyPlaybackRoutes
             }
+            let firstQuality = routes[choice.route].qualitys[choice.quality]
+            let streamURL = choice.url
 
             let preferredEngine: PlayerEnginePreference =
                 firstQuality.url.lowercased().contains(".flv") ? .ffmpeg : .auto
@@ -955,12 +1005,13 @@ struct SearchView: View {
                     userId: room.userId,
                     anchorName: room.userName,
                     routes: routes,
-                    activeRouteIndex: 0,
-                    activeQualityIndex: 0
+                    activeRouteIndex: choice.route,
+                    activeQualityIndex: choice.quality
                 )
             )
             container.presentPlayer(request: request)
         } catch {
+            guard liveLaunchID == launch, tabActive, !Task.isCancelled else { return }
             KinoHaptics.shared.error()
             liveLaunchError = error.localizedDescription
         }

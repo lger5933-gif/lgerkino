@@ -610,7 +610,8 @@ public final class MusicStore: ObservableObject {
     // MARK: - Offline Downloads & Auto Cache
 
     public func isDownloaded(_ track: MusicTrack) -> Bool {
-        document.downloadedTracks.contains { $0.id == track.id }
+        guard let path = document.downloadedTracks.first(where: { $0.id == track.id })?.localRelativePath else { return false }
+        return fm.fileExists(atPath: baseDirectory.appendingPathComponent(path).path)
     }
 
     public func localPlayableURL(for track: MusicTrack) -> URL? {
@@ -676,14 +677,30 @@ public final class MusicStore: ObservableObject {
     public func saveDownloadedTrack(_ track: MusicTrack, from remoteURL: URL, headers: [String: String]) async throws -> MusicTrack {
         var req = URLRequest(url: remoteURL, timeoutInterval: 60)
         headers.forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
-        let (tempURL, _) = try await URLSession.shared.download(for: req)
-        let ext = remoteURL.pathExtension.isEmpty ? "m4a" : remoteURL.pathExtension.lowercased()
+        let (tempURL, response) = try await URLSession.shared.download(for: req)
+        defer { try? fm.removeItem(at: tempURL) }
+        try Task.checkCancellation()
+        let bytes = try tempURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        try OfflineValidation.check(response, bytes: Int64(bytes))
+        let ext = Self.inferredAudioExtension(url: response.url ?? remoteURL, contentType: response.mimeType)
         let filename = "\(Self.stableHash(track.id)).\(ext)"
         let dest = downloadsDirectory.appendingPathComponent(filename)
-        if fm.fileExists(atPath: dest.path) {
-            try? fm.removeItem(at: dest)
+        let stage = downloadsDirectory.appendingPathComponent("\(UUID()).\(ext)")
+        try fm.moveItem(at: tempURL, to: stage)
+        defer { try? fm.removeItem(at: stage) }
+        let asset = AVURLAsset(url: stage)
+        let duration = try await asset.load(.duration).seconds
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        guard !audioTracks.isEmpty, duration.isFinite, duration > 0,
+              track.duration <= 60 || duration >= track.duration * 0.85 else {
+            throw URLError(.cannotDecodeContentData)
         }
-        try fm.moveItem(at: tempURL, to: dest)
+        try Task.checkCancellation()
+        if fm.fileExists(atPath: dest.path) {
+            _ = try fm.replaceItemAt(dest, withItemAt: stage)
+        } else {
+            try fm.moveItem(at: stage, to: dest)
+        }
 
         var saved = track
         saved.localRelativePath = "MusicDownloads/\(filename)"

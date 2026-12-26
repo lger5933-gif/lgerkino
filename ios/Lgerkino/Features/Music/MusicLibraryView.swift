@@ -6,6 +6,7 @@ import SwiftUI
 struct MusicLibraryView: View {
     @ObservedObject var coordinator: MusicPlayerCoordinator
     @ObservedObject private var store: MusicStore
+    @State private var removingDownload: MusicTrack?
     @ObservedObject private var netease: NeteaseMusicClient
     let palette: MusicCanvasPalette
     let onDismissToPlayer: () -> Void
@@ -122,6 +123,12 @@ struct MusicLibraryView: View {
                     }
                 )
             }
+            .confirmationDialog("删除这首歌的离线文件？", isPresented: Binding(
+                get: { removingDownload != nil }, set: { if !$0 { removingDownload = nil } }
+            ), titleVisibility: .visible, presenting: removingDownload) { track in
+                Button("删除下载", role: .destructive) { store.deleteDownload(trackID: track.id) }
+                Button("取消", role: .cancel) {}
+            } message: { track in Text(track.title + " · " + track.artistDisplay) }
             .confirmationDialog("添加歌单", isPresented: $showingAddMenu, titleVisibility: .hidden) {
                 Button("导入网易云歌单链接 / ID") { showingImportSheet = true }
                 Button("新建本地歌单") { showingCreateSheet = true }
@@ -414,23 +421,26 @@ struct MusicLibraryView: View {
 
                                 Spacer()
 
-                                if segment == .downloads {
-                                    Button {
-                                        coordinator.store.deleteDownload(trackID: track.id)
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .font(.system(size: 13))
-                                            .foregroundStyle(palette.textTertiary)
-                                            .padding(6)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
                             }
-                            .padding(.horizontal, 24)
+                            .padding(.leading, 24)
+                            .padding(.trailing, segment == .downloads ? 68 : 24)
                             .padding(.vertical, 10)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .overlay(alignment: .trailing) {
+                            if segment == .downloads {
+                                Button { removingDownload = track } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 15))
+                                        .foregroundStyle(palette.textSecondary)
+                                        .frame(width: 44, height: 44)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("删除下载")
+                                .padding(.trailing, 14)
+                            }
+                        }
                     }
                 }
             }

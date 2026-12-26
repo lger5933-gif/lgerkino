@@ -1,6 +1,33 @@
 import Foundation
 import SwiftUI
 import AVFoundation
+import CryptoKit
+
+enum OfflineIssue: LocalizedError {
+    case unsupported, missing, invalidMedia
+    var errorDescription: String? {
+        switch self {
+        case .unsupported: return "该线路使用加密、独立音轨或分段范围，请换一条可缓存的线路。"
+        case .missing: return "本地文件不完整，请重新缓存。"
+        case .invalidMedia: return "返回内容不是有效的视频文件，请检查片源或换线。"
+        }
+    }
+}
+
+private final class FileProgress: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    let report: @Sendable (Int64, Int64) -> Void
+    private var lastUpdate: TimeInterval = -1
+
+    init(report: @escaping @Sendable (Int64, Int64) -> Void) { self.report = report }
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
+                    totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastUpdate >= 0.5 else { return }
+        lastUpdate = now
+        report(totalBytesWritten, totalBytesExpectedToWrite)
+    }
+}
 
 enum OfflineValidation {
     static func check(_ response: URLResponse, bytes: Int64) throws {
@@ -14,6 +41,38 @@ enum OfflineValidation {
         let upper = text.uppercased()
         return upper.hasPrefix("#EXTM3U") && upper.contains("#EXTINF:") && upper.contains("#EXT-X-ENDLIST")
             && !["#EXT-X-STREAM-INF", "#EXT-X-BYTERANGE", "#EXT-X-MAP", "#EXT-X-KEY", "URI="].contains { upper.contains($0) }
+    }
+
+    static func webURL(_ raw: String, relativeTo base: URL) -> URL? {
+        guard let url = URL(string: raw, relativeTo: base)?.absoluteURL,
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else { return nil }
+        return url
+    }
+
+    static func variant(in master: String, base: URL) -> URL? {
+        let lines = master.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        var best: (Int, URL)?
+        for (index, line) in lines.enumerated() where line.hasPrefix("#EXT-X-STREAM-INF:") {
+            guard index + 1 < lines.count, !lines[index + 1].hasPrefix("#"),
+                  !line.contains("AUDIO="), !line.contains("VIDEO="),
+                  let url = webURL(lines[index + 1], relativeTo: base) else { continue }
+            let bandwidth = line.components(separatedBy: "BANDWIDTH=").dropFirst().first
+                .flatMap { Int($0.prefix(while: { $0.isNumber })) } ?? 0
+            if bandwidth > (best?.0 ?? -1) { best = (bandwidth, url) }
+        }
+        return best?.1
+    }
+
+    static func localPlaylistComplete(_ url: URL) -> Bool {
+        guard let text = try? String(contentsOf: url, encoding: .utf8), supportsPlaylist(text) else { return false }
+        let paths = text.components(separatedBy: .newlines).filter { !$0.isEmpty && !$0.hasPrefix("#") }
+        guard !paths.isEmpty, paths.count == text.components(separatedBy: "#EXTINF:").count - 1 else { return false }
+        return paths.allSatisfy { path in
+            guard path.hasPrefix("seg_"), !path.contains("/"), !path.contains("..") else { return false }
+            let file = url.deletingLastPathComponent().appendingPathComponent(path)
+            return ((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) > 0
+        }
     }
 
     static func checkMovie(_ url: URL) async throws {
@@ -153,6 +212,7 @@ public final class OfflineDownloadManager: ObservableObject {
     private let indexFileURL: URL
     private var activeTasks: [String: Task<Void, Never>] = [:]
     private let maxConcurrentDownloads = 2
+    private var runs: [String: UUID] = [:]
 
     public init(rootDirectory: URL? = nil) {
         if let rootDirectory {
@@ -220,6 +280,13 @@ public final class OfflineDownloadManager: ObservableObject {
             return .directFile
         }()
 
+        if let existing = records.first(where: {
+            $0.sourceURL == url.absoluteString && $0.title == title && $0.subtitle == subtitle
+                && $0.status != .failed
+        }) {
+            if existing.status == .paused { retry(id: existing.id) }
+            return existing
+        }
         let record = OfflineDownloadRecord(
             title: title,
             subtitle: subtitle,
@@ -240,7 +307,17 @@ public final class OfflineDownloadManager: ObservableObject {
         return record
     }
 
+    public func pause(id: String) {
+        guard let record = records.first(where: { $0.id == id }),
+              record.status == .downloading || record.status == .queued else { return }
+        activeTasks[id]?.cancel()
+        updateRecord(id: id) { $0.status = .paused }
+        pumpQueue()
+    }
+
     public func cancelOrDelete(id: String) {
+        guard records.contains(where: { $0.id == id }), !id.isEmpty, !id.contains("/"), !id.contains(".."), id != "." else { return }
+        runs[id] = nil
         activeTasks[id]?.cancel()
         activeTasks.removeValue(forKey: id)
         let dir = rootDirectory.appendingPathComponent(id, isDirectory: true)
@@ -251,18 +328,21 @@ public final class OfflineDownloadManager: ObservableObject {
     }
 
     public func retry(id: String) {
-        guard activeTasks[id] == nil, let idx = records.firstIndex(where: { $0.id == id }),
+        guard let idx = records.firstIndex(where: { $0.id == id }),
               records[idx].status == .failed || records[idx].status == .paused else { return }
         records[idx].status = .queued
         records[idx].errorMessage = nil
-        records[idx].progress = 0
+        if records[idx].kind != .hlsPlaylist {
+            records[idx].progress = 0
+            records[idx].byteSize = 0
+        }
         persistIndex()
         pumpQueue()
     }
 
     private func pumpQueue() {
         while activeTasks.count < maxConcurrentDownloads,
-              let next = records.first(where: { $0.status == .queued }) {
+              let next = records.last(where: { $0.status == .queued && activeTasks[$0.id] == nil }) {
             startDownload(record: next)
         }
     }
@@ -273,9 +353,19 @@ public final class OfflineDownloadManager: ObservableObject {
             $0.errorMessage = nil
         }
 
+        let run = UUID()
+        runs[record.id] = run
         let task = Task { [weak self] in
             guard let self else { return }
+            defer {
+                if self.runs[record.id] == run {
+                    self.runs[record.id] = nil
+                    self.activeTasks[record.id] = nil
+                    self.pumpQueue()
+                }
+            }
             do {
+                try Task.checkCancellation()
                 guard let remoteURL = URL(string: record.sourceURL) else {
                     throw URLError(.badURL)
                 }
@@ -288,7 +378,7 @@ public final class OfflineDownloadManager: ObservableObject {
                 if record.kind == .hlsPlaylist {
                     try await self.downloadHLS(record: record, remoteURL: remoteURL, itemDir: itemDir)
                 } else {
-                    try await self.downloadDirect(record: record, remoteURL: remoteURL, itemDir: itemDir)
+                    try await self.downloadDirect(record: record, remoteURL: remoteURL, itemDir: itemDir, run: run)
                 }
 
                 try Task.checkCancellation()
@@ -296,34 +386,50 @@ public final class OfflineDownloadManager: ObservableObject {
                     $0.status = .completed
                     $0.progress = 1.0
                 }
-            } catch is CancellationError {
-                self.updateRecord(id: record.id) {
-                    $0.status = .paused
-                }
             } catch {
+                guard !Task.isCancelled, self.runs[record.id] == run else { return }
                 self.updateRecord(id: record.id) {
                     $0.status = .failed
+                    if record.kind != .hlsPlaylist { $0.byteSize = 0; $0.progress = 0 }
                     $0.errorMessage = error.localizedDescription
                 }
             }
-            self.activeTasks.removeValue(forKey: record.id)
-            self.pumpQueue()
         }
 
         activeTasks[record.id] = task
     }
 
-    private func downloadDirect(record: OfflineDownloadRecord, remoteURL: URL, itemDir: URL) async throws {
+    private func downloadDirect(record: OfflineDownloadRecord, remoteURL: URL, itemDir: URL, run: UUID) async throws {
         var req = URLRequest(url: remoteURL)
         req.timeoutInterval = 60
         for (k, v) in record.headers { req.setValue(v, forHTTPHeaderField: k) }
 
-        let (tempURL, response) = try await URLSession.shared.download(for: req)
+        let progress = FileProgress { [weak self] received, expected in
+            Task { @MainActor in
+                guard let self, self.runs[record.id] == run,
+                      let i = self.records.firstIndex(where: { $0.id == record.id && $0.status == .downloading }) else { return }
+                self.records[i].byteSize = received
+                if expected > 0 { self.records[i].progress = min(0.99, Double(received) / Double(expected)) }
+            }
+        }
+        let (tempURL, response) = try await URLSession.shared.download(for: req, delegate: progress)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
         try Task.checkCancellation()
 
         let bytes = try tempURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         try OfflineValidation.check(response, bytes: Int64(bytes))
-        let ext = record.kind == .bilibili || remoteURL.pathExtension.isEmpty ? "mp4" : remoteURL.pathExtension
+        let handle = try FileHandle(forReadingFrom: tempURL)
+        let prefix = try handle.read(upToCount: 512) ?? Data()
+        try handle.close()
+        let marker = String(decoding: prefix, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if marker.hasPrefix("#extm3u"), record.kind != .bilibili {
+            try await downloadHLS(record: record, remoteURL: remoteURL, itemDir: itemDir)
+            return
+        }
+        guard !marker.hasPrefix("<"), !marker.hasPrefix("{"), !marker.hasPrefix("#extm3u"),
+              bytes >= 1024 else { throw OfflineIssue.invalidMedia }
+        let suffix = (response.url ?? remoteURL).pathExtension.lowercased()
+        let ext = ["mp4","mkv","mov","flv","webm","m4v","avi","ts"].contains(suffix) ? suffix : "mp4"
         let fileName = "media.\(ext)"
         let destURL = itemDir.appendingPathComponent(fileName)
         if FileManager.default.fileExists(atPath: destURL.path) {
@@ -349,48 +455,74 @@ public final class OfflineDownloadManager: ObservableObject {
         }
     }
 
-    private func downloadHLS(record: OfflineDownloadRecord, remoteURL: URL, itemDir: URL) async throws {
+    private func downloadHLS(record: OfflineDownloadRecord, remoteURL: URL, itemDir: URL, depth: Int = 0) async throws {
+        guard depth <= 2 else { throw OfflineIssue.unsupported }
         var req = URLRequest(url: remoteURL)
         req.timeoutInterval = 20
         for (k, v) in record.headers { req.setValue(v, forHTTPHeaderField: k) }
-
         let (data, response) = try await URLSession.shared.data(for: req)
-        let finalURL = response.url ?? remoteURL
-        let rawM3U8 = String(data: data, encoding: .utf8) ?? ""
+        try Task.checkCancellation()
         try OfflineValidation.check(response, bytes: Int64(data.count))
-        guard OfflineValidation.supportsPlaylist(rawM3U8) else { throw URLError(.unsupportedURL) }
-        let sanitized = HLSM3U8Sanitizer.sanitize(playlist: rawM3U8, baseURL: finalURL)
-        let rewritten = OfflineHLSRewriter.rewriteForLocalStorage(sanitizedPlaylist: sanitized.sanitizedPlaylist)
-
-        let total = rewritten.segmentURLs.count
-        guard total > 0 else { throw URLError(.zeroByteResource) }
+        let finalURL = response.url ?? remoteURL
+        let raw = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.contains("#EXT-X-STREAM-INF:") {
+            guard let variant = OfflineValidation.variant(in: raw, base: finalURL) else { throw OfflineIssue.unsupported }
+            try await downloadHLS(record: record, remoteURL: variant, itemDir: itemDir, depth: depth + 1)
+            return
+        }
+        guard OfflineValidation.supportsPlaylist(raw) else { throw OfflineIssue.unsupported }
+        let sanitized = HLSM3U8Sanitizer.sanitize(playlist: raw, baseURL: finalURL).sanitizedPlaylist
+        let plan = OfflineHLSRewriter.rewriteForLocalStorage(sanitizedPlaylist: sanitized)
+        let total = plan.segmentURLs.count
+        guard total > 0, total == sanitized.components(separatedBy: "#EXTINF:").count - 1 else { throw OfflineIssue.invalidMedia }
+        let stamp = itemDir.appendingPathComponent(".playlist-id")
+        let digest = Data(SHA256.hash(data: Data(sanitized.utf8)))
+        if (try? Data(contentsOf: stamp)) != digest {
+            for file in try FileManager.default.contentsOfDirectory(at: itemDir, includingPropertiesForKeys: nil)
+                where file.lastPathComponent.hasPrefix("seg_") || file.lastPathComponent == "local.m3u8" {
+                try FileManager.default.removeItem(at: file)
+            }
+            try digest.write(to: stamp, options: .atomic)
+        }
         var totalBytes: Int64 = 0
-
-        for (idx, seg) in rewritten.segmentURLs.enumerated() {
+        for (index, segment) in plan.segmentURLs.enumerated() {
             try Task.checkCancellation()
-            guard let segURL = URL(string: seg.remoteURL) else { throw URLError(.badURL) }
-            var segReq = URLRequest(url: segURL)
-            segReq.timeoutInterval = 20
-            for (k, v) in record.headers { segReq.setValue(v, forHTTPHeaderField: k) }
-
-            let (segData, segmentResponse) = try await URLSession.shared.data(for: segReq)
-            try Task.checkCancellation()
-            try OfflineValidation.check(segmentResponse, bytes: Int64(segData.count))
-            let segDest = itemDir.appendingPathComponent(seg.localName)
-            try await Self.writeSegment(segData, to: segDest)
-            totalBytes += Int64(segData.count)
-
-            let frac = Double(idx + 1) / Double(total)
-            guard idx == total - 1 || idx % max(1, total / 50) == 0 else { continue }
-            updateRecord(id: record.id) {
-                $0.progress = min(0.99, frac)
-                $0.byteSize = totalBytes
+            guard let url = OfflineValidation.webURL(segment.remoteURL, relativeTo: finalURL) else { throw URLError(.badURL) }
+            let dest = itemDir.appendingPathComponent(segment.localName)
+            let stored = (try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            if stored > 0 {
+                totalBytes += Int64(stored)
+            } else {
+                var request = URLRequest(url: url, timeoutInterval: 25)
+                for (key, value) in record.headers { request.setValue(value, forHTTPHeaderField: key) }
+                for attempt in 0...2 {
+                    do {
+                        let (bytes, reply) = try await URLSession.shared.data(for: request)
+                        try Task.checkCancellation()
+                        try OfflineValidation.check(reply, bytes: Int64(bytes.count))
+                        let head = String(decoding: bytes.prefix(32), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !head.hasPrefix("<"), !head.hasPrefix("#EXTM3U"), !head.hasPrefix("{") else { throw OfflineIssue.invalidMedia }
+                        try await Self.writeSegment(bytes, to: dest)
+                        try Task.checkCancellation()
+                        totalBytes += Int64(bytes.count)
+                        break
+                    } catch {
+                        try Task.checkCancellation()
+                        guard attempt < 2, error is URLError else { throw error }
+                        try await Task.sleep(nanoseconds: UInt64(attempt + 1) * 500_000_000)
+                    }
+                }
+            }
+            if index == total - 1 || index % max(1, total / 100) == 0 {
+                updateRecord(id: record.id) {
+                    $0.progress = min(0.99, Double(index + 1) / Double(total))
+                    $0.byteSize = totalBytes
+                }
             }
         }
-
-        let localM3U8URL = itemDir.appendingPathComponent("local.m3u8")
-        try Data(rewritten.localPlaylist.utf8).write(to: localM3U8URL, options: .atomic)
-
+        let local = itemDir.appendingPathComponent("local.m3u8")
+        try Data(plan.localPlaylist.utf8).write(to: local, options: .atomic)
+        guard OfflineValidation.localPlaylistComplete(local) else { throw OfflineIssue.missing }
         updateRecord(id: record.id) {
             $0.localRelativePath = "\(record.id)/local.m3u8"
             $0.byteSize = totalBytes
@@ -426,6 +558,7 @@ public final class OfflineDownloadManager: ObservableObject {
             if copy.status == .completed {
                 let file = copy.localRelativePath.map { rootDirectory.appendingPathComponent($0) }
                 if file.map({ FileManager.default.fileExists(atPath: $0.path) }) != true ||
+                    (file.map { $0.pathExtension == "m3u8" && !OfflineValidation.localPlaylistComplete($0) } ?? false) ||
                     (copy.kind == .bilibili && ["m3u8", "mpd"].contains(file?.pathExtension.lowercased() ?? "")) {
                     copy.status = .failed
                     copy.errorMessage = "本地视频不完整，请从视频详情重新缓存"

@@ -220,7 +220,16 @@ struct LiveView: View {
     /// First page per "plugin|category": shown instantly on switch, then refreshed in the background.
     @State private var roomCache: [String: [AngelLiveRoom]] = [:]
     @State private var didPrewarmPlatforms: Bool = false
+    @Environment(\.kinoIsTabActive) private var tabActive
+    @State private var liveLaunchID = UUID()
+    private func cancelLiveLaunch() {
+        liveLaunchID = UUID()
+        resolvingRoomTitle = nil
+    }
     @State private var resolvingRoomTitle: String?
+    @State private var roomRequest = UUID()
+    @State private var categoryRequest = UUID()
+    @State private var submittedKeyword = ""
     @State private var angelError: String?
     @State private var angelSearchKeyword: String = ""
     @State private var isAngelSearchActive: Bool = false
@@ -343,6 +352,7 @@ struct LiveView: View {
                     HStack(spacing: 10) {
                         KinoIrisLoader()
                             .tint(LiveEditorialPalette.cinnabar)
+                        Button("取消") { cancelLiveLaunch() }.foregroundStyle(LiveEditorialPalette.cinnabar)
                         Text("正在进入「\(resolvingTitle)」…")
                             .font(KinoTheme.Typography.metaMedium)
                             .foregroundStyle(LiveEditorialPalette.ink)
@@ -391,7 +401,10 @@ struct LiveView: View {
                 await reloadActiveIPTVSource(force: false)
             }
         }
+        .onDisappear { cancelLiveLaunch() }
+        .onChange(of: tabActive) { if !$0 { cancelLiveLaunch() } }
         .onChange(of: mode) { newMode in
+            cancelLiveLaunch()
             reconcileSelections()
             Task {
                 switch newMode {
@@ -1111,7 +1124,7 @@ struct LiveView: View {
 
     private var activeSearchStatusStrip: some View {
         HStack(spacing: 8) {
-            Text("搜索 · \(angelSearchKeyword)")
+            Text("搜索 · \(submittedKeyword)")
                 .font(LiveEditorialType.monoMeta(size: 11.5))
                 .foregroundStyle(LiveEditorialPalette.inkMuted)
                 .lineLimit(1)
@@ -1134,6 +1147,9 @@ struct LiveView: View {
     private func switchAngelPlugin(to plugin: AngelLivePluginMeta) {
         guard selectedPluginKey != plugin.key else { return }
         KinoHaptics.shared.selection()
+        cancelLiveLaunch()
+        roomRequest = UUID()
+        isLoadingMoreRooms = false
         selectedPluginKey = plugin.key
         isAngelSearchActive = false
         angelSearchKeyword = ""
@@ -1176,6 +1192,9 @@ struct LiveView: View {
                     Task {
                         if mode == .following {
                             await refreshFollowedLiveStatuses()
+                        } else if isAngelSearchActive {
+                            angelSearchKeyword = submittedKeyword
+                            await executeAngelSearch()
                         } else {
                             await reloadCurrentAngelPlugin(forceSyncCategories: false)
                         }
@@ -1244,12 +1263,15 @@ struct LiveView: View {
                     }
                 }
 
-                if hasMoreRooms && !isAngelSearchActive {
+                if hasMoreRooms {
                     HStack {
                         Spacer()
                         Button {
                             KinoHaptics.shared.tap()
-                            Task { await loadAngelRooms(page: roomPage + 1, append: true) }
+                            Task {
+                                if isAngelSearchActive { await executeAngelSearch(append: true) }
+                                else { await loadAngelRooms(page: roomPage + 1, append: true) }
+                            }
                         } label: {
                             HStack(spacing: 6) {
                                 if isLoadingMoreRooms {
@@ -1816,20 +1838,28 @@ struct LiveView: View {
             isLoadingRooms = false
             return
         }
+        if isAngelSearchActive {
+            await executeAngelSearch()
+            return
+        }
+        let categoryID = UUID()
+        categoryRequest = categoryID
         if forceSyncCategories {
             container.angelLiveManager.invalidateCategoryCache(pluginKey: plugin.key)
             try? await container.angelLiveManager.syncSource(id: plugin.sourceId, force: false)
         }
 
+        guard categoryRequest == categoryID, activePlugin?.key == plugin.key else { return }
         isLoadingCategories = true
         angelError = nil
 
         do {
             let loadedCats = try await container.angelLiveManager.getCategories(pluginKey: plugin.key)
             // The user may have switched platform meanwhile: never let a stale answer overwrite the new one.
-            guard activePlugin?.key == plugin.key else { return }
+            guard categoryRequest == categoryID, activePlugin?.key == plugin.key else { return }
             isLoadingCategories = false
             categories = loadedCats
+            guard !isAngelSearchActive else { return }
             if let firstCat = loadedCats.first {
                 selectedCategoryId = firstCat.id
                 selectedSubCategoryId = firstCat.subList.first?.id ?? firstCat.id
@@ -1839,8 +1869,9 @@ struct LiveView: View {
                 isLoadingRooms = false
             }
         } catch {
-            guard activePlugin?.key == plugin.key else { return }
+            guard categoryRequest == categoryID, activePlugin?.key == plugin.key else { return }
             isLoadingCategories = false
+            guard !isAngelSearchActive else { return }
             isLoadingRooms = false
             angelError = error.localizedDescription
             categories = []
@@ -1859,8 +1890,12 @@ struct LiveView: View {
 
     private func loadAngelRooms(page: Int, append: Bool) async {
         guard let plugin = activePlugin else { return }
+        guard !isAngelSearchActive, !append || (!isLoadingRooms && !isLoadingMoreRooms) else { return }
+        let token = UUID()
+        roomRequest = token
         let catId = currentRoomCategoryId
         guard !catId.isEmpty else {
+            if !isLoadingCategories && categories.isEmpty { await reloadCurrentAngelPlugin(forceSyncCategories: false) }
             isLoadingRooms = false
             return
         }
@@ -1871,6 +1906,7 @@ struct LiveView: View {
             isLoadingMoreRooms = true
         } else {
             angelError = nil
+            isLoadingMoreRooms = false
             rooms = cached
             isLoadingRooms = cached.isEmpty
         }
@@ -1882,7 +1918,7 @@ struct LiveView: View {
                 parentId: selectedCategoryId,
                 page: page
             )
-            guard activePlugin?.key == plugin.key, currentRoomCategoryId == catId else { return }
+            guard roomRequest == token, activePlugin?.key == plugin.key, currentRoomCategoryId == catId else { return }
             if append {
                 var existingIds = Set(rooms.map(\.id))
                 let fresh = fetched.filter { existingIds.insert($0.id).inserted }
@@ -1892,12 +1928,12 @@ struct LiveView: View {
             } else {
                 rooms = fetched
                 roomCache[cacheKey] = fetched
-                hasMoreRooms = fetched.count >= 12
+                hasMoreRooms = !fetched.isEmpty
                 isLoadingRooms = false
             }
             roomPage = page
         } catch {
-            guard activePlugin?.key == plugin.key, currentRoomCategoryId == catId else { return }
+            guard roomRequest == token, activePlugin?.key == plugin.key, currentRoomCategoryId == catId else { return }
             isLoadingRooms = false
             isLoadingMoreRooms = false
             // Keep showing cached rooms on a refresh failure; only surface the error when nothing is on screen.
@@ -1935,26 +1971,37 @@ struct LiveView: View {
         }
     }
 
-    private func executeAngelSearch() async {
-        guard let plugin = activePlugin else { return }
-        let kw = angelSearchKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func executeAngelSearch(append: Bool = false) async {
+        guard let plugin = activePlugin, !append || (!isLoadingMoreRooms && !isLoadingRooms) else { return }
+        let kw = append ? submittedKeyword : angelSearchKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !kw.isEmpty else {
             isAngelSearchActive = false
             await loadAngelRooms(page: 1, append: false)
             return
         }
-
+        let token = UUID()
+        roomRequest = token
+        let page = append ? roomPage + 1 : 1
+        submittedKeyword = kw
         isAngelSearchActive = true
-        isLoadingRooms = true
+        isLoadingRooms = !append
+        isLoadingMoreRooms = append
         angelError = nil
-        defer { isLoadingRooms = false }
-
+        if !append { rooms = []; hasMoreRooms = false }
+        defer {
+            if roomRequest == token { isLoadingRooms = false; isLoadingMoreRooms = false }
+        }
         do {
-            rooms = try await container.angelLiveManager.searchRooms(pluginKey: plugin.key, keyword: kw, page: 1)
-            hasMoreRooms = false
+            let hits = try await container.angelLiveManager.searchRooms(pluginKey: plugin.key, keyword: kw, page: page)
+            guard !Task.isCancelled, roomRequest == token, activePlugin?.key == plugin.key, isAngelSearchActive else { return }
+            var ids = Set(rooms.map(\.id))
+            let fresh = hits.filter { ids.insert($0.id).inserted }
+            rooms.append(contentsOf: fresh)
+            roomPage = page
+            hasMoreRooms = !fresh.isEmpty
         } catch {
+            guard !Task.isCancelled, roomRequest == token, isAngelSearchActive else { return }
             angelError = error.localizedDescription
-            rooms = []
         }
     }
 
@@ -1963,7 +2010,9 @@ struct LiveView: View {
         KinoHaptics.shared.tap()
         resolvingRoomTitle = room.roomTitle.isEmpty ? room.userName : room.roomTitle
         angelError = nil
-        defer { resolvingRoomTitle = nil }
+        let launch = UUID()
+        liveLaunchID = launch
+        defer { if liveLaunchID == launch { resolvingRoomTitle = nil } }
 
         do {
             let routes = try await container.angelLiveManager.getPlayback(
@@ -1971,11 +2020,12 @@ struct LiveView: View {
                 roomId: room.roomId,
                 userId: room.userId
             )
-            guard let firstRoute = routes.first,
-                  let firstQuality = firstRoute.qualitys.first,
-                  let streamURL = URL(string: firstQuality.url) else {
+            guard liveLaunchID == launch, tabActive, !Task.isCancelled else { return }
+            guard let choice = LiveStreamSelection.firstPlayable(routes) else {
                 throw AngelLiveError.emptyPlaybackRoutes
             }
+            let firstQuality = routes[choice.route].qualitys[choice.quality]
+            let streamURL = choice.url
 
             if container.store.isLiveStreamerFollowed(platform: room.platform, roomId: room.roomId) {
                 container.store.updateFollowedStreamerSnapshot(from: room)
@@ -2000,12 +2050,13 @@ struct LiveView: View {
                     userId: room.userId,
                     anchorName: room.userName,
                     routes: routes,
-                    activeRouteIndex: 0,
-                    activeQualityIndex: 0
+                    activeRouteIndex: choice.route,
+                    activeQualityIndex: choice.quality
                 )
             )
             container.presentPlayer(request: request)
         } catch {
+            guard liveLaunchID == launch, tabActive, !Task.isCancelled else { return }
             KinoHaptics.shared.error()
             angelError = error.localizedDescription
         }
@@ -2013,10 +2064,12 @@ struct LiveView: View {
 
     private func reloadActiveIPTVSource(force: Bool) async {
         guard !selectedIPTVSourceId.isEmpty else { return }
+        let source = selectedIPTVSourceId
         iptvError = nil
         do {
             _ = try await container.iptvService.loadSource(id: selectedIPTVSourceId, force: force)
         } catch {
+            guard source == selectedIPTVSourceId, !Task.isCancelled, !(error is CancellationError) else { return }
             iptvError = error.localizedDescription
         }
     }

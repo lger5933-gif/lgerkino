@@ -1337,6 +1337,10 @@ public final class MusicPlayerCoordinator: ObservableObject {
             } else {
                 res = await router.resolvePlayableStream(for: track, quality: store.config.preferredQuality)
             }
+            if res?.isTrial == true {
+                showBanner("当前为试听片段，请切换到完整音源后下载")
+                return
+            }
             guard let resolved = res, !resolved.url.isFileURL else {
                 showBanner("当前曲目无可下载流")
                 return
@@ -1379,6 +1383,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         guard let track = currentTrack else { return }
         playGeneration &+= 1
         let gen = playGeneration
+        currentResolution = nil
         cancelAllInFlightTrackTasks(stopPlayer: true)
         invalidatePreloadedNext()
 
