@@ -2,6 +2,17 @@ import XCTest
 @testable import Lgerkino
 
 final class ModuleReliabilityTests: XCTestCase {
+    func testLocalFiltersNeverReturnUnmatchedFallback() {
+        let item = DiscoverItem(id: "a", sourceKind: .douban, mediaType: .movie, title: "A",
+                                year: 2025, genres: ["动作"], subtitle: "美国")
+        let items = [item, item]
+        XCTAssertTrue(DiscoverCatalogService.filterLocal(items, by: .init(genre: "喜剧")).isEmpty)
+        XCTAssertTrue(DiscoverCatalogService.filterLocal(items, by: .init(region: "日本")).isEmpty)
+        XCTAssertTrue(DiscoverCatalogService.filterLocal(items, by: .init(yearRange: "经典")).isEmpty)
+        let filter = DiscoverCatalogFilter(genre: "动作", region: "美国", yearRange: "2025")
+        XCTAssertEqual(DiscoverCatalogService.filterLocal(items, by: filter).map(\.id), ["a"])
+    }
+
     func testVariantSkipsSeparateAudioAndSelectsBestMuxedPlaylist() throws {
         let base = try XCTUnwrap(URL(string: "https://media.example/hls/index.m3u8"))
         let separate = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900,AUDIO=\"a\"\nhi.m3u8"

@@ -376,6 +376,7 @@ public final class ExternalSubtitleManager: ObservableObject {
 
     private var translationTask: Task<Void, Never>?
     private var translationHostStack: [UUID] = []
+    private var remoteRequest = UUID()
     private var generation: Int = 0
     private var lastQueriedTime: TimeInterval = 0
     private var generatedLanguageHint: String?
@@ -462,6 +463,9 @@ public final class ExternalSubtitleManager: ObservableObject {
         mediaKey: String? = nil,
         showKey: String? = nil
     ) async throws -> Int {
+        let requestID = UUID()
+        remoteRequest = requestID
+        let originalTrack = trackID
         var req = URLRequest(url: url)
         req.timeoutInterval = 15
         for (k, v) in headers {
@@ -471,6 +475,8 @@ public final class ExternalSubtitleManager: ObservableObject {
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw ExternalSubtitleError.http(http.statusCode)
         }
+        try Task.checkCancellation()
+        guard requestID == remoteRequest, originalTrack == trackID else { throw CancellationError() }
         let name = url.lastPathComponent.isEmpty ? "远程外挂字幕" : url.lastPathComponent
         return try loadFromData(data, trackName: name, source: .remote, mediaKey: mediaKey, showKey: showKey)
     }

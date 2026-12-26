@@ -522,14 +522,16 @@ struct DiscoverView: View {
             } else if filteredCatalogItems.isEmpty {
                 KinoEmptyState(
                     systemImage: "film",
-                    title: "没有符合该组合的影片",
-                    subtitle: "尝试放宽地区或年代筛选条件",
+                    title: "当前片单没有匹配结果",
+                    subtitle: "部分片源缺少地区或类型信息，可放宽筛选或重新加载",
                     actionTitle: "重置筛选"
                 ) {
                     withAnimation(KinoTheme.Motion.control) {
                         catalogFilter = DiscoverCatalogFilter()
                     }
                 }
+                Button("重新加载") { Task { await loadFilteredCatalog(reset: true) } }
+                    .frame(maxWidth: .infinity)
             } else {
                 LazyVGrid(columns: KinoLayoutMetrics.gridColumns(count: profile.seeAllGridColumns, spacing: 12), spacing: 16) {
                     ForEach(Array(filteredCatalogItems.enumerated()), id: \.element.id) { idx, item in
@@ -599,12 +601,13 @@ struct DiscoverView: View {
         guard !Task.isCancelled, token == filterRequestID, channel == selectedChannel, filter == catalogFilter else { return }
         if reset {
             displayedFilter = filter
-            filteredCatalogItems = fetched
+            var seen = Set<String>()
+            filteredCatalogItems = fetched.filter { seen.insert($0.id).inserted }
             hasMoreFilteredCatalog = fetched.count >= 10
             filteredCatalogPage = 2
         } else {
-            let existing = Set(filteredCatalogItems.map(\.id))
-            let fresh = fetched.filter { !existing.contains($0.id) }
+            var existing = Set(filteredCatalogItems.map(\.id))
+            let fresh = fetched.filter { existing.insert($0.id).inserted }
             filteredCatalogItems.append(contentsOf: fresh)
             if fresh.isEmpty || fetched.count < 10 {
                 hasMoreFilteredCatalog = false

@@ -351,6 +351,9 @@ struct WatchNowView: View {
     @State private var viewportWidth: CGFloat = 393
     @State private var pullTracker = EditorialPullRefreshTracker(threshold: 68)
     @Environment(\.kinoIsTabActive) private var isTabActive
+    @State private var historyRequest = UUID()
+    @State private var historyOwner: Int64?
+    @State private var historyFailed = false
     @State private var biliRecentHistory: [BiliVideoCard] = []
     @State private var showingConfigCenter: Bool = false
     @StateObject private var embeddedBiliSearchSession = BilibiliSearchSession()
@@ -362,7 +365,7 @@ struct WatchNowView: View {
     private func upNextEntries(history: [WatchHistoryItem]) -> [WatchNowEntry] {
         WatchNowAggregator.mergeUpNext(
             vodHistory: history,
-            biliHistory: biliRecentHistory,
+            biliHistory: bili.isAuthenticated && historyOwner == bili.profile?.mid ? biliRecentHistory : [],
             limit: 24
         )
     }
@@ -411,6 +414,18 @@ struct WatchNowView: View {
                                 videoShelf(ugcEntries, hPad: hPad)
                                     .padding(.top, 10)
                                     .padding(.bottom, 22)
+                            }
+
+                            if historyFailed && bili.isAuthenticated {
+                                Button {
+                                    Task { await refreshWatchNow() }
+                                } label: {
+                                    Label("哔哩哔哩历史同步失败，点此重试", systemImage: "arrow.clockwise")
+                                        .font(.footnote)
+                                        .foregroundStyle(secondaryInk)
+                                        .frame(minHeight: 44)
+                                }
+                                .padding(.horizontal, hPad)
                             }
 
                             quickAccessStrip(hPad: hPad)
@@ -501,7 +516,7 @@ struct WatchNowView: View {
             .onChange(of: navPath) { newPath in
                 container.setTabNavigationDepth(newPath.filter(\.hidesRootDock).count, for: .watchNow)
             }
-            .task(id: "\(bili.isAuthenticated)-\(isTabActive)-\(container.activePlaybackRequest == nil)-\(navPath.isEmpty)") {
+            .task(id: "\(bili.profile?.mid ?? 0)-\(bili.isAuthenticated)-\(isTabActive)-\(container.activePlaybackRequest == nil)-\(navPath.isEmpty)") {
                 guard isTabActive, container.activePlaybackRequest == nil, navPath.isEmpty else { return }
                 await refreshWatchNow()
             }
@@ -509,12 +524,19 @@ struct WatchNowView: View {
     }
 
     private func refreshWatchNow() async {
-        guard bili.isAuthenticated else {
-            biliRecentHistory = []
-            return
-        }
-        if let res = try? await bili.fetchCloudHistory(), !Task.isCancelled, bili.isAuthenticated {
-            biliRecentHistory = Array(res.items.prefix(6))
+        let request = UUID()
+        historyRequest = request
+        historyFailed = false
+        let owner = bili.profile?.mid
+        if historyOwner != owner || !bili.isAuthenticated { biliRecentHistory = [] }
+        historyOwner = owner
+        guard bili.isAuthenticated else { return }
+        let result = try? await bili.fetchCloudHistory()
+        guard request == historyRequest, !Task.isCancelled, bili.isAuthenticated, owner == bili.profile?.mid else { return }
+        if let result {
+            biliRecentHistory = Array(result.items.prefix(6))
+        } else {
+            historyFailed = true
         }
     }
 

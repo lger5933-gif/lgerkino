@@ -50,6 +50,7 @@ struct SubtitlePanelSection: View {
     @State private var episodeText: String = ""
     @State private var didSeed = false
     @State private var showFileImporter = false
+    @State private var remoteTask: Task<Void, Never>?
     @State private var showRemoteField = false
     @State private var remoteURLText: String = ""
     @State private var localMessage: String?
@@ -75,7 +76,11 @@ struct SubtitlePanelSection: View {
             settingsSection
         }
         .onAppear(perform: seedIfNeeded)
+        .onDisappear { cancelRemote() }
         .onChange(of: context.mediaKey) { _ in
+            cancelRemote()
+            remoteURLText = ""
+            localMessage = nil
             searchTitle = context.query.title
             seasonText = context.query.season.map(String.init) ?? ""
             episodeText = context.query.episode.map(String.init) ?? ""
@@ -165,9 +170,11 @@ struct SubtitlePanelSection: View {
             }
             HStack(spacing: 10) {
                 KinoGlassButton("本地文件", icon: "folder") {
+                    cancelRemote()
                     showFileImporter = true
                 }
                 KinoGlassButton("网络链接", icon: "link") {
+                    cancelRemote()
                     withAnimation(.easeInOut(duration: 0.2)) { showRemoteField.toggle() }
                 }
             }
@@ -178,8 +185,12 @@ struct SubtitlePanelSection: View {
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
                         .modifier(SubtitleFieldStyle())
-                    KinoGlassButton("加载", icon: nil) {
-                        loadRemote()
+                        .disabled(remoteTask != nil)
+                        .onSubmit { loadRemote() }
+                    if remoteTask != nil {
+                        KinoGlassButton("取消", icon: nil) { cancelRemote() }
+                    } else {
+                        KinoGlassButton("加载", icon: nil) { loadRemote() }
                     }
                 }
             }
@@ -676,20 +687,32 @@ struct SubtitlePanelSection: View {
         }
     }
 
+    private func cancelRemote() {
+        guard let remoteTask else { return }
+        remoteTask.cancel()
+        self.remoteTask = nil
+        localMessage = nil
+    }
+
     private func loadRemote() {
+        guard remoteTask == nil else { return }
         let raw = remoteURLText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: raw), url.scheme?.hasPrefix("http") == true else {
+        guard let url = URL(string: raw), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host?.isEmpty == false else {
             localMessage = "请输入以 http(s):// 开头的字幕链接"
             return
         }
         localMessage = "正在下载字幕…"
-        Task { @MainActor in
+        remoteTask = Task { @MainActor in
+            defer { if !Task.isCancelled { remoteTask = nil } }
             do {
                 let count = try await manager.loadFromRemoteURL(url, mediaKey: context.mediaKey, showKey: context.showKey)
                 localMessage = "已加载 \(count) 条 · \(manager.languageLabel)"
                 showRemoteField = false
                 autoTranslateIfNeeded()
+            } catch is CancellationError {
+                if !Task.isCancelled { localMessage = nil }
             } catch {
+                guard !Task.isCancelled else { return }
                 localMessage = error.localizedDescription
             }
         }

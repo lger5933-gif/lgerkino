@@ -752,12 +752,28 @@ public final class DiscoverCatalogService: ObservableObject {
         if items.isEmpty && page == 1 {
             items = shelfItems[targetShelf] ?? []
         }
+        let scopedRegion = mediaType == .tv && ["华语", "美国", "韩国", "日本"].contains(filter.region ?? "")
+        return Self.filterLocal(items, by: filter, regionScoped: scopedRegion)
+    }
+
+    nonisolated static func filterLocal(_ input: [DiscoverItem], by filter: DiscoverCatalogFilter,
+                                        regionScoped: Bool = false) -> [DiscoverItem] {
+        var seen = Set<String>()
+        var items = input.filter { seen.insert($0.id).inserted }
+        if let region = filter.region, !regionScoped {
+            let aliases: [String]
+            switch region {
+            case "华语": aliases = ["中国", "大陆", "香港", "台湾", "澳门", "华语"]
+            case "欧洲": aliases = ["法国", "德国", "西班牙", "意大利", "欧洲"]
+            default: aliases = [region]
+            }
+            items = items.filter { item in aliases.contains { item.subtitle.contains($0) } }
+        }
         if let genre = filter.genre {
-            let filtered = items.filter { $0.genres.contains(where: { $0.contains(genre) }) || $0.subtitle.contains(genre) }
-            if !filtered.isEmpty { items = filtered }
+            items = items.filter { $0.genres.contains(where: { $0.contains(genre) }) || $0.subtitle.contains(genre) }
         }
         if let yr = filter.yearRange {
-            let filtered = items.filter { item in
+            items = items.filter { item in
                 guard let y = item.year else { return false }
                 switch yr {
                 case "2026": return y == 2026
@@ -769,7 +785,6 @@ public final class DiscoverCatalogService: ObservableObject {
                 default: return true
                 }
             }
-            if !filtered.isEmpty { items = filtered }
         }
         if filter.sort == .rating {
             items.sort { ($0.ratings?.douban?.rating ?? $0.ratings?.tmdb?.rating ?? 0) > ($1.ratings?.douban?.rating ?? $1.ratings?.tmdb?.rating ?? 0) }

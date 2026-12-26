@@ -871,19 +871,13 @@ struct DiscoverHubOrCollectionView: View {
                 imageBaseURL: container.tmdbCustomImageBaseURL
             )
         }
-        if reset {
-            items = fetched
-        } else {
-            let existing = Set(items.map(\.id))
-            let fresh = fetched.filter { !existing.contains($0.id) }
-            items.append(contentsOf: fresh)
-            if fresh.isEmpty { hasMorePages = false }
-        }
-        if fetched.count < 10 {
-            hasMorePages = false
-        } else {
-            currentPage = targetPage + 1
-        }
+        guard !Task.isCancelled else { return }
+        if reset { items = [] }
+        var seen = Set(items.map(\.id))
+        let fresh = fetched.filter { seen.insert($0.id).inserted }
+        items.append(contentsOf: fresh)
+        hasMorePages = !fresh.isEmpty && fetched.count >= 10
+        currentPage = targetPage + 1
     }
 }
 
