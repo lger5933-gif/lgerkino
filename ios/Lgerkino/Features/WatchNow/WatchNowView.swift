@@ -261,7 +261,7 @@ public enum WatchNowAggregator {
 
         for item in vodHistory {
             // Skip nearly-finished items unless duration is unknown
-            if item.duration > 0 && item.progressFraction >= 0.96 {
+            if PlaybackSelection.finished(item.position, item.duration) {
                 continue
             }
             let isCloud = item.siteId.hasPrefix("cloud:") || item.siteName.contains("网盘") || item.siteName.contains("WebDAV")
@@ -286,6 +286,7 @@ public enum WatchNowAggregator {
             let viewAtMs = card.pubDate > 1_000_000_000_000 ? card.pubDate : card.pubDate * 1000
             let dur = Double(max(0, card.durationSeconds))
             let pos = Double(max(0, card.progressSeconds ?? 0))
+            if card.progressSeconds == -1 || PlaybackSelection.finished(pos, dur) { continue }
             entries.append(
                 WatchNowEntry(
                     id: "bili:\(card.bvid)",
@@ -328,6 +329,7 @@ struct WatchNowView: View {
     private enum Route: Hashable {
         case vodDetail(VodDetailRoute)
         case biliDetail(BiliDetailTarget)
+        case resumeBili(BiliDetailTarget, Double)
         case discoverDetail(DiscoverItem)
         case biliSearch
         case cinema
@@ -476,7 +478,9 @@ struct WatchNowView: View {
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .vodDetail(let payload):
-                    VodDetailView(item: payload.item, initialAlternatives: payload.initialAlternatives)
+                    VodDetailView(item: payload.item, initialAlternatives: payload.initialAlternatives, autoplay: payload.autoplay)
+                case .resumeBili(let target, let position):
+                    BilibiliDetailView(target: target, resumePosition: position)
                 case .biliDetail(let target):
                     BilibiliDetailView(target: target)
                 case .discoverDetail(let item):
@@ -1083,7 +1087,7 @@ struct WatchNowView: View {
 
                         Button {
                             KinoHaptics.shared.tap()
-                            navPath.append(.vodDetail(VodDetailRoute(item: hist.asVodItem)))
+                            navPath.append(.vodDetail(VodDetailRoute(item: hist.asVodItem, autoplay: true)))
                         } label: {
                             VStack(alignment: .leading, spacing: 7) {
                                 ZStack(alignment: .bottomLeading) {
@@ -1488,11 +1492,11 @@ struct WatchNowView: View {
         switch entry.kind {
         case .vod, .cloudDrive:
             if let item = entry.vodHistoryItem?.asVodItem {
-                navPath.append(.vodDetail(VodDetailRoute(item: item)))
+                navPath.append(.vodDetail(VodDetailRoute(item: item, autoplay: true)))
             }
         case .bilibili:
             if let card = entry.biliCard {
-                navPath.append(.biliDetail(.video(bvid: card.bvid, initialCard: card)))
+                navPath.append(.resumeBili(.video(bvid: card.bvid, initialCard: card), entry.position))
             }
         case .live:
             container.selectTab(.live)

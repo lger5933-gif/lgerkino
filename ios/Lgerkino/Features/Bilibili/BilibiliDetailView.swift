@@ -91,7 +91,12 @@ struct BilibiliDetailView: View {
         (64, "720P")
     ]
 
-    init(target: BiliDetailTarget, onBack: (() -> Void)? = nil) {
+    @Environment(\.kinoIsTabActive) private var tabActive
+    @State private var launchID = UUID()
+    @State private var pendingResume: Double?
+
+    init(target: BiliDetailTarget, resumePosition: Double? = nil, onBack: (() -> Void)? = nil) {
+        _pendingResume = State(initialValue: resumePosition)
         self.initialTarget = target
         self.onBack = onBack
         self._currentTarget = State(initialValue: target)
@@ -318,7 +323,17 @@ struct BilibiliDetailView: View {
                 episodeScrollTrigger &+= 1
             }
         }
+        .onChange(of: tabActive) { active in
+            if !active {
+                launchID = UUID()
+                isResolvingPlay = false
+                pendingResume = nil
+                inlineSession.teardown()
+            }
+        }
         .onDisappear {
+            launchID = UUID()
+            isResolvingPlay = false
             inlineSession.teardown()
         }
     }
@@ -483,7 +498,7 @@ struct BilibiliDetailView: View {
 
                 HStack(spacing: 10) {
                     KinoAmberButton(
-                        isResolvingPlay ? "解析 DASH 流…" : "立即播放",
+                        isResolvingPlay ? "正在准备播放…" : "立即播放",
                         icon: isResolvingPlay ? "hourglass" : "play.fill"
                     ) {
                         guard !isResolvingPlay else { return }
@@ -1147,13 +1162,17 @@ struct BilibiliDetailView: View {
         do {
             let loaded: BiliVideoDetail
             switch target {
-            case .video(let bvid, _):
+            case .video(let bvid, let card):
                 loaded = try await bili.fetchVideoDetail(bvid: bvid)
-                if let idx = loaded.playableCollection.firstIndex(where: { $0.bvid == bvid }) {
+                guard !Task.isCancelled, currentTarget.id == target.id else { return }
+                if let card, card.cid > 0, let idx = loaded.playableCollection.firstIndex(where: { $0.cid == card.cid }) {
+                    selectedPartIndex = idx
+                } else if let idx = loaded.playableCollection.firstIndex(where: { $0.bvid == bvid }) {
                     selectedPartIndex = idx
                 }
             case .bangumi(let seasonId, let epId, _, _):
                 loaded = try await bili.fetchBangumiDetail(seasonId: seasonId, epId: epId)
+                guard !Task.isCancelled, currentTarget.id == target.id else { return }
                 if let epId, let idx = loaded.playableCollection.firstIndex(where: { $0.epId == epId }) {
                     selectedPartIndex = idx
                 }
@@ -1165,6 +1184,15 @@ struct BilibiliDetailView: View {
                 ? loaded.playableCollection[selectedPartIndex]
                 : loaded.parts.first
             syncPlayingIdentity(to: activePart, detail: loaded)
+            if let position = pendingResume, target.id == initialTarget.id, tabActive {
+                pendingResume = nil
+                if case .video(_, let card) = target, let card, card.cid > 0, activePart?.cid != card.cid {
+                    showToast("未找到上次观看的分集，请手动选择")
+                } else {
+                    await launchPlayback(partIndex: selectedPartIndex, startPosition: position)
+                    guard !Task.isCancelled else { return }
+                }
+            }
 
             // Extract dynamic cover color for Screenshot 1 canvas
             Task {
@@ -1204,8 +1232,11 @@ struct BilibiliDetailView: View {
             : BiliVideoPart(index: 0, bvid: detail.bvid, aid: detail.aid, cid: detail.cid, title: "正片", durationSeconds: detail.durationSeconds)
         syncPlayingIdentity(to: targetPart, detail: detail)
 
+        let token = UUID()
+        let targetID = currentTarget.id
+        launchID = token
         isResolvingPlay = true
-        defer { isResolvingPlay = false }
+        defer { if launchID == token { isResolvingPlay = false } }
 
         do {
             let bundle = try await bili.resolvePlayback(
@@ -1216,6 +1247,7 @@ struct BilibiliDetailView: View {
                 isBangumi: detail.isBangumi,
                 preferredQn: preferredQn
             )
+            guard !Task.isCancelled, tabActive, launchID == token, targetID == currentTarget.id else { return }
             guard let streamURL = bundle.playbackURL else {
                 showToast("未解析到有效播放地址")
                 return
@@ -1255,29 +1287,21 @@ struct BilibiliDetailView: View {
         defer { isCachingOffline = false }
 
         do {
-            let bundle = try await bili.resolvePlayback(
-                aid: targetPart.aid,
-                bvid: targetPart.bvid,
-                cid: targetPart.cid,
-                epId: targetPart.epId,
-                isBangumi: detail.isBangumi,
-                preferredQn: preferredQn
+            let streamURL = try await bili.offlineMP4(
+                bvid: targetPart.bvid, cid: targetPart.cid, epId: targetPart.epId,
+                isBangumi: detail.isBangumi, qn: preferredQn
             )
-            guard let streamURL = bundle.playbackURL else {
-                showToast("无法获取可缓存的视频流")
-                return
-            }
             OfflineDownloadManager.shared.enqueue(
                 title: detail.title,
                 subtitle: targetPart.title,
                 posterURL: detail.cover,
                 url: streamURL,
-                headers: bundle.headers,
+                headers: BilibiliClient.playbackHeaders,
                 kind: .bilibili
             )
-            showToast("已加入离线缓存队列")
+            showToast("已加入离线队列（最高 1080P）")
         } catch {
-            showToast("缓存失败：\(error.localizedDescription)")
+            showToast("未能获取完整视频文件，请稍后重试或在线播放")
         }
     }
 
@@ -1300,8 +1324,11 @@ struct BilibiliDetailView: View {
         selectedPartIndex = partIndex
         syncPlayingIdentity(to: targetPart, detail: detail)
 
+        let token = UUID()
+        let targetID = currentTarget.id
+        launchID = token
         isResolvingPlay = true
-        defer { isResolvingPlay = false }
+        defer { if launchID == token { isResolvingPlay = false } }
 
         do {
             let bundle = try await bili.resolvePlayback(
@@ -1312,6 +1339,7 @@ struct BilibiliDetailView: View {
                 isBangumi: detail.isBangumi,
                 preferredQn: preferredQn
             )
+            guard !Task.isCancelled, tabActive, launchID == token, targetID == currentTarget.id else { return }
             guard let streamURL = bundle.playbackURL else {
                 showToast("未解析到有效播放地址")
                 return
@@ -1361,6 +1389,7 @@ struct BilibiliDetailView: View {
                 currentEpisodeIndex: min(max(partIndex, 0), max(episodes.count - 1, 0)),
                 bilibiliContext: biliCtx
             )
+            guard !Task.isCancelled, tabActive, launchID == token, targetID == currentTarget.id else { return }
             container.presentPlayer(request: request)
         } catch {
             showToast("解析播放流失败：\(error.localizedDescription)")

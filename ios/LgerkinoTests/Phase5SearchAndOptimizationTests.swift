@@ -132,6 +132,16 @@ final class Phase5SearchAndOptimizationTests: XCTestCase {
         // Exact title match should rank ahead of partial match inside VOD group
         let vodGroup = aggregator.groups(for: .vod).first
         XCTAssertEqual(vodGroup?.items.first?.title, "星际穿越")
+
+        aggregator.search(keyword: "星际穿越", scope: .bilibili)
+        await aggregator.waitForCurrentSearch()
+        XCTAssertEqual(aggregator.hitCount(for: .vod), 0)
+        aggregator.selectScope(.all)
+        await aggregator.waitForCurrentSearch()
+        XCTAssertEqual(aggregator.hitCount(for: .all), 5)
+        let id = aggregator.requestID
+        aggregator.selectScope(.vod)
+        XCTAssertEqual(aggregator.requestID, id)
     }
 
     @MainActor

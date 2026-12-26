@@ -125,10 +125,12 @@ struct SearchView: View {
         } message: {
             Text(liveLaunchError ?? "")
         }
-        .onAppear {
-            if query.isEmpty && !aggregator.activeQuery.isEmpty {
-                query = aggregator.activeQuery
-            }
+        .task(id: aggregator.requestID) {
+            guard !aggregator.activeQuery.isEmpty else { return }
+            navPath.removeAll()
+            query = aggregator.activeQuery
+            scope = aggregator.requestedScope
+            refreshEncyclopedia(for: query)
         }
     }
 
@@ -219,6 +221,8 @@ struct SearchView: View {
                 Button {
                     KinoHaptics.shared.soft()
                     query = ""
+                    encyclopediaTask?.cancel()
+                    encyclopediaMatch = nil
                     aggregator.resetResults()
                 } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -270,13 +274,7 @@ struct SearchView: View {
                         withAnimation(KinoTheme.Motion.pillGlide) {
                             scope = item
                         }
-                        if !aggregator.activeQuery.isEmpty && item != .all {
-                            // If user narrows to a scope not yet queried or already queried in .all, keep instant filter
-                            let hasScopeProgress = aggregator.sourceProgress.contains { $0.kind.scope == item }
-                            if !hasScopeProgress {
-                                aggregator.search(keyword: aggregator.activeQuery, scope: item)
-                            }
-                        }
+                        aggregator.selectScope(item)
                     }
                 }
             }
@@ -873,7 +871,9 @@ struct SearchView: View {
         KinoHaptics.shared.confirm()
         aggregator.search(keyword: trimmed, scope: scope)
 
-        // Concurrently resolve Douban/TMDB encyclopedia header card for this query
+    }
+
+    private func refreshEncyclopedia(for trimmed: String) {
         encyclopediaTask?.cancel()
         encyclopediaMatch = nil
         encyclopediaTask = Task {
@@ -883,7 +883,7 @@ struct SearchView: View {
                 baseURL: container.tmdbCustomBaseURL,
                 imageBaseURL: container.tmdbCustomImageBaseURL
             )
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, aggregator.activeQuery == trimmed else { return }
             if let first = hits.first {
                 withAnimation(KinoTheme.Motion.reveal) {
                     encyclopediaMatch = first

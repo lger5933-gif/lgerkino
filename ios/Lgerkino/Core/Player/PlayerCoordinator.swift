@@ -139,14 +139,14 @@ public final class PlaybackResumeStore: @unchecked Sendable {
         let pos = row[0]
         let dur = row[1]
         guard pos > 5 else { return nil }
-        if dur > 0 && pos >= dur * 0.95 { return nil }
+        if PlaybackSelection.finished(pos, dur) { return nil }
         return pos
     }
 
     public func save(key: String, position: TimeInterval, duration: TimeInterval, force: Bool) {
         guard position.isFinite, duration.isFinite else { return }
         lock.lock()
-        if duration > 0 && position >= duration * 0.95 {
+        if PlaybackSelection.finished(position, duration) {
             entries.removeValue(forKey: key)
         } else if position > 5 {
             entries[key] = [position, duration, Date().timeIntervalSince1970]

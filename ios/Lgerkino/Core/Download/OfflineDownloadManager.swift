@@ -1,5 +1,30 @@
 import Foundation
 import SwiftUI
+import AVFoundation
+
+enum OfflineValidation {
+    static func check(_ response: URLResponse, bytes: Int64) throws {
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200, bytes > 0,
+              http.expectedContentLength < 0 || http.expectedContentLength == bytes || http.value(forHTTPHeaderField: "Content-Encoding") != nil,
+              !(http.mimeType ?? "").contains("html"), !(http.mimeType ?? "").contains("json")
+        else { throw URLError(.badServerResponse) }
+    }
+
+    static func supportsPlaylist(_ text: String) -> Bool {
+        let upper = text.uppercased()
+        return upper.hasPrefix("#EXTM3U") && upper.contains("#EXTINF:") && upper.contains("#EXT-X-ENDLIST")
+            && !["#EXT-X-STREAM-INF", "#EXT-X-BYTERANGE", "#EXT-X-MAP", "#EXT-X-KEY", "URI="].contains { upper.contains($0) }
+    }
+
+    static func checkMovie(_ url: URL) async throws {
+        let asset = AVURLAsset(url: url)
+        let duration = try await asset.load(.duration)
+        let video = try await asset.loadTracks(withMediaType: .video)
+        let audio = try await asset.loadTracks(withMediaType: .audio)
+        guard duration.seconds.isFinite, duration.seconds > 0, !video.isEmpty, !audio.isEmpty,
+              try await asset.load(.isPlayable) else { throw URLError(.cannotDecodeContentData) }
+    }
+}
 
 // MARK: - Offline Download Models
 
@@ -226,7 +251,8 @@ public final class OfflineDownloadManager: ObservableObject {
     }
 
     public func retry(id: String) {
-        guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
+        guard activeTasks[id] == nil, let idx = records.firstIndex(where: { $0.id == id }),
+              records[idx].status == .failed || records[idx].status == .paused else { return }
         records[idx].status = .queued
         records[idx].errorMessage = nil
         records[idx].progress = 0
@@ -256,12 +282,16 @@ public final class OfflineDownloadManager: ObservableObject {
                 let itemDir = self.rootDirectory.appendingPathComponent(record.id, isDirectory: true)
                 try FileManager.default.createDirectory(at: itemDir, withIntermediateDirectories: true)
 
+                if record.kind == .bilibili && ["m3u8", "mpd"].contains(remoteURL.pathExtension.lowercased()) {
+                    throw URLError(.unsupportedURL)
+                }
                 if record.kind == .hlsPlaylist {
                     try await self.downloadHLS(record: record, remoteURL: remoteURL, itemDir: itemDir)
                 } else {
                     try await self.downloadDirect(record: record, remoteURL: remoteURL, itemDir: itemDir)
                 }
 
+                try Task.checkCancellation()
                 self.updateRecord(id: record.id) {
                     $0.status = .completed
                     $0.progress = 1.0
@@ -291,7 +321,9 @@ public final class OfflineDownloadManager: ObservableObject {
         let (tempURL, response) = try await URLSession.shared.download(for: req)
         try Task.checkCancellation()
 
-        let ext = remoteURL.pathExtension.isEmpty ? "mp4" : remoteURL.pathExtension
+        let bytes = try tempURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        try OfflineValidation.check(response, bytes: Int64(bytes))
+        let ext = record.kind == .bilibili || remoteURL.pathExtension.isEmpty ? "mp4" : remoteURL.pathExtension
         let fileName = "media.\(ext)"
         let destURL = itemDir.appendingPathComponent(fileName)
         if FileManager.default.fileExists(atPath: destURL.path) {
@@ -299,8 +331,16 @@ public final class OfflineDownloadManager: ObservableObject {
         }
         try FileManager.default.moveItem(at: tempURL, to: destURL)
 
-        let attrs = try? FileManager.default.attributesOfItem(atPath: destURL.path)
-        let size = (attrs?[.size] as? Int64) ?? response.expectedContentLength
+        if record.kind == .bilibili {
+            do {
+                try await OfflineValidation.checkMovie(destURL)
+                try Task.checkCancellation()
+            } catch {
+                try? FileManager.default.removeItem(at: destURL)
+                throw error
+            }
+        }
+        let size = Int64(bytes)
 
         updateRecord(id: record.id) {
             $0.localRelativePath = "\(record.id)/\(fileName)"
@@ -317,25 +357,31 @@ public final class OfflineDownloadManager: ObservableObject {
         let (data, response) = try await URLSession.shared.data(for: req)
         let finalURL = response.url ?? remoteURL
         let rawM3U8 = String(data: data, encoding: .utf8) ?? ""
+        try OfflineValidation.check(response, bytes: Int64(data.count))
+        guard OfflineValidation.supportsPlaylist(rawM3U8) else { throw URLError(.unsupportedURL) }
         let sanitized = HLSM3U8Sanitizer.sanitize(playlist: rawM3U8, baseURL: finalURL)
         let rewritten = OfflineHLSRewriter.rewriteForLocalStorage(sanitizedPlaylist: sanitized.sanitizedPlaylist)
 
-        let total = max(1, rewritten.segmentURLs.count)
+        let total = rewritten.segmentURLs.count
+        guard total > 0 else { throw URLError(.zeroByteResource) }
         var totalBytes: Int64 = 0
 
         for (idx, seg) in rewritten.segmentURLs.enumerated() {
             try Task.checkCancellation()
-            guard let segURL = URL(string: seg.remoteURL) else { continue }
+            guard let segURL = URL(string: seg.remoteURL) else { throw URLError(.badURL) }
             var segReq = URLRequest(url: segURL)
             segReq.timeoutInterval = 20
             for (k, v) in record.headers { segReq.setValue(v, forHTTPHeaderField: k) }
 
-            let (segData, _) = try await URLSession.shared.data(for: segReq)
+            let (segData, segmentResponse) = try await URLSession.shared.data(for: segReq)
+            try Task.checkCancellation()
+            try OfflineValidation.check(segmentResponse, bytes: Int64(segData.count))
             let segDest = itemDir.appendingPathComponent(seg.localName)
-            try segData.write(to: segDest, options: .atomic)
+            try await Self.writeSegment(segData, to: segDest)
             totalBytes += Int64(segData.count)
 
             let frac = Double(idx + 1) / Double(total)
+            guard idx == total - 1 || idx % max(1, total / 50) == 0 else { continue }
             updateRecord(id: record.id) {
                 $0.progress = min(0.99, frac)
                 $0.byteSize = totalBytes
@@ -349,6 +395,11 @@ public final class OfflineDownloadManager: ObservableObject {
             $0.localRelativePath = "\(record.id)/local.m3u8"
             $0.byteSize = totalBytes
         }
+    }
+
+    private nonisolated static func writeSegment(_ data: Data, to destination: URL) async throws {
+        try Task.checkCancellation()
+        try data.write(to: destination, options: .atomic)
     }
 
     private func updateRecord(id: String, mutate: (inout OfflineDownloadRecord) -> Void) {
@@ -372,7 +423,15 @@ public final class OfflineDownloadManager: ObservableObject {
         // Any previously downloading tasks become paused on cold restart
         records = decoded.map { rec in
             var copy = rec
-            if copy.status == .downloading {
+            if copy.status == .completed {
+                let file = copy.localRelativePath.map { rootDirectory.appendingPathComponent($0) }
+                if file.map({ FileManager.default.fileExists(atPath: $0.path) }) != true ||
+                    (copy.kind == .bilibili && ["m3u8", "mpd"].contains(file?.pathExtension.lowercased() ?? "")) {
+                    copy.status = .failed
+                    copy.errorMessage = "本地视频不完整，请从视频详情重新缓存"
+                }
+            }
+            if copy.status == .downloading || copy.status == .queued {
                 copy.status = .paused
             }
             return copy

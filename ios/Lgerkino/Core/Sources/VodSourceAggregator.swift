@@ -497,18 +497,18 @@ public final class VodSourceAggregator: ObservableObject {
             return []
         }
 
-        let normKey = Self.normalizeTitle(SeasonTitles.query(for: title)) + (season.map { "::s\($0)" } ?? "")
-        if let cached = matchCache[normKey], cached.expiresAt > Date() {
-            onUpdate(cached.items)
-            return cached.items
-        }
-
         let searchableSites = Self.prioritizedSearchableSites(
             from: allSites,
             excludedSourceIds: excludedSourceIds,
             limit: 20
         )
-        guard !searchableSites.isEmpty else { return [] }
+        guard !searchableSites.isEmpty, !Task.isCancelled else { return [] }
+        let configuration = searchableSites.map { $0.id + ":" + $0.api }.joined(separator: "|")
+        let normKey = "discover:\(title)|\(originalTitle ?? "")|\(year ?? 0)|\(season ?? 0)|\(configuration)"
+        if let cached = matchCache[normKey], cached.expiresAt > Date() {
+            onUpdate(cached.items)
+            return cached.items
+        }
 
         let client = self.tvboxClient
         let yearStr = year.map(String.init)
@@ -570,7 +570,8 @@ public final class VodSourceAggregator: ObservableObject {
             }
         }
 
-        let final = order.compactMap { bySiteId[$0] }
+        guard !Task.isCancelled else { return [] }
+        let final = searchableSites.compactMap { bySiteId[$0.id] }
         if !normKey.isEmpty && !final.isEmpty {
             if matchCache.count >= 96 {
                 let now = Date()
@@ -620,11 +621,14 @@ public final class VodSourceAggregator: ObservableObject {
                         best = Self.matchScore(candidate: cand, targetTitle: originalTitle, targetYear: targetYear)
                     }
                     guard best >= 65 else { return nil }
+                    if let targetSeason, let foundSeason = parsedCand.season, foundSeason != targetSeason {
+                        return nil
+                    }
                     if let targetSeason, targetSeason > 1 {
                         if parsedCand.season == targetSeason {
                             best += 15
-                        } else if let candSeason = parsedCand.season, candSeason != targetSeason {
-                            best -= 18
+                        } else {
+                            return nil
                         }
                     }
                     return best >= 65 ? (cand, best) : nil

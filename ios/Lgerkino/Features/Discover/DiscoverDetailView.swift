@@ -25,7 +25,19 @@ struct DiscoverDetailView: View {
 
     @State private var metadata: DiscoverDetailMetadata?
     @State private var isLoadingMetadata: Bool = true
-    @State private var selectedSeason: Int = 1
+    @Environment(\.kinoIsTabActive) private var tabActive
+    @State private var selectedSeason: Int
+    @State private var episodeRetry = 0
+    @State private var episodeLoadFailed = false
+    @State private var sourceID = UUID()
+    @State private var rankingSources = false
+    @State private var pendingEpisode: Int?
+    @State private var episodeNotice = false
+
+    init(item: DiscoverItem) {
+        self.item = item
+        _selectedSeason = State(initialValue: SeasonTitles.parse(item.title).season ?? 1)
+    }
     @State private var seasonEpisodes: [DiscoverEpisodeInfo] = []
     @State private var isLoadingEpisodes: Bool = false
     @State private var selectedEpisodeNumber: Int?
@@ -154,7 +166,8 @@ struct DiscoverDetailView: View {
                 VodDetailView(
                     item: route.item,
                     initialAlternatives: route.initialAlternatives,
-                    initialEpisodeIndex: route.initialEpisodeIndex
+                    initialEpisodeIndex: route.initialEpisodeIndex,
+                    autoplay: route.autoplay
                 )
             }
         }
@@ -183,11 +196,10 @@ struct DiscoverDetailView: View {
             .environment(\.kinoAccentPalette, container.accentPalette)
         }
         .task(id: item.id) {
-            selectedSeason = SeasonTitles.parse(item.title).season ?? 1
             // Start cross-source matching immediately using the Discover item title/year
             // instead of blocking behind potentially slow TMDB/Douban/OMDb metadata requests.
-            startSourceDiscovery()
-            await loadMetadata()
+            if !hasCompletedSourceDiscovery && !isDiscoveringSources { startSourceDiscovery() }
+            if metadata == nil { await loadMetadata() }
             // If metadata resolved a canonical/original title we didn't have yet and nothing matched, retry once.
             if !Task.isCancelled && matchedVodSources.isEmpty && !isDiscoveringSources {
                 let metaTitle = metadata?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -200,41 +212,37 @@ struct DiscoverDetailView: View {
                 }
             }
         }
-        .task(id: "\(item.id)-s\(selectedSeason)") {
+        .alert("未找到对应正片", isPresented: $episodeNotice) {
+            Button("好的", role: .cancel) {}
+        } message: {
+            Text("请换一个片源或在相关视频中手动选择。")
+        }
+        .task(id: "\(item.id)-s\(selectedSeason)-\(metadata?.itemId ?? "")-\(episodeRetry)") {
+            guard metadata != nil, seasonEpisodes.isEmpty else { return }
             await loadSeasonEpisodesIfNeeded()
         }
-        .onChange(of: container.activePlaybackRequest != nil) { isPlaying in
-            // Thermal guard: pause background source discovery & gyro updates while fullscreen player is active
-            if isPlaying {
-                stopSourceDiscovery()
-                gyroMotion.stop()
-            } else {
-                if scenePhase == .active {
-                    gyroMotion.start()
-                }
-                if matchedVodSources.isEmpty && !isDiscoveringSources {
-                    startSourceDiscovery()
-                }
-            }
-        }
-        .onChange(of: scenePhase) { phase in
-            if phase == .active && container.activePlaybackRequest == nil {
-                gyroMotion.start()
-            } else {
-                gyroMotion.stop()
-            }
-        }
-        .onAppear {
-            if scenePhase == .active && container.activePlaybackRequest == nil {
-                gyroMotion.start()
-            }
-            if !hasCompletedSourceDiscovery && !isDiscoveringSources && matchedVodSources.isEmpty && matchedBiliTargets.isEmpty {
-                startSourceDiscovery()
-            }
-        }
+        .onChange(of: container.activePlaybackRequest != nil) { _ in syncActivity() }
+        .onChange(of: scenePhase) { _ in syncActivity() }
+        .onChange(of: tabActive) { _ in syncActivity() }
+        .onAppear { syncActivity() }
         .onDisappear {
             gyroMotion.stop()
             stopSourceDiscovery()
+            pendingEpisode = nil
+        }
+    }
+
+    private func syncActivity() {
+        guard tabActive, scenePhase == .active, container.activePlaybackRequest == nil,
+              selectedVodRoute == nil, selectedBiliTarget == nil else {
+            gyroMotion.stop()
+            stopSourceDiscovery()
+            pendingEpisode = nil
+            return
+        }
+        gyroMotion.start()
+        if !hasCompletedSourceDiscovery && !isDiscoveringSources {
+            startSourceDiscovery()
         }
     }
 
@@ -475,21 +483,29 @@ struct DiscoverDetailView: View {
 
     // MARK: - Cross-Source Playable Matches Section
 
+    private func actionTitle(for item: VodItem) -> String {
+        if let history = container.store.historyItem(for: item.id),
+           !PlaybackSelection.finished(history.position, history.duration) {
+            return "继续播放"
+        }
+        return "立即播放"
+    }
+
     private var matchedSourcesSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                if let primaryVod = matchedVodSources.first {
+                if !rankingSources, let primaryVod = matchedVodSources.first {
                     KinoCapsulePlayButton(
-                        title: "立即播放 · \(primaryVod.siteName)",
+                        title: actionTitle(for: primaryVod),
                         systemImage: "play.fill",
                         accentColor: accentPalette.primary
                     ) {
                         stopSourceDiscovery()
-                        selectedVodRoute = VodDetailRoute(item: primaryVod, initialAlternatives: matchedVodSources)
+                        selectedVodRoute = VodDetailRoute(item: primaryVod, initialAlternatives: matchedVodSources, autoplay: true)
                     }
-                } else if let primaryBili = matchedBiliTargets.first {
+                } else if !isDiscoveringSources, let primaryBili = matchedBiliTargets.first {
                     KinoCapsulePlayButton(
-                        title: "B站播放 · \(primaryBili.label)",
+                        title: primaryBili.label == "B站番剧" ? "查看 B 站番剧" : "查看相关视频",
                         systemImage: "play.tv.fill",
                         accentColor: accentPalette.primary
                     ) {
@@ -499,7 +515,7 @@ struct DiscoverDetailView: View {
                 } else if isDiscoveringSources {
                     HStack(spacing: 10) {
                         KinoBreathingDotsView(color: primaryInk)
-                        Text("正在并发匹配全站片源…")
+                        Text("正在查找可播放版本…")
                             .font(.system(size: 14, weight: .semibold, design: .rounded))
                             .foregroundStyle(primaryInk)
                     }
@@ -515,7 +531,7 @@ struct DiscoverDetailView: View {
                             Image(systemName: "arrow.clockwise")
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(primaryInk)
-                            Text("暂无匹配 · 点击重试")
+                            Text("未找到正片，重新查找")
                                 .font(.system(size: 14, weight: .semibold, design: .rounded))
                                 .foregroundStyle(primaryInk)
                         }
@@ -575,7 +591,7 @@ struct DiscoverDetailView: View {
             if !matchedVodSources.isEmpty || !matchedBiliTargets.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("已匹配片源 (\(matchedVodSources.count + matchedBiliTargets.count))")
+                        Text("片源 \(matchedVodSources.count) · 相关内容 \(matchedBiliTargets.count)")
                             .font(KinoTheme.Typography.sectionTitle)
                             .foregroundStyle(primaryInk)
                         if isDiscoveringSources {
@@ -729,6 +745,12 @@ struct DiscoverDetailView: View {
                         Menu {
                             ForEach(seasons) { s in
                                 Button {
+                                    guard selectedSeason != s.number else { return }
+                                    seasonEpisodes = []
+                                    episodeLoadFailed = false
+                                    pendingEpisode = nil
+                                    matchedVodSources = []
+                                    matchedBiliTargets = []
                                     selectedSeason = s.number
                                     selectedEpisodeNumber = nil
                                     startSourceDiscovery()
@@ -760,7 +782,7 @@ struct DiscoverDetailView: View {
                 if showsEpisodeStills {
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(alignment: .top, spacing: 12) {
-                            ForEach(seasonEpisodes.prefix(24)) { ep in
+                            ForEach(seasonEpisodes) { ep in
                                 KinoEpisodeStillCard(
                                     index: ep.number - 1,
                                     title: ep.name,
@@ -780,7 +802,7 @@ struct DiscoverDetailView: View {
                         columns: [GridItem(.adaptive(minimum: 54), spacing: 8)],
                         spacing: 8
                     ) {
-                        ForEach(seasonEpisodes.prefix(120)) { ep in
+                        ForEach(seasonEpisodes) { ep in
                             Button {
                                 selectEpisode(ep.number)
                             } label: {
@@ -802,6 +824,8 @@ struct DiscoverDetailView: View {
                 }
             } else if isLoadingEpisodes {
                 KinoIrisLoader().tint(primaryInk)
+            } else if episodeLoadFailed {
+                Button("分集加载失败，点此重试") { episodeRetry += 1 }
             }
         }
     }
@@ -904,16 +928,19 @@ struct DiscoverDetailView: View {
     private func selectEpisode(_ number: Int) {
         selectedEpisodeNumber = number
         KinoHaptics.shared.tap()
-        if let vod = matchedVodSources.first {
+        if !rankingSources, let vod = matchedVodSources.first {
+            pendingEpisode = nil
+            stopSourceDiscovery()
             selectedVodRoute = VodDetailRoute(
                 item: vod,
                 initialAlternatives: matchedVodSources,
                 initialEpisodeIndex: number - 1
             )
-        } else if let bili = matchedBiliTargets.first {
-            selectedBiliTarget = bili.target
+        } else if isDiscoveringSources || !hasCompletedSourceDiscovery {
+            pendingEpisode = number
+            if !isDiscoveringSources { startSourceDiscovery() }
         } else {
-            startSourceDiscovery()
+            episodeNotice = true
         }
     }
 
@@ -930,11 +957,11 @@ struct DiscoverDetailView: View {
             baseURL: container.tmdbCustomBaseURL,
             imageBaseURL: container.tmdbCustomImageBaseURL
         ) {
+            guard !Task.isCancelled else { return }
             metadata = fetched
             if let firstSeason = fetched.seasons.first?.number, selectedSeason <= 0 {
                 selectedSeason = firstSeason
             }
-            await loadSeasonEpisodesIfNeeded()
         }
     }
 
@@ -949,8 +976,10 @@ struct DiscoverDetailView: View {
               !container.tmdbToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return
         }
+        let season = selectedSeason
+        episodeLoadFailed = false
         isLoadingEpisodes = true
-        defer { isLoadingEpisodes = false }
+        defer { if !Task.isCancelled && selectedSeason == season { isLoadingEpisodes = false } }
         if let eps = try? await TMDBMetadataClient.fetchSeasonEpisodes(
             tmdbId: tmdbId,
             seasonNumber: selectedSeason,
@@ -958,12 +987,18 @@ struct DiscoverDetailView: View {
             baseURL: container.tmdbCustomBaseURL.isEmpty ? nil : container.tmdbCustomBaseURL,
             imageBaseURL: container.tmdbCustomImageBaseURL.isEmpty ? nil : container.tmdbCustomImageBaseURL
         ) {
+            guard !Task.isCancelled, season == selectedSeason else { return }
             seasonEpisodes = eps
+        } else if !Task.isCancelled && season == selectedSeason {
+            episodeLoadFailed = true
         }
     }
 
     private func startSourceDiscovery() {
         stopSourceDiscovery()
+        guard tabActive, scenePhase == .active, container.activePlaybackRequest == nil else { return }
+        rankingSources = true
+        let token = sourceID
         isDiscoveringSources = true
         hasCompletedSourceDiscovery = false
 
@@ -985,6 +1020,8 @@ struct DiscoverDetailView: View {
                 allSites: allSites,
                 excludedSourceIds: excluded
             ) { partial in
+                guard sourceID == token else { return }
+                // Keep partial matches available for manual source selection.
                 self.matchedVodSources = partial
             }
 
@@ -992,7 +1029,7 @@ struct DiscoverDetailView: View {
                 var results: [(String, String, String, BiliDetailTarget)] = []
                 let query = SeasonTitles.query(for: title)
                 if isAnime, let bangumi = try? await container.bilibiliClient.searchBangumi(keyword: query, page: 1) {
-                    for b in bangumi.prefix(2) {
+                    for b in bangumi.prefix(2) where VodSourceAggregator.normalizeTitle(b.title).contains(VodSourceAggregator.normalizeTitle(query)) {
                         results.append((
                             "B站番剧",
                             b.title,
@@ -1003,7 +1040,7 @@ struct DiscoverDetailView: View {
                 }
                 if let videos = try? await container.bilibiliClient.searchVideos(keyword: query, page: 1) {
                     let normQuery = VodSourceAggregator.normalizeTitle(query)
-                    for v in videos.prefix(4) where VodSourceAggregator.normalizeTitle(v.title).contains(normQuery) || results.isEmpty {
+                    for v in videos.prefix(4) where VodSourceAggregator.normalizeTitle(v.title).contains(normQuery) {
                         results.append((
                             "B站视频",
                             v.title,
@@ -1013,16 +1050,33 @@ struct DiscoverDetailView: View {
                         if results.count >= 3 { break }
                     }
                 }
-                if !Task.isCancelled && !results.isEmpty {
+                if !Task.isCancelled && token == sourceID && !results.isEmpty {
                     matchedBiliTargets = results
                 }
                 return results
             }()
 
             let finalVod = await vodTask
-            let finalBili = await biliTask
-            if !Task.isCancelled {
+            guard !Task.isCancelled, token == sourceID else { return }
+            rankingSources = false
+            let matches = Set(finalVod.map { $0.id })
+            let last = container.store.history.first { matches.contains($0.id) }
+            if let last, let previous = finalVod.first(where: { $0.id == last.id }) {
+                matchedVodSources = [previous] + finalVod.filter { $0.id != last.id }
+            } else {
                 matchedVodSources = finalVod
+            }
+            if let number = pendingEpisode, !matchedVodSources.isEmpty {
+                pendingEpisode = nil
+                selectEpisode(number)
+                return
+            }
+            let finalBili = await biliTask
+            if !Task.isCancelled && token == sourceID {
+                if pendingEpisode != nil {
+                    pendingEpisode = nil
+                    episodeNotice = true
+                }
                 matchedBiliTargets = finalBili
                 isDiscoveringSources = false
                 hasCompletedSourceDiscovery = true
@@ -1031,6 +1085,8 @@ struct DiscoverDetailView: View {
     }
 
     private func stopSourceDiscovery() {
+        rankingSources = false
+        sourceID = UUID()
         sourceTask?.cancel()
         sourceTask = nil
         isDiscoveringSources = false

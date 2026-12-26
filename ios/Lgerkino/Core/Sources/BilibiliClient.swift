@@ -1673,12 +1673,25 @@ public final class BilibiliClient: ObservableObject {
         return (directURL, cdnHeaders)
     }
 
+    // Request a self-contained file. Session-local DASH/HLS proxy URLs expire on restart.
+    func offlineMP4(bvid: String, cid: Int64, epId: Int64?, isBangumi: Bool, qn: Int) async throws -> URL {
+        await ensureDeviceFingerprints()
+        guard let direct = await fetchDirectMP4Fallback(bvid: bvid, cid: cid, epId: epId,
+                                                        isBangumi: isBangumi, preferredQn: min(80, qn),
+                                                        requireSingleFile: true),
+              let url = URL(string: direct.primary), ["https", "http"].contains(url.scheme ?? "") else {
+            throw BilibiliError.emptyPlayStream
+        }
+        return url
+    }
+
     private func fetchDirectMP4Fallback(
         bvid: String,
         cid: Int64,
         epId: Int64?,
         isBangumi: Bool,
-        preferredQn: Int
+        preferredQn: Int,
+        requireSingleFile: Bool = false
     ) async -> (primary: String, backups: [String])? {
         // Try standard `fnval=1` (MP4) first, then `platform=html5&high_quality=1` (works even without login)
         var candidateURLs: [URL] = []
@@ -1725,6 +1738,7 @@ public final class BilibiliClient: ObservableObject {
                   Self.int(root["code"]) == 0,
                   let payload = (root["data"] as? [String: Any]) ?? (root["result"] as? [String: Any]),
                   let durls = payload["durl"] as? [[String: Any]],
+                  !requireSingleFile || durls.count == 1,
                   let first = durls.first else {
                 continue
             }

@@ -5,15 +5,18 @@ public struct VodDetailRoute: Hashable, Sendable {
     public let item: VodItem
     public let initialAlternatives: [VodItem]
     public let initialEpisodeIndex: Int?
+    let autoplay: Bool
 
     public init(
         item: VodItem,
         initialAlternatives: [VodItem] = [],
-        initialEpisodeIndex: Int? = nil
+        initialEpisodeIndex: Int? = nil,
+        autoplay: Bool = false
     ) {
         self.item = item
         self.initialAlternatives = initialAlternatives
         self.initialEpisodeIndex = initialEpisodeIndex
+        self.autoplay = autoplay
     }
 }
 
@@ -26,6 +29,7 @@ struct VodDetailView: View {
     let item: VodItem
     let initialAlternatives: [VodItem]
     let initialEpisodeIndex: Int?
+    let autoplay: Bool
 
     @State private var currentItem: VodItem
     @State private var matchedSources: [VodItem]
@@ -43,6 +47,11 @@ struct VodDetailView: View {
     @State private var tmdbEpisodes: [DiscoverEpisodeInfo] = []
     @State private var showsTMDBStills: Bool = true
 
+    @State private var consumedIntent = false
+    @State private var resolutionTask: Task<Void, Never>?
+    @State private var resolutionID = UUID()
+    @State private var failedEpisode: EpisodeItem?
+    @Environment(\.kinoIsTabActive) private var tabActive
     @State private var isResolvingPlayURL: Bool = false
     @State private var playError: String?
     @State private var missingCloudProvider: CloudDriveProvider?
@@ -57,11 +66,13 @@ struct VodDetailView: View {
     init(
         item: VodItem,
         initialAlternatives: [VodItem] = [],
-        initialEpisodeIndex: Int? = nil
+        initialEpisodeIndex: Int? = nil,
+        autoplay: Bool = false
     ) {
         self.item = item
         self.initialAlternatives = initialAlternatives
         self.initialEpisodeIndex = initialEpisodeIndex
+        self.autoplay = autoplay
         _currentItem = State(initialValue: item)
 
         var initial: [VodItem] = [item]
@@ -85,7 +96,9 @@ struct VodDetailView: View {
     }
 
     private var watchHistory: WatchHistoryItem? {
-        container.store.historyItem(for: showId)
+        guard let hist = container.store.historyItem(for: showId),
+              !PlaybackSelection.finished(hist.position, hist.duration) else { return nil }
+        return hist
     }
 
     private var isFavorited: Bool {
@@ -208,6 +221,12 @@ struct VodDetailView: View {
             get: { playError != nil },
             set: { if !$0 { playError = nil } }
         )) {
+            if let alternate = alternateEpisode {
+                Button("换到 " + routes[alternate.route].name) {
+                    selectedRouteIndex = alternate.route
+                    startPlayback(routeIndex: alternate.route, episodeIndex: alternate.episode)
+                }
+            }
             if missingCloudProvider != nil {
                 Button("前往配置") {
                     playError = nil
@@ -222,12 +241,16 @@ struct VodDetailView: View {
             Text(playError ?? "")
         }
         .task(id: currentItem.id) {
-            await loadDetail(forceRefresh: false)
+            if detail == nil { await loadDetail(forceRefresh: false) }
         }
         .task(id: "discover::\(item.id)") {
             startDiscoverAlternativeSources(forceRefresh: false)
         }
+        .onChange(of: tabActive) { active in
+            if !active { cancelResolution() }
+        }
         .onDisappear {
+            cancelResolution()
             tmdbTask?.cancel()
             tmdbTask = nil
             discoverTask?.cancel()
@@ -464,15 +487,15 @@ struct VodDetailView: View {
         if let hist = watchHistory {
             return "继续播放 · \(KinoEpisodeTitle.clean(hist.episodeName))"
         }
-        if let firstEp = currentRoute?.episodes.first {
-            return "立即播放 · \(KinoEpisodeTitle.clean(firstEp.name))"
+        if let route = currentRoute, let firstEp = route.episodes.first {
+            return "立即播放 · \(KinoEpisodeTitle.clean(PlaybackSelection.index(number: 1, in: route).map { route.episodes[$0].name } ?? firstEp.name))"
         }
         return isLoadingDetail ? "加载中..." : "暂无线路"
     }
 
     private var primaryPlaySubtitle: String? {
         guard let hist = watchHistory, hist.position > 2 else { return nil }
-        return "\(PlayerTimeFormatter.format(hist.position)) / \(PlayerTimeFormatter.format(hist.duration)) · \(hist.routeName)"
+        return "\(PlayerTimeFormatter.format(hist.position)) / \(PlayerTimeFormatter.format(hist.duration)) · \(currentRoute?.name ?? hist.routeName)"
     }
 
     // MARK: - Multi-Source Switcher (Across All 4K / VOD Sites)
@@ -519,6 +542,7 @@ struct VodDetailView: View {
                                 guard !isCurrent else { return }
                                 KinoHaptics.shared.selection()
                                 withAnimation(KinoTheme.Motion.standard) {
+                                    cancelResolution()
                                     currentItem = source
                                     detail = nil
                                     selectedRouteIndex = 0
@@ -827,7 +851,7 @@ struct VodDetailView: View {
             } else {
                 LazyVGrid(columns: episodeColumns, spacing: 9) {
                     ForEach(slice) { ep in
-                        let isLastWatched = watchHistory?.routeIndex == selectedRouteIndex
+                        let isLastWatched = watchHistory?.routeName == currentRoute?.name
                             && watchHistory?.episodeIndex == ep.index
                         Button {
                             startPlayback(routeIndex: selectedRouteIndex, episodeIndex: ep.index)
@@ -871,7 +895,7 @@ struct VodDetailView: View {
 
     private func episodeProgress(for episode: EpisodeItem) -> Double? {
         guard let history = watchHistory,
-              history.routeIndex == selectedRouteIndex,
+              history.routeName == currentRoute?.name,
               history.episodeIndex == episode.index else {
             return nil
         }
@@ -953,24 +977,28 @@ struct VodDetailView: View {
             detail = fetched
             isLoadingDetail = false
 
-            if let hist = container.store.historyItem(for: targetItem.id) {
-                if fetched.routes.indices.contains(hist.routeIndex) {
-                    selectedRouteIndex = hist.routeIndex
-                } else if let idx = fetched.routes.firstIndex(where: { $0.name == hist.routeName }) {
-                    selectedRouteIndex = idx
-                }
-            }
+            let historyName = container.store.historyItem(for: targetItem.id)?.routeName
+            selectedRouteIndex = fetched.routes.firstIndex { $0.name == historyName && !$0.episodes.isEmpty }
+                ?? fetched.routes.firstIndex { !$0.episodes.isEmpty } ?? 0
 
             // Async non-blocking TMDB metadata & episode stills backfill (never delays detail render or playback).
             tmdbTask = Task {
                 await loadTMDBMetadata(for: fetched, target: targetItem)
             }
 
-            if let initialEpisodeIndex,
-               !fetched.routes.isEmpty,
-               fetched.routes[0].episodes.indices.contains(initialEpisodeIndex) {
-                selectedRouteIndex = 0
-                startPlayback(routeIndex: 0, episodeIndex: initialEpisodeIndex)
+            if !consumedIntent, targetItem.id == item.id, tabActive {
+                consumedIntent = true
+                if let initialEpisodeIndex {
+                    let number = initialEpisodeIndex + 1
+                    if let match = PlaybackSelection.find(number: number, routes: fetched.routes, preferred: selectedRouteIndex) {
+                        selectedRouteIndex = match.route
+                        startPlayback(routeIndex: match.route, episodeIndex: match.episode)
+                    } else {
+                        playError = "未能确认第 \(number) 集，请手动选集。"
+                    }
+                } else if autoplay {
+                    playPrimaryAction()
+                }
             }
         } catch {
             guard !Task.isCancelled, currentItem.id == targetItem.id else { return }
@@ -1033,14 +1061,39 @@ struct VodDetailView: View {
         tmdbEpisodes = episodes
     }
 
+    private func cancelResolution() {
+        resolutionID = UUID()
+        resolutionTask?.cancel()
+        resolutionTask = nil
+        isResolvingPlayURL = false
+        failedEpisode = nil
+    }
+
+    private var alternateEpisode: (route: Int, episode: Int)? {
+        guard let failedEpisode else { return nil }
+        for offset in 1..<max(1, routes.count) {
+            let index = (selectedRouteIndex + offset) % routes.count
+            if let ep = PlaybackSelection.index(named: failedEpisode.name, in: routes[index]) {
+                return (index, ep)
+            }
+        }
+        return nil
+    }
+
     private func playPrimaryAction() {
-        guard !routes.isEmpty else { return }
+        guard let route = currentRoute, !route.episodes.isEmpty else {
+            playError = "暂无可播放线路，请选择其他片源。"
+            return
+        }
         if let hist = watchHistory {
-            let rIdx = routes.indices.contains(hist.routeIndex) ? hist.routeIndex : selectedRouteIndex
-            let epIdx = routes[rIdx].episodes.indices.contains(hist.episodeIndex) ? hist.episodeIndex : 0
-            startPlayback(routeIndex: rIdx, episodeIndex: epIdx)
+            guard let index = PlaybackSelection.index(named: hist.episodeName, in: route) else {
+                playError = "当前线路未找到上次观看的剧集，请手动选集。"
+                return
+            }
+            startPlayback(routeIndex: selectedRouteIndex, episodeIndex: index)
         } else {
-            startPlayback(routeIndex: selectedRouteIndex, episodeIndex: 0)
+            let first = PlaybackSelection.index(number: 1, in: route) ?? 0
+            startPlayback(routeIndex: selectedRouteIndex, episodeIndex: first)
         }
     }
 
@@ -1062,17 +1115,21 @@ struct VodDetailView: View {
             || CloudPanPlayToken.parse(episode.url) != nil
             || CloudShareLink.parse(urlString: episode.url) != nil
 
+        cancelResolution()
+        let token = resolutionID
+        failedEpisode = episode
         isResolvingPlayURL = true
         playError = nil
         missingCloudProvider = nil
 
-        Task {
+        resolutionTask = Task { @MainActor in
             do {
                 let resolved = try await container.tvboxClient.resolvePlayURL(
                     site: site,
                     flag: route.name,
                     rawEpisodeURL: episode.url
                 )
+                guard !Task.isCancelled, token == resolutionID, tabActive else { return }
                 guard let finalURL = TVBoxClient.playableURL(from: resolved.url, site: site),
                       !resolved.url.isEmpty else {
                     throw TVBoxClientError.playURLNotFound
@@ -1091,8 +1148,7 @@ struct VodDetailView: View {
 
                 var startTime: TimeInterval = 0
                 if let hist = watchHistory,
-                   hist.routeIndex == routeIndex,
-                   hist.episodeIndex == episodeIndex,
+                   PlaybackSelection.index(named: hist.episodeName, in: route) == episodeIndex,
                    hist.position > 5,
                    (hist.duration <= 0 || hist.position < hist.duration * 0.95) {
                     startTime = hist.position
@@ -1141,22 +1197,20 @@ struct VodDetailView: View {
                     vodContext: ctx
                 )
 
-                await MainActor.run {
-                    isResolvingPlayURL = false
-                    container.presentPlayer(request: request)
-                }
+                guard !Task.isCancelled, token == resolutionID, tabActive else { return }
+                isResolvingPlayURL = false
+                failedEpisode = nil
+                container.presentPlayer(request: request)
             } catch let cloudErr as CloudDriveError {
-                await MainActor.run {
-                    isResolvingPlayURL = false
-                    missingCloudProvider = cloudErr.missingProvider
-                    playError = cloudErr.localizedDescription
-                }
+                guard !Task.isCancelled, token == resolutionID, tabActive else { return }
+                isResolvingPlayURL = false
+                missingCloudProvider = cloudErr.missingProvider
+                playError = cloudErr.localizedDescription
             } catch {
-                await MainActor.run {
-                    isResolvingPlayURL = false
-                    missingCloudProvider = nil
-                    playError = error.localizedDescription
-                }
+                guard !Task.isCancelled, token == resolutionID, tabActive else { return }
+                isResolvingPlayURL = false
+                missingCloudProvider = nil
+                playError = error.localizedDescription
             }
         }
     }

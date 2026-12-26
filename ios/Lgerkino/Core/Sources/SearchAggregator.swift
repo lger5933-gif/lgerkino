@@ -555,6 +555,14 @@ public final class SearchAggregator: ObservableObject {
 
     // MARK: - Execute Streaming Concurrent Search
 
+    @Published private(set) var requestID = UUID()
+    private(set) var requestedScope: GlobalSearchScope = .all
+
+    func selectScope(_ scope: GlobalSearchScope) {
+        guard !activeQuery.isEmpty, requestedScope != .all, requestedScope != scope else { return }
+        search(keyword: activeQuery, scope: scope)
+    }
+
     public func cancelSearch() {
         activeTask?.cancel()
         activeTask = nil
@@ -583,6 +591,8 @@ public final class SearchAggregator: ObservableObject {
         let runGeneration = generation
 
         recordRecentQuery(trimmed)
+        requestedScope = scope
+        requestID = UUID()
         activeQuery = trimmed
         directBvidMatch = SearchQueryHelpers.extractBvid(from: trimmed)
         groups = []
