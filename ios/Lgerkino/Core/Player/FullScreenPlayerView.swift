@@ -482,15 +482,8 @@ public struct FullScreenPlayerView: View {
             container.liveDanmuService.disconnect()
             danmuEngine.clear()
             danmuMatchTask = Task {
-                let items = await container.bilibiliClient.fetchAllDanmuSegments(
-                    cid: biliCtx.cid,
-                    durationSeconds: max(biliCtx.durationSeconds, 360)
-                )
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    if !items.isEmpty {
-                        danmuEngine.loadTimeline(items, label: "Bilibili Protobuf 分段弹幕")
-                    }
+                await danmuEngine.followBilibili(cid: biliCtx.cid, client: container.bilibiliClient) {
+                    coordinator.currentTime
                 }
             }
         } else if let ctx = req.vodContext {
@@ -507,6 +500,7 @@ public struct FullScreenPlayerView: View {
             danmuEngine.loadDemoStressDanmu(duration: 600, count: 360)
         } else {
             container.liveDanmuService.disconnect()
+            danmuEngine.clear()
         }
     }
 

@@ -409,7 +409,10 @@ struct BilibiliDetailView: View {
                     onExpandFullscreen: { resumeSec in
                         Task { await launchPlayback(partIndex: selectedPartIndex, startPosition: resumeSec) }
                     },
-                    onOpenSubtitlePicker: { showingSubtitlePanel = true }
+                    onOpenSubtitlePicker: { showingSubtitlePanel = true },
+                    onRetry: {
+                        Task { await startInlinePlayback(partIndex: selectedPartIndex, startPosition: inlineSession.currentTime) }
+                    }
                 )
                 .clipShape(RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous))
                 .sheet(isPresented: $showingSubtitlePanel) {
@@ -1226,7 +1229,7 @@ struct BilibiliDetailView: View {
         }
     }
 
-    private func startInlinePlayback(partIndex: Int) async {
+    private func startInlinePlayback(partIndex: Int, startPosition: TimeInterval = 0) async {
         guard let detail else { return }
         let collection = detail.playableCollection
         let targetPart = collection.indices.contains(partIndex)
@@ -1254,8 +1257,10 @@ struct BilibiliDetailView: View {
                 showToast("未解析到有效播放地址")
                 return
             }
-            inlineSession.load(url: streamURL, headers: bundle.headers, startPosition: 0, autoPlay: true)
+            inlineSession.load(url: streamURL, headers: bundle.headers, startPosition: startPosition,
+                               autoPlay: true, cid: targetPart.cid)
         } catch {
+            guard !Task.isCancelled, tabActive, launchID == token, targetID == currentTarget.id else { return }
             showToast("内嵌起播失败：\(error.localizedDescription)")
         }
     }
@@ -1392,8 +1397,10 @@ struct BilibiliDetailView: View {
                 bilibiliContext: biliCtx
             )
             guard !Task.isCancelled, tabActive, launchID == token, targetID == currentTarget.id else { return }
+            inlineSession.pause()
             container.presentPlayer(request: request)
         } catch {
+            guard !Task.isCancelled, tabActive, launchID == token, targetID == currentTarget.id else { return }
             showToast("解析播放流失败：\(error.localizedDescription)")
         }
     }

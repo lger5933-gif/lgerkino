@@ -24,20 +24,26 @@ public final class InlineWatchSession: ObservableObject {
     private var timeControlObservation: NSKeyValueObservation?
     private var activeURL: URL?
 
+    private(set) var cid: Int64 = 0
+    private var wantsPlayback = false
     public init() {}
 
     public func load(
         url: URL,
         headers: [String: String] = [:],
         startPosition: TimeInterval = 0,
-        autoPlay: Bool = true
+        autoPlay: Bool = true,
+        cid: Int64 = 0
     ) {
-        if activeURL == url && player != nil {
-            if autoPlay { play() }
+        if activeURL == url && self.cid == cid && player != nil && errorMessage == nil {
+            if startPosition > 0 { seek(to: startPosition) }
+            if autoPlay { play() } else { pause() }
             return
         }
 
         teardown()
+        self.cid = cid
+        wantsPlayback = autoPlay
         activeURL = url
         isBuffering = true
         errorMessage = nil
@@ -52,6 +58,7 @@ public final class InlineWatchSession: ObservableObject {
         let avPlayer = AVPlayer(playerItem: item)
         avPlayer.automaticallyWaitsToMinimizeStalling = true
 
+        self.player = avPlayer
         timeControlObservation = avPlayer.observe(\.timeControlStatus, options: [.new]) { [weak self, weak avPlayer] _, _ in
             Task { @MainActor [weak self, weak avPlayer] in
                 guard let self, let avPlayer, self.player === avPlayer else { return }
@@ -70,7 +77,7 @@ public final class InlineWatchSession: ObservableObject {
             }
         }
 
-        statusObservation = item.observe(\.status, options: [.new]) { [weak self, weak avPlayer] observed, _ in
+        statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self, weak avPlayer] observed, _ in
             Task { @MainActor [weak self, weak avPlayer] in
                 guard let self, let avPlayer, self.player === avPlayer else { return }
                 switch observed.status {
@@ -83,7 +90,7 @@ public final class InlineWatchSession: ObservableObject {
                         await avPlayer.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
                     }
                     guard self.player === avPlayer else { return }
-                    if autoPlay {
+                    if self.wantsPlayback {
                         avPlayer.rate = self.playbackRate
                         self.isPlaying = true
                     }
@@ -110,15 +117,18 @@ public final class InlineWatchSession: ObservableObject {
             }
         }
 
-        self.player = avPlayer
     }
 
     public func play() {
+        guard player != nil, errorMessage == nil else { return }
+        wantsPlayback = true
+        if duration > 0 && currentTime >= duration - 0.05 { seek(to: 0) }
         player?.rate = playbackRate
         isPlaying = true
     }
 
     public func pause() {
+        wantsPlayback = false
         player?.pause()
         isPlaying = false
     }
@@ -128,6 +138,7 @@ public final class InlineWatchSession: ObservableObject {
     }
 
     public func seek(to seconds: TimeInterval) {
+        guard seconds.isFinite, player != nil else { return }
         let clamped = duration > 0 ? max(0, min(seconds, duration)) : max(0, seconds)
         let target = CMTime(seconds: clamped, preferredTimescale: 600)
         player?.currentItem?.cancelPendingSeeks()
@@ -170,13 +181,55 @@ public final class InlineWatchSession: ObservableObject {
         isPlaying = false
         isBuffering = false
         activeURL = nil
+        wantsPlayback = false
+        currentTime = 0
+        duration = 0
+        cid = 0
+        errorMessage = nil
+        recoveryState = .idle
     }
 }
 
 // MARK: - AVPlayerLayer UIViewRepresentable (Zero Chrome)
 
 #if canImport(UIKit)
+@MainActor
+private final class InlinePiP: NSObject, ObservableObject, AVPictureInPictureControllerDelegate {
+    private var controller: AVPictureInPictureController?
+    @Published var active = false
+    @Published var failure: String?
+
+    func bind(_ layer: AVPlayerLayer) {
+        guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        controller = AVPictureInPictureController(playerLayer: layer)
+        controller?.delegate = self
+    }
+
+    func toggle() {
+        if active { controller?.stopPictureInPicture(); return }
+        guard let controller, controller.isPictureInPicturePossible else {
+            failure = "当前视频无法进入画中画，请在开始播放后重试。"
+            return
+        }
+        controller.startPictureInPicture()
+    }
+
+    func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        active = true
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
+        active = false
+    }
+
+    func pictureInPictureController(_ controller: AVPictureInPictureController,
+                                    failedToStartPictureInPictureWithError error: Error) {
+        failure = error.localizedDescription
+    }
+}
+
 private struct InlineAVPlayerSurface: UIViewRepresentable {
+    let pip: InlinePiP
     let player: AVPlayer?
 
     func makeUIView(context: Context) -> PlayerLayerHostView {
@@ -184,6 +237,7 @@ private struct InlineAVPlayerSurface: UIViewRepresentable {
         v.backgroundColor = .black
         v.playerLayer.videoGravity = .resizeAspect
         v.playerLayer.player = player
+        pip.bind(v.playerLayer)
         return v
     }
 
@@ -209,6 +263,8 @@ private struct InlineAVPlayerSurface: UIViewRepresentable {
 /// - Bottom: time pill + scrub bar + speed pill + `⤢` seamless fullscreen button
 struct InlineWatchPlayerView: View {
     @EnvironmentObject private var container: AppContainer
+    @StateObject private var pip = InlinePiP()
+    @StateObject private var danmu = DanmuEngine()
     @StateObject private var enhancer = VideoEnhancementController()
     @ObservedObject var session: InlineWatchSession
     @ObservedObject var subtitleManager: ExternalSubtitleManager = .shared
@@ -219,7 +275,7 @@ struct InlineWatchPlayerView: View {
     let onBack: () -> Void
     let onExpandFullscreen: (TimeInterval) -> Void
     var onOpenSubtitlePicker: (() -> Void)? = nil
-    var onOpenSettings: (() -> Void)? = nil
+    var onRetry: () -> Void
 
     @State private var showHUD: Bool = true
     @State private var isScrubbing: Bool = false
@@ -239,7 +295,7 @@ struct InlineWatchPlayerView: View {
 
             if let player = session.player {
                 #if canImport(UIKit)
-                InlineAVPlayerSurface(player: player)
+                InlineAVPlayerSurface(pip: pip, player: player)
                 VideoEnhancementSurfaceView(controller: enhancer, aspectMode: .fit)
                     .allowsHitTesting(false)
                     .onAppear {
@@ -249,6 +305,18 @@ struct InlineWatchPlayerView: View {
                     .onChange(of: player) { enhancer.attach(player: $0) }
                     .onChange(of: container.videoEnhancementConfig) { enhancer.updateConfig($0) }
                     .onDisappear { enhancer.detach() }
+                if session.isDanmuEnabled && !pip.active {
+                    DanmuRendererView(engine: danmu, isPlaying: session.isPlaying && !session.isBuffering,
+                                      timeProvider: { [weak player] in player?.currentTime().seconds ?? 0 })
+                        .allowsHitTesting(false)
+                        .task(id: session.cid) {
+                            danmu.settings = container.store.danmuSettings
+                            danmu.settings.enabled = true
+                            await danmu.followBilibili(cid: session.cid, client: container.bilibiliClient) {
+                                session.currentTime
+                            }
+                        }
+                }
                 #endif
             } else {
                 KinoPosterImage(
@@ -287,14 +355,36 @@ struct InlineWatchPlayerView: View {
                     if showHUD { scheduleHUDAutoHide() }
                 }
 
-            if showHUD {
+            if let message = session.errorMessage {
+                VStack(spacing: 10) {
+                    Text(message).font(.caption).lineLimit(3)
+                    HStack {
+                        Button("重试", action: onRetry)
+                        Button("全屏播放") { onExpandFullscreen(session.currentTime) }
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .foregroundStyle(.white)
+                .padding()
+                .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 12))
+            } else if showHUD {
                 hudOverlay
                     .transition(.opacity)
             }
         }
         .aspectRatio(16 / 9, contentMode: .fit)
         .clipped()
+        .onChange(of: pip.active) { enhancer.setSuspended($0) }
+        .alert("画中画", isPresented: Binding(get: { pip.failure != nil }, set: { if !$0 { pip.failure = nil } })) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text(pip.failure ?? "")
+        }
+        .onChange(of: session.isPlaying) { playing in
+            if playing { scheduleHUDAutoHide() } else { showHUD = true }
+        }
         .onAppear {
+            session.isDanmuEnabled = container.store.danmuSettings.enabled
             scheduleHUDAutoHide()
         }
         .onDisappear {
@@ -323,11 +413,15 @@ struct InlineWatchPlayerView: View {
 
                 KinoGlassGroup(spacing: 4) {
                     HStack(spacing: 2) {
-                        hudIconButton("airplayvideo") {
-                            scheduleHUDAutoHide()
-                        }
-                        hudIconButton("pip.enter") {
-                            scheduleHUDAutoHide()
+                        AirPlayRoutePickerButton()
+                            .frame(width: 32, height: 30)
+                            .accessibilityLabel("隔空播放")
+                        if AVPictureInPictureController.isPictureInPictureSupported() {
+                            hudIconButton(pip.active ? "pip.exit" : "pip.enter") {
+                                pip.toggle()
+                                scheduleHUDAutoHide()
+                            }
+                            .accessibilityLabel(pip.active ? "退出画中画" : "画中画")
                         }
                         hudIconButton(
                             session.isDanmuEnabled ? "captions.bubble.fill" : "captions.bubble",
@@ -342,9 +436,20 @@ struct InlineWatchPlayerView: View {
                         ) {
                             onOpenSubtitlePicker?()
                         }
-                        hudIconButton("gearshape") {
-                            onOpenSettings?()
+                        Menu {
+                            Toggle("智能补帧", isOn: $container.smartFrameInterpolation60FPS)
+                            Toggle("影院画质增强", isOn: $container.nativeQualityEnhancement)
+                            Toggle("SDR 转 HDR", isOn: $container.sdrToHDREnabled)
+                            if container.videoEnhancementConfig.anyFrameProcessingEnabled {
+                                Text(enhancer.displaySummary)
+                            }
+                        } label: {
+                            Image(systemName: "gearshape")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 32, height: 30)
                         }
+                        .accessibilityLabel("画质设置")
                     }
                     .kinoChromeCapsuleGroup(padding: 3, tint: nil, clear: true)
                 }
@@ -415,7 +520,7 @@ struct InlineWatchPlayerView: View {
                         session.cyclePlaybackRate()
                         scheduleHUDAutoHide()
                     } label: {
-                        Text(String(format: "%.2gx", session.playbackRate))
+                        Text(String(format: "%.3g×", session.playbackRate))
                             .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
                             .foregroundStyle(.white)
                             .padding(.horizontal, 9)

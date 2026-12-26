@@ -4,6 +4,29 @@ import XCTest
 @testable import Lgerkino
 
 final class VideoRenderingTests: XCTestCase {
+    @MainActor
+    func testLongVideoDanmuFollowsSeeksBeyondFirstHour() {
+        XCTAssertEqual(DanmuEngine.segmentIndex(at: .nan), 1)
+        XCTAssertEqual(DanmuEngine.segmentIndex(at: -5), 1)
+        XCTAssertEqual(DanmuEngine.segmentIndex(at: 359.99), 1)
+        XCTAssertEqual(DanmuEngine.segmentIndex(at: 360), 2)
+        XCTAssertEqual(DanmuEngine.segmentIndex(at: 7200), 21)
+    }
+
+    @MainActor
+    func testInlineTeardownClearsPositionAndFailure() {
+        let session = InlineWatchSession()
+        session.duration = 900
+        session.currentTime = 124
+        session.errorMessage = "failed"
+        session.teardown()
+        XCTAssertEqual(session.duration, 0)
+        XCTAssertEqual(session.currentTime, 0)
+        XCTAssertNil(session.errorMessage)
+        session.play()
+        XCTAssertFalse(session.isPlaying)
+    }
+
     func testRoundedTimestampsNeverDuplicateSlots() {
         let times = (0...300).map { (Double($0) / 30 * 1000).rounded() / 1000 }
         var slots: [Double] = []

@@ -254,6 +254,56 @@ public final class DanmuEngine: ObservableObject {
         resetCursorSubject.send(0)
     }
 
+    static func segmentIndex(at seconds: TimeInterval) -> Int {
+        guard seconds.isFinite, seconds > 0 else { return 1 }
+        return Int(min(seconds / 360, 100_000)) + 1
+    }
+
+    /// Keep the current segment and its neighbours. Long videos and seeks do not
+    /// have to wait for the first hour of comments to download.
+    func followBilibili(cid: Int64, client: BilibiliClient, position: () -> TimeInterval) async {
+        guard !Task.isCancelled else { return }
+        clear()
+        guard cid > 0 else { return }
+        var segments: [Int: [DanmuItem]] = [:]
+        var retryAfter: [Int: Date] = [:]
+        var displayed: Int?
+        while !Task.isCancelled {
+            let time = position()
+            let current = Self.segmentIndex(at: time)
+            if settings.enabled {
+                let prefetch = time.isFinite && time.truncatingRemainder(dividingBy: 360) >= 340
+                let candidates = prefetch ? [current, current + 1] : [current]
+                for index in candidates where segments[index] == nil {
+                    if let retry = retryAfter[index], retry > Date() { continue }
+                    do {
+                        let items = try await client.fetchDanmuSegment(cid: cid, segmentIndex: index)
+                        guard !Task.isCancelled else { return }
+                        segments[index] = items.sorted { $0.time < $1.time }
+                        retryAfter[index] = nil
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        retryAfter[index] = Date().addingTimeInterval(12)
+                        if index == current { lastMatchError = "弹幕加载失败，稍后自动重试" }
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                let now = position()
+                if current != Self.segmentIndex(at: now) { continue }
+                if displayed != current, let items = segments[current] {
+                    timelineItems = items
+                    sourceLabel = "Bilibili · 第 \(current) 段（\(items.count) 条）"
+                    lastMatchError = nil
+                    resetCursorSubject.send(now.isFinite ? max(0, now) : 0)
+                    displayed = current
+                    segments = segments.filter { abs($0.key - current) <= 1 }
+                    retryAfter = retryAfter.filter { $0.value > Date() }
+                }
+            }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+    }
+
     public func clear() {
         timelineItems = []
         sourceLabel = "未匹配弹幕"
