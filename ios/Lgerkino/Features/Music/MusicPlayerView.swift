@@ -1155,6 +1155,10 @@ struct MusicPlayerView: View {
                 if !Task.isCancelled {
                     dynamicArtworkRetry += 1
                 }
+            } else if !Task.isCancelled {
+                previousDynamicArtworkImage = nil
+                dynamicCrossDissolveOpacity = 1
+                fluidMeshColors = .obsidianCinemaFallback
             }
             #endif
         }
@@ -1364,7 +1368,7 @@ private struct FloatingLyricWhisperView: View {
                                 Text(trans)
                                     .font(typography.font(for: .lyricTranslation, size: transSize))
                                     .tracking(MusicTypographyRegistry.tracking(for: .lyricTranslation, size: transSize, text: trans))
-                                    .foregroundStyle(palette.subtitleInk.opacity(0.76))
+                                    .foregroundStyle(palette.lyricFade1Ink)
                                     .multilineTextAlignment(textAlignment)
                                     .lineLimit(1)
                             }
@@ -1375,17 +1379,11 @@ private struct FloatingLyricWhisperView: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: stageHeight, maxHeight: stageHeight, alignment: .top)
                 .clipped()
-                .mask(
-                    LinearGradient(
-                        stops: [
-                            .init(color: .black, location: 0.0),
-                            .init(color: .black, location: 0.84),
-                            .init(color: .black.opacity(0.40), location: 1.0)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
+                .background {
+                    LinearGradient(colors: [.clear, palette.canvas.opacity(0.36), .clear],
+                                   startPoint: .leading, endPoint: .trailing)
+                        .allowsHitTesting(false)
+                }
             } else {
                 // Compact atmospheric status strip instead of a 120pt blank dead zone when lyrics are absent/loading.
                 HStack(spacing: 8) {
@@ -2161,7 +2159,7 @@ struct MusicLyricView: View {
         }
     }
 
-    // MARK: - Optical Depth Lyric Row (1.12x Active Scale + 4pt Breathing Dot + Progressive Gaussian Blur)
+    // MARK: - Optical Depth Lyric Row (1.12x Active Scale + 4pt Breathing Dot)
 
     private func poetryLyricRow(
         line: MusicLyricLine,
@@ -2171,24 +2169,6 @@ struct MusicLyricView: View {
         fontSizeInactive: CGFloat,
         centeredAlignment: Bool
     ) -> some View {
-        let blurRadius: CGFloat = {
-            if isActive || isUserScrolling || distance > 5 { return 0 }
-            switch distance {
-            case 1: return 0.7
-            case 2: return 1.6
-            default: return 2.4
-            }
-        }()
-
-        let rowOpacity: Double = {
-            if isActive { return 1.0 }
-            if isUserScrolling { return max(0.42, 0.78 - Double(min(distance, 4)) * 0.10) }
-            switch distance {
-            case 1: return 0.56
-            case 2: return 0.36
-            default: return 0.22
-            }
-        }()
         let waveDelay = Double(min(distance, 4)) * 0.025
 
         return HStack(alignment: .firstTextBaseline, spacing: centeredAlignment ? 0 : 10) {
@@ -2222,7 +2202,7 @@ struct MusicLyricView: View {
                     Text(trans)
                         .font(typography.font(for: .lyricTranslation, size: transSize))
                         .tracking(MusicTypographyRegistry.tracking(for: .lyricTranslation, size: transSize, text: trans))
-                        .foregroundStyle(isActive ? palette.subtitleInk : palette.lyricFade1Ink)
+                        .foregroundStyle(isActive ? palette.lyricFade1Ink : palette.lyricFade2Ink)
                         .multilineTextAlignment(centeredAlignment ? .center : .leading)
                 }
             }
@@ -2231,8 +2211,6 @@ struct MusicLyricView: View {
             .frame(maxWidth: .infinity, alignment: centeredAlignment ? .center : .leading)
         }
         .scaleEffect(isActive ? 1.12 : 1.0, anchor: centeredAlignment ? .center : .leading)
-        .opacity(rowOpacity)
-        .blur(radius: blurRadius)
         .animation(Self.lyricSpring.delay(waveDelay), value: isActive)
         .animation(KinoTheme.Motion.control.delay(waveDelay), value: distance)
         .animation(KinoTheme.Motion.control, value: isUserScrolling)
@@ -2258,7 +2236,7 @@ struct MusicLyricView: View {
                 role: role,
                 size: fontSizeActive,
                 sungColor: palette.lyricFocusInk,
-                unsungColor: palette.lyricFocusInk.opacity(0.40),
+                unsungColor: palette.lyricFocusInk.opacity(0.76),
                 lineIsMixed: lineIsMixed
             )
             .lineSpacing(fontSizeActive * 0.42)
@@ -2267,7 +2245,7 @@ struct MusicLyricView: View {
                 line.text,
                 role: role,
                 size: size,
-                color: isActive ? palette.lyricFocusInk : palette.textPrimary
+                color: isActive ? palette.lyricFocusInk : palette.lyricFade2Ink
             )
             .lineSpacing(size * 0.42)
         }

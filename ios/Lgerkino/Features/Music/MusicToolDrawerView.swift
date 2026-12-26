@@ -62,15 +62,29 @@ struct MusicToolDrawerView: View {
 
                 Spacer()
 
-                Button {
-                    KinoHaptics.shared.selection()
-                    coordinator.togglePrivateFM()
+                Menu {
+                    ForEach(RadioPreference.allCases, id: \.self) { mode in
+                        Button {
+                            coordinator.startRadio(mode)
+                            onDismiss()
+                        } label: {
+                            if coordinator.isPrivateFM && coordinator.radioMode == mode {
+                                Label(mode.rawValue, systemImage: "checkmark")
+                            } else {
+                                Text(mode.rawValue)
+                            }
+                        }
+                    }
+                    if coordinator.isPrivateFM {
+                        Divider()
+                        Button("返回原播放队列") { coordinator.togglePrivateFM() }
+                    }
                 } label: {
                     HStack(spacing: 4) {
                         Circle()
                             .fill(coordinator.isPrivateFM ? palette.vermilion : palette.textTertiary.opacity(0.45))
                             .frame(width: 5.5, height: 5.5)
-                        Text("FM")
+                        Text("FM ⌄")
                             .font(.system(size: 13, weight: .medium))
                     }
                     .foregroundStyle(coordinator.isPrivateFM ? palette.vermilion : palette.textSecondary)

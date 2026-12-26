@@ -1301,3 +1301,39 @@ public struct MusicCustomizationConfig: Codable, Equatable, Sendable {
         fullScreenDynamicCover: false
     )
 }
+
+enum RadioPreference: String, CaseIterable {
+    case mix = "私人漫游"
+    case familiar = "熟悉模式"
+    case explore = "探索模式"
+    case apple = "Apple Music 热榜"
+}
+
+enum MusicResults {
+    static func merged(_ tracks: [MusicTrack], query: String) -> [MusicTrack] {
+        let anchor = MusicTrack(sourceKind: .netease, sourceID: "query", title: query, artists: [])
+        let key = MusicTrack.normalizeToken(query)
+        let versions = ["live", "现场", "伴奏", "翻唱", "remix", "cover", "演唱会", "纯音乐", "dj", "改编", "重制", "remaster"]
+        let explicit = versions.contains { query.lowercased().contains($0) }
+        let plain = tracks.first { MusicTrack.toSimplifiedChinese($0.title).lowercased().trimmingCharacters(in: .whitespaces) == MusicTrack.toSimplifiedChinese(query).lowercased() }
+        var seen = Set<String>()
+        var exact = [MusicTrack]()
+        var other = [MusicTrack]()
+        for track in tracks {
+            let title = MusicTrack.normalizeToken(track.title)
+            if !explicit && title == key, let plain, track.id != plain.id { continue }
+            guard !title.isEmpty else { continue }
+            if !explicit && title.hasPrefix(key) && title != key &&
+                versions.contains(where: { title.dropFirst(key.count).contains($0) }) { continue }
+            if !explicit && title != key && MusicSourceRouter.isUnwantedDerivative(candidate: track, for: anchor) { continue }
+            let identity = title + "|" + MusicTrack.normalizeToken(track.artists.first ?? "")
+            guard seen.insert(identity).inserted else { continue }
+            if title == key {
+                if explicit || exact.isEmpty { exact.append(track) }
+            } else {
+                other.append(track)
+            }
+        }
+        return exact + other
+    }
+}

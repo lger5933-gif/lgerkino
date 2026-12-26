@@ -36,9 +36,9 @@ public actor AppleMusicCatalogClient {
         let code = storefront.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         let region = code.isEmpty ? "cn" : code
         if let cached = cachedTopSongs[region], Date().timeIntervalSince(cached.0) < 900 {
-            return cached.1
+            return Array(cached.1.prefix(max(0, limit)))
         }
-        let clampedLimit = max(10, min(limit, 50))
+        let clampedLimit = 50
         guard let url = URL(string: "https://rss.applemarketingtools.com/api/v2/\(region)/music/most-played/\(clampedLimit)/songs.json") else {
             return []
         }
@@ -49,7 +49,7 @@ public actor AppleMusicCatalogClient {
         if !tracks.isEmpty {
             cachedTopSongs[region] = (Date(), tracks)
         }
-        return tracks
+        return Array(tracks.prefix(max(0, limit)))
     }
 
     /// Fetches Apple Music New / Most-Played Albums via official public RSS feed.
@@ -57,9 +57,9 @@ public actor AppleMusicCatalogClient {
         let code = storefront.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         let region = code.isEmpty ? "cn" : code
         if let cached = cachedNewAlbums[region], Date().timeIntervalSince(cached.0) < 900 {
-            return cached.1
+            return Array(cached.1.prefix(max(0, limit)))
         }
-        let clampedLimit = max(10, min(limit, 30))
+        let clampedLimit = 25
         guard let url = URL(string: "https://rss.applemarketingtools.com/api/v2/\(region)/music/most-played/\(clampedLimit)/albums.json") else {
             return []
         }
@@ -70,7 +70,7 @@ public actor AppleMusicCatalogClient {
         if !albums.isEmpty {
             cachedNewAlbums[region] = (Date(), albums)
         }
-        return albums
+        return Array(albums.prefix(max(0, limit)))
     }
 
     /// Looks up tracks inside an Apple Music album via iTunes Lookup API.

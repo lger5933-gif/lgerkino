@@ -107,17 +107,17 @@ struct MusicCanvasPalette: Equatable {
 
     /// Distance +1 Lyric Ink
     var lyricFade1Ink: Color {
-        isDark ? Color(hex: 0xA8A095, opacity: 0.54) : Color(hex: 0x9E958B)
+        isDark ? Color(hex: 0xDAD5CE) : Color(hex: 0x484440)
     }
 
     /// Distance +2 Lyric Ink
     var lyricFade2Ink: Color {
-        isDark ? Color(hex: 0x8F877D, opacity: 0.36) : Color(hex: 0xBDB5AA)
+        isDark ? Color(hex: 0xC6C1BB) : Color(hex: 0x57524E)
     }
 
     /// Distance +3 Lyric Ink
     var lyricFade3Ink: Color {
-        isDark ? Color(hex: 0x7A7268, opacity: 0.24) : Color(hex: 0xD2CBC1)
+        isDark ? Color(hex: 0xB6B1AA) : Color(hex: 0x605B55)
     }
 
     /// Precision tonearm brushed titanium-gray shaft & pivot palette

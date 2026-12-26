@@ -322,6 +322,18 @@ public final class NeteaseMusicClient: ObservableObject {
         return []
     }
 
+    public func recommendedPlaylists() async throws -> [MusicPlaylist] {
+        let json = try await eapiPost(apiPath: "/api/personalized/playlist",
+                                      payload: ["limit": 24, "total": true, "n": 1000])
+        return (json["result"] as? [[String: Any]] ?? []).compactMap { item in
+            guard let id = Self.int64Value(item["id"]), let title = item["name"] as? String else { return nil }
+            let count = Self.intValue(item["trackCount"]) ?? 0
+            return MusicPlaylist(id: "netease_pl_\(id)", title: title, subtitle: "网易云",
+                coverURL: MusicArtworkURLNormalizer.upgradeToHD(item["picUrl"] as? String),
+                sourceKind: .netease, remoteID: String(id), trackCount: count, tracks: [], isLikedCollection: false)
+        }
+    }
+
     public func fetchPersonalFM() async throws -> [MusicTrack] {
         let json = try await eapiPost(apiPath: "/api/v1/radio/get", payload: [:])
         let dataArr = (json["data"] as? [[String: Any]]) ?? []
@@ -342,12 +354,12 @@ public final class NeteaseMusicClient: ObservableObject {
         return Array(pl.tracks.prefix(limit))
     }
 
-    public func searchTracks(keyword: String, limit: Int = 25) async throws -> [MusicTrack] {
+    public func searchTracks(keyword: String, limit: Int = 25, offset: Int = 0) async throws -> [MusicTrack] {
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         let json = try await eapiPost(
             apiPath: "/api/cloudsearch/pc",
-            payload: ["s": trimmed, "type": 1, "limit": limit, "offset": 0, "total": true]
+            payload: ["s": trimmed, "type": 1, "limit": limit, "offset": offset, "total": true]
         )
         if let result = json["result"] as? [String: Any],
            let songs = result["songs"] as? [[String: Any]] {

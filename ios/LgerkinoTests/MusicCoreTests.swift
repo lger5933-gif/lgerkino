@@ -5,6 +5,22 @@ import UIKit
 @testable import Lgerkino
 
 final class MusicCoreTests: XCTestCase {
+    func testMergedSearchPrefersPlainNeteaseRecording() {
+        let live = MusicTrack(sourceKind: .netease, sourceID: "1", title: "太聪明 (Live)", artists: ["陈绮贞"])
+        let studio = MusicTrack(sourceKind: .netease, sourceID: "2", title: "太聪明", artists: ["陈绮贞"])
+        let duplicate = MusicTrack(sourceKind: .appleMusic, sourceID: "3", title: "太聰明", artists: ["陳綺貞"])
+        let cover = MusicTrack(sourceKind: .plugin, sourceID: "4", title: "太聪明", artists: ["其他歌手"])
+        let tracks = [live, studio, duplicate, cover]
+        XCTAssertEqual(MusicResults.merged(tracks, query: "太聪明"), [studio])
+        XCTAssertTrue(MusicResults.merged(tracks, query: "太聪明 Live").contains(live))
+    }
+
+    func testArtistSearchKeepsDifferentSongs() {
+        let a = MusicTrack(sourceKind: .netease, sourceID: "1", title: "太聪明", artists: ["陈绮贞"])
+        let b = MusicTrack(sourceKind: .plugin, sourceID: "2", title: "旅行的意义", artists: ["陈绮贞"])
+        XCTAssertEqual(MusicResults.merged([a, b, a], query: "陈绮贞"), [a, b])
+    }
+
     func testYRCLyricsParseAndBinarySearch() {
         let yrc = """
         [1000,3000](1000,1000,0)一群(2000,1000,0)嗜血的(3000,1000,0)蚂蚁

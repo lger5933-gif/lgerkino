@@ -10,6 +10,11 @@ struct MusicDiscoverView: View {
     @State private var searchText: String = ""
     @State private var isSearching: Bool = false
     @State private var searchResults: [MusicTrack] = []
+    @State private var mergedResults: [MusicTrack] = []
+    @State private var searchTask: Task<Void, Never>?
+    @State private var nextOffset: Int?
+    @State private var searchFailed = false
+    @State private var selectedList: MusicPlaylist?
     @State private var searchScope: SearchScope = .all
     @State private var showingLayoutEditor: Bool = false
 
@@ -29,7 +34,7 @@ struct MusicDiscoverView: View {
 
     private var filteredSearchResults: [MusicTrack] {
         switch searchScope {
-        case .all: return searchResults
+        case .all: return mergedResults
         case .netease: return searchResults.filter { $0.sourceKind == .netease }
         case .apple: return searchResults.filter { $0.sourceKind == .appleMusic }
         case .plugins: return searchResults.filter { $0.sourceKind == .plugin }
@@ -107,6 +112,22 @@ struct MusicDiscoverView: View {
         .task {
             await coordinator.loadDiscoverFeedIfNeeded(force: false)
         }
+        .onChange(of: searchText) { _ in
+            searchTask?.cancel()
+            searchResults = []
+            mergedResults = []
+            nextOffset = nil
+            searchFailed = false
+            isSearching = false
+            performSearch(debounce: true)
+        }
+        .onDisappear { searchTask?.cancel() }
+        .sheet(item: $selectedList) { list in
+            RecommendedListView(coordinator: coordinator, list: list) {
+                selectedList = nil
+                onDismissToPlayer()
+            }
+        }
         .sheet(isPresented: $showingLayoutEditor) {
             discoverLayoutEditorSheet
         }
@@ -138,13 +159,13 @@ struct MusicDiscoverView: View {
 
             HandDrawnInkDivider(palette: palette).padding(.horizontal, 24)
 
-            if isSearching {
+            if isSearching && filteredSearchResults.isEmpty {
                 Spacer()
                 ProgressView().tint(palette.textSecondary)
                 Spacer()
             } else if filteredSearchResults.isEmpty {
                 Spacer()
-                Text("输入关键词后按回车搜索全源曲目")
+                Text(searchFailed ? "网易云暂时不可用，轻点搜索重试" : "没有匹配的歌曲，试试其他关键词或音源")
                     .font(.system(size: 14))
                     .foregroundStyle(palette.textTertiary)
                 Spacer()
@@ -178,6 +199,13 @@ struct MusicDiscoverView: View {
                             }
                             .buttonStyle(.plain)
                         }
+                        if isSearching {
+                            ProgressView().padding()
+                        } else if let offset = nextOffset, searchScope == .all || searchScope == .netease {
+                            Button(searchFailed ? "重新加载网易云" : "加载更多网易云歌曲") {
+                                performSearch(offset: offset)
+                            }.padding()
+                        }
                     }
                     .padding(.bottom, 40)
                 }
@@ -191,8 +219,10 @@ struct MusicDiscoverView: View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 28) {
                 let visibleSections = coordinator.store.config.discoverSections.filter(\.isVisible)
+                if !visibleSections.contains(where: { $0.kind == .neteaseDaily }) { playlistShelf }
                 ForEach(visibleSections) { section in
                     renderSection(section)
+                    if section.kind == .neteaseDaily { playlistShelf }
                 }
                 if isLoadingFeed && appleTopSongs.isEmpty && neteaseChartTracks.isEmpty {
                     VStack(alignment: .leading, spacing: 20) {
@@ -442,49 +472,77 @@ struct MusicDiscoverView: View {
 
     // MARK: - Data Actions
 
-    private func performSearch() {
+    @ViewBuilder private var playlistShelf: some View {
+        if !coordinator.recommendedLists.isEmpty {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("推荐歌单").font(.headline).foregroundStyle(palette.textPrimary).padding(.horizontal, 24)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 16) {
+                        ForEach(coordinator.recommendedLists) { list in
+                            Button { selectedList = list } label: {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    MusicArtworkImage(urlString: list.coverURL, maxPixelSize: 420, isDarkCanvas: palette.isDark)
+                                        .frame(width: 132, height: 132)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    Text(list.title).font(.subheadline).foregroundStyle(palette.textPrimary)
+                                        .multilineTextAlignment(.leading).lineLimit(2)
+                                }.frame(width: 132)
+                            }.buttonStyle(.plain)
+                        }
+                    }.padding(.horizontal, 24)
+                }
+            }
+        }
+    }
+
+    private func performSearch(offset: Int = 0, debounce: Bool = false) {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return }
+        searchTask?.cancel()
         isSearching = true
-        let routingPlan = MusicSourceFilter.selectRoutingPlan(from: coordinator.store.plugins)
-        let activePlugins = routingPlan.allActiveSearchPlugins
-        let losslessPrimaryIDs = Set(routingPlan.losslessPrimary.map(\.id))
+        searchFailed = false
+        let pageSize = 30
+        let plugins = MusicSourceFilter.selectRoutingPlan(from: coordinator.store.plugins).allActiveSearchPlugins
         let storefront = coordinator.store.config.appleStorefront
-        Task {
-            defer { isSearching = false }
-            async let ncmTask = try? coordinator.netease.searchTracks(keyword: query, limit: 12)
-            async let appleTask = try? coordinator.appleCatalog.searchTracks(keyword: query, country: storefront, limit: 12)
-
-            // Search only lossless-primary + 1–2 reliable fallback sources (useless/noisy sources are blocked).
-            let pluginTracks: [MusicTrack] = await withTaskGroup(of: (Int, [MusicTrack]).self) { group in
-                for (idx, plugin) in activePlugins.enumerated() {
-                    group.addTask {
-                        let res = await coordinator.pluginRuntime.search(keyword: query, plugin: plugin)
-                        return (idx, Array(res.prefix(10)))
-                    }
-                }
-                var collected: [(Int, [MusicTrack])] = []
-                for await pair in group {
-                    collected.append(pair)
-                }
-                return collected.sorted { $0.0 < $1.0 }.flatMap(\.1)
+        searchTask = Task { @MainActor in
+            if debounce { try? await Task.sleep(nanoseconds: 360_000_000) }
+            guard !Task.isCancelled else { return }
+            async let extras: [MusicTrack] = offset == 0 ? supplementalTracks(query, storefront, plugins) : []
+            let page = try? await coordinator.netease.searchTracks(keyword: query, limit: pageSize, offset: offset)
+            guard !Task.isCancelled else { return }
+            searchFailed = page == nil
+            let existing = offset == 0 ? [] : searchResults.filter { $0.sourceKind == .netease }
+            var ids = Set(existing.map(\.id))
+            let added = (page ?? []).filter { ids.insert($0.id).inserted }
+            nextOffset = page == nil ? offset : ((page?.count == pageSize && !added.isEmpty) ? offset + pageSize : nil)
+            let primary = existing + added
+            if offset == 0 {
+                searchResults = primary
+                mergedResults = MusicResults.merged(primary, query: query)
             }
-
-            let queryAnchor = MusicTrack(sourceKind: .appleMusic, sourceID: "query", title: query, artists: [])
-            var combined: [MusicTrack] = []
-            // Lossless primary sources first -> NetEase -> Apple Music -> reliable fallback sources
-            let primaryPlugins = pluginTracks.filter { $0.pluginID.map { losslessPrimaryIDs.contains($0) } ?? false }
-            let fallbackPlugins = pluginTracks.filter { !($0.pluginID.map { losslessPrimaryIDs.contains($0) } ?? false) }
-
-            combined.append(contentsOf: primaryPlugins)
-            if let ncm = await ncmTask { combined.append(contentsOf: ncm) }
-            if let ap = await appleTask { combined.append(contentsOf: ap) }
-            combined.append(contentsOf: fallbackPlugins)
-
-            // Filter out unwanted piano/cover/karaoke/DJ/tutorial clutter unless the user explicitly searched for them
-            let filtered = combined.filter { !MusicSourceRouter.isUnwantedDerivative(candidate: $0, for: queryAnchor) }
-            searchResults = filtered.isEmpty ? combined : filtered
+            let supplement = await extras
+            guard !Task.isCancelled else { return }
+            var allIDs = Set(primary.map(\.id))
+            let secondary = offset == 0 ? supplement : searchResults.filter { $0.sourceKind != .netease }
+            searchResults = primary + secondary.filter { allIDs.insert($0.id).inserted }
+            mergedResults = MusicResults.merged(searchResults, query: query)
+            isSearching = false
         }
+    }
+
+    private func supplementalTracks(_ query: String, _ storefront: String, _ plugins: [MusicPluginRecord]) async -> [MusicTrack] {
+        async let apple = try? coordinator.appleCatalog.searchTracks(keyword: query, country: storefront, limit: 50)
+        let tracks = await withTaskGroup(of: (Int, [MusicTrack]).self) { group in
+            for (index, plugin) in plugins.enumerated() {
+                group.addTask {
+                    (index, await coordinator.pluginRuntime.search(keyword: query, plugin: plugin))
+                }
+            }
+            var batches: [(Int, [MusicTrack])] = []
+            for await batch in group { batches.append(batch) }
+            return batches.sorted { $0.0 < $1.0 }.flatMap(\.1)
+        }
+        return tracks + (await apple ?? [])
     }
 
     private func openAlbumAndPlay(_ album: AppleMusicAlbumCard) {
@@ -493,6 +551,52 @@ struct MusicDiscoverView: View {
                !tracks.isEmpty {
                 coordinator.play(tracks: tracks, startingAt: 0)
                 onDismissToPlayer()
+            }
+        }
+    }
+}
+
+private struct RecommendedListView: View {
+    @ObservedObject var coordinator: MusicPlayerCoordinator
+    let list: MusicPlaylist
+    let onPlay: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var tracks: [MusicTrack]?
+    @State private var retry = 0
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let tracks {
+                    if tracks.isEmpty {
+                        Button("未能加载歌单，轻点重试") { retry += 1 }
+                    } else {
+                        List {
+                            Button("播放全部 · \(tracks.count) 首") {
+                                coordinator.play(tracks: tracks)
+                                onPlay()
+                            }
+                            ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
+                                Button {
+                                    coordinator.play(tracks: tracks, startingAt: index)
+                                    onPlay()
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(track.title).foregroundStyle(.primary)
+                                        Text(track.artistDisplay).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else { ProgressView() }
+            }
+            .navigationTitle(list.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("关闭") { dismiss() } }
+            .task(id: retry) {
+                tracks = nil
+                tracks = await coordinator.fetchPlaylistTracksSWR(playlistID: list.remoteID ?? "") ?? []
             }
         }
     }

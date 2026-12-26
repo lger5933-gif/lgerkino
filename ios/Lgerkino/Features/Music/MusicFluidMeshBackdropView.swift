@@ -823,9 +823,7 @@ struct FluidCinemaCoverStageView: View {
         let bass = CGFloat(rhythm.bass) * m
         let swayX = CGFloat(sin(rhythm.swayPhase * 0.65)) * (isPlaying ? 5.0 * m : 0.0) + CGFloat(tiltX * 8.0 * Double(m))
         let swayY = CGFloat(cos(rhythm.swayPhase * 0.52)) * (isPlaying ? 3.5 * m : 0.0)
-        let zoom: CGFloat = isPlaying ? (1.02 + beat * 0.018 + bass * 0.010) : 1.0
-        let rockDeg: Double = isPlaying ? sin(rhythm.swayPhase * 0.58) * 0.55 * effectiveMotionScale : 0
-
+        let zoom: CGFloat = isPlaying ? (1.0 + 0.045 * m + beat * 0.006 + bass * 0.004) : 1.0
         return GeometryReader { geo in
             ZStack(alignment: .top) {
                 #if canImport(UIKit)
@@ -842,13 +840,12 @@ struct FluidCinemaCoverStageView: View {
                         .scaledToFill()
                         .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
                         .scaleEffect(zoom)
-                        .rotationEffect(.degrees(rockDeg))
                         .offset(x: swayX + dragOffsetX * 0.55, y: swayY)
                         .clipped()
                         .opacity(crossDissolveOpacity)
 
                     // Pre-blurred 256px CoreImage layers (zero per-frame live GPU blur rasterization)
-                    if let pair = blurPair {
+                    if blurCacheKey == artworkURL, let pair = blurPair {
                         Image(uiImage: pair.light)
                             .resizable()
                             .scaledToFill()
@@ -896,7 +893,7 @@ struct FluidCinemaCoverStageView: View {
                 LinearGradient(
                     stops: [
                         .init(color: .clear, location: 0.0),
-                        .init(color: Color(red: min(1, fluidColors.c0.r * 1.8), green: min(1, fluidColors.c0.g * 1.8), blue: min(1, fluidColors.c0.b * 1.8)).opacity(Double(0.08 + beat * 0.14)), location: 0.5),
+                        .init(color: Color(red: min(1, fluidColors.c0.r * 1.8), green: min(1, fluidColors.c0.g * 1.8), blue: min(1, fluidColors.c0.b * 1.8)).opacity(Double(0.04 + beat * 0.045)), location: 0.5),
                         .init(color: .clear, location: 1.0)
                     ],
                     startPoint: UnitPoint(x: 0.1 + 0.35 * sin(rhythm.swayPhase), y: 0.0),
@@ -923,7 +920,7 @@ struct FluidCinemaCoverStageView: View {
         .allowsHitTesting(false)
     }
 
-    // MARK: Case B — Adaptive Floating 1:1 Cover + Fixed-Radius Aura + Optical Floor Reflection
+    // MARK: Case B — Square artwork with a slowly shifting halo
 
     private func kineticFloatingSquareArtwork(rhythm: MusicRhythmSnapshot) -> some View {
         // Adaptive sizing without hard 306 / 390 / 410 ceilings
@@ -941,15 +938,13 @@ struct FluidCinemaCoverStageView: View {
             let availH = max(190, containerSize.height - reservedConsole)
             return min(containerSize.width * 0.82, availH)
         }()
-        let cornerRadius: CGFloat = side > 260 ? 22 : 16
+        let cornerRadius: CGFloat = side > 260 ? 15 : 11
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let isSmallPhone = containerSize.height < 680 || isCompactLandscape
-
         let m = CGFloat(effectiveMotionScale)
-        let bass = CGFloat(rhythm.bass)
-        let high = CGFloat(rhythm.high)
-        let beat = CGFloat(rhythm.beatPulse)
         let phase = rhythm.swayPhase
+        let pulse = CGFloat(rhythm.beatPulse) * m
+        let lift = CGFloat(sin(phase * 0.28)) * m
+        let scale: CGFloat = isPlaying ? 1 + pulse * 0.005 : (reduceMotion ? 1 : 0.94)
 
         let c0 = Color(
             red: min(0.76, fluidColors.c0.r * 1.25 + 0.08),
@@ -961,75 +956,13 @@ struct FluidCinemaCoverStageView: View {
             green: min(0.76, fluidColors.c1.g * 1.25 + 0.08),
             blue: min(0.76, fluidColors.c1.b * 1.25 + 0.10)
         )
-        let c2 = Color(
-            red: min(0.78, fluidColors.c2.r * 1.28 + 0.10),
-            green: min(0.78, fluidColors.c2.g * 1.28 + 0.08),
-            blue: min(0.78, fluidColors.c2.b * 1.28 + 0.08)
-        )
-
-        // Restrained, silky motion (<= 0.6 deg rock, <= 0.8% offset, 1.5% beat push) + Apple Music pause shrink (0.92x)
-        let grooveScale: CGFloat = isPlaying ? (1.0 + beat * 0.015 * m + bass * 0.010 * m) : 0.92
-        let grooveX: CGFloat = isPlaying ? CGFloat(sin(phase * 0.45)) * (side * 0.007 * m) : 0
-        let grooveY: CGFloat = isPlaying ? (CGFloat(cos(phase * 0.52)) * (side * 0.006 * m) - beat * 1.6 * m) : 0
-        let rockZ: Double = isPlaying ? sin(phase * 0.42) * 0.58 * effectiveMotionScale : 0
-        let tilt3DY: Double = (tiltX * 6.5 * effectiveMotionScale) + (isPlaying ? sin(phase * 0.40) * 1.4 * effectiveMotionScale : 0) + Double(dragOffsetX / 26.0)
-        let tilt3DX: Double = (-tiltY * 5.5 * effectiveMotionScale) + (isPlaying ? cos(phase * 0.46) * 1.1 * effectiveMotionScale : 0)
-
-        return VStack(spacing: isSmallPhone ? 10 : (isWideLandscape || isPadPortrait ? 18 : 14)) {
-            ZStack {
-                // 1. Fixed-radius ambient pigment bloom (beat modulates ONLY scale & opacity -> zero blur re-rasterization)
-                RadialGradient(
-                    colors: [c0.opacity(0.65), c1.opacity(0.32), .clear],
-                    center: .center,
-                    startRadius: side * 0.18,
-                    endRadius: side * 0.66
-                )
-                .frame(width: side * 1.26, height: side * 1.26)
-                .scaleEffect(isPlaying ? (1.0 + beat * 0.06 * m) : 0.88)
-                .opacity(isPlaying ? Double(0.38 + beat * 0.18 * m) : 0.14)
-                .offset(x: grooveX * 0.4 - CGFloat(tiltX * 8), y: 12 + grooveY * 0.3 - CGFloat(tiltY * 6))
-                .animation(KinoMotion.resolve(KinoTheme.Motion.hero, reduceMotion: reduceMotion), value: isPlaying)
-
-                // 2. Pre-rendered soft floor shadow (replaces expensive `.shadow(radius: 26)` per-frame raster pass)
-                Ellipse()
-                    .fill(
-                        RadialGradient(
-                            colors: [Color.black.opacity(0.56), Color.black.opacity(0.20), .clear],
-                            center: .center,
-                            startRadius: 8,
-                            endRadius: side * 0.54
-                        )
-                    )
-                    .frame(width: side * 1.04, height: side * 0.24)
-                    .offset(x: grooveX * 0.6 + dragOffsetX * 0.85, y: side * 0.52 + grooveY * 0.3)
-                    .scaleEffect(isPlaying ? 1.0 : 0.88)
-                    .opacity(isPlaying ? 0.92 : 0.55)
+        return ZStack {
+                RadialGradient(colors: [c0.opacity(0.58), c1.opacity(0.24), .clear],
+                               center: .center, startRadius: side * 0.22, endRadius: side * 0.70)
+                    .frame(width: side * 1.42, height: side * 1.42)
+                    .scaleEffect(1 + pulse * 0.055)
+                    .offset(x: lift * side * 0.08, y: side * 0.05)
                     .allowsHitTesting(false)
-
-                // 3. Soft Optical Floor Reflection beneath floating album cover
-                #if canImport(UIKit)
-                if let reflImg = artworkImage ?? previousArtworkImage, !isSmallPhone {
-                    Image(uiImage: reflImg)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: side * 0.94, height: side * 0.26)
-                        .scaleEffect(x: 1, y: -1)
-                        .clipShape(RoundedRectangle(cornerRadius: cornerRadius * 0.7, style: .continuous))
-                        .mask(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .black.opacity(0.24), location: 0.0),
-                                    .init(color: .clear, location: 0.82)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .offset(x: grooveX + dragOffsetX, y: side * 0.64 + grooveY * 0.5)
-                        .opacity(isPlaying ? 0.72 : 0.32)
-                        .allowsHitTesting(false)
-                }
-                #endif
 
                 // 4. Complete 1:1 album cover with seamless cross-dissolve (never flashes black on track change)
                 ZStack {
@@ -1058,59 +991,20 @@ struct FluidCinemaCoverStageView: View {
                     emptyCoverPlaceholder
                     #endif
 
-                    // Subtle diagonal glass specular reflection responding gently to gyro tilt
-                    LinearGradient(
-                        stops: [
-                            .init(color: Color.white.opacity(0.0), location: 0.0),
-                            .init(color: Color.white.opacity(isPlaying ? Double(0.05 + high * 0.04) : 0.025), location: 0.48),
-                            .init(color: Color.white.opacity(0.0), location: 1.0)
-                        ],
-                        startPoint: UnitPoint(x: 0.12 + tiltX * 0.22, y: 0.0 + tiltY * 0.18),
-                        endPoint: UnitPoint(x: 0.88 + tiltX * 0.22, y: 1.0 + tiltY * 0.18)
-                    )
-                    .allowsHitTesting(false)
                 }
                 .frame(width: side, height: side)
                 .clipShape(shape)
                 .overlay {
                     shape.strokeBorder(
-                        Color.white.opacity(isPlaying ? (0.16 + Double(beat) * 0.06) : 0.09),
-                        lineWidth: 0.75
-                    )
+                        LinearGradient(colors: [.white.opacity(0.32), .white.opacity(0.06), .white.opacity(0.16)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.8)
                 }
-                .scaleEffect(grooveScale)
-                .rotationEffect(.degrees(rockZ + Double(dragOffsetX / 36.0)))
-                .rotation3DEffect(
-                    .degrees(tilt3DY),
-                    axis: (x: 0, y: 1, z: 0),
-                    perspective: 0.56
-                )
-                .rotation3DEffect(
-                    .degrees(tilt3DX),
-                    axis: (x: 1, y: 0, z: 0),
-                    perspective: 0.56
-                )
-                .offset(x: grooveX + dragOffsetX, y: grooveY)
+                .shadow(color: .black.opacity(0.32), radius: side * 0.055, y: side * 0.035)
+                .scaleEffect(scale)
+                .offset(x: dragOffsetX + CGFloat(tiltX) * m * 3, y: lift * 2 - CGFloat(tiltY) * m * 3)
                 .animation(KinoMotion.resolve(KinoTheme.Motion.hero, reduceMotion: reduceMotion), value: isPlaying)
-            }
-            .frame(width: side * 1.06, height: side * 1.06)
-
-            // 5. Acoustic equalizer bar (auto-hidden on compact SE / phone landscape)
-            if !isSmallPhone {
-                KineticRhythmSpectrumBar(
-                    rhythm: rhythm,
-                    isPlaying: isPlaying && !reduceMotion,
-                    barCount: (isWideLandscape || isPadPortrait) ? 25 : 19,
-                    width: min(side * 0.80, isWideLandscape || isPadPortrait ? 320 : 220),
-                    maxHeight: (isWideLandscape || isPadPortrait) ? 20 : 16,
-                    c0: c0,
-                    c1: c1,
-                    c2: c2
-                )
-                .opacity(isPlaying ? 0.92 : 0.30)
-                .animation(KinoMotion.resolve(KinoTheme.Motion.control, reduceMotion: reduceMotion), value: isPlaying)
-            }
         }
+        .frame(width: side, height: side)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -1121,67 +1015,6 @@ struct FluidCinemaCoverStageView: View {
                 .font(.system(size: 42, weight: .ultraLight))
                 .foregroundStyle(Color.white.opacity(0.35))
         }
-    }
-}
-
-// MARK: - Live Beat-Reactive Kinetic Rhythm Spectrum (Zero-Allocation Canvas)
-
-private struct KineticRhythmSpectrumBar: View {
-    let rhythm: MusicRhythmSnapshot
-    let isPlaying: Bool
-    let barCount: Int
-    let width: CGFloat
-    let maxHeight: CGFloat
-    let c0: Color
-    let c1: Color
-    let c2: Color
-
-    var body: some View {
-        Canvas { ctx, size in
-            let count = max(9, barCount)
-            let spacing = size.width / CGFloat(count)
-            let barW = max(2.8, min(5.0, spacing * 0.44))
-            let midY = size.height * 0.5
-            let phase = rhythm.swayPhase
-            let bass = Double(rhythm.bass)
-            let mid = Double(rhythm.mid)
-            let high = Double(rhythm.high)
-            let beat = Double(rhythm.beatPulse)
-
-            for i in 0..<count {
-                let norm = Double(i) / Double(count - 1)
-                let distFromCenter = abs(norm - 0.5) * 2.0 // 0 center ... 1 edges
-                let envelope = max(0.24, 1.0 - distFromCenter * 0.72)
-
-                // Map center bars to punchy bass, mid bars to vocals/mid, outer bars to shimmering highs
-                let bandEnergy: Double
-                if distFromCenter < 0.34 {
-                    bandEnergy = bass * 0.75 + beat * 0.55
-                } else if distFromCenter < 0.68 {
-                    bandEnergy = mid * 0.85 + bass * 0.25 + beat * 0.25
-                } else {
-                    bandEnergy = high * 0.90 + mid * 0.25
-                }
-
-                let waveA = 0.5 + 0.5 * sin(phase * 3.1 + Double(i) * 0.58)
-                let waveB = 0.5 + 0.5 * cos(phase * 4.7 - Double(i) * 0.84)
-                let dynamicRatio = isPlaying
-                    ? min(1.0, (0.14 + bandEnergy * (0.48 + waveA * 0.38 + waveB * 0.24)) * envelope)
-                    : 0.12 * envelope
-
-                let barH = max(3.5, size.height * CGFloat(dynamicRatio))
-                let x = CGFloat(i) * spacing + (spacing - barW) * 0.5
-                let rect = CGRect(x: x, y: midY - barH * 0.5, width: barW, height: barH)
-                let path = Path(roundedRect: rect, cornerRadius: barW * 0.5)
-
-                let barColor: Color = norm < 0.35 ? c0 : (norm < 0.68 ? c1 : c2)
-                let alpha = isPlaying ? (0.26 + dynamicRatio * 0.34) : 0.16
-                ctx.fill(path, with: .color(Color.white.opacity(alpha * 0.55)))
-                ctx.fill(path, with: .color(barColor.opacity(alpha * 0.65)))
-            }
-        }
-        .frame(width: width, height: maxHeight)
-        .allowsHitTesting(false)
     }
 }
 

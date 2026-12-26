@@ -98,6 +98,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private var isCrossfading: Bool = false
     private var failedStreamURLsForCurrentTrack: Set<String> = []
     private var failoverAttemptsForCurrentTrack: Int = 0
+    @Published private(set) var radioMode = RadioPreference(rawValue: UserDefaults.standard.string(forKey: "music.radio.mode") ?? "") ?? .mix
+    @Published private(set) var recommendedLists: [MusicPlaylist] = []
+    private var radioStarting = false
     private var fmPrefetchTask: Task<Void, Never>?
     internal private(set) var playGeneration: UInt64 = 0
     internal var trackSwitchDebounceNanoseconds: UInt64 = 200_000_000
@@ -411,13 +414,14 @@ public final class MusicPlayerCoordinator: ObservableObject {
             guard !force,
                   lastDiscoverStorefront == sf,
                   let refreshed = lastDiscoverRefreshAt,
+                  Calendar.current.isDateInToday(refreshed),
                   Date().timeIntervalSince(refreshed) < 900,
                   !discoverAppleTopSongs.isEmpty || !discoverNeteaseCharts.isEmpty else {
                 return false
             }
             return true
         }()
-        if isFresh { return }
+        if isFresh && !recommendedLists.isEmpty { return }
 
         let hadAnyContent = !discoverAppleTopSongs.isEmpty || !discoverNeteaseCharts.isEmpty || !discoverDailyTracks.isEmpty
         if !hadAnyContent {
@@ -451,6 +455,10 @@ public final class MusicPlayerCoordinator: ObservableObject {
                         self.isLoadingDiscoverFeed = false
                     }
                 }
+            }
+            group.addTask { [weak self] in
+                guard let self, let lists = try? await self.netease.recommendedPlaylists(), !lists.isEmpty else { return }
+                await MainActor.run { self.recommendedLists = lists.shuffled() }
             }
             if netease.isAuthenticated {
                 group.addTask { [weak self] in
@@ -544,6 +552,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     public func play(tracks: [MusicTrack], startingAt index: Int = 0, exitFM: Bool = true) {
         guard !tracks.isEmpty else { return }
         if exitFM && isPrivateFM {
+            stopRadioRequests()
             isPrivateFM = false
         }
         invalidatePreloadedNext()
@@ -1134,6 +1143,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         KinoHaptics.shared.selection()
         invalidatePreloadedNext()
         if isPrivateFM {
+            stopRadioRequests()
             isPrivateFM = false
             if !savedStandardQueue.isEmpty {
                 queue = savedStandardQueue
@@ -1143,11 +1153,42 @@ public final class MusicPlayerCoordinator: ObservableObject {
             }
             showBanner("已切回标准播放")
         } else {
+            startRadio(radioMode)
+        }
+    }
+
+    private func stopRadioRequests() {
+        fmPrefetchTask?.cancel()
+        fmPrefetchTask = nil
+        radioStarting = false
+    }
+
+    func startRadio(_ mode: RadioPreference) {
+        stopRadioRequests()
+        if !isPrivateFM {
             savedStandardQueue = queue
             savedStandardIndex = currentIndex
-            isPrivateFM = true
-            showBanner("私人 FM")
-            Task { await loadPrivateFMQueue() }
+        }
+        let previous = radioMode
+        let wasRadio = isPrivateFM
+        isPrivateFM = true
+        radioStarting = true
+        radioMode = mode
+        showBanner(mode.rawValue)
+        fmPrefetchTask = Task { [weak self] in
+            guard let self else { return }
+            let tracks = await self.radioBatch(initial: true)
+            guard !Task.isCancelled, self.isPrivateFM else { return }
+            self.fmPrefetchTask = nil
+            self.radioStarting = false
+            guard !tracks.isEmpty else {
+                self.isPrivateFM = wasRadio
+                self.radioMode = previous
+                self.showBanner(mode == .familiar ? "先收藏或播放几首喜欢的歌" : "暂时没有新曲目，请稍后重试")
+                return
+            }
+            UserDefaults.standard.set(mode.rawValue, forKey: "music.radio.mode")
+            self.play(tracks: tracks, exitFM: false)
         }
     }
 
@@ -1161,60 +1202,69 @@ public final class MusicPlayerCoordinator: ObservableObject {
         nextTrack(userInitiated: true)
     }
 
-    private func loadPrivateFMQueue() async {
-        isBuffering = true
-        if let fmTracks = try? await netease.fetchPersonalFM(), !fmTracks.isEmpty {
-            queue = fmTracks
-            currentIndex = 0
-            startCurrentTrack(autoplay: true)
-            return
+    private func radioBatch(initial: Bool) async -> [MusicTrack] {
+        let mode = radioMode
+        let history = store.historyTracks
+        let recent = Set(history.prefix(mode == .explore ? 100 : 30).map(\.normalizedSearchKey))
+        var seen = Set(queue.suffix(initial ? 0 : 80).map(\.normalizedSearchKey))
+        if let currentTrack { seen.insert(currentTrack.normalizedSearchKey) }
+        var pool: [MusicTrack] = []
+        switch mode {
+        case .familiar:
+            pool = store.favoriteTracks + history
+            if let id = netease.userPlaylists.first(where: { $0.isLikedCollection })?.remoteID,
+               let liked = await fetchPlaylistTracksSWR(playlistID: id) {
+                pool += liked
+            }
+            pool.shuffle()
+        case .apple:
+            pool = (try? await appleCatalog.fetchTopSongs(storefront: store.config.appleStorefront, limit: 50))?.shuffled() ?? []
+        case .mix, .explore:
+            if mode == .mix {
+                pool = (try? await netease.fetchPersonalFM()) ?? []
+                pool += discoverDailyTracks.shuffled().prefix(6)
+            }
+            if mode == .explore || !pool.contains(where: { !recent.contains($0.normalizedSearchKey) && !seen.contains($0.normalizedSearchKey) }) {
+                var lists = recommendedLists
+                if lists.isEmpty { lists = (try? await netease.recommendedPlaylists()) ?? [] }
+                if let id = lists.randomElement()?.remoteID, let tracks = await fetchPlaylistTracksSWR(playlistID: id) {
+                    pool += tracks.shuffled().prefix(25)
+                }
+                if pool.count < 10 {
+                    let chart = ["3779629", "19723756", "3778678"].randomElement() ?? "3779629"
+                    pool += (try? await netease.fetchOfficialChartTracks(chartPlaylistID: chart, limit: 50)) ?? []
+                }
+                pool += (try? await appleCatalog.fetchTopSongs(storefront: store.config.appleStorefront, limit: 50)) ?? []
+                pool.shuffle()
+            }
         }
-        // Graceful fallback when not logged in: shuffle NetEase Hot + Apple Top charts as FM radio
-        var fallbackPool: [MusicTrack] = []
-        if let hot = try? await netease.fetchOfficialChartTracks(limit: 30) {
-            fallbackPool.append(contentsOf: hot)
-        }
-        if fallbackPool.isEmpty,
-           let top = try? await appleCatalog.fetchTopSongs(storefront: store.config.appleStorefront, limit: 30) {
-            fallbackPool.append(contentsOf: top)
-        }
-        if !fallbackPool.isEmpty {
-            queue = fallbackPool.shuffled()
-            currentIndex = 0
-            startCurrentTrack(autoplay: true)
-        } else {
-            isBuffering = false
-            showBanner("暂无 FM 曲目，请检查网络或登录网易云")
-        }
+        let available = pool.filter { seen.insert($0.normalizedSearchKey).inserted }
+        let fresh = available.filter { !recent.contains($0.normalizedSearchKey) }
+        return Array((fresh.isEmpty || mode == .familiar ? available : fresh).prefix(12))
     }
 
     private func fetchAndAdvanceFM() async {
-        if let more = try? await netease.fetchPersonalFM(), !more.isEmpty {
-            let startIdx = queue.count
-            queue.append(contentsOf: more)
-            currentIndex = startIdx
-            syncUpcomingIndices()
-            startCurrentTrack(autoplay: true)
+        guard isPrivateFM, !radioStarting else { return }
+        let index = currentIndex
+        prefetchPrivateFMBatchIfNeeded()
+        await fmPrefetchTask?.value
+        guard isPrivateFM, !radioStarting, currentIndex == index else { return }
+        if queue.indices.contains(index + 1) {
+            advanceToIndex(index + 1, microCrossfade: false)
         } else {
-            currentIndex = 0
-            syncUpcomingIndices()
-            startCurrentTrack(autoplay: true)
+            showBanner("这批歌已听完，试试其他 FM 模式")
         }
     }
 
     private func prefetchPrivateFMBatchIfNeeded() {
         guard isPrivateFM, fmPrefetchTask == nil else { return }
         fmPrefetchTask = Task { [weak self] in
-            defer { self?.fmPrefetchTask = nil }
             guard let self else { return }
-            if let more = try? await self.netease.fetchPersonalFM(), !more.isEmpty {
-                let existing = Set(self.queue.map(\.id))
-                let fresh = more.filter { !existing.contains($0.id) }
-                if !fresh.isEmpty {
-                    self.queue.append(contentsOf: fresh)
-                    self.prewarmAdjacentArtwork()
-                }
-            }
+            let more = await self.radioBatch(initial: false)
+            guard !Task.isCancelled, self.isPrivateFM else { return }
+            self.fmPrefetchTask = nil
+            self.queue.append(contentsOf: more)
+            if !more.isEmpty { self.prewarmAdjacentArtwork() }
         }
     }
 
