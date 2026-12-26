@@ -807,15 +807,17 @@ struct MusicPlayerView: View {
         isPadPortrait: Bool
     ) -> some View {
         let luminousPalette = MusicCanvasPalette(isDark: true)
+        let spacious = isWideLandscape && size.height >= 550
+        let short = size.height < 480
         let titleText = coordinator.currentTrack?.title ?? "轻点播放开始听歌"
         let subtitleText = artistSubtitle
         let horizontalPad: CGFloat = isPadPortrait ? 40 : (isWideLandscape ? 44 : 26)
         let consoleMaxWidth: CGFloat = isWideLandscape ? min(size.width * 0.44, 460) : (isPadPortrait ? min(size.width - 80, 540) : .infinity)
-        let titleSize: CGFloat = isPadPortrait || isWideLandscape ? 26 : (isCompactLandscape ? 20 : 23.5)
-        let subtitleSize: CGFloat = isPadPortrait || isWideLandscape ? 13.5 : (isCompactLandscape ? 12 : 13.5)
-        let lyricLines: Int = isCompactLandscape ? 2 : (isWideLandscape ? 5 : (isPadPortrait ? 4 : 3))
-        let lyricHeight: CGFloat = isCompactLandscape ? 56 : (isWideLandscape ? min(204, size.height * 0.28) : (isPadPortrait ? 140 : 102))
-        let playSize: CGFloat = isCompactLandscape ? 52 : (isPadPortrait ? 66 : 62)
+        let titleSize: CGFloat = spacious ? 30 : (isPadPortrait ? 26 : (short ? 20 : 23.5))
+        let subtitleSize: CGFloat = spacious ? 15 : (short ? 12 : 13.5)
+        let lyricLines = short ? 2 : (spacious ? 5 : (isPadPortrait ? 4 : 3))
+        let lyricHeight: CGFloat = short ? 54 : (spacious ? 184 : (isPadPortrait ? 144 : 102))
+        let playSize: CGFloat = short ? 52 : (isPadPortrait ? 66 : 62)
 
         #if canImport(UIKit)
         // Strictly match current track URL so a previous song's cover can NEVER stay stuck after swiping!
@@ -990,29 +992,21 @@ struct MusicPlayerView: View {
                 alignment: .leading,
                 maxLinesCount: lyricLines,
                 stageHeight: lyricHeight,
-                activeFontSize: isPadPortrait || isWideLandscape ? 17.0 : 15.5,
-                secondaryFontSize: isPadPortrait || isWideLandscape ? 15.0 : 13.8,
+                activeFontSize: spacious ? 22 : (isPadPortrait ? 19 : 16),
+                secondaryFontSize: spacious ? 17 : (isPadPortrait ? 16 : 14),
                 isBuffering: coordinator.isBuffering,
                 sourceBadge: compactSourceBadge
             ) {
                 KinoHaptics.shared.selection()
                 showingLyrics = true
             }
-            .background(
-                LinearGradient(
-                    colors: [Color.black.opacity(0.0), Color.black.opacity(0.24), Color.black.opacity(0.0)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .allowsHitTesting(false)
-            )
-            .padding(.top, isCompactLandscape ? 6 : 12)
+            .padding(.top, spacious ? 26 : (short ? 6 : 14))
 
             LuminousVibrancyProgressBar(
                 clock: coordinator.clock,
                 onSeek: { coordinator.seek(to: $0) }
             )
-            .padding(.top, isCompactLandscape ? 6 : 14)
+            .padding(.top, short ? 6 : 14)
 
             LuminousCinemaTransportBar(
                 playbackMode: coordinator.playbackMode,
@@ -1025,13 +1019,13 @@ struct MusicPlayerView: View {
                 onNext: { coordinator.nextTrack(userInitiated: true) },
                 onQueue: onOpenPlaylist
             )
-            .padding(.top, isCompactLandscape ? 6 : 14)
+            .padding(.top, short ? 6 : 14)
 
             Capsule()
                 .fill(Color.white.opacity(0.26))
                 .frame(width: 36, height: 2.5)
                 .blendMode(.plusLighter)
-                .padding(.top, isCompactLandscape ? 6 : 14)
+                .padding(.top, short ? 6 : 14)
                 .padding(.bottom, 8)
         }
         .frame(maxWidth: consoleMaxWidth)
@@ -1060,6 +1054,20 @@ struct MusicPlayerView: View {
                 )
                 #endif
             }
+
+            // A continuous falloff across the entire canvas keeps the type readable
+            // on bright artwork without drawing any surface behind individual lines.
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.16),
+                    .init(color: Color.black.opacity(isTallPortraitArt ? 0.46 : 0.14), location: 0.56),
+                    .init(color: Color.black.opacity(isTallPortraitArt ? 0.66 : 0.24), location: 1)
+                ],
+                startPoint: isWideLandscape ? .leading : .top,
+                endPoint: isWideLandscape ? .trailing : .bottom
+            )
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
 
             if isWideLandscape {
                 HStack(alignment: .center, spacing: 36) {
@@ -1168,7 +1176,7 @@ struct MusicPlayerView: View {
         guard let track = coordinator.currentTrack else {
             return "左右轻滑唱片切歌"
         }
-        if !track.album.isEmpty && track.album != track.title {
+        if !track.album.isEmpty && MusicTrack.normalizeToken(track.album) != MusicTrack.normalizeToken(track.title) {
             return "\(track.artistDisplay) · \(track.album)"
         }
         return track.artistDisplay
@@ -1329,7 +1337,7 @@ private struct FloatingLyricWhisperView: View {
             return Array(0..<count)
         }
         let maxStart = max(0, total - count)
-        let start = min(active, maxStart)
+        let start = min(max(0, active - (count >= 4 ? 1 : 0)), maxStart)
         let end = min(total, start + count)
         return Array(start..<end)
     }
@@ -1337,53 +1345,21 @@ private struct FloatingLyricWhisperView: View {
     var body: some View {
         let indices = visibleIndices
         let currentActive = activeIndex
-        let textAlignment: TextAlignment = (alignment == .center) ? .center : .leading
         let frameAlignment: Alignment = (alignment == .center) ? .center : .leading
         let hasLyrics = !indices.isEmpty
 
         Group {
             if hasLyrics {
-                VStack(alignment: alignment, spacing: 7) {
-                    ForEach(indices, id: \.self) { lineIdx in
-                        let line = lyrics.lines[lineIdx]
-                        let isActive = (currentActive == lineIdx)
-                        let fontSize = isActive ? activeFontSize : secondaryFontSize
-                        let role: MusicTypographyRole = isActive ? .lyricActive : .lyricSecondary
-                        let color = rowColor(lineIdx: lineIdx, activeIdx: currentActive)
-
-                        VStack(alignment: alignment, spacing: 2.5) {
-                            MusicTypographyRegistry.formattedMixedLyric(
-                                line.text,
-                                role: role,
-                                size: fontSize,
-                                color: color
-                            )
-                            .lineSpacing(fontSize * 0.36)
-                            .multilineTextAlignment(textAlignment)
-                            .lineLimit(isActive ? 2 : 1)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                            if isActive, let trans = line.translation, !trans.isEmpty, maxLinesCount >= 3 {
-                                let transSize = max(11.5, secondaryFontSize - 2.0)
-                                Text(trans)
-                                    .font(typography.font(for: .lyricTranslation, size: transSize))
-                                    .tracking(MusicTypographyRegistry.tracking(for: .lyricTranslation, size: transSize, text: trans))
-                                    .foregroundStyle(palette.lyricFade1Ink)
-                                    .multilineTextAlignment(textAlignment)
-                                    .lineLimit(1)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: frameAlignment)
-                        .transition(.opacity.combined(with: .offset(y: 4)))
+                // Keep whole lines when an active lyric wraps or has a translation.
+                ViewThatFits(in: .vertical) {
+                    lyricRows(indices, active: currentActive)
+                    if indices.count > 2 {
+                        lyricRows(nearestLines(indices, active: currentActive), active: currentActive)
                     }
+                    lyricRows([currentActive ?? indices[0]], active: currentActive)
                 }
-                .frame(maxWidth: .infinity, minHeight: stageHeight, maxHeight: stageHeight, alignment: .top)
+                .frame(maxWidth: .infinity, minHeight: stageHeight, maxHeight: stageHeight, alignment: .center)
                 .clipped()
-                .background {
-                    LinearGradient(colors: [.clear, palette.canvas.opacity(0.36), .clear],
-                                   startPoint: .leading, endPoint: .trailing)
-                        .allowsHitTesting(false)
-                }
             } else {
                 // Compact atmospheric status strip instead of a 120pt blank dead zone when lyrics are absent/loading.
                 HStack(spacing: 8) {
@@ -1423,6 +1399,53 @@ private struct FloatingLyricWhisperView: View {
         .onTapGesture(perform: onTap)
         .animation(.easeInOut(duration: 0.26), value: currentActive)
         .animation(.easeInOut(duration: 0.24), value: hasLyrics)
+    }
+
+    private func nearestLines(_ indices: [Int], active: Int?) -> [Int] {
+        let focus = active ?? indices[0]
+        let count = stageHeight >= 140 ? 3 : 2
+        let start = max(0, min((indices.firstIndex(of: focus) ?? 0) - (count / 2), indices.count - count))
+        return Array(indices.dropFirst(start).prefix(count))
+    }
+
+    private func lyricRows(_ indices: [Int], active currentActive: Int?) -> some View {
+        let textAlignment: TextAlignment = alignment == .center ? .center : .leading
+        let frameAlignment: Alignment = alignment == .center ? .center : .leading
+        return VStack(alignment: alignment, spacing: stageHeight >= 140 ? 10 : 7) {
+            ForEach(indices, id: \.self) { lineIdx in
+                let line = lyrics.lines[lineIdx]
+                let isActive = (currentActive == lineIdx)
+                let fontSize = isActive ? activeFontSize : secondaryFontSize
+                let role: MusicTypographyRole = isActive ? .lyricActive : .lyricSecondary
+                let color = rowColor(lineIdx: lineIdx, activeIdx: currentActive)
+
+                VStack(alignment: alignment, spacing: 2.5) {
+                    MusicTypographyRegistry.formattedMixedLyric(
+                        line.text,
+                        role: role,
+                        size: fontSize,
+                        color: color
+                    )
+                    .lineSpacing(fontSize * 0.36)
+                    .multilineTextAlignment(textAlignment)
+                    .lineLimit(isActive ? 2 : 1)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                    if isActive, let trans = line.translation, !trans.isEmpty, maxLinesCount >= 3 {
+                        let transSize = max(11.5, secondaryFontSize - 2.0)
+                        Text(trans)
+                            .font(typography.font(for: .lyricTranslation, size: transSize))
+                            .tracking(MusicTypographyRegistry.tracking(for: .lyricTranslation, size: transSize, text: trans))
+                            .foregroundStyle(palette.lyricFade1Ink)
+                            .multilineTextAlignment(textAlignment)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: frameAlignment)
+                .transition(.opacity.combined(with: .offset(y: 4)))
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func rowColor(lineIdx: Int, activeIdx: Int?) -> Color {
@@ -2253,7 +2276,7 @@ struct MusicLyricView: View {
 
     private var artistAlbumLine: String {
         guard let track = coordinator.currentTrack else { return "" }
-        if !track.album.isEmpty && track.album != track.title {
+        if !track.album.isEmpty && MusicTrack.normalizeToken(track.album) != MusicTrack.normalizeToken(track.title) {
             return "\(track.artistDisplay) · \(track.album)"
         }
         return track.artistDisplay
