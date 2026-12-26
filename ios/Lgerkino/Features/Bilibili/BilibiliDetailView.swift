@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -58,7 +59,10 @@ struct BilibiliDetailView: View {
     @State private var baselineLiked = false
 
     // Phase C Yingxia WatchPage State
-    @StateObject private var inlineSession = InlineWatchSession()
+    // Only the player observes the 4 Hz timeline. The surrounding comments,
+    // artwork and episode lists depend on whether an inline player exists.
+    @State private var inlineSession = InlineWatchSession()
+    @State private var hasInlinePlayer = false
     @State private var coverPaint: KinoCoverPaint?
     @State private var creatorCard: BiliCreatorCard?
     @State private var isFollowingCreator: Bool = false
@@ -304,7 +308,9 @@ struct BilibiliDetailView: View {
                 }
             }
         }
+        .onReceive(inlineSession.$player.map { $0 != nil }.removeDuplicates()) { hasInlinePlayer = $0 }
         .task(id: currentTarget.id) {
+            inlineSession.teardown()
             await loadTarget(currentTarget)
         }
         .onChange(of: container.activePlaybackRequest?.id) { newReqID in
@@ -400,7 +406,7 @@ struct BilibiliDetailView: View {
 
     private var inlinePlayerOrHeroSection: some View {
         Group {
-            if inlineSession.player != nil {
+            if hasInlinePlayer {
                 InlineWatchPlayerView(
                     session: inlineSession,
                     posterURL: heroCoverURL,
@@ -747,9 +753,9 @@ struct BilibiliDetailView: View {
                 .frame(maxWidth: .infinity)
 
                 KinoWatchPlateButton(
-                    systemImage: inlineSession.player != nil ? "arrow.up.left.and.arrow.down.right" : "play.rectangle.on.rectangle",
-                    label: inlineSession.player != nil ? "全屏" : "内嵌播",
-                    isActive: inlineSession.player != nil,
+                    systemImage: hasInlinePlayer ? "arrow.up.left.and.arrow.down.right" : "play.rectangle.on.rectangle",
+                    label: hasInlinePlayer ? "全屏" : "内嵌播",
+                    isActive: hasInlinePlayer,
                     activeTint: accentPalette.primary,
                     inkColor: primaryInk
                 ) {
@@ -1258,7 +1264,7 @@ struct BilibiliDetailView: View {
                 return
             }
             inlineSession.load(url: streamURL, headers: bundle.headers, startPosition: startPosition,
-                               autoPlay: true, cid: targetPart.cid)
+                               autoPlay: true, aid: targetPart.aid, cid: targetPart.cid)
         } catch {
             guard !Task.isCancelled, tabActive, launchID == token, targetID == currentTarget.id else { return }
             showToast("内嵌起播失败：\(error.localizedDescription)")

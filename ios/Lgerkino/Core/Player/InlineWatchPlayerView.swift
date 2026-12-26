@@ -26,6 +26,16 @@ public final class InlineWatchSession: ObservableObject {
 
     private(set) var cid: Int64 = 0
     private var wantsPlayback = false
+    private var resumeKey: String?
+    private var resumeReady = false
+    private var lastSavedPosition: TimeInterval = 0
+
+    private func checkpoint(force: Bool) {
+        guard let key = resumeKey, resumeReady, currentTime > 1,
+              force || abs(lastSavedPosition - currentTime) >= 5 else { return }
+        PlaybackResumeStore.shared.save(key: key, position: currentTime, duration: duration, force: force)
+        lastSavedPosition = currentTime
+    }
     public init() {}
 
     public func load(
@@ -33,6 +43,7 @@ public final class InlineWatchSession: ObservableObject {
         headers: [String: String] = [:],
         startPosition: TimeInterval = 0,
         autoPlay: Bool = true,
+        aid: Int64 = 0,
         cid: Int64 = 0
     ) {
         if activeURL == url && self.cid == cid && player != nil && errorMessage == nil {
@@ -43,6 +54,12 @@ public final class InlineWatchSession: ObservableObject {
 
         teardown()
         self.cid = cid
+        if aid > 0 && cid > 0 {
+            resumeKey = PlaybackResumeStore.bilibiliKey(aid: aid, cid: cid)
+        }
+        let resume = startPosition > 0 ? startPosition : (resumeKey.flatMap {
+            PlaybackResumeStore.shared.position(for: $0)
+        } ?? 0)
         wantsPlayback = autoPlay
         activeURL = url
         isBuffering = true
@@ -85,11 +102,14 @@ public final class InlineWatchSession: ObservableObject {
                     self.isBuffering = false
                     let dur = observed.duration.seconds
                     if dur.isFinite && dur > 0 { self.duration = dur }
-                    if startPosition > 1 {
-                        let target = CMTime(seconds: startPosition, preferredTimescale: 600)
-                        await avPlayer.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+                    if resume.isFinite && resume > 1 && (self.duration <= 0 || resume < self.duration) {
+                        let target = CMTime(seconds: resume, preferredTimescale: 600)
+                        let reached = await avPlayer.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+                        guard self.player === avPlayer else { return }
+                        if reached { self.currentTime = resume }
                     }
                     guard self.player === avPlayer else { return }
+                    self.resumeReady = true
                     if self.wantsPlayback {
                         avPlayer.rate = self.playbackRate
                         self.isPlaying = true
@@ -114,6 +134,7 @@ public final class InlineWatchSession: ObservableObject {
                     self.duration = dur
                 }
                 self.isPlaying = avPlayer.rate > 0.01
+                self.checkpoint(force: false)
             }
         }
 
@@ -128,6 +149,7 @@ public final class InlineWatchSession: ObservableObject {
     }
 
     public func pause() {
+        checkpoint(force: true)
         wantsPlayback = false
         player?.pause()
         isPlaying = false
@@ -162,7 +184,13 @@ public final class InlineWatchSession: ObservableObject {
         }
     }
 
+    func saveProgress() { checkpoint(force: true) }
+
     public func teardown() {
+        checkpoint(force: true)
+        resumeKey = nil
+        resumeReady = false
+        lastSavedPosition = 0
         if let token = timeObserverToken, let p = player {
             p.removeTimeObserver(token)
         }
@@ -214,17 +242,17 @@ private final class InlinePiP: NSObject, ObservableObject, AVPictureInPictureCon
         controller.startPictureInPicture()
     }
 
-    func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
-        active = true
+    nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        Task { @MainActor in self.active = true }
     }
 
-    func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
-        active = false
+    nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
+        Task { @MainActor in self.active = false }
     }
 
-    func pictureInPictureController(_ controller: AVPictureInPictureController,
-                                    failedToStartPictureInPictureWithError error: Error) {
-        failure = error.localizedDescription
+    nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController,
+                                                failedToStartPictureInPictureWithError error: Error) {
+        Task { @MainActor in self.failure = error.localizedDescription }
     }
 }
 
@@ -263,6 +291,7 @@ private struct InlineAVPlayerSurface: UIViewRepresentable {
 /// - Bottom: time pill + scrub bar + speed pill + `⤢` seamless fullscreen button
 struct InlineWatchPlayerView: View {
     @EnvironmentObject private var container: AppContainer
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var pip = InlinePiP()
     @StateObject private var danmu = DanmuEngine()
     @StateObject private var enhancer = VideoEnhancementController()
@@ -374,6 +403,9 @@ struct InlineWatchPlayerView: View {
         }
         .aspectRatio(16 / 9, contentMode: .fit)
         .clipped()
+        .onChange(of: scenePhase) { phase in
+            if phase == .background { session.saveProgress() }
+        }
         .onChange(of: pip.active) { enhancer.setSuspended($0) }
         .alert("画中画", isPresented: Binding(get: { pip.failure != nil }, set: { if !$0 { pip.failure = nil } })) {
             Button("知道了", role: .cancel) {}

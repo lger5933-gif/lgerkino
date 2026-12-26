@@ -115,9 +115,13 @@ public final class PlaybackResumeStore: @unchecked Sendable {
         }
     }
 
+    static func bilibiliKey(aid: Int64, cid: Int64) -> String {
+        "bili:\(aid):\(cid)"
+    }
+
     public static func key(for request: PlaybackMediaRequest) -> String {
         if let bili = request.bilibiliContext {
-            return "bili:\(bili.aid):\(bili.cid)"
+            return bilibiliKey(aid: bili.aid, cid: bili.cid)
         }
         let episodeID = request.episodes.indices.contains(request.currentEpisodeIndex)
             ? request.episodes[request.currentEpisodeIndex].id
@@ -907,7 +911,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         ProMotionDisplayPacer.shared.setEnabled(config.proMotion120Hz)
         ProMotionDisplayPacer.shared.setPlaybackState(
             active: currentRequest != nil,
-            interpolating60FPS: config.smoothMotion60FPS && VideoEnhancementCapabilities.canSmooth60FPS
+            interpolating60FPS: isRenderingSmoothVideo
         )
         #if canImport(UIKit)
         videoEnhancer.updateConfig(config)
@@ -918,7 +922,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         ProMotionDisplayPacer.shared.setEnabled(enhancementConfig.proMotion120Hz)
         ProMotionDisplayPacer.shared.setPlaybackState(
             active: currentRequest != nil,
-            interpolating60FPS: enhancementConfig.smoothMotion60FPS && VideoEnhancementCapabilities.canSmooth60FPS
+            interpolating60FPS: isRenderingSmoothVideo
         )
         #if canImport(UIKit)
         #if canImport(KSPlayer)
@@ -1545,6 +1549,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
 
     public func shutdown() {
         emitProgressCheckpoint(force: true)
+        isTelemetryActive = false
         streamPrepareTask?.cancel()
         streamPrepareTask = nil
         fileSizeProbeTask?.cancel()
@@ -1738,7 +1743,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         if let req = currentRequest {
             onRateChanged?(clamped, req)
         }
-        showToast(String(format: "播放倍速 %.2gx", clamped))
+        showToast(String(format: "播放倍速 %.3g×", clamped))
         updateNowPlayingInfo()
     }
 
@@ -2489,7 +2494,20 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         }
     }
 
+    private var isRenderingSmoothVideo: Bool {
+        #if canImport(UIKit)
+        return enhancementConfig.smoothMotion60FPS && isPlaying && !isBuffering && !isPiPActive
+            && videoEnhancer.isPresenting && videoEnhancer.status.isSmoothing
+        #else
+        return false
+        #endif
+    }
+
     private func sampleTelemetry(force: Bool = false) {
+        ProMotionDisplayPacer.shared.setPlaybackState(
+            active: currentRequest != nil,
+            interpolating60FPS: isRenderingSmoothVideo
+        )
         // Update lightweight buffering speed readout only while actively buffering
         if isBuffering {
             let bps = CloudStreamAcceleratorServer.shared.currentThroughputBytesPerSec
@@ -2588,13 +2606,13 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
 
         #if canImport(UIKit)
         let enh = videoEnhancer.status
-        next.enhancementTag = enh.backendTag
+        next.enhancementTag = videoEnhancer.isPresenting ? enh.backendTag : ""
         if next.sourceFPS < 0.5 && enh.sourceFPS > 0.5 {
             next.sourceFPS = enh.sourceFPS
         }
         // Only interpolation changes the frame rate; pure cinema enhancement preserves native source FPS.
-        next.outputFPS = (enh.isSmoothing && enh.outputFPS > 0.5) ? enh.outputFPS : next.sourceFPS
-        if enh.isConvertingHDR {
+        next.outputFPS = (isRenderingSmoothVideo && enh.outputFPS > 0.5) ? enh.outputFPS : next.sourceFPS
+        if videoEnhancer.isPresenting && enh.isConvertingHDR {
             next.hdrTag = "HLG HDR"
         }
         #endif

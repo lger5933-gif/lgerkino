@@ -365,6 +365,7 @@ public struct VideoEnhancementStatus: Equatable, Sendable {
     /// per second, and share of source pairs shown without synthesized frames (cuts / unreliable motion).
     public var processMs: Int = 0
     public var lateFramesPerSec: Int = 0
+    public var syntheticFPS: Double = 0
     public var heldPercent: Int = 0
     /// Why neural interpolation is / isn't running (shown in the telemetry card).
     public var engineNote: String = ""
@@ -1132,7 +1133,7 @@ public final class VideoEnhancementController: ObservableObject {
             pipeline.setOutput(forInterpolation ? videoOutput : nil)
         }
         if let tb = desiredItem.timebase {
-            if displayLayer.controlTimebase == nil { displayLayer.controlTimebase = tb }
+            if displayLayer.controlTimebase !== tb { displayLayer.controlTimebase = tb }
             if forInterpolation { pipeline.setTimebaseReady(true) }
         }
     }
@@ -1171,7 +1172,7 @@ public final class VideoEnhancementController: ObservableObject {
             }
         }
 
-        updateReason(externalPlayback: player?.isExternalPlaybackActive == true)
+        updateReason(externalPlayback: player.isExternalPlaybackActive)
         let thermalState = ProcessInfo.processInfo.thermalState
         let allowedBase = !isSuspended
             && !player.isExternalPlaybackActive
@@ -1310,7 +1311,7 @@ public final class VideoEnhancementController: ObservableObject {
     }
 
     private func refreshExternalState() {
-        updateReason(externalPlayback: player?.isExternalPlaybackActive == true)
+        updateReason(externalPlayback: false)
         let thermalState = ProcessInfo.processInfo.thermalState
         let allowedBase = !isSuspended && thermalState != .critical
         let allowedInterpolation = allowedBase && !ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -1599,6 +1600,8 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
     private var sizeMismatchRun: Int = 0
 
     // Counters for real measured output FPS
+    private var syntheticCount = 0
+    private var measuredSyntheticFPS = 0.0
     private var shownCount: Int = 0
     private var shownAtLastReport: Int = 0
     private var lastReportAt: Double = 0
@@ -1947,7 +1950,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             pushLock.lock()
             pendingPushes -= 1
             pushLock.unlock()
-            guard externalActive, time.isValid else { return }
+            guard externalActive, time.isValid, time.seconds.isFinite else { return }
             if sink.needsFlush {
                 flush(removingImage: false)
             }
@@ -2002,6 +2005,8 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         resetLiveState()
         pendingLock.lock()
         shownCount = 0
+        syntheticCount = 0
+        measuredSyntheticFPS = 0
         pendingLock.unlock()
         shownAtLastReport = 0
         lastReportAt = 0
@@ -2160,8 +2165,8 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         lastSinkEnqueueAt = 0
         feedStartAt = 0
         lastEnqueuedPTS = -.infinity
-        pendingLock.unlock()
         sink.flush(removingImage: removingImage)
+        pendingLock.unlock()
     }
 
     // MARK: Lead-Scheduled Presenter (layer latches frames on VSync against the item timebase)
@@ -2208,20 +2213,13 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             }
             lastSinkEnqueueAt = hostNow
         }
-        pendingLock.unlock()
-
+        // A discontinuity must not flush between dequeue and display. Keep the
+        // presenter and flush serialized, and never invoke callbacks under this lock.
         for item in ready {
             sink.enqueue(item.sample)
+            if !item.isReal { syntheticCount += 1 }
         }
-        pendingLock.lock()
         shownCount += ready.count
-        pendingLock.unlock()
-        if !ready.isEmpty {
-            callbackLock.lock()
-            let handler = presentedHandler
-            callbackLock.unlock()
-            handler?()
-        }
         if let pauseSnap,
            let imageBuffer = CMSampleBufferGetImageBuffer(pauseSnap),
            let immediate = Self.makeScheduledSampleBuffer(
@@ -2233,12 +2231,16 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             sink.enqueue(immediate)
         }
         // Zero-idle power: suspend presenter timer when nothing remains queued (resumes immediately on next enqueue).
-        pendingLock.lock()
-        let queueEmpty = pending.isEmpty && (isPaused ? pauseSnapDone : true)
-        if queueEmpty {
+        if pending.isEmpty {
             suspendPresentTimerIfNeeded()
         }
         pendingLock.unlock()
+        if !ready.isEmpty {
+            callbackLock.lock()
+            let handler = presentedHandler
+            callbackLock.unlock()
+            handler?()
+        }
     }
 
     // MARK: Cadence-Aware Pull & Process Loop
@@ -2271,7 +2273,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
 
         var displayTime = CMTime.invalid
         guard let buffer = output.copyPixelBuffer(forItemTime: ahead, itemTimeForDisplay: &displayTime),
-              displayTime.isValid else { return }
+              displayTime.isValid, displayTime.seconds.isFinite else { return }
 
         processFrame(QueuedFrame(buffer: buffer, time: displayTime))
     }
@@ -2453,9 +2455,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
                 let currentReady = current.work != nil || mlStage.takes(current.buffer)
                 let priorReady = prior.work != nil || mlStage.takes(prior.buffer)
                 if currentReady && priorReady {
-                    let stageTag = (mlStage.sourceSize.width == width && mlStage.sourceSize.height == height)
-                        ? "VT 60fps \(width)×\(height)"
-                        : "VT 60fps \(width)×\(height)(\(mlStage.sourceSize.width)p)"
+                    let stageTag = "VT 补帧 \(mlStage.sourceSize.width)×\(mlStage.sourceSize.height)"
                     switch submitAppleMLInterpolation(from: prior, to: current, stage: mlStage, tag: stageTag) {
                     case .submitted(let realSlots):
                         interpolated = realSlots
@@ -2504,7 +2504,18 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
             if !asyncSmoothPending && !frames.contains(where: { !$0.isReal }) { diagHeldPairs += 1 }
         }
 
-        // 2. Cinema-Grade Metal Picture Enhancement (never runs blocking VT ML Super Resolution)
+        // Held slots often share the same decoder buffer. Process each distinct
+        // surface once, then restore all time slots without duplicating GPU work.
+        let slots = frames
+        var uniqueFrames: [QueuedFrame] = []
+        let slotIndices = slots.map { slot -> Int in
+            if let index = uniqueFrames.firstIndex(where: { $0.buffer === slot.buffer }) { return index }
+            uniqueFrames.append(slot)
+            return uniqueFrames.count - 1
+        }
+        frames = uniqueFrames
+
+        // 2. Cinema-Grade Metal Picture Enhancement
         if options.nativeQualityEnhancement && !frames.isEmpty {
             #if canImport(Metal)
             if !casRuledOut, let enhancer = ensureMetalEnhancer() {
@@ -2539,6 +2550,10 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         }
         #endif
 
+        let processed = frames
+        frames = zip(slots, slotIndices).map { slot, index in
+            QueuedFrame(buffer: processed[index].buffer, time: slot.time, isReal: slot.isReal)
+        }
         let totalSpent = CACurrentMediaTime() - started
         previous = current
         realsHadCAS = didCAS
@@ -2571,10 +2586,13 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         if nowWall - lastReportAt >= 0.6 {
             pendingLock.lock()
             let delivered = shownCount
+            let synthesized = syntheticCount
+            syntheticCount = 0
             pendingLock.unlock()
             if lastReportAt > 0 {
                 let window = nowWall - lastReportAt
                 measuredOutputFPS = Double(delivered - shownAtLastReport) / window
+                measuredSyntheticFPS = Double(synthesized) / window
                 reportLatePerSec = Int((Double(diagLate) / window).rounded())
                 reportHeldPercent = diagPairs > 0 ? Int((Double(diagHeldPairs) * 100 / Double(diagPairs)).rounded()) : 0
             }
@@ -2603,6 +2621,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         diagnosed.priming = priming && !showSmooth
         diagnosed.processMs = Int(processMsAverage.rounded())
         diagnosed.lateFramesPerSec = reportLatePerSec
+        diagnosed.syntheticFPS = showSmooth ? measuredSyntheticFPS.rounded() : 0
         diagnosed.heldPercent = reportHeldPercent
         diagnosed.engineNote = options.smoothMotion60FPS ? vtNote : ""
         if options.smoothMotion60FPS && !showSmooth {
@@ -2711,6 +2730,7 @@ private final class EnhancementFramePipeline: @unchecked Sendable {
         let fpsChanged = abs(next.sourceFPS - status.sourceFPS) >= 0.3 || abs(next.outputFPS - status.outputFPS) >= 0.5
             || abs(next.processMs - status.processMs) >= 2
             || next.lateFramesPerSec != status.lateFramesPerSec
+            || next.syntheticFPS != status.syntheticFPS
             || next.heldPercent != status.heldPercent
         let now = CACurrentMediaTime()
         guard force || flagsChanged || (fpsChanged && now - lastFPSPublishAt >= 1.0) else { return }

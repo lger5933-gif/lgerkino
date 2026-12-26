@@ -1361,7 +1361,7 @@ struct PlayerHUDView: View {
                         KinoHaptics.shared.selection()
                         coordinator.setPlaybackRate(rate)
                     } label: {
-                        Text(String(format: "%.2gx", rate))
+                        Text(Self.formattedSpeedLabel(rate))
                             .font(KinoTheme.Typography.telemetry)
                             .foregroundStyle(active ? Color(hex: 0x0B0C10) : KinoTheme.Palette.textPrimary)
                             .frame(maxWidth: .infinity)
@@ -1453,6 +1453,8 @@ struct PlayerHUDView: View {
                     .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
                 }
             }
+
+            PlaybackDiagnostics(coordinator: coordinator)
         }
     }
 
@@ -1924,8 +1926,10 @@ private struct EnhancementReadout: View {
             Text(controller.displaySummary)
                 .foregroundStyle(KinoTheme.Palette.textPrimary)
             if status.isSmoothing && controller.isPresenting && status.outputFPS > 0 {
-                Text(String(format: "片源 %.1f → 送显 %.1f fps · 迟到 %d 帧/秒",
-                            status.sourceFPS, status.outputFPS, status.lateFramesPerSec))
+                Text(String(format: "片源 %.1f → 送显 %.1f fps", status.sourceFPS, status.outputFPS))
+                    .monospacedDigit()
+                    .foregroundStyle(KinoTheme.Palette.amberBright)
+                Text(String(format: "每秒合成 %.0f 帧 · 迟到 %d 帧", status.syntheticFPS, status.lateFramesPerSec))
                     .monospacedDigit()
                     .foregroundStyle(KinoTheme.Palette.amberBright)
             }
@@ -1933,5 +1937,44 @@ private struct EnhancementReadout: View {
         .font(KinoTheme.Typography.metaMedium)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct PlaybackDiagnostics: View {
+    @ObservedObject var coordinator: PlayerCoordinator
+    @State private var expanded = false
+
+    var body: some View {
+        let metrics = coordinator.metrics
+        DisclosureGroup("播放诊断", isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 8) {
+                LabeledContent("播放内核", value: coordinator.activeEngineLabel)
+                LabeledContent("视频", value: [metrics.resolution, metrics.shortCodecTag]
+                    .filter { !$0.isEmpty }.joined(separator: " · "))
+                if metrics.sourceFPS.isFinite && metrics.sourceFPS > 0 {
+                    LabeledContent("片源帧率", value: String(format: "%.2f fps", metrics.sourceFPS))
+                }
+                if metrics.bitrateKbps > 0 {
+                    LabeledContent("码率", value: String(format: "%.2f Mbps", Double(metrics.bitrateKbps) / 1000))
+                }
+                if metrics.bufferDuration.isFinite {
+                    LabeledContent("已缓冲", value: String(format: "%.1f 秒", metrics.bufferDuration))
+                }
+                LabeledContent("内核累计丢帧", value: String(metrics.droppedFrames))
+                if !metrics.stallSummary.isEmpty {
+                    Text(metrics.stallSummary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.top, 10)
+            .monospacedDigit()
+        }
+        .font(KinoTheme.Typography.metaMedium)
+        .foregroundStyle(KinoTheme.Palette.textPrimary)
+        .tint(KinoTheme.Palette.amber)
+        .padding(13)
+        .kinoGlassCard(cornerRadius: 12, tintOpacity: 0.72)
+        .onChange(of: expanded) { coordinator.isTelemetryActive = $0 }
+        .onAppear { coordinator.isTelemetryActive = expanded }
+        .onDisappear { coordinator.isTelemetryActive = false }
     }
 }
