@@ -106,7 +106,7 @@ public final class MusicStore: ObservableObject {
         self.documentURL = root.appendingPathComponent("music_store_v1.json")
         self.downloadsDirectory = root.appendingPathComponent("MusicDownloads", isDirectory: true)
         self.localImportsDirectory = root.appendingPathComponent("LocalImports", isDirectory: true)
-        self.autoCacheDirectory = caches.appendingPathComponent("MusicAutoCache", isDirectory: true)
+        self.autoCacheDirectory = (baseDirectory ?? caches).appendingPathComponent("MusicAutoCache", isDirectory: true)
         self.feedCacheDirectory = caches.appendingPathComponent("MusicFeedCache", isDirectory: true)
 
         try? fm.createDirectory(at: root, withIntermediateDirectories: true)
@@ -683,11 +683,24 @@ public final class MusicStore: ObservableObject {
         let bytes = try tempURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         try OfflineValidation.check(response, bytes: Int64(bytes))
         let ext = Self.inferredAudioExtension(url: response.url ?? remoteURL, contentType: response.mimeType)
-        let filename = "\(Self.stableHash(track.id)).\(ext)"
-        let dest = downloadsDirectory.appendingPathComponent(filename)
         let stage = downloadsDirectory.appendingPathComponent("\(UUID()).\(ext)")
         try fm.moveItem(at: tempURL, to: stage)
+        return try await commitDownload(track, stage: stage)
+    }
+
+    func promoteAutoCache(_ track: MusicTrack) async throws -> MusicTrack? {
+        guard !track.isTrialOnly, let source = existingValidAutoCacheURL(for: track) else { return nil }
+        let stage = downloadsDirectory.appendingPathComponent("\(UUID()).\(source.pathExtension)")
+        try await Task.detached(priority: .utility) {
+            try FileManager.default.copyItem(at: source, to: stage)
+        }.value
+        return try await commitDownload(track, stage: stage)
+    }
+
+    private func commitDownload(_ track: MusicTrack, stage: URL) async throws -> MusicTrack {
         defer { try? fm.removeItem(at: stage) }
+        let filename = "\(Self.stableHash(track.id)).\(stage.pathExtension)"
+        let dest = downloadsDirectory.appendingPathComponent(filename)
         let asset = AVURLAsset(url: stage)
         let duration = try await asset.load(.duration).seconds
         let audioTracks = try await asset.loadTracks(withMediaType: .audio)
@@ -771,7 +784,8 @@ public final class MusicStore: ObservableObject {
                 }
             }
             let fileSize = (try? tmp.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            guard fileSize >= 250_000 else { return }
+            guard fileSize >= 250_000, (try? OfflineValidation.check(resp, bytes: Int64(fileSize))) != nil,
+                  !Task.isCancelled else { return }
 
             let ext = Self.inferredAudioExtension(
                 url: url,
@@ -790,6 +804,7 @@ public final class MusicStore: ObservableObject {
     }
 
     public func clearAutoCache() {
+        cancelBackgroundAutoCache()
         if let files = try? fm.contentsOfDirectory(at: autoCacheDirectory, includingPropertiesForKeys: nil) {
             for f in files { try? fm.removeItem(at: f) }
         }

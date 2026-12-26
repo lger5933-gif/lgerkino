@@ -154,6 +154,7 @@ struct CloudFilesBrowserView: View {
                     breadcrumbBar
                     if let selectedSubtitle {
                         Button {
+                            subtitleTask?.cancel()
                             self.selectedSubtitle = nil
                         } label: {
                             Label("待加载字幕 · " + selectedSubtitle.name + "  ×", systemImage: "captions.bubble")
@@ -319,6 +320,7 @@ struct CloudFilesBrowserView: View {
             if entry.isFolder {
                 breadcrumbs.append(entry.path)
             } else if CloudFileNaturalSorter.isSubtitleFileName(entry.name) {
+                subtitleTask?.cancel()
                 selectedSubtitle = selectedSubtitle?.id == entry.id ? nil : entry
             } else if CloudFileNaturalSorter.isAudioFileName(entry.name) || CloudFileNaturalSorter.isVideoFileName(entry.name) {
                 playCloudEntry(entry)
@@ -382,9 +384,7 @@ struct CloudFilesBrowserView: View {
     }
 
     private func fetchAlistDirectory(mount: MountTarget, path: String) async throws -> [CloudBrowserEntry] {
-        guard let listURL = URL(string: "/api/fs/list", relativeTo: mount.baseURL) else {
-            throw URLError(.badURL)
-        }
+        let listURL = mount.baseURL.appendingPathComponent("api/fs/list")
         var req = URLRequest(url: listURL)
         req.httpMethod = "POST"
         req.timeoutInterval = 15
@@ -406,7 +406,10 @@ struct CloudFilesBrowserView: View {
                 return seen.insert(name).inserted
             }
             content.append(contentsOf: fresh)
-            if fresh.isEmpty || content.count >= (result["total"] as? Int ?? content.count) { break }
+            if fresh.isEmpty { break }
+            if let total = result["total"] as? Int {
+                if content.count >= total { break }
+            } else if batch.count < 100 { break }
             page += 1
         }
 
@@ -416,7 +419,8 @@ struct CloudFilesBrowserView: View {
             let size = (item["size"] as? NSNumber)?.int64Value ?? 0
             let fullPath = path.hasSuffix("/") ? "\(path)\(name)" : "\(path)/\(name)"
             var components = URLComponents(url: mount.baseURL, resolvingAgainstBaseURL: true)
-            components?.path = "/d" + fullPath
+            let prefix = mount.baseURL.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            components?.path = (prefix.isEmpty ? "" : "/" + prefix) + "/d" + fullPath
             if let sign = item["sign"] as? String, !sign.isEmpty {
                 components?.queryItems = [URLQueryItem(name: "sign", value: sign)]
             }
@@ -472,6 +476,7 @@ struct CloudFilesBrowserView: View {
     private func playCloudEntry(_ entry: CloudBrowserEntry) {
         guard let url = entry.directURL else { fileMessage = "文件链接无效，请刷新目录。"; return }
         subtitleTask?.cancel()
+        let mountID = activeMount?.id ?? ""
         if CloudFileNaturalSorter.isAudioFileName(entry.name) {
             let audioSiblings = entries.filter { !$0.isFolder && $0.directURL != nil && CloudFileNaturalSorter.isAudioFileName($0.name) }
             let tracks: [MusicTrack] = audioSiblings.compactMap { item in
@@ -480,7 +485,7 @@ struct CloudFilesBrowserView: View {
                 let ext = (item.name as NSString).pathExtension.uppercased()
                 return MusicTrack(
                     sourceKind: .cloudDrive,
-                    sourceID: item.id,
+                    sourceID: mountID + "|" + item.id,
                     title: cleanTitle.isEmpty ? item.name : cleanTitle,
                     artists: [activeMount?.title ?? "网盘音乐"],
                     streamURL: itemURL.absoluteString,
@@ -503,7 +508,7 @@ struct CloudFilesBrowserView: View {
         let currentIdx = episodes.firstIndex(where: { $0.id == entry.id }) ?? 0
 
         let req = PlaybackMediaRequest(
-            id: "cloud-\(entry.id)",
+            id: "cloud-\(mountID)|\(entry.id)",
             title: entry.name,
             subtitle: activeMount?.title ?? "网盘直连",
             url: url,

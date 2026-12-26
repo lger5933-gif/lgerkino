@@ -1328,14 +1328,28 @@ public final class MusicPlayerCoordinator: ObservableObject {
             showBanner("该曲目已离线下载")
             return
         }
+        let playing = currentResolution
         isDownloadingCurrent = true
         Task {
             defer { isDownloadingCurrent = false }
             let res: MusicStreamResolution?
-            if let existing = currentResolution, !existing.url.isFileURL {
-                res = existing
+            if let playing, !playing.url.isFileURL {
+                res = playing
             } else {
-                res = await router.resolvePlayableStream(for: track, quality: store.config.preferredQuality)
+                if track.sourceKind == .localFile {
+                    showBanner("该曲目已保存在本机")
+                    return
+                }
+                do {
+                    if try await store.promoteAutoCache(track) != nil {
+                        showBanner("已离线保存：\(track.title)")
+                        return
+                    }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                }
+                let excluded = Set([playing?.url.absoluteString, store.localPlayableURL(for: track)?.absoluteString].compactMap { $0 })
+                res = await router.resolvePlayableStream(for: track, quality: store.config.preferredQuality, excludingURLs: excluded)
             }
             if res?.isTrial == true {
                 showBanner("当前为试听片段，请切换到完整音源后下载")

@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 @testable import Lgerkino
 
 final class ModuleReliabilityTests: XCTestCase {
@@ -11,6 +12,26 @@ final class ModuleReliabilityTests: XCTestCase {
         XCTAssertTrue(DiscoverCatalogService.filterLocal(items, by: .init(yearRange: "经典")).isEmpty)
         let filter = DiscoverCatalogFilter(genre: "动作", region: "美国", yearRange: "2025")
         XCTAssertEqual(DiscoverCatalogService.filterLocal(items, by: filter).map(\.id), ["a"])
+    }
+
+    @MainActor
+    func testInvalidMusicCacheIsNotPromoted() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = MusicStore(baseDirectory: root)
+        let track = MusicTrack(sourceKind: .cloudDrive, sourceID: "a", title: "测试", artists: [])
+        let hash = SHA256.hash(data: Data(track.id.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+        let url = root.appendingPathComponent("MusicAutoCache/\(hash).mp3")
+        try Data(repeating: 0, count: 260_000).write(to: url)
+        XCTAssertEqual(store.localPlayableURL(for: track)?.path, url.path)
+        do {
+            _ = try await store.promoteAutoCache(track)
+            XCTFail("Invalid bytes must not become a download")
+        } catch {
+            XCTAssertFalse(store.isDownloaded(track))
+        }
+        store.clearAutoCache()
+        XCTAssertNil(store.localPlayableURL(for: track))
     }
 
     func testVariantSkipsSeparateAudioAndSelectsBestMuxedPlaylist() throws {
