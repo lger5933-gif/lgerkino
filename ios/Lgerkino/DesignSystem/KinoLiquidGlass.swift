@@ -200,16 +200,18 @@ public struct KinoCapsulePlayButton: View {
                     .font(.system(size: 14, weight: .bold))
                 Text(title)
                     .font(.system(size: 15.5, weight: .semibold, design: .rounded))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             .foregroundStyle(.white)
-            .padding(.horizontal, 28)
-            .padding(.vertical, 13)
+            .padding(.horizontal, 20)
+            .frame(minHeight: 46)
             .background(
                 Capsule(style: .continuous)
                     .fill(accentColor.opacity(0.86))
             )
             .kinoLiquidGlass(tint: accentColor, interactive: true, in: Capsule(style: .continuous))
-            .shadow(color: accentColor.opacity(0.35), radius: 14, x: 0, y: 6)
+            .shadow(color: accentColor.opacity(0.20), radius: 8, x: 0, y: 3)
         }
         .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
     }

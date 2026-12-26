@@ -26,6 +26,24 @@ final class PlaybackReliabilityTests: XCTestCase {
         XCTAssertFalse(PlaybackSelection.finished(955, 0))
     }
 
+    @MainActor
+    func testHistoryCacheInvalidatesAfterEdits() {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = LocalStore(storageDirectory: folder)
+        XCTAssertTrue(store.history.isEmpty)
+        var item = WatchHistoryItem(id: "test", siteId: "a", siteName: "A", vodId: "1",
+                                    vodName: "Test", vodPic: "", routeName: "main", routeIndex: 0,
+                                    episodeName: "01", episodeIndex: 0, position: 20, duration: 100, updatedAt: 1)
+        store.upsertHistory(item, immediate: true)
+        XCTAssertEqual(store.history.first?.position, 20)
+        item.position = 40
+        store.upsertHistory(item, immediate: true)
+        XCTAssertEqual(store.history.first?.position, 40)
+        store.removeHistory(id: "test")
+        XCTAssertTrue(store.history.isEmpty)
+    }
+
     func testInvalidDownloadsCannotComplete() throws {
         let url = try XCTUnwrap(URL(string: "https://example.com/movie.mp4"))
         let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,

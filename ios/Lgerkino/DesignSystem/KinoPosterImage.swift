@@ -689,6 +689,7 @@ public struct KinoPosterImage: View {
     public var fallbackTitle: String? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.kinoIsTabActive) private var tabActive
     #if canImport(UIKit)
     @State private var loadedImage: UIImage?
     #endif
@@ -783,8 +784,9 @@ public struct KinoPosterImage: View {
             }
             #endif
         }
-        .task(id: LoadKey(maxPixelSize: maxPixelSize, urlString: urlString, retryNonce: retryNonce)) {
+        .task(id: tabActive ? LoadKey(maxPixelSize: maxPixelSize, urlString: urlString, retryNonce: retryNonce) : nil) {
             #if canImport(UIKit)
+            guard tabActive else { return }
             failed = false
             if let cached = KinoImageCache.shared.memoryCachedImage(for: urlString, maxPixelSize: maxPixelSize) {
                 loadedImage = cached
@@ -793,6 +795,11 @@ public struct KinoPosterImage: View {
             }
             if loadedImage != nil {
                 loadedImage = nil
+            }
+            // Skip transient cells during a fast scroll. Memory hits above stay synchronous.
+            if maxPixelSize <= 520 {
+                try? await Task.sleep(nanoseconds: 45_000_000)
+                guard !Task.isCancelled else { return }
             }
             let startedAt = CACurrentMediaTime()
             if let fetched = await KinoImageCache.shared.loadImage(from: urlString, maxPixelSize: maxPixelSize) {

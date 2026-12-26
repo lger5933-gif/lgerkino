@@ -499,7 +499,7 @@ struct DiscoverDetailView: View {
 
     private var matchedSourcesSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 if !rankingSources, let primaryVod = matchedVodSources.first {
                     KinoCapsulePlayButton(
                         title: actionTitle(for: primaryVod),
@@ -521,7 +521,7 @@ struct DiscoverDetailView: View {
                 } else if isDiscoveringSources {
                     HStack(spacing: 10) {
                         KinoBreathingDotsView(color: primaryInk)
-                        Text("正在查找可播放版本…")
+                        Text("查找片源中…")
                             .font(.system(size: 14, weight: .semibold, design: .rounded))
                             .foregroundStyle(primaryInk)
                     }
@@ -537,7 +537,7 @@ struct DiscoverDetailView: View {
                             Image(systemName: "arrow.clockwise")
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(primaryInk)
-                            Text("未找到正片，重新查找")
+                            Text("重新查找")
                                 .font(.system(size: 14, weight: .semibold, design: .rounded))
                                 .foregroundStyle(primaryInk)
                         }
@@ -563,12 +563,15 @@ struct DiscoverDetailView: View {
                     HStack(spacing: 5) {
                         Image(systemName: isInWatchlist ? "checkmark" : "plus")
                             .font(.system(size: 12.5, weight: .bold))
-                        Text(isInWatchlist ? "已在想看" : "想看")
+                        if viewportWidth >= 390 {
+                            Text(isInWatchlist ? "已想看" : "想看")
+                                .lineLimit(1)
+                        }
                     }
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
                     .foregroundStyle(isInWatchlist ? Color(hex: 0xFAF6EE) : primaryInk)
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 10)
+                    .padding(.horizontal, viewportWidth >= 390 ? 13 : 0)
+                    .frame(minWidth: 44, minHeight: 44)
                     .background(
                         Capsule(style: .continuous)
                             .fill(isInWatchlist ? accentPalette.primary : primaryInk.opacity(0.09))
@@ -578,6 +581,7 @@ struct DiscoverDetailView: View {
                     }
                 }
                 .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
+                .accessibilityLabel(isInWatchlist ? "移出想看" : "加入想看")
 
                 Button {
                     KinoHaptics.shared.tap()
@@ -587,19 +591,28 @@ struct DiscoverDetailView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(primaryInk)
-                        .frame(width: 38, height: 38)
+                        .frame(width: 44, height: 44)
                         .kinoLiquidGlass(interactive: true, in: Circle())
                 }
                 .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
                 .accessibilityLabel("全网搜索")
             }
 
+            if !isDiscoveringSources && matchedVodSources.isEmpty {
+                Text(matchedBiliTargets.isEmpty ? "暂未找到正片，可尝试全网搜索。" : "暂未找到正片，下方为 B 站相关内容。")
+                    .font(.subheadline)
+                    .foregroundStyle(secondaryInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if !matchedVodSources.isEmpty || !matchedBiliTargets.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("片源 \(matchedVodSources.count) · 相关内容 \(matchedBiliTargets.count)")
+                        Text(matchedVodSources.isEmpty ? "相关内容" : "可选片源")
                             .font(KinoTheme.Typography.sectionTitle)
                             .foregroundStyle(primaryInk)
+                        Text("\(matchedVodSources.isEmpty ? matchedBiliTargets.count : matchedVodSources.count)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(secondaryInk)
                         if isDiscoveringSources {
                             KinoIrisLoader()
                                 .scaleEffect(0.75)
@@ -608,7 +621,7 @@ struct DiscoverDetailView: View {
                     }
 
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
+                        LazyHStack(spacing: 10) {
                             ForEach(matchedVodSources) { source in
                                 Button {
                                     KinoHaptics.shared.tap()
@@ -642,6 +655,9 @@ struct DiscoverDetailView: View {
                                 .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
                             }
 
+                            if !matchedVodSources.isEmpty && !matchedBiliTargets.isEmpty {
+                                Divider().frame(height: 30).padding(.horizontal, 4)
+                            }
                             ForEach(Array(matchedBiliTargets.enumerated()), id: \.offset) { _, biliEntry in
                                 Button {
                                     KinoHaptics.shared.tap()
@@ -742,10 +758,11 @@ struct DiscoverDetailView: View {
                         Image(systemName: showsEpisodeStills ? "list.bullet" : "rectangle.grid.2x2")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(primaryInk)
-                            .frame(width: 30, height: 28)
+                            .frame(width: 40, height: 36)
                             .kinoLiquidGlass(interactive: true, in: Capsule(style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(showsEpisodeStills ? "切换到数字选集" : "切换到剧照选集")
 
                     if !seasons.isEmpty {
                         Menu {

@@ -365,9 +365,9 @@ struct WatchNowView: View {
         isRegularLayout ? 404 : min(364, max(308, viewportWidth * 0.88))
     }
 
-    private var upNextEntries: [WatchNowEntry] {
+    private func upNextEntries(history: [WatchHistoryItem]) -> [WatchNowEntry] {
         WatchNowAggregator.mergeUpNext(
-            vodHistory: container.store.history,
+            vodHistory: history,
             biliHistory: biliRecentHistory,
             limit: 8
         )
@@ -381,13 +381,15 @@ struct WatchNowView: View {
     private var primaryInk: Color { EditorialPalette.primaryInk(for: glassTheme) }
     private var secondaryInk: Color { EditorialPalette.secondaryInk(for: glassTheme) }
     private var tertiaryInk: Color { EditorialPalette.tertiaryInk(for: glassTheme) }
-    private var accentColor: Color { EditorialPalette.accent(for: glassTheme) }
+    private var accentColor: Color { EditorialPalette.accent(for: glassTheme, palette: accentPalette) }
     private var cardSurface: Color { EditorialPalette.cardSurface(for: glassTheme) }
     private var cardStroke: Color { EditorialPalette.hairline(for: glassTheme) }
 
     var body: some View {
         NavigationStack(path: $navPath) {
-            let entries = upNextEntries
+            let history = container.store.history
+            let unfinished = history.filter { !PlaybackSelection.finished($0.position, $0.duration) }
+            let entries = upNextEntries(history: unfinished)
             // Strict UGC downgrade isolation: 16:9 text-heavy Bilibili/UGC thumbnails NEVER become full-bleed heroes.
             let cinemaEntries = entries.filter { !$0.isUGC }
             let ugcEntries = entries.filter { $0.isUGC }
@@ -418,7 +420,7 @@ struct WatchNowView: View {
                                     safeIdx: currentHeroIdx,
                                     hPad: hPad
                                 )
-                                .padding(.top, 14)
+                                .padding(.top, 6)
                                 .padding(.bottom, 22)
                             } else if ugcEntries.isEmpty {
                                 emptyEditorialHeroCard(hPad: hPad)
@@ -436,8 +438,8 @@ struct WatchNowView: View {
                             quickAccessStrip(hPad: hPad)
                                 .padding(.bottom, 26)
 
-                            if !container.store.history.isEmpty {
-                                continueWatchingShelf(hPad: hPad)
+                            if !unfinished.isEmpty {
+                                continueWatchingShelf(history: unfinished, hPad: hPad)
                                     .padding(.bottom, 26)
                             }
 
@@ -599,7 +601,8 @@ struct WatchNowView: View {
                     .overlay {
                         Circle().strokeBorder(cardStroke, lineWidth: 0.6)
                     }
-                    .shadow(color: EditorialPalette.ambientShadow(for: glassTheme), radius: 6, x: 0, y: 2)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("更多操作")
         }
@@ -607,11 +610,6 @@ struct WatchNowView: View {
         .padding(.top, isRegularLayout ? 12 : 6)
         .padding(.bottom, 10)
         .background(EditorialPalette.canvas(for: glassTheme))
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(EditorialPalette.hairline(for: glassTheme))
-                .frame(height: 0.5)
-        }
     }
 
     // MARK: - Inset Framed Cinema Hero (VOD / Cloud Drive Posters ONLY)
@@ -750,7 +748,7 @@ struct WatchNowView: View {
                             Capsule(style: .continuous)
                                 .fill(Color.white.opacity(0.24))
                             Capsule(style: .continuous)
-                                .fill(Color(hex: EditorialPalette.darkAccentHex))
+                                .fill(accentPalette.primary)
                                 .scaleEffect(x: max(0.03, entry.progressFraction), y: 1, anchor: .leading)
                         }
                         .frame(height: 3)
@@ -766,7 +764,7 @@ struct WatchNowView: View {
                         }
                         .foregroundStyle(Color(hex: 0x1F1C19))
                         .padding(.horizontal, 16)
-                        .padding(.vertical, 8.5)
+                        .frame(minHeight: 40)
                         .background(Color(hex: 0xFBF9F4), in: Capsule(style: .continuous))
 
                         Spacer()
@@ -1005,23 +1003,13 @@ struct WatchNowView: View {
     // MARK: - Editorial Quick Access Strip
 
     private func quickAccessStrip(hPad: CGFloat) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 9) {
-                quickAccessChip(icon: "film.stack", title: "片源") {
-                    navPath.append(.cinema)
-                }
-                quickAccessChip(icon: "play.tv", title: "B站") {
-                    navPath.append(.bilibili)
-                }
-                quickAccessChip(icon: "externaldrive.connected.to.line.below", title: "网盘") {
-                    navPath.append(.cloudFiles)
-                }
-                quickAccessChip(icon: "arrow.down.circle", title: "离线缓存") {
-                    navPath.append(.offlineDownloads)
-                }
-            }
-            .padding(.horizontal, hPad)
+        HStack(spacing: isRegularLayout ? 12 : 8) {
+            quickAccessChip(icon: "film.stack", title: "片源") { navPath.append(.cinema) }
+            quickAccessChip(icon: "play.tv", title: "B 站") { navPath.append(.bilibili) }
+            quickAccessChip(icon: "externaldrive", title: "网盘") { navPath.append(.cloudFiles) }
+            quickAccessChip(icon: "arrow.down.circle", title: "离线缓存") { navPath.append(.offlineDownloads) }
         }
+        .padding(.horizontal, hPad)
     }
 
     private func quickAccessChip(
@@ -1033,29 +1021,32 @@ struct WatchNowView: View {
             KinoHaptics.shared.tap()
             action()
         } label: {
-            HStack(spacing: 6.5) {
+            let layout = isRegularLayout ? AnyLayout(HStackLayout(spacing: 9)) : AnyLayout(VStackLayout(spacing: 6))
+            layout {
                 Image(systemName: icon)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(secondaryInk)
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(accentColor)
+                    .frame(height: 21)
                 Text(title)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: isRegularLayout ? 14 : 12, weight: .medium))
                     .foregroundStyle(primaryInk)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(cardSurface, in: Capsule(style: .continuous))
+            .frame(maxWidth: .infinity, minHeight: isRegularLayout ? 54 : 68)
+            .background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay {
-                Capsule(style: .continuous)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .strokeBorder(cardStroke, lineWidth: 0.6)
             }
+            .contentShape(Rectangle())
         }
         .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
     }
 
     // MARK: - Continue Watching Shelf (With Metadata Hygiene & Separated Pill Tags)
 
-    private func continueWatchingShelf(hPad: CGFloat) -> some View {
+    private func continueWatchingShelf(history: [WatchHistoryItem], hPad: CGFloat) -> some View {
         let cardWidth: CGFloat = horizontalSizeClass == .regular ? 264 : 228
         let cardHeight: CGFloat = cardWidth * 9 / 16
 
@@ -1067,7 +1058,7 @@ struct WatchNowView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 13) {
-                    ForEach(container.store.history.prefix(16)) { hist in
+                    ForEach(history.prefix(16)) { hist in
                         let isFav = container.store.isFavorited(showId: hist.id)
                         let cleaned = EditorialMetadataHygiene.cleanCloudTitle(hist.vodName, episodeHint: hist.episodeName)
                         let sourceTags = EditorialMetadataHygiene.splitSourceTags(hist.siteName, limit: 2)

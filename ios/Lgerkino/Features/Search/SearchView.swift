@@ -5,7 +5,12 @@ import SwiftUI
 /// Supports streaming partial results, per-source timeout circuit-breaker telemetry,
 /// source exclusion management, BV-code direct jump, and iPad Split View adaptive grids.
 struct SearchView: View {
-    @Environment(\.kinoGlassTheme) private var glassTheme
+    @Environment(\.kinoGlassTheme) private var rawGlassTheme
+    @Environment(\.colorScheme) private var colorScheme
+    private var glassTheme: KinoGlassTheme { rawGlassTheme.resolved(for: colorScheme) }
+    private var ink: Color { EditorialPalette.primaryInk(for: glassTheme) }
+    private var mutedInk: Color { EditorialPalette.secondaryInk(for: glassTheme) }
+    private var tint: Color { EditorialPalette.accent(for: glassTheme, palette: accentPalette) }
     @Environment(\.kinoAccentPalette) private var accentPalette
     @EnvironmentObject private var container: AppContainer
     @EnvironmentObject private var aggregator: SearchAggregator
@@ -42,14 +47,16 @@ struct SearchView: View {
     var body: some View {
         NavigationStack(path: $navPath) {
             let hPad = KinoLayoutMetrics.horizontalPadding(forWidth: viewportWidth, isRegular: horizontalSizeClass == .regular)
-            let contentWidth = max(280, viewportWidth - hPad * 2)
+            let contentWidth = min(1120, max(260, viewportWidth - hPad * 2))
 
             ZStack {
                 ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
-                        header
-                        frostedSearchField
-                        scopeBar
+                    LazyVStack(alignment: .leading, spacing: 18) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            header
+                            frostedSearchField
+                            scopeBar
+                        }
 
                         if !aggregator.activeQuery.isEmpty {
                             streamingTelemetryStrip
@@ -71,10 +78,13 @@ struct SearchView: View {
                             streamingResultsList(contentWidth: contentWidth)
                         }
                     }
+                    .frame(maxWidth: 1120, alignment: .leading)
                     .padding(.horizontal, hPad)
-                    .padding(.top, 10)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, horizontalSizeClass == .regular ? 12 : 6)
                     .kinoDockClearance(sidebar: 52, extra: 26)
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .kinoPageEntrance(offsetY: 8)
 
                 if let resolvingTitle = resolvingLiveTitle {
@@ -82,7 +92,7 @@ struct SearchView: View {
                 }
             }
             .readViewportWidth($viewportWidth)
-            .background(ObsidianBackdrop(accentIntensity: 0.68))
+            .background(EditorialPalette.canvas(for: glassTheme).ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: SearchRoute.self) { route in
                 switch route {
@@ -141,8 +151,8 @@ struct SearchView: View {
     private var header: some View {
         HStack(alignment: .center, spacing: 10) {
             Text("搜索")
-                .font(KinoTheme.Typography.pageTitle)
-                .foregroundStyle(KinoTheme.Palette.textPrimary)
+                .font(EditorialTypography.serifTitle(size: horizontalSizeClass == .regular ? 34 : 30, weight: .bold))
+                .foregroundStyle(ink)
 
             Spacer(minLength: 8)
 
@@ -152,8 +162,8 @@ struct SearchView: View {
                 customModeSnapshotBeforeSheet = aggregator.hasCustomSourceSelection
                 showingExclusionSheet = true
             } label: {
-                let activeCount = aggregator.activeSourceCount(for: scope)
                 let isCustom = aggregator.isUsingCustomSourceSelection
+                let activeCount = isCustom ? aggregator.activeSourceCount(for: scope) : 0
                 HStack(spacing: 5) {
                     Image(systemName: isCustom ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                         .font(.system(size: 13.5, weight: .semibold))
@@ -162,8 +172,8 @@ struct SearchView: View {
                 }
                 .foregroundStyle(
                     isCustom
-                        ? KinoTheme.Palette.amberBright
-                        : KinoTheme.Palette.textSecondary
+                        ? tint
+                        : mutedInk
                 )
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7.5)
@@ -174,6 +184,7 @@ struct SearchView: View {
                 )
             }
             .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
+            .frame(minHeight: 44)
         }
     }
 
@@ -183,16 +194,16 @@ struct SearchView: View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(isSearchFocused ? KinoTheme.Palette.amber : KinoTheme.Palette.textSecondary)
+                .foregroundStyle(isSearchFocused ? KinoTheme.Palette.amber : mutedInk)
 
             TextField(
                 "",
                 text: $query,
-                prompt: Text("片名 / 演员 / 主播 / 番剧 / BV 号")
+                prompt: Text(viewportWidth < 360 ? "片名、主播或 BV 号" : "片名、演员、主播或 BV 号")
                     .foregroundColor(KinoTheme.Palette.textTertiary)
             )
             .font(.system(size: 15, weight: .regular))
-            .foregroundStyle(KinoTheme.Palette.textPrimary)
+            .foregroundStyle(ink)
             .focused($isSearchFocused)
             .submitLabel(.search)
             .autocorrectionDisabled()
@@ -207,12 +218,10 @@ struct SearchView: View {
                     aggregator.cancelSearch()
                 } label: {
                     HStack(spacing: 4) {
-                        KinoIrisLoader()
-                            .scaleEffect(0.75)
-                            .tint(KinoTheme.Palette.amber)
+                        Image(systemName: "stop.fill").font(.system(size: 9))
                         Text("停止")
                             .font(KinoTheme.Typography.micro)
-                            .foregroundStyle(KinoTheme.Palette.amberBright)
+                            .foregroundStyle(tint)
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
@@ -229,7 +238,7 @@ struct SearchView: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 16))
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        .foregroundStyle(mutedInk)
                 }
                 .buttonStyle(.plain)
 
@@ -247,12 +256,13 @@ struct SearchView: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .kinoGlassCard(
-            cornerRadius: KinoTheme.Radius.medium,
-            tintOpacity: 0.74,
-            highlighted: isSearchFocused
-        )
+        .frame(minHeight: 52)
+        .background(EditorialPalette.cardSurface(for: glassTheme), in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 17, style: .continuous)
+                .strokeBorder(isSearchFocused ? tint : EditorialPalette.hairline(for: glassTheme),
+                              lineWidth: isSearchFocused ? 1.4 : 0.7)
+        }
         .animation(KinoTheme.Motion.standard, value: isSearchFocused)
     }
 
@@ -293,40 +303,39 @@ struct SearchView: View {
         let total = relevantProgress.count
         let hits = aggregator.hitCount(for: scope)
 
-        return HStack(spacing: 8) {
+        return HStack(spacing: 10) {
+            Text("找到 \(hits) 条结果")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(ink)
+            Spacer(minLength: 4)
             if aggregator.isSearching {
-                KinoIrisLoader()
-                    .scaleEffect(0.7)
-                    .tint(KinoTheme.Palette.amber)
-                Text("检索中 \(completed)/\(total)")
-                    .font(KinoTheme.Typography.metaMedium)
-                    .foregroundStyle(KinoTheme.Palette.amberBright)
+                ProgressView(value: Double(completed), total: Double(max(1, total)))
+                    .progressViewStyle(.linear)
+                    .tint(tint)
+                    .frame(maxWidth: 88)
+                Text("\(completed)/\(total)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(mutedInk)
             } else {
-                Text("共 \(hits) 条结果")
-                    .font(KinoTheme.Typography.metaMedium)
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
-            }
-
-            Spacer()
-
-            if !aggregator.isSearching {
                 Button {
                     KinoHaptics.shared.tap()
                     aggregator.search(keyword: aggregator.activeQuery, scope: scope)
                 } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(KinoTheme.Palette.amberBright)
+                    Label("重新搜索", systemImage: "arrow.clockwise")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(tint)
+                        .frame(minHeight: 36)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.58)
+        .frame(minHeight: 36)
+        .padding(.horizontal, 2)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(EditorialPalette.hairline(for: glassTheme)).frame(height: 0.6)
+        }
     }
-
-    // MARK: - Direct BV Code Shortcut
 
     private func directBvidBanner(bvid: String) -> some View {
         Button {
@@ -340,13 +349,13 @@ struct SearchView: View {
 
                 Text("直达 Bilibili · \(bvid)")
                     .font(KinoTheme.Typography.cardTitle)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    .foregroundStyle(ink)
 
                 Spacer()
 
                 Image(systemName: "chevron.right")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(KinoTheme.Palette.amberBright)
+                    .foregroundStyle(tint)
             }
             .padding(14)
             .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.72, highlighted: true)
@@ -364,7 +373,7 @@ struct SearchView: View {
 
                     switch group.kind {
                     case .vod:
-                        let cols = KinoLayoutMetrics.posterColumnCount(forWidth: contentWidth)
+                        let cols = contentWidth < 315 ? 2 : KinoLayoutMetrics.posterColumnCount(forWidth: contentWidth)
                         LazyVGrid(columns: KinoLayoutMetrics.gridColumns(count: cols, spacing: 11), spacing: 14) {
                             ForEach(group.items) { item in
                                 if case .vod(let vod) = item {
@@ -374,7 +383,7 @@ struct SearchView: View {
                         }
 
                     case .live:
-                        let cols = KinoLayoutMetrics.wideCardColumnCount(forWidth: contentWidth)
+                        let cols = contentWidth < 315 ? 1 : KinoLayoutMetrics.wideCardColumnCount(forWidth: contentWidth)
                         LazyVGrid(columns: KinoLayoutMetrics.gridColumns(count: cols, spacing: 12), spacing: 14) {
                             ForEach(group.items) { item in
                                 if case .live(let room) = item {
@@ -384,7 +393,7 @@ struct SearchView: View {
                         }
 
                     case .bilibiliVideo:
-                        let cols = KinoLayoutMetrics.wideCardColumnCount(forWidth: contentWidth)
+                        let cols = contentWidth < 315 ? 1 : KinoLayoutMetrics.wideCardColumnCount(forWidth: contentWidth)
                         LazyVGrid(columns: KinoLayoutMetrics.gridColumns(count: cols, spacing: 12), spacing: 14) {
                             ForEach(group.items) { item in
                                 if case .bilibiliVideo(let card) = item {
@@ -394,7 +403,7 @@ struct SearchView: View {
                         }
 
                     case .bilibiliBangumi:
-                        let cols = KinoLayoutMetrics.posterColumnCount(forWidth: contentWidth)
+                        let cols = contentWidth < 315 ? 2 : KinoLayoutMetrics.posterColumnCount(forWidth: contentWidth)
                         LazyVGrid(columns: KinoLayoutMetrics.gridColumns(count: cols, spacing: 11), spacing: 14) {
                             ForEach(group.items) { item in
                                 if case .bilibiliBangumi(let card) = item {
@@ -412,11 +421,14 @@ struct SearchView: View {
         HStack(spacing: 8) {
             Text(group.sourceName)
                 .font(KinoTheme.Typography.sectionTitle)
-                .foregroundStyle(KinoTheme.Palette.textPrimary)
+                .foregroundStyle(ink)
                 .lineLimit(1)
 
             KinoTelemetryBadge(group.kind.badgeTitle, tone: badgeTone(for: group.kind))
-            KinoTelemetryBadge("\(group.items.count) 条 · \(group.latencyMs)ms", tone: .neutral)
+            Text("\(group.items.count)")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(mutedInk)
+                .fixedSize()
 
             Spacer()
 
@@ -433,8 +445,10 @@ struct SearchView: View {
                 Image(systemName: "ellipsis.circle")
                     .font(.system(size: 16))
                     .foregroundStyle(KinoTheme.Palette.textTertiary)
-                    .padding(.leading, 4)
+                    .frame(width: 44, height: 44, alignment: .trailing)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel("管理此来源")
         }
     }
 
@@ -476,9 +490,10 @@ struct SearchView: View {
                 }
 
                 Text(vod.vodName)
-                    .font(KinoTheme.Typography.cardTitle)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    .lineLimit(1)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(ink)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(2, reservesSpace: true)
 
                 Text([vod.vodYear, vod.typeName, vod.siteName].compactMap { $0 }.filter { !$0.isEmpty }.prefix(2).joined(separator: " · "))
                     .font(KinoTheme.Typography.micro)
@@ -558,12 +573,12 @@ struct SearchView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(room.roomTitle)
                             .font(KinoTheme.Typography.cardTitle)
-                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                            .foregroundStyle(ink)
                             .lineLimit(1)
 
                         Text(room.userName)
                             .font(KinoTheme.Typography.meta)
-                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                            .foregroundStyle(mutedInk)
                             .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -613,7 +628,7 @@ struct SearchView: View {
 
                 Text(card.title)
                     .font(KinoTheme.Typography.cardTitle)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    .foregroundStyle(ink)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
 
@@ -627,7 +642,7 @@ struct SearchView: View {
                     }
                 }
                 .font(KinoTheme.Typography.micro)
-                .foregroundStyle(KinoTheme.Palette.textSecondary)
+                .foregroundStyle(mutedInk)
             }
             .padding(8)
             .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.66)
@@ -652,7 +667,7 @@ struct SearchView: View {
                     if let score = card.score, !score.isEmpty {
                         Text("\(score)分")
                             .font(KinoTheme.Typography.telemetry)
-                            .foregroundStyle(KinoTheme.Palette.amberBright)
+                            .foregroundStyle(tint)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2.5)
                             .background(Color.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -662,12 +677,12 @@ struct SearchView: View {
 
                 Text(card.title)
                     .font(KinoTheme.Typography.cardTitle)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    .foregroundStyle(ink)
                     .lineLimit(1)
 
                 Text(card.indexShow.isEmpty ? (card.badge ?? "番剧") : card.indexShow)
                     .font(KinoTheme.Typography.micro)
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+                    .foregroundStyle(mutedInk)
                     .lineLimit(1)
             }
         }
@@ -679,7 +694,7 @@ struct SearchView: View {
     private var recentSearchesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             KinoSectionHeader(
-                "最近搜索",
+                aggregator.recentQueries.isEmpty ? "搜索提示" : "最近搜索",
                 actionTitle: aggregator.recentQueries.isEmpty ? nil : "清空"
             ) {
                 KinoHaptics.shared.soft()
@@ -688,9 +703,14 @@ struct SearchView: View {
                 }
             }
 
-            if !aggregator.recentQueries.isEmpty {
+            if aggregator.recentQueries.isEmpty {
+                Text("输入片名查找可播放版本，也可以粘贴 B 站视频链接。")
+                    .font(.subheadline)
+                    .foregroundStyle(mutedInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
                 LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 118), spacing: 8)],
+                    columns: [GridItem(.adaptive(minimum: 138), spacing: 8)],
                     alignment: .leading,
                     spacing: 8
                 ) {
@@ -707,7 +727,7 @@ struct SearchView: View {
                                         .foregroundStyle(KinoTheme.Palette.textTertiary)
                                     Text(term)
                                         .font(KinoTheme.Typography.metaMedium)
-                                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                                        .foregroundStyle(ink)
                                         .lineLimit(1)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -744,14 +764,14 @@ struct SearchView: View {
                     .scaleEffect(1.05)
                 Text("正在搜索「\(aggregator.activeQuery)」…")
                     .font(KinoTheme.Typography.cardTitle)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    .foregroundStyle(ink)
             } else if aggregator.activeSourceCount(for: scope) == 0 {
                 Image(systemName: "line.3.horizontal.decrease.circle")
                     .font(.system(size: 26, weight: .light))
                     .foregroundStyle(KinoTheme.Palette.amber)
                 Text("当前未勾选任何搜索源")
                     .font(KinoTheme.Typography.cardTitle)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    .foregroundStyle(ink)
                 Button {
                     KinoHaptics.shared.tap()
                     exclusionSnapshotBeforeSheet = aggregator.excludedSourceIds
@@ -772,7 +792,11 @@ struct SearchView: View {
                     .foregroundStyle(KinoTheme.Palette.textTertiary)
                 Text("暂无匹配结果")
                     .font(KinoTheme.Typography.cardTitle)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    .foregroundStyle(ink)
+                Text(scope == .all ? "试试缩短片名，或检查已启用的搜索源。" : "试试切换到「全部」或换一个关键词。")
+                    .foregroundStyle(mutedInk)
+                    .font(.subheadline)
+                    .multilineTextAlignment(.center)
             }
         }
         .frame(maxWidth: .infinity)
@@ -788,10 +812,10 @@ struct SearchView: View {
                 KinoIrisLoader().tint(KinoTheme.Palette.amber)
                 Text("正在解析直播流…")
                     .font(KinoTheme.Typography.cardTitle)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    .foregroundStyle(ink)
                 Text(title)
                     .font(KinoTheme.Typography.meta)
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+                    .foregroundStyle(mutedInk)
                     .lineLimit(1)
             }
             .padding(22)
@@ -827,7 +851,7 @@ struct SearchView: View {
                         if let yr = item.year {
                             Text(String(yr))
                                 .font(KinoTheme.Typography.monoMeta(size: 10.5))
-                                .foregroundStyle(KinoTheme.Palette.textSecondary)
+                                .foregroundStyle(mutedInk)
                         }
                         Spacer()
                         Image(systemName: "chevron.right")
@@ -837,7 +861,7 @@ struct SearchView: View {
 
                     Text(item.title)
                         .font(KinoTheme.Typography.editorialTitle(size: 16.5, weight: .bold))
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        .foregroundStyle(ink)
                         .lineLimit(1)
 
                     let badges = DiscoverRatingValue.compact(from: item.ratings)
@@ -848,12 +872,12 @@ struct SearchView: View {
                     if !item.overview.isEmpty {
                         Text(item.overview)
                             .font(.system(size: 12))
-                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                            .foregroundStyle(mutedInk)
                             .lineLimit(2)
                     } else if !item.subtitle.isEmpty {
                         Text(item.subtitle)
                             .font(.system(size: 12))
-                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                            .foregroundStyle(mutedInk)
                             .lineLimit(2)
                     }
                 }

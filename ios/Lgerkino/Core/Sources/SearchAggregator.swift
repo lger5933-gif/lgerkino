@@ -388,7 +388,9 @@ public final class SearchAggregator: ObservableObject {
     }
 
     public func hitCount(for scope: GlobalSearchScope) -> Int {
-        groups(for: scope).reduce(0) { $0 + $1.items.count }
+        groups.reduce(into: 0) { count, group in
+            if scope == .all || group.scope == scope { count += group.items.count }
+        }
     }
 
     public var completedSourceCount: Int {

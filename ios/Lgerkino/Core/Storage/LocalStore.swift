@@ -5,7 +5,10 @@ import Foundation
 /// Manages VOD subscriptions, merged sites, watch history, favorites, per-show playback memory, and danmu settings.
 @MainActor
 public final class LocalStore: ObservableObject {
-    @Published public private(set) var document: CinemaStoreDocument
+    @Published public private(set) var document: CinemaStoreDocument {
+        didSet { sortedHistory = nil }
+    }
+    private var sortedHistory: [WatchHistoryItem]?
     @Published public var iCloudSyncConfig: ICloudSyncConfig {
         didSet { persistICloudSyncConfig() }
     }
@@ -92,7 +95,10 @@ public final class LocalStore: ObservableObject {
     }
 
     public var history: [WatchHistoryItem] {
-        document.history.sorted { $0.updatedAt > $1.updatedAt }
+        if let sortedHistory { return sortedHistory }
+        let ordered = document.history.sorted { $0.updatedAt > $1.updatedAt }
+        sortedHistory = ordered
+        return ordered
     }
 
     public var favorites: [FavoriteItem] {

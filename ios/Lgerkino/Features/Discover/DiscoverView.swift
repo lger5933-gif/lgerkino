@@ -33,7 +33,17 @@ struct DiscoverView: View {
     @State private var viewportSize: CGSize = CGSize(width: 393, height: 852)
     @State private var selectedHeroIndex: Int = 0
     @State private var heroAmbientPaint: KinoCoverPaint?
-    @State private var heroPresearchTask: Task<Void, Never>?
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var filterRequestID = UUID()
+    @State private var displayedFilter: DiscoverCatalogFilter?
+
+    private var focusedHero: DiscoverItem? {
+        guard scenePhase == .active, isTabActive, navPath.isEmpty, catalogFilter.isDefault,
+              !showingSearchSheet, !showingFilterSheet, !showingLayoutEditor, !showingTokenConfig,
+              container.activePlaybackRequest == nil else { return nil }
+        let candidates = heroCandidates
+        return candidates.indices.contains(selectedHeroIndex) ? candidates[selectedHeroIndex] : nil
+    }
     @Namespace private var channelPillNS
 
     @State private var selectedChannel: DiscoverChannelTab = .featured
@@ -77,12 +87,14 @@ struct DiscoverView: View {
     private var cardSurface: Color { EditorialPalette.cardSurface(for: glassTheme) }
     private var cardStroke: Color { EditorialPalette.hairline(for: glassTheme) }
 
-    private var issueDateLabel: String {
+    private static let issueDateFormatter: DateFormatter = {
         let fmt = DateFormatter()
         fmt.locale = Locale(identifier: "zh_CN")
         fmt.dateFormat = "M月d日 · EEEE"
-        return fmt.string(from: Date())
-    }
+        return fmt
+    }()
+
+    private var issueDateLabel: String { Self.issueDateFormatter.string(from: Date()) }
 
     private var visibleShelves: [DiscoverShelfKind] {
         let hasTMDB = !container.tmdbToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -320,44 +332,17 @@ struct DiscoverView: View {
                     showCatalogFilterMatrix = false
                 }
             }
-            .onChange(of: catalogFilter) { _ in
-                if selectedChannel.supportsCatalogFilter && !catalogFilter.isDefault {
-                    Task { await loadFilteredCatalog(reset: true) }
-                } else {
-                    filteredCatalogItems = []
-                }
+            .task(id: catalogFilter) {
+                guard displayedFilter != catalogFilter || filteredCatalogItems.isEmpty else { return }
+                filterRequestID = UUID()
+                filteredCatalogItems = []
+                isLoadingFilteredCatalog = false
+                guard selectedChannel.supportsCatalogFilter, !catalogFilter.isDefault else { return }
+                await loadFilteredCatalog(reset: true)
             }
-            .task(id: "\(selectedHeroIndex)-\(heroCandidates.first?.id ?? "")-\(isTabActive)") {
-                guard isTabActive, heroCandidates.indices.contains(selectedHeroIndex) else { return }
-                let focused = heroCandidates[selectedHeroIndex]
-                // 1. Update ambient top glow from focused hero artwork
-                if !focused.heroArtworkURL.isEmpty {
-                    if let paint = await KinoCoverPainter.shared.paint(for: focused.heroArtworkURL), !Task.isCancelled {
-                        heroAmbientPaint = paint
-                    }
-                }
-                // 2. Silent 0.6s-dwell background pre-search of top 4 VOD sources for instant detail playback
-                heroPresearchTask?.cancel()
-                heroPresearchTask = Task {
-                    try? await Task.sleep(nanoseconds: 600_000_000)
-                    guard !Task.isCancelled else { return }
-                    let sites = Array(container.store.mergedSites(includeHidden: false).prefix(8))
-                    guard !sites.isEmpty else { return }
-                    let excluded = Set(container.store.document.searchPrefs.excludedSiteIds)
-                        .union(container.searchAggregator.excludedSourceIds)
-                    _ = await container.vodSourceAggregator.discoverSourcesForTitle(
-                        title: focused.title,
-                        originalTitle: focused.originalTitle,
-                        year: focused.year,
-                        season: nil,
-                        allSites: sites,
-                        excludedSourceIds: excluded,
-                        totalBudgetSeconds: 3.2,
-                        perSiteTimeoutSeconds: 2.5,
-                        earlyStopMatchCount: 4,
-                        onUpdate: { _ in }
-                    )
-                }
+            .task(id: focusedHero?.id) {
+                guard let focused = focusedHero else { return }
+                await prepareHero(focused)
             }
             .task(id: "\(container.tmdbToken)|\(container.tmdbCustomBaseURL)|\(container.tmdbCustomImageBaseURL)") {
                 await discover.loadAll(
@@ -370,9 +355,7 @@ struct DiscoverView: View {
                 )
             }
             .onChange(of: isTabActive) { active in
-                if !active {
-                    heroPresearchTask?.cancel()
-                } else if discover.shelfItems.isEmpty && !discover.isLoading {
+                if active && discover.shelfItems.isEmpty && !discover.isLoading {
                     Task { @MainActor in
                         await discover.loadAll(
                             tmdbToken: container.tmdbToken,
@@ -390,21 +373,51 @@ struct DiscoverView: View {
 
     // MARK: - Editorial Masthead + Symmetrical 5-Channel Rail (Non-Sticky, Zero Duplicates, Zero Hairline)
 
+    private func prepareHero(_ item: DiscoverItem) async {
+        // A quick swipe should not trigger a network search for every poster.
+        try? await Task.sleep(nanoseconds: 160_000_000)
+        guard !Task.isCancelled else { return }
+        if !item.heroArtworkURL.isEmpty,
+           let paint = await KinoCoverPainter.shared.paint(for: item.heroArtworkURL), !Task.isCancelled {
+            heroAmbientPaint = paint
+        }
+        guard !Task.isCancelled, !ProcessInfo.processInfo.isLowPowerModeEnabled,
+              ProcessInfo.processInfo.thermalState == .nominal else { return }
+        try? await Task.sleep(nanoseconds: 650_000_000)
+        guard !Task.isCancelled, focusedHero?.id == item.id else { return }
+        let sites = container.store.mergedSites(includeHidden: false)
+        // Larger libraries use a different search pool. Avoid warming an unusable partial cache.
+        guard !sites.isEmpty, sites.count <= 8 else { return }
+        let excluded = Set(container.store.document.searchPrefs.excludedSiteIds)
+            .union(container.searchAggregator.excludedSourceIds)
+        _ = await container.vodSourceAggregator.discoverSourcesForTitle(
+            title: item.title, originalTitle: item.originalTitle, year: item.year,
+            season: item.mediaType == .movie ? nil : (SeasonTitles.parse(item.title).season ?? 1),
+            allSites: sites, excludedSourceIds: excluded, totalBudgetSeconds: 3.2,
+            perSiteTimeoutSeconds: 2.5, earlyStopMatchCount: 8, onUpdate: { _ in }
+        )
+    }
+
     private func editorialMasthead(hPad: CGFloat) -> some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(issueDateLabel)
-                    .font(EditorialTypography.monoMeta(size: 10.5, weight: .semibold))
-                    .foregroundStyle(secondaryInk)
+        HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text("发现")
                     .font(EditorialTypography.serifTitle(size: profile.headerTitleSize, weight: .bold))
                     .foregroundStyle(primaryInk)
                     .tracking(0.4)
+                    .fixedSize()
+                if viewportWidth >= 370 {
+                    Text(issueDateLabel)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(secondaryInk)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
             }
 
-            Spacer()
+            Spacer(minLength: 0)
 
-            HStack(spacing: 8) {
+            HStack(spacing: 4) {
                 if selectedChannel.supportsCatalogFilter {
                     editorialIconButton(
                         systemName: "slider.horizontal.3",
@@ -454,8 +467,9 @@ struct DiscoverView: View {
                     Text(channel.title)
                         .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
                         .foregroundStyle(isSelected ? activeInk : secondaryInk)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .frame(maxWidth: .infinity, minHeight: 38)
                         .background {
                             if isSelected {
                                 Capsule(style: .continuous)
@@ -565,8 +579,13 @@ struct DiscoverView: View {
 
     private func loadFilteredCatalog(reset: Bool) async {
         guard !isLoadingFilteredCatalog else { return }
+        let token = filterRequestID
+        let filter = catalogFilter
+        let channel = selectedChannel
         isLoadingFilteredCatalog = true
-        defer { isLoadingFilteredCatalog = false }
+        defer { if token == filterRequestID { isLoadingFilteredCatalog = false } }
+        if reset { try? await Task.sleep(nanoseconds: 220_000_000) }
+        guard !Task.isCancelled, token == filterRequestID, channel == selectedChannel, filter == catalogFilter else { return }
         let targetPage = reset ? 1 : filteredCatalogPage
         let media = selectedChannel.filterMediaType ?? .movie
         let fetched = await discover.exploreCatalog(
@@ -577,7 +596,9 @@ struct DiscoverView: View {
             baseURL: container.tmdbCustomBaseURL,
             imageBaseURL: container.tmdbCustomImageBaseURL
         )
+        guard !Task.isCancelled, token == filterRequestID, channel == selectedChannel, filter == catalogFilter else { return }
         if reset {
+            displayedFilter = filter
             filteredCatalogItems = fetched
             hasMoreFilteredCatalog = fetched.count >= 10
             filteredCatalogPage = 2
@@ -607,7 +628,7 @@ struct DiscoverView: View {
                 Image(systemName: systemName)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(primaryInk)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 38, height: 38)
                     .background(cardSurface, in: Circle())
                     .overlay {
                         Circle()
@@ -624,6 +645,8 @@ struct DiscoverView: View {
                         .offset(x: -1, y: 1)
                 }
             }
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
         .accessibilityLabel(accessibilityLabel)
@@ -699,18 +722,19 @@ struct DiscoverView: View {
 
     private func prefetchUpcomingShelves(after index: Int, in shelves: [(DiscoverShelfKind, [DiscoverItem])]) {
         #if canImport(UIKit)
-        // Prefetch ~1.5 screens ahead (next 2 shelves) with bounded ImageIO background downsampling.
-        for offset in 1...2 {
+        guard isTabActive, scenePhase == .active, navPath.isEmpty, container.activePlaybackRequest == nil,
+              !ProcessInfo.processInfo.isLowPowerModeEnabled, ProcessInfo.processInfo.thermalState == .nominal else { return }
+        for offset in 1...(isRegularLayout ? 2 : 1) {
             let nextIdx = index + offset
             guard shelves.indices.contains(nextIdx) else { continue }
             let (shelf, items) = shelves[nextIdx]
             let urls: [String]
             let pixelSize: Int
             if shelf == .todayAnime || shelf.cardStyle == .wideBackdrop {
-                urls = items.prefix(8).map(\.heroArtworkURL)
+                urls = items.prefix(isRegularLayout ? 8 : 4).map(\.heroArtworkURL)
                 pixelSize = 520
             } else {
-                urls = items.prefix(8).map(\.posterURL)
+                urls = items.prefix(isRegularLayout ? 8 : 4).map(\.posterURL)
                 pixelSize = 440
             }
             KinoImageCache.shared.prefetch(urls: urls, maxPixelSize: pixelSize)
