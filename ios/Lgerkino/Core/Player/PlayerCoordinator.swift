@@ -2886,7 +2886,7 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
         videoHeartbeat.overlayOwnsFrames = presenting
         // Only shift FFmpeg clock lead when frame interpolation is actively enabled.
         // Pure cinema enhancement processes each frame in-place with zero A/V sync offset.
-        options.interpolationLead = (presenting && videoEnhancer.isInterpolationModeActive) ? 0.25 : 0
+        options.interpolationLead = (presenting && videoEnhancer.isInterpolationModeActive) ? 0.14 : 0
         return presenting
         #else
         return false

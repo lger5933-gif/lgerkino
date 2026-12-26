@@ -1396,6 +1396,11 @@ struct PlayerHUDView: View {
 
             KinoSectionHeader("画质")
             VStack(spacing: 12) {
+                Toggle("智能补帧", isOn: $container.smartFrameInterpolation60FPS)
+                    .font(KinoTheme.Typography.cardTitle)
+                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+                    .tint(KinoTheme.Palette.amber)
+                Divider().overlay(KinoTheme.Palette.hairlineSubtle)
                 Toggle("影院画质增强", isOn: $container.nativeQualityEnhancement)
                     .font(KinoTheme.Typography.cardTitle)
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
@@ -1425,6 +1430,10 @@ struct PlayerHUDView: View {
             }
             .padding(13)
             .kinoGlassCard(cornerRadius: 12, tintOpacity: 0.72)
+
+            if container.videoEnhancementConfig.anyFrameProcessingEnabled {
+                EnhancementReadout(controller: coordinator.videoEnhancer)
+            }
 
             KinoSectionHeader("内核")
             HStack(spacing: 8) {
@@ -1903,5 +1912,26 @@ struct KinoSymbolReplaceTransition: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+private struct EnhancementReadout: View {
+    @ObservedObject var controller: VideoEnhancementController
+
+    var body: some View {
+        let status = controller.status
+        VStack(alignment: .leading, spacing: 5) {
+            Text(controller.displaySummary)
+                .foregroundStyle(KinoTheme.Palette.textPrimary)
+            if status.isSmoothing && controller.isPresenting && status.outputFPS > 0 {
+                Text(String(format: "片源 %.1f → 送显 %.1f fps · 迟到 %d 帧/秒",
+                            status.sourceFPS, status.outputFPS, status.lateFramesPerSec))
+                    .monospacedDigit()
+                    .foregroundStyle(KinoTheme.Palette.amberBright)
+            }
+        }
+        .font(KinoTheme.Typography.metaMedium)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }

@@ -748,9 +748,9 @@ struct MoreHubView: View {
             VStack(spacing: 0) {
                 toggleRow(icon: "waveform.path.ecg", title: "120Hz ProMotion 高刷", isOn: $container.proMotion120HzEnabled)
                 rowDivider
-                toggleRow(icon: "sparkles.tv", title: "智能补帧（30/60fps 自适应）", isOn: $container.smartFrameInterpolation60FPS)
+                toggleRow(icon: "sparkles.tv", title: "智能补帧（最高 60 fps）", isOn: $container.smartFrameInterpolation60FPS)
                 rowDivider
-                toggleRow(icon: "wand.and.stars", title: "原生画质增强 (超分/锐化)", isOn: $container.nativeQualityEnhancement)
+                toggleRow(icon: "wand.and.stars", title: "影院画质增强（锐化与色彩）", isOn: $container.nativeQualityEnhancement)
                 rowDivider
                 HStack(spacing: 12) {
                     settingsIcon("sun.max")
@@ -785,7 +785,7 @@ struct MoreHubView: View {
             }
             .passportCard()
 
-            Text("轻量补帧：24fps 补到 30fps（约等于 1.25 倍速的流畅度），只合成一半的帧，更省电不发热。需 iOS 26 及以上的受支持设备，建议同时关闭 SDR 转 HDR。")
+            Text("智能补帧优先使用系统神经引擎，其他支持的设备使用 Metal 运动补偿。实际帧率取决于片源与负载。低电量模式暂停补帧，原生 HDR 保留原画。")
                 .font(.system(size: 11.5))
                 .foregroundStyle(PassportPalette.inkFaint)
                 .padding(.horizontal, 4)

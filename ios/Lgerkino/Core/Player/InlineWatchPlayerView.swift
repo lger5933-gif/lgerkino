@@ -208,6 +208,8 @@ private struct InlineAVPlayerSurface: UIViewRepresentable {
 /// - Center: 3 circular Liquid Glass transport buttons `[↺10] [▶/⏸] [↻10]`
 /// - Bottom: time pill + scrub bar + speed pill + `⤢` seamless fullscreen button
 struct InlineWatchPlayerView: View {
+    @EnvironmentObject private var container: AppContainer
+    @StateObject private var enhancer = VideoEnhancementController()
     @ObservedObject var session: InlineWatchSession
     @ObservedObject var subtitleManager: ExternalSubtitleManager = .shared
     @Environment(\.kinoAccentPalette) private var accentPalette
@@ -238,6 +240,15 @@ struct InlineWatchPlayerView: View {
             if let player = session.player {
                 #if canImport(UIKit)
                 InlineAVPlayerSurface(player: player)
+                VideoEnhancementSurfaceView(controller: enhancer, aspectMode: .fit)
+                    .allowsHitTesting(false)
+                    .onAppear {
+                        enhancer.updateConfig(container.videoEnhancementConfig)
+                        enhancer.attach(player: player)
+                    }
+                    .onChange(of: player) { enhancer.attach(player: $0) }
+                    .onChange(of: container.videoEnhancementConfig) { enhancer.updateConfig($0) }
+                    .onDisappear { enhancer.detach() }
                 #endif
             } else {
                 KinoPosterImage(
