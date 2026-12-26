@@ -11,8 +11,9 @@ enum PlaybackSelection {
     private static let extras = ["预告", "花絮", "特辑", "特别篇", "彩蛋", "番外", "trailer", "preview"]
 
     static func number(_ name: String) -> Int? {
-        guard !extras.contains(where: { name.lowercased().contains($0) }),
-              let match = numbered?.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)),
+        let lower = name.lowercased()
+        guard !extras.contains(where: { lower.contains($0) }),
+              let match = numbered?.firstMatch(in: name, range: NSRange(location: 0, length: name.utf16.count)),
               let range = Range(match.range(at: 1), in: name) else { return nil }
         return Int(name[range])
     }

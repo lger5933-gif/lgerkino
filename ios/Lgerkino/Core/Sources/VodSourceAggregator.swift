@@ -267,11 +267,8 @@ public final class VodSourceAggregator: ObservableObject {
 
     // MARK: - Cross-Source Discovery for VodDetailView
 
-    public func cachedMatches(for title: String) -> [VodItem]? {
-        let key = Self.normalizeTitle(title)
-        guard !key.isEmpty, let entry = matchCache[key], entry.expiresAt > Date() else {
-            return nil
-        }
+    private func cachedMatches(key: String) -> [VodItem]? {
+        guard let entry = matchCache[key], entry.expiresAt > Date() else { return nil }
         return entry.items
     }
 
@@ -289,7 +286,11 @@ public final class VodSourceAggregator: ObservableObject {
         earlyStopMatchCount: Int = 6,
         onUpdate: @escaping @MainActor ([VodItem]) -> Void
     ) async -> [VodItem] {
-        let normKey = Self.normalizeTitle(item.vodName)
+        let available = allSites.filter { site in
+            !site.hidden && !excludedSourceIds.contains(site.id) && !excludedSourceIds.contains("vod::\(site.id)")
+        }
+        let allowed = Set(available.map { $0.id })
+        let normKey = "detail:\(item.id)|\(item.vodName)|\(item.vodYear ?? "")|\(available.hashValue)"
         let keyword = Self.cleanSearchKeyword(from: item.vodName)
 
         var bySiteId: [String: VodItem] = [item.siteId: item]
@@ -302,11 +303,11 @@ public final class VodSourceAggregator: ObservableObject {
             }
         }
 
-        for alt in initialAlternatives {
+        for alt in initialAlternatives where allowed.contains(alt.siteId) {
             appendIfNew(alt)
         }
 
-        if !forceRefresh, let cached = cachedMatches(for: item.vodName) {
+        if !forceRefresh, let cached = cachedMatches(key: normKey) {
             for c in cached {
                 appendIfNew(c)
             }
@@ -322,7 +323,7 @@ public final class VodSourceAggregator: ObservableObject {
         }
 
         let searchableSites = Self.prioritizedSearchableSites(
-            from: allSites,
+            from: available,
             excludedSourceIds: excludedSourceIds,
             excludingSiteIds: Set(bySiteId.keys),
             limit: max(1, maxSites)
@@ -463,6 +464,8 @@ public final class VodSourceAggregator: ObservableObject {
                 try await client.search(site: site, keyword: keyword, page: 1)
             }
             let scored = hits.compactMap { cand -> (VodItem, Int)? in
+                let season = SeasonTitles.parse(targetTitle).season ?? 1
+                guard (SeasonTitles.parse(cand.vodName).season ?? 1) == season else { return nil }
                 let sc = Self.matchScore(candidate: cand, targetTitle: targetTitle, targetYear: targetYear)
                 return sc >= 65 ? (cand, sc) : nil
             }
@@ -503,7 +506,7 @@ public final class VodSourceAggregator: ObservableObject {
             limit: 20
         )
         guard !searchableSites.isEmpty, !Task.isCancelled else { return [] }
-        let configuration = searchableSites.map { $0.id + ":" + $0.api }.joined(separator: "|")
+        let configuration = searchableSites.hashValue
         let normKey = "discover:\(title)|\(originalTitle ?? "")|\(year ?? 0)|\(season ?? 0)|\(configuration)"
         if let cached = matchCache[normKey], cached.expiresAt > Date() {
             onUpdate(cached.items)

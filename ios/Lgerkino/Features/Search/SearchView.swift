@@ -22,6 +22,7 @@ struct SearchView: View {
     @State private var navPath: [SearchRoute] = []
     @State private var viewportWidth: CGFloat = 393
     @State private var query: String = ""
+    @State private var appliedSearchID: UUID?
     @State private var scope: GlobalSearchScope = .all
     @State private var encyclopediaMatch: DiscoverItem?
     @State private var encyclopediaTask: Task<Void, Never>?
@@ -126,7 +127,8 @@ struct SearchView: View {
             Text(liveLaunchError ?? "")
         }
         .task(id: aggregator.requestID) {
-            guard !aggregator.activeQuery.isEmpty else { return }
+            guard !aggregator.activeQuery.isEmpty, aggregator.requestID != appliedSearchID else { return }
+            appliedSearchID = aggregator.requestID
             navPath.removeAll()
             query = aggregator.activeQuery
             scope = aggregator.requestedScope

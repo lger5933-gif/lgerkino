@@ -1188,6 +1188,8 @@ struct BilibiliDetailView: View {
                 pendingResume = nil
                 if case .video(_, let card) = target, let card, card.cid > 0, activePart?.cid != card.cid {
                     showToast("未找到上次观看的分集，请手动选择")
+                } else if case .bangumi(_, let epId, _, _) = target, let epId, activePart?.epId != epId {
+                    showToast("未找到上次观看的剧集，请手动选择")
                 } else {
                     await launchPlayback(partIndex: selectedPartIndex, startPosition: position)
                     guard !Task.isCancelled else { return }

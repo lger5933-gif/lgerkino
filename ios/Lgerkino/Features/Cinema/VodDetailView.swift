@@ -909,9 +909,11 @@ struct VodDetailView: View {
                 KinoIrisLoader()
                     .tint(KinoTheme.Palette.amber)
                     .scaleEffect(1.1)
-                Text("正在解析...")
+                Text("正在准备播放…")
                     .font(KinoTheme.Typography.cardTitle)
                     .foregroundStyle(KinoTheme.Palette.textPrimary)
+                Button("取消") { cancelResolution() }
+                    .buttonStyle(.bordered)
             }
             .padding(.horizontal, 26)
             .padding(.vertical, 20)
@@ -930,14 +932,14 @@ struct VodDetailView: View {
 
     private func discoverAlternativeSources(forceRefresh: Bool) async {
         let allSites = container.store.mergedSites(includeHidden: false)
-        guard allSites.count > 1 else { return }
+        guard !allSites.isEmpty else { return }
         isDiscoveringSources = true
         defer { isDiscoveringSources = false }
         let results = await container.vodSourceAggregator.discoverSources(
             for: item,
             initialAlternatives: initialAlternatives,
             allSites: allSites,
-            excludedSourceIds: container.searchAggregator.excludedSourceIds,
+            excludedSourceIds: container.searchAggregator.excludedSourceIds.union(container.store.document.searchPrefs.excludedSiteIds),
             forceRefresh: forceRefresh,
             maxSites: 10,
             perSiteTimeoutSeconds: 3.5,

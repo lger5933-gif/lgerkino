@@ -289,7 +289,7 @@ public enum WatchNowAggregator {
             if card.progressSeconds == -1 || PlaybackSelection.finished(pos, dur) { continue }
             entries.append(
                 WatchNowEntry(
-                    id: "bili:\(card.bvid)",
+                    id: "bili:\(card.id)",
                     kind: .bilibili,
                     title: card.title,
                     episodeLabel: card.authorName.isEmpty ? "Bilibili" : card.authorName,
@@ -339,7 +339,7 @@ struct WatchNowView: View {
 
         var hidesRootDock: Bool {
             switch self {
-            case .vodDetail, .biliDetail, .discoverDetail, .biliSearch:
+            case .vodDetail, .biliDetail, .resumeBili, .discoverDetail, .biliSearch:
                 return true
             case .cinema, .bilibili, .offlineDownloads, .cloudFiles:
                 return false
@@ -352,6 +352,7 @@ struct WatchNowView: View {
     @State private var selectedHeroIndex: Int = 0
     @State private var heroScrollBox = KinoHeroScrollBox()
     @State private var pullTracker = EditorialPullRefreshTracker(threshold: 68)
+    @Environment(\.kinoIsTabActive) private var isTabActive
     @State private var biliRecentHistory: [BiliVideoCard] = []
     @State private var showingConfigCenter: Bool = false
     @StateObject private var embeddedBiliSearchSession = BilibiliSearchSession()
@@ -526,14 +527,9 @@ struct WatchNowView: View {
             .onChange(of: navPath) { newPath in
                 container.setTabNavigationDepth(newPath.filter(\.hidesRootDock).count, for: .watchNow)
             }
-            .task(id: bili.isAuthenticated) {
-                if bili.isAuthenticated {
-                    if let res = try? await bili.fetchCloudHistory() {
-                        biliRecentHistory = Array(res.items.prefix(6))
-                    }
-                } else {
-                    biliRecentHistory = []
-                }
+            .task(id: "\(bili.isAuthenticated)-\(isTabActive)-\(container.activePlaybackRequest == nil)-\(navPath.isEmpty)") {
+                guard isTabActive, container.activePlaybackRequest == nil, navPath.isEmpty else { return }
+                await refreshWatchNow()
             }
         }
     }
@@ -543,7 +539,7 @@ struct WatchNowView: View {
             biliRecentHistory = []
             return
         }
-        if let res = try? await bili.fetchCloudHistory() {
+        if let res = try? await bili.fetchCloudHistory(), !Task.isCancelled, bili.isAuthenticated {
             biliRecentHistory = Array(res.items.prefix(6))
         }
     }
@@ -1496,7 +1492,10 @@ struct WatchNowView: View {
             }
         case .bilibili:
             if let card = entry.biliCard {
-                navPath.append(.resumeBili(.video(bvid: card.bvid, initialCard: card), entry.position))
+                let target: BiliDetailTarget = card.isBangumi
+                    ? .bangumi(seasonId: card.seasonId, epId: card.epId, title: card.title, cover: card.cover)
+                    : .video(bvid: card.bvid, initialCard: card)
+                navPath.append(.resumeBili(target, entry.position))
             }
         case .live:
             container.selectTab(.live)

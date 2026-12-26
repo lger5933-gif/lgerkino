@@ -224,6 +224,12 @@ struct DiscoverDetailView: View {
         .onChange(of: container.activePlaybackRequest != nil) { _ in syncActivity() }
         .onChange(of: scenePhase) { _ in syncActivity() }
         .onChange(of: tabActive) { _ in syncActivity() }
+        .onChange(of: container.searchAggregator.excludedSourceIds) { _ in
+            matchedVodSources = []
+            hasCompletedSourceDiscovery = false
+            stopSourceDiscovery()
+            syncActivity()
+        }
         .onAppear { syncActivity() }
         .onDisappear {
             gyroMotion.stop()
@@ -926,8 +932,8 @@ struct DiscoverDetailView: View {
     }
 
     private func selectEpisode(_ number: Int) {
+        if selectedEpisodeNumber != number { KinoHaptics.shared.tap() }
         selectedEpisodeNumber = number
-        KinoHaptics.shared.tap()
         if !rankingSources, let vod = matchedVodSources.first {
             pendingEpisode = nil
             stopSourceDiscovery()

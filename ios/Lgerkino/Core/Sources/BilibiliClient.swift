@@ -1134,7 +1134,7 @@ public final class BilibiliClient: ObservableObject {
                 authorFace: Self.normalizeURL(Self.string(item["author_face"])),
                 pubDate: Self.double(item["view_at"]),
                 badge: badge.isEmpty ? nil : badge,
-                progressSeconds: prog > 0 ? prog : nil,
+                progressSeconds: prog != 0 ? prog : nil,
                 isBangumi: isPgc,
                 seasonId: isPgc ? oid : nil,
                 epId: epid > 0 ? epid : nil

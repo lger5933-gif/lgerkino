@@ -134,7 +134,7 @@ final class Phase10LiquidGlassAndPainterTests: XCTestCase {
             routeIndex: 0,
             episodeName: "正片",
             episodeIndex: 0,
-            position: 5900,
+            position: 5700,
             duration: 6000,
             updatedAt: 1_700_000_500_000
         )
@@ -157,7 +157,7 @@ final class Phase10LiquidGlassAndPainterTests: XCTestCase {
             limit: 5
         )
 
-        XCTAssertEqual(merged.count, 2, "Finished item (>=96%) should be excluded from Up Next")
+        XCTAssertEqual(merged.count, 2, "Finished item (>=95%) should be excluded from Up Next")
         XCTAssertEqual(merged[0].kind, .bilibili)
         XCTAssertEqual(merged[0].title, "野钓大物实录")
         XCTAssertEqual(merged[1].kind, .vod)
