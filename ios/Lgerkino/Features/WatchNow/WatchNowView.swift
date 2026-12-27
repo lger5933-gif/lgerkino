@@ -669,7 +669,7 @@ struct WatchNowView: View {
                 KinoPosterImage(
                     urlString: landscape ? item.posterURL : KinoHeroArtwork.highResPoster(item.posterURL),
                     cornerRadius: radius, placeholderIcon: icon,
-                    maxPixelSize: width > 155 ? 780 : 480, showBorder: false
+                    maxPixelSize: width > 155 ? 780 : 480, showBorder: false, fallbackTitle: item.title
                 )
             }
         }
@@ -685,8 +685,10 @@ struct WatchNowView: View {
                     .frame(width: geo.size.width * CGFloat(entry.progressFraction))
             }
         }
-        .frame(height: 3)
-        .accessibilityHidden(true)
+        .frame(height: 4)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("观看进度")
+        .accessibilityValue(entry.progressPercentText)
     }
 
     private func leadStory(_ item: WatchNowEntry) -> some View {
@@ -699,20 +701,30 @@ struct WatchNowView: View {
         } label: {
             HStack(spacing: isRegularLayout ? 26 : 16) {
                 artwork(item, width: posterWidth)
+                    .shadow(color: Color.black.opacity(glassTheme == .daylight ? 0.14 : 0.32), radius: 10, y: 6)
                 VStack(alignment: .leading, spacing: isRegularLayout ? 15 : 9) {
-                    Text("上次观看")
-                        .font(.system(size: 12, weight: .semibold))
-                        .tracking(1.5)
-                        .foregroundStyle(accentColor)
+                    HStack(spacing: 6) {
+                        Text("上次观看")
+                            .tracking(0.8)
+                        Spacer(minLength: 0)
+                        if item.duration > 0 {
+                            Text(item.progressPercentText).monospacedDigit()
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(accentColor)
                     Text(clean.title)
                         .font(EditorialTypography.serifTitle(size: isRegularLayout ? 31 : 22, weight: .bold))
                         .foregroundStyle(primaryInk)
                         .lineLimit(2)
                         .minimumScaleFactor(0.84)
-                    Text([clean.episodeBadge, source].compactMap { $0 }.joined(separator: "  ·  "))
-                        .font(.subheadline)
-                        .foregroundStyle(secondaryInk)
-                        .lineLimit(1)
+                    let facts = [clean.episodeBadge, source].compactMap { $0 }.filter { !$0.isEmpty }
+                    if !facts.isEmpty {
+                        Text(facts.joined(separator: " · "))
+                            .font(.subheadline)
+                            .foregroundStyle(secondaryInk)
+                            .lineLimit(1)
+                    }
                     if item.duration > 0 { progress(item).padding(.top, 4) }
                     HStack(spacing: 8) {
                         Image(systemName: "play.circle.fill")
@@ -757,8 +769,8 @@ struct WatchNowView: View {
         return Button { openWatchNowEntry(item) } label: {
             VStack(alignment: .leading, spacing: 7) {
                 artwork(item, width: width)
-                if item.duration > 0 { progress(item) }
-                Text(clean.title).font(.subheadline.weight(.medium)).foregroundStyle(primaryInk).lineLimit(1)
+                progress(item).opacity(item.duration > 0 ? 1 : 0)
+                KinoPosterTitle(title: clean.title, ink: primaryInk)
                 Text([clean.episodeBadge, item.resumeTimeText].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption).monospacedDigit().foregroundStyle(secondaryInk).lineLimit(1)
             }
@@ -792,9 +804,8 @@ struct WatchNowView: View {
                         Button { openWatchNowEntry(video) } label: {
                             VStack(alignment: .leading, spacing: 7) {
                                 artwork(video, width: width, landscape: true)
-                                if video.duration > 0 { progress(video) }
-                                Text(video.title).font(.subheadline.weight(.medium))
-                                    .foregroundStyle(primaryInk).lineLimit(2)
+                                progress(video).opacity(video.duration > 0 ? 1 : 0)
+                                KinoPosterTitle(title: video.title, ink: primaryInk)
                                 Text(video.episodeLabel + "  ·  " + video.resumeTimeText)
                                     .font(.caption).monospacedDigit().foregroundStyle(secondaryInk).lineLimit(1)
                             }

@@ -16,6 +16,7 @@ public struct KinoClearLogo: View {
 
     #if canImport(UIKit)
     @State private var image: UIImage?
+    @State private var loadedURL: String?
     #endif
 
     public init(
@@ -37,7 +38,7 @@ public struct KinoClearLogo: View {
     public var body: some View {
         Group {
             #if canImport(UIKit)
-            if let image {
+            if loadedURL == urlString, let image {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
@@ -58,7 +59,10 @@ public struct KinoClearLogo: View {
                 image = nil
                 return
             }
-            image = await KinoImageCache.shared.loadImage(from: urlString, maxPixelSize: 720)
+            let result = await KinoImageCache.shared.loadImage(from: urlString, maxPixelSize: 720)
+            guard !Task.isCancelled else { return }
+            loadedURL = urlString
+            image = result
         }
         #endif
     }
@@ -69,6 +73,7 @@ public struct KinoClearLogo: View {
             .foregroundStyle(ink)
             .multilineTextAlignment(.center)
             .lineLimit(2)
+            .minimumScaleFactor(0.76)
             .shadow(color: .black.opacity(0.42), radius: 6, y: 2)
     }
 }

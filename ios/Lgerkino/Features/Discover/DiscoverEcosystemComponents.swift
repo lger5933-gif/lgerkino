@@ -410,10 +410,7 @@ struct DiscoverTabletHeroBannerStage: View {
     var body: some View {
         if items.indices.contains(safeIndex) {
             let current = items[safeIndex]
-            let upNextIndices = (1...3).compactMap { offset -> Int? in
-                guard items.count > 1 else { return nil }
-                return (safeIndex + offset) % items.count
-            }
+            let upNextIndices = DiscoverHeroPresentation.nextIndices(after: safeIndex, count: items.count)
             let totalH = max(340, profile.heroHeight)
             let watched = isWatchlisted(current)
 
@@ -421,13 +418,16 @@ struct DiscoverTabletHeroBannerStage: View {
                 // Main 21:9 cinematic stage
                 ZStack(alignment: .bottomLeading) {
                     KinoPosterImage(
-                        urlString: current.heroArtworkURL,
-                        cornerRadius: 22,
+                        urlString: DiscoverHeroPresentation.artwork(current, wide: true),
+                        cornerRadius: 0,
                         placeholderIcon: "film",
                         maxPixelSize: 1024,
                         showBorder: false,
                         fallbackTitle: current.title
                     )
+                    .modifier(KinoPosterDrift(active: true))
+                    .id(current.id)
+                    .transition(.opacity)
                     .frame(maxWidth: .infinity, minHeight: totalH, maxHeight: totalH)
                     .clipped()
 
@@ -481,7 +481,7 @@ struct DiscoverTabletHeroBannerStage: View {
                                 KinoHaptics.shared.tap()
                                 onSelect(current)
                             } label: {
-                                Label("立即观看", systemImage: "play.fill")
+                                Label("查看详情", systemImage: "info.circle.fill")
                                     .font(.system(size: 14, weight: .semibold))
                                     .foregroundStyle(Color(hex: 0xFAF8F4))
                                     .padding(.horizontal, 20)
@@ -509,7 +509,10 @@ struct DiscoverTabletHeroBannerStage: View {
                         .padding(.top, 4)
                     }
                     .padding(26)
+                    .id(current.id)
+                    .transition(.opacity)
                 }
+                .frame(height: totalH)
                 .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -521,11 +524,11 @@ struct DiscoverTabletHeroBannerStage: View {
                     onSelect(current)
                 }
 
-                // Right vertical "接下来" 3-item switcher rail
+                // Keep short queues top-aligned with the same row height as a full rail.
                 if !upNextIndices.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("接下来")
-                            .font(EditorialTypography.monoMeta(size: 11, weight: .semibold))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(EditorialPalette.secondaryInk(for: glassTheme))
                             .padding(.leading, 4)
 
@@ -533,7 +536,7 @@ struct DiscoverTabletHeroBannerStage: View {
                             let nextItem = items[idx]
                             Button {
                                 KinoHaptics.shared.selection()
-                                withAnimation(KinoTheme.Motion.hero) {
+                                withAnimation(.easeInOut(duration: 0.32)) {
                                     selectedIndex = idx
                                 }
                             } label: {
@@ -560,7 +563,7 @@ struct DiscoverTabletHeroBannerStage: View {
                                     Spacer(minLength: 0)
                                 }
                                 .padding(8)
-                                .frame(maxHeight: .infinity)
+                                .frame(height: (totalH - 40) / 3)
                                 .background(EditorialPalette.cardSurface(for: glassTheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                                 .overlay {
                                     RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -570,7 +573,7 @@ struct DiscoverTabletHeroBannerStage: View {
                             .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
                         }
                     }
-                    .frame(width: 230, height: totalH)
+                    .frame(width: 230, height: totalH, alignment: .top)
                 }
             }
             .padding(.horizontal, profile.horizontalPadding)

@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -328,76 +329,136 @@ public struct KinoMarqueeText: View {
     }
 
     public var body: some View {
-        ZStack(alignment: alignment) {
-            Color.clear
-                .frame(height: 1)
-                .background(
-                    GeometryReader { geo in
-                        Color.clear
-                            .onAppear { containerWidth = geo.size.width }
-                            .onChange(of: geo.size.width) { containerWidth = $0 }
+        Text(text)
+            .font(font)
+            .lineLimit(1)
+            .foregroundStyle(needsScroll ? Color.clear : color)
+            .frame(maxWidth: .infinity, alignment: alignment)
+            .overlay(alignment: .leading) {
+                if needsScroll {
+                    HStack(spacing: 42) {
+                        Text(text)
+                        Text(text)
                     }
-                )
-
-            if needsScroll {
-                HStack(spacing: 42) {
-                    Text(text).font(font).foregroundStyle(color).fixedSize()
-                    Text(text).font(font).foregroundStyle(color).fixedSize()
-                }
-                .offset(x: offsetX)
-                .mask(
-                    LinearGradient(
-                        stops: [
-                            .init(color: .clear, location: 0.0),
-                            .init(color: .black, location: 0.04),
-                            .init(color: .black, location: 0.92),
-                            .init(color: .clear, location: 1.0)
-                        ],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                )
-            } else {
-                Text(text)
                     .font(font)
                     .foregroundStyle(color)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-        }
-        .clipped()
-        .background(
-            Text(text)
-                .font(font)
-                .fixedSize()
-                .hidden()
-                .background(
-                    GeometryReader { geo in
-                        Color.clear
-                            .onAppear { textWidth = geo.size.width }
-                            .onChange(of: geo.size.width) { textWidth = $0 }
-                    }
-                )
-        )
-        .onChange(of: text) { _ in
-            offsetX = 0
-            animationToken &+= 1
-        }
-        .task(id: "\(text)-\(Int(containerWidth))-\(Int(textWidth))-\(animationToken)-\(needsScroll)") {
-            offsetX = 0
-            guard needsScroll else { return }
-            let distance = textWidth + 42
-            let duration = max(3.5, Double(distance) / 34.0)
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                guard !Task.isCancelled else { break }
-                withAnimation(.linear(duration: duration)) {
-                    offsetX = -distance
+                    .fixedSize()
+                    .offset(x: offsetX)
+                    .accessibilityHidden(true)
                 }
-                try? await Task.sleep(nanoseconds: UInt64((duration + 0.8) * 1_000_000_000))
-                guard !Task.isCancelled else { break }
-                offsetX = 0
             }
-        }
+            .clipped()
+            .mask {
+                if needsScroll {
+                    LinearGradient(stops: [
+                        .init(color: .black, location: 0.88),
+                        .init(color: .clear, location: 1)
+                    ], startPoint: .leading, endPoint: .trailing)
+                } else {
+                    Color.black
+                }
+            }
+            .background {
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear { containerWidth = geo.size.width }
+                        .onChange(of: geo.size.width) { containerWidth = $0 }
+                }
+            }
+            .background(
+                Text(text)
+                    .font(font)
+                    .fixedSize()
+                    .hidden()
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear
+                                .onAppear { textWidth = geo.size.width }
+                                .onChange(of: geo.size.width) { textWidth = $0 }
+                        }
+                    )
+            )
+            .onChange(of: text) { _ in
+                offsetX = 0
+                animationToken &+= 1
+            }
+            .task(id: "\(text)-\(Int(containerWidth))-\(Int(textWidth))-\(animationToken)-\(needsScroll)") {
+                offsetX = 0
+                guard needsScroll else { return }
+                let distance = textWidth + 42
+                let duration = max(3.5, Double(distance) / 34.0)
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    guard !Task.isCancelled else { break }
+                    withAnimation(.linear(duration: duration)) {
+                        offsetX = -distance
+                    }
+                    try? await Task.sleep(nanoseconds: UInt64((duration + 0.8) * 1_000_000_000))
+                    guard !Task.isCancelled else { break }
+                    offsetX = 0
+                }
+            }
+    }
+}
+
+/// Apply once per artwork surface. Battery and thermal changes can arrive mid-playback.
+private struct KinoArtworkMotionKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var kinoArtworkMotion: Bool {
+        get { self[KinoArtworkMotionKey.self] }
+        set { self[KinoArtworkMotionKey.self] = newValue }
+    }
+}
+
+struct KinoArtworkMotionPolicy: ViewModifier {
+    let visible: Bool
+    @Environment(\.scenePhase) private var scene
+    @Environment(\.kinoIsTabActive) private var tabActive
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var constrained = KinoArtworkMotionPolicy.isConstrained
+
+    private static var isConstrained: Bool {
+        let info = ProcessInfo.processInfo
+        return info.isLowPowerModeEnabled || info.thermalState == .serious || info.thermalState == .critical
+    }
+
+    func body(content: Content) -> some View {
+        let enabled = visible && tabActive && scene == .active && !reduceMotion && !voiceOver && !constrained
+        content
+            .environment(\.kinoArtworkMotion, enabled)
+            .onAppear { constrained = Self.isConstrained }
+            .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+                constrained = Self.isConstrained
+            }
+            .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in
+                constrained = Self.isConstrained
+            }
+    }
+}
+
+/// The image moves within its crop. The title, gradient and touch targets remain stationary.
+struct KinoPosterDrift: ViewModifier {
+    let active: Bool
+    @Environment(\.kinoArtworkMotion) private var allowed
+    @State private var expanded = false
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(expanded ? 1.055 : 1, anchor: UnitPoint(x: 0.45, y: 0.22))
+            .task(id: active && allowed) {
+                guard active && allowed else {
+                    withAnimation(.easeOut(duration: 0.25)) { expanded = false }
+                    return
+                }
+                while !Task.isCancelled {
+                    withAnimation(.easeInOut(duration: 8)) { expanded.toggle() }
+                    do { try await Task.sleep(nanoseconds: 8_000_000_000) }
+                    catch { return }
+                }
+            }
     }
 }

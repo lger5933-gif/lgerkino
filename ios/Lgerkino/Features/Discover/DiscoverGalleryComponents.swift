@@ -3,7 +3,22 @@ import SwiftUI
 import UIKit
 #endif
 
-// MARK: - Symmetrical Architectural Cinema Poster Hero (Zero Lopsided Peek + Unified Single Action Bar)
+enum DiscoverHeroPresentation {
+    static func nextIndices(after index: Int, count: Int) -> [Int] {
+        guard count > 1 else { return [] }
+        let start = min(max(index, 0), count - 1)
+        return (1...min(3, count - 1)).map { (start + $0) % count }
+    }
+
+    static func artwork(_ item: DiscoverItem, wide: Bool) -> String {
+        let backdrop = item.backdropURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let poster = KinoHeroArtwork.highResPoster(item.posterURL)
+        if wide && !backdrop.isEmpty { return backdrop }
+        return poster.isEmpty ? backdrop : poster
+    }
+}
+
+// MARK: - Cinema poster carousel
 
 struct DiscoverCinemaHeroCarousel: View {
     let items: [DiscoverItem]
@@ -18,17 +33,17 @@ struct DiscoverCinemaHeroCarousel: View {
     let onSelect: (DiscoverItem) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.kinoIsTabActive) private var isTabActive
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.kinoArtworkMotion) private var motionAllowed
     @State private var dragging = false
     @State private var paused = false
     private var canAdvance: Bool {
-        cappedCount > 1 && isTabActive && scenePhase == .active && !reduceMotion && !voiceOver && !dragging && !paused
+        cappedCount > 1 && motionAllowed && !dragging && !paused
     }
 
     @State private var livePageOffset: CGFloat = 0
-    @State private var userInteractedAt: Date = .distantPast
+    @State private var interaction = 0
+    @State private var progress: CGFloat = 0
+    private var wideArtwork: Bool { cardWidth > cardHeight }
 
     private var cappedCount: Int {
         min(items.count, 10)
@@ -83,13 +98,13 @@ struct DiscoverCinemaHeroCarousel: View {
     var body: some View {
         let totalCount = cappedCount
 
-        VStack(spacing: 10) {
+        VStack(spacing: 2) {
             ZStack(alignment: .bottom) {
                 ForEach(visibleWindowIndices, id: \.self) { idx in
                     let item = items[idx]
                     let relPosition = CGFloat(idx) - livePageOffset
                     let absDist = min(abs(relPosition), 1.25)
-                    let scale = 1.0 - min(0.05, absDist * 0.05)
+                    let scale = reduceMotion ? 1.0 : 1.0 - min(0.05, absDist * 0.05)
                     let opacity = 1.0 - min(0.32, absDist * 0.32)
                     let xOffset = relPosition * stepStride
 
@@ -100,8 +115,10 @@ struct DiscoverCinemaHeroCarousel: View {
                         cardWidth: cardWidth,
                         cardHeight: cardHeight,
                         isRegularLayout: isRegularLayout,
-                        glassTheme: glassTheme
+                        glassTheme: glassTheme,
+                        animateArtwork: idx == safeIndex && !dragging && !paused
                     )
+                    .accessibilityHidden(idx != safeIndex)
                     .scaleEffect(scale)
                     .opacity(opacity)
                     .offset(x: xOffset)
@@ -119,7 +136,7 @@ struct DiscoverCinemaHeroCarousel: View {
                     reduceMotion: reduceMotion,
                     onDrag: { active in
                         dragging = active
-                        userInteractedAt = Date()
+                        interaction &+= 1
                     },
                     onTapCenter: {
                         guard items.indices.contains(safeIndex) else { return }
@@ -127,7 +144,7 @@ struct DiscoverCinemaHeroCarousel: View {
                         onSelect(items[safeIndex])
                     },
                     onStepIndex: { target in
-                        userInteractedAt = Date()
+                        interaction &+= 1
                         guard items.indices.contains(target) else { return }
                         KinoHaptics.shared.selection()
                         selectedIndex = target
@@ -136,13 +153,13 @@ struct DiscoverCinemaHeroCarousel: View {
                 .frame(width: stageWidth, height: cardHeight)
                 #endif
 
-                // Unified interactive cinema action bar cleanly embedded inside the hero bottom scrim (compact hit area so upper 86% stays pure swipe surface)
+                // Reserve a stable, single-line action row even when the saved label grows.
                 if items.indices.contains(safeIndex) {
                     let focused = items[safeIndex]
                     let saved = isWatchlisted?(focused) ?? false
                     HStack(spacing: 10) {
                         Button {
-                            userInteractedAt = Date()
+                            interaction &+= 1
                             KinoHaptics.shared.tap()
                             onSelect(focused)
                         } label: {
@@ -153,15 +170,16 @@ struct DiscoverCinemaHeroCarousel: View {
                                     .font(.system(size: 13.5, weight: .semibold))
                             }
                             .foregroundStyle(Color(hex: 0x1A1816))
-                            .padding(.horizontal, 22)
-                            .padding(.vertical, 10)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.90)
+                            .frame(width: cardWidth < 320 ? 116 : 128, height: 44)
                             .background(Color(hex: 0xFBF9F4), in: Capsule(style: .continuous))
                         }
                         .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
 
                         if let onToggleWatchlist {
                             Button {
-                                userInteractedAt = Date()
+                                interaction &+= 1
                                 KinoHaptics.shared.success()
                                 onToggleWatchlist(focused)
                             } label: {
@@ -172,21 +190,23 @@ struct DiscoverCinemaHeroCarousel: View {
                                         .font(.system(size: 13, weight: .medium))
                                 }
                                 .foregroundStyle(Color(hex: 0xFAF8F4))
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 10)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.90)
+                                .frame(width: cardWidth < 320 ? 108 : 116, height: 44)
                                 .background(
-                                    (saved ? accentColor.opacity(0.86) : Color.white.opacity(0.16)),
+                                    (saved ? Color.black.opacity(0.52) : Color.white.opacity(0.16)),
                                     in: Capsule(style: .continuous)
                                 )
                                 .overlay {
                                     Capsule(style: .continuous)
-                                        .strokeBorder(Color.white.opacity(saved ? 0.35 : 0.26), lineWidth: 0.6)
+                                        .strokeBorder(saved ? accentColor : Color.white.opacity(0.32), lineWidth: saved ? 1.4 : 0.6)
                                 }
                             }
                             .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
                         }
                     }
-                    .padding(.bottom, 18)
+                    .padding(.bottom, cardHeight < 300 ? 10 : 16)
+                    .disabled(dragging || abs(livePageOffset - CGFloat(safeIndex)) > 0.12)
                     .zIndex(3)
                 }
             }
@@ -199,29 +219,35 @@ struct DiscoverCinemaHeroCarousel: View {
                         let current = idx == safeIndex
                         Button {
                             guard !current else { return }
-                            userInteractedAt = Date()
+                            interaction &+= 1
                             KinoHaptics.shared.selection()
                             selectedIndex = idx
                         } label: {
                             Capsule()
-                                .fill(current ? accentColor : EditorialPalette.tertiaryInk(for: glassTheme).opacity(0.48))
-                                .frame(width: current ? 18 : 5, height: 5)
-                                .frame(width: 22, height: 40)
+                                .fill(EditorialPalette.tertiaryInk(for: glassTheme).opacity(current ? 0.28 : 0.46))
+                                .frame(width: current ? 28 : 5, height: 5)
+                                .overlay(alignment: .leading) {
+                                    if current {
+                                        Capsule().fill(accentColor)
+                                            .frame(width: canAdvance ? 5 + progress * 23 : 28)
+                                    }
+                                }
+                                .frame(width: current ? 32 : 21, height: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("第 \(idx + 1) 张，\(items[idx].title)")
                         .accessibilityAddTraits(current ? .isSelected : [])
                     }
-                    if !reduceMotion && !voiceOver {
+                    if motionAllowed {
                         Button {
                             paused.toggle()
-                            userInteractedAt = Date()
+                            interaction &+= 1
                         } label: {
                             Image(systemName: paused ? "play.fill" : "pause.fill")
                                 .font(.caption.weight(.bold))
                                 .foregroundStyle(EditorialPalette.secondaryInk(for: glassTheme))
-                                .frame(width: 40, height: 40)
+                                .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(KinoPressButtonStyle())
@@ -232,6 +258,7 @@ struct DiscoverCinemaHeroCarousel: View {
             }
         }
         .onAppear {
+            if selectedIndex != safeIndex { selectedIndex = safeIndex }
             livePageOffset = CGFloat(safeIndex)
             prefetchHeroNeighbors(around: safeIndex)
         }
@@ -239,19 +266,18 @@ struct DiscoverCinemaHeroCarousel: View {
             prefetchHeroNeighbors(around: newIdx)
         }
         .onDisappear { dragging = false }
-        .task(id: "\(cappedCount)-\(canAdvance)") {
+        .task(id: "\(cappedCount)-\(safeIndex)-\(canAdvance)-\(interaction)-\(items.first?.id ?? "")") {
+            progress = 0
             guard canAdvance else { return }
-            let count = min(items.count, 10)
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 8_000_000_000)
-                guard !Task.isCancelled else { break }
-                if Date().timeIntervalSince(userInteractedAt) < 10 { continue }
-                await MainActor.run {
-                    withAnimation(KinoTheme.Motion.hero) {
-                        selectedIndex = (safeIndex + 1) % count
-                    }
-                }
-            }
+            let start = safeIndex
+            let count = cappedCount
+            do {
+                try await Task.sleep(nanoseconds: 100_000_000)
+                withAnimation(.linear(duration: 7.9)) { progress = 1 }
+                try await Task.sleep(nanoseconds: 7_900_000_000)
+            } catch { return }
+            guard !Task.isCancelled, selectedIndex == start else { return }
+            selectedIndex = (start + 1) % count
         }
         .onChange(of: items.count) { _ in
             let clamped = safeIndex
@@ -279,9 +305,7 @@ struct DiscoverCinemaHeroCarousel: View {
             let i = index + offset
             guard items.indices.contains(i) else { continue }
             let item = items[i]
-            let art = isRegularLayout
-                ? ((item.backdropURL?.isEmpty == false ? item.backdropURL : nil) ?? KinoHeroArtwork.highResPoster(item.posterURL))
-                : (KinoHeroArtwork.highResPoster(item.posterURL).isEmpty ? (item.backdropURL ?? "") : KinoHeroArtwork.highResPoster(item.posterURL))
+            let art = DiscoverHeroPresentation.artwork(item, wide: wideArtwork)
             if !art.isEmpty { posterURLs.append(art) }
             if let logo = item.logoURL, !logo.isEmpty { logoURLs.append(logo) }
         }
@@ -513,15 +537,12 @@ private struct DiscoverHeroPosterSlide: View {
     let isRegularLayout: Bool
     let glassTheme: KinoGlassTheme
 
-    private let cornerRadius: CGFloat = 24
+    let animateArtwork: Bool
+    private var short: Bool { cardHeight < 300 }
+    private var cornerRadius: CGFloat { short ? 18 : 24 }
 
     private var artworkURL: String {
-        let backdrop = item.backdropURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let poster = KinoHeroArtwork.highResPoster(item.posterURL)
-        if isRegularLayout {
-            return backdrop.isEmpty ? poster : backdrop
-        }
-        return poster.isEmpty ? backdrop : poster
+        DiscoverHeroPresentation.artwork(item, wide: cardWidth > cardHeight)
     }
 
     private var metadataLine: String {
@@ -550,8 +571,10 @@ private struct DiscoverHeroPosterSlide: View {
             DiscoverTopAlignedPosterImage(
                 urlString: artworkURL,
                 placeholderIcon: item.mediaType == .anime ? "sparkles.tv" : "film",
-                maxPixelSize: 960
+                maxPixelSize: 960,
+                animateArtwork: animateArtwork
             )
+            .id(artworkURL)
             .frame(width: cardWidth, height: cardHeight)
 
             // Subtle upper legibility scrim for corner editorial tags
@@ -569,8 +592,8 @@ private struct DiscoverHeroPosterSlide: View {
             LinearGradient(
                 stops: [
                     .init(color: Color.clear, location: 0.0),
-                    .init(color: Color.clear, location: 0.44),
-                    .init(color: Color(hex: 0x0C0B0A, opacity: 0.44), location: 0.64),
+                    .init(color: Color.clear, location: short ? 0.20 : 0.34),
+                    .init(color: Color(hex: 0x0C0B0A, opacity: 0.60), location: short ? 0.48 : 0.62),
                     .init(color: Color(hex: 0x0C0B0A, opacity: 0.86), location: 0.85),
                     .init(color: Color(hex: 0x0C0B0A, opacity: 0.95), location: 1.0)
                 ],
@@ -615,35 +638,35 @@ private struct DiscoverHeroPosterSlide: View {
             }
             .allowsHitTesting(false)
 
-            // Centered Official ClearLogo + Mono Metadata (reserves 66pt bottom space for unified interactive CTA row)
-            VStack(spacing: 8) {
+            VStack(spacing: short ? 5 : 9) {
                 if let logoURL = item.logoURL, !logoURL.isEmpty {
                     KinoClearLogo(
                         urlString: logoURL,
                         fallbackTitle: item.title,
                         maxWidth: min(cardWidth - 48, isRegularLayout ? 340 : 252),
-                        maxHeight: isRegularLayout ? 82 : 68,
-                        fallbackSize: isRegularLayout ? 30 : 25,
+                        maxHeight: short ? 44 : (isRegularLayout ? 76 : 64),
+                        fallbackSize: short ? 21 : (isRegularLayout ? 30 : 25),
                         ink: Color(hex: 0xFAF8F4)
                     )
                 } else {
                     Text(item.title)
-                        .font(EditorialTypography.serifTitle(size: isRegularLayout ? 32 : 26, weight: .bold))
+                        .font(EditorialTypography.serifTitle(size: short ? 22 : (isRegularLayout ? 32 : 26), weight: .bold))
                         .foregroundStyle(Color(hex: 0xFAF8F4))
                         .multilineTextAlignment(.center)
-                        .lineLimit(2)
+                        .lineLimit(short ? 1 : 2)
+                        .minimumScaleFactor(0.78)
                         .shadow(color: Color.black.opacity(0.45), radius: 8, x: 0, y: 2)
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 4)
                 }
 
                 Text(metadataLine)
-                    .font(EditorialTypography.monoMeta(size: 11, weight: .medium))
+                    .font(.system(size: short ? 12 : 13, weight: .medium).monospacedDigit())
                     .tracking(0.35)
                     .foregroundStyle(Color(hex: 0xEAE4D7).opacity(0.90))
                     .lineLimit(1)
             }
             .padding(.horizontal, 20)
-            .padding(.bottom, 70)
+            .padding(.bottom, short ? 62 : 74)
             .frame(maxWidth: .infinity)
         }
         .frame(width: cardWidth, height: cardHeight)
@@ -663,15 +686,17 @@ private struct DiscoverTopAlignedPosterImage: View {
     let urlString: String
     let placeholderIcon: String
     var maxPixelSize: Int = 960
+    var animateArtwork = false
 
     #if canImport(UIKit)
     @State private var loadedImage: UIImage?
     #endif
 
-    init(urlString: String, placeholderIcon: String = "film", maxPixelSize: Int = 960) {
+    init(urlString: String, placeholderIcon: String = "film", maxPixelSize: Int = 960, animateArtwork: Bool = false) {
         self.urlString = urlString
         self.placeholderIcon = placeholderIcon
         self.maxPixelSize = maxPixelSize
+        self.animateArtwork = animateArtwork
         #if canImport(UIKit)
         _loadedImage = State(initialValue: KinoImageCache.shared.memoryCachedImage(for: urlString, maxPixelSize: maxPixelSize))
         #endif
@@ -679,13 +704,14 @@ private struct DiscoverTopAlignedPosterImage: View {
 
     var body: some View {
         Color(hex: 0x161412)
-            .overlay {
+            .overlay(alignment: .top) {
                 #if canImport(UIKit)
                 if let img = loadedImage {
                     Image(uiImage: img)
                         .resizable()
                         .scaledToFill()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .modifier(KinoPosterDrift(active: animateArtwork))
+                        .transition(.opacity)
                 } else {
                     Image(systemName: placeholderIcon)
                         .font(.system(size: 24, weight: .ultraLight))
@@ -708,9 +734,10 @@ private struct DiscoverTopAlignedPosterImage: View {
                     loadedImage = mem
                     return
                 }
+                loadedImage = nil
                 if let fetched = await KinoImageCache.shared.loadImage(from: urlString, maxPixelSize: maxPixelSize) {
                     guard !Task.isCancelled else { return }
-                    loadedImage = fetched
+                    withAnimation(.easeOut(duration: 0.24)) { loadedImage = fetched }
                 }
                 #endif
             }
@@ -920,22 +947,14 @@ struct DiscoverGalleryPosterCard: View, Equatable {
                     .allowsHitTesting(false)
             }
 
-            Text(item.title)
-                .font(.system(size: 13, weight: .medium))
-                .tracking(-0.1)
-                .foregroundStyle(primaryInk)
-                .lineLimit(2)
-                .lineSpacing(1.2)
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, minHeight: 33, alignment: .topLeading)
+            KinoPosterTitle(title: item.title, ink: primaryInk)
 
             HStack(spacing: 4) {
-                let fact = item.airTimeLabel?.isEmpty == false
-                    ? item.airTimeLabel!
-                    : (item.year.map(String.init) ?? item.genres.first ?? "")
+                let fact = [item.airTimeLabel, item.year.map(String.init), item.genres.first]
+                    .compactMap { $0 }.first { !$0.isEmpty } ?? item.mediaType.displayName
                 if !fact.isEmpty {
                     Text(fact)
-                        .font(EditorialTypography.monoMeta(size: 10, weight: .medium))
+                        .font(EditorialTypography.monoMeta(size: 11, weight: .medium))
                         .foregroundStyle(secondaryInk)
                         .lineLimit(1)
                 }
@@ -946,7 +965,7 @@ struct DiscoverGalleryPosterCard: View, Equatable {
                             .foregroundStyle(tertiaryInk)
                     }
                     Text("\(EditorialMonochromeRatingBadge.shortLabel(for: rating.site)) \(rating.score)")
-                        .font(EditorialTypography.monoMeta(size: 10, weight: .semibold))
+                        .font(EditorialTypography.monoMeta(size: 11, weight: .semibold))
                         .foregroundStyle(primaryInk.opacity(0.80))
                         .lineLimit(1)
                 }
@@ -988,6 +1007,7 @@ struct DiscoverGalleryWideCard: View, Equatable {
                     placeholderIcon: "film",
                     maxPixelSize: 560
                 )
+                .id(item.heroArtworkURL)
             } else {
                 EditorialGrainPlaceholder(
                     theme: glassTheme,
@@ -999,8 +1019,8 @@ struct DiscoverGalleryWideCard: View, Equatable {
 
             LinearGradient(
                 stops: [
-                    .init(color: Color.clear, location: 0.32),
-                    .init(color: Color(hex: 0x0F0E0D, opacity: 0.86), location: 1.0)
+                    .init(color: Color.clear, location: 0.24),
+                    .init(color: Color(hex: 0x0F0E0D, opacity: 0.92), location: 1.0)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -1010,15 +1030,15 @@ struct DiscoverGalleryWideCard: View, Equatable {
             HStack(alignment: .bottom, spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.title)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Color(hex: 0xFAF8F4))
                         .lineLimit(1)
 
                     let meta = item.compactFacts.joined(separator: " · ")
                     if !meta.isEmpty {
                         Text(meta)
-                            .font(EditorialTypography.monoMeta(size: 9.5, weight: .medium))
-                            .foregroundStyle(Color.white.opacity(0.76))
+                            .font(EditorialTypography.monoMeta(size: 11, weight: .medium))
+                            .foregroundStyle(Color.white.opacity(0.88))
                             .lineLimit(1)
                     }
                 }
@@ -1030,7 +1050,7 @@ struct DiscoverGalleryWideCard: View, Equatable {
                         value: rating,
                         theme: glassTheme,
                         onPicture: true,
-                        fontSize: 9.5
+                        fontSize: 11
                     )
                 }
             }

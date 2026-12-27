@@ -692,6 +692,7 @@ public struct KinoPosterImage: View {
     @Environment(\.kinoIsTabActive) private var tabActive
     #if canImport(UIKit)
     @State private var loadedImage: UIImage?
+    @State private var loadedURL: String
     #endif
     @State private var failed: Bool = false
     /// False while a freshly downloaded image fades in with subtle settle.
@@ -713,6 +714,7 @@ public struct KinoPosterImage: View {
         self.showBorder = showBorder
         self.fallbackTitle = fallbackTitle
         #if canImport(UIKit)
+        _loadedURL = State(initialValue: urlString)
         _loadedImage = State(initialValue: KinoImageCache.shared.memoryCachedImage(for: urlString, maxPixelSize: maxPixelSize))
         #endif
     }
@@ -728,7 +730,7 @@ public struct KinoPosterImage: View {
         // image intrinsic dimensions never push grid columns wider — zero GeometryReader overhead per cell!
         Group {
             #if canImport(UIKit)
-            if loadedImage != nil {
+            if loadedURL == urlString && loadedImage != nil {
                 Color.clear
             } else {
                 placeholderGradient
@@ -739,7 +741,7 @@ public struct KinoPosterImage: View {
         }
         .overlay {
             #if canImport(UIKit)
-            if let img = loadedImage {
+            if loadedURL == urlString, let img = loadedImage {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFill()
@@ -779,7 +781,7 @@ public struct KinoPosterImage: View {
         }
         .onAppear {
             #if canImport(UIKit)
-            if failed && loadedImage == nil && retryNonce < 2 {
+            if failed && loadedImage == nil && !urlString.isEmpty && retryNonce < 2 {
                 retryNonce &+= 1
             }
             #endif
@@ -787,7 +789,16 @@ public struct KinoPosterImage: View {
         .task(id: tabActive ? LoadKey(maxPixelSize: maxPixelSize, urlString: urlString, retryNonce: retryNonce) : nil) {
             #if canImport(UIKit)
             guard tabActive else { return }
+            if loadedURL != urlString {
+                loadedImage = nil
+                loadedURL = urlString
+                retryNonce = 0
+            }
             failed = false
+            guard !urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                failed = true
+                return
+            }
             if let cached = KinoImageCache.shared.memoryCachedImage(for: urlString, maxPixelSize: maxPixelSize) {
                 loadedImage = cached
                 revealed = true
@@ -884,12 +895,30 @@ public struct KinoAmbientArtwork: View {
                     image = mem
                     return
                 }
-                if let fetched = await KinoImageCache.shared.loadBlurredImage(from: urlString) {
+                image = nil
+                guard !urlString.isEmpty else { return }
+                if let fetched = await KinoImageCache.shared.loadBlurredImage(from: urlString), !Task.isCancelled {
                     withAnimation(.easeOut(duration: 0.25)) {
                         image = fetched
                     }
                 }
                 #endif
             }
+    }
+}
+
+/// Two reserved baselines keep the facts row aligned across mixed-length titles.
+struct KinoPosterTitle: View {
+    let title: String
+    let ink: Color
+
+    var body: some View {
+        Text(title)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(ink)
+            .multilineTextAlignment(.leading)
+            .lineSpacing(1.5)
+            .lineLimit(2, reservesSpace: true)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 }

@@ -56,6 +56,10 @@ struct MusicModeRootView: View {
                     }
                 }
             )
+            .modifier(KinoArtworkMotionPolicy(
+                visible: activeSpace == .player && !showingDrawer && !showingSettings && !showingShareCard
+            ))
+            .accessibilityHidden(activeSpace != .player)
             .overlay(alignment: .trailing) {
                 Color.clear
                     .frame(width: 34)

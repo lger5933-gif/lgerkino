@@ -527,7 +527,8 @@ struct SearchView: View {
                     KinoPosterImage(
                         urlString: vod.vodPic,
                         cornerRadius: KinoTheme.Radius.small,
-                        placeholderIcon: "film"
+                        placeholderIcon: "film",
+                        fallbackTitle: vod.vodName
                     )
                     .aspectRatio(2.0 / 3.0, contentMode: .fit)
 
@@ -543,15 +544,11 @@ struct SearchView: View {
                     }
                 }
 
-                Text(vod.vodName)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(ink)
-                    .multilineTextAlignment(.leading)
-                    .lineLimit(2, reservesSpace: true)
+                KinoPosterTitle(title: vod.vodName, ink: ink)
 
                 Text([vod.vodYear, vod.typeName, vod.siteName].compactMap { $0 }.filter { !$0.isEmpty }.prefix(2).joined(separator: " · "))
-                    .font(KinoTheme.Typography.micro)
-                    .foregroundStyle(KinoTheme.Palette.textTertiary)
+                    .font(.caption)
+                    .foregroundStyle(mutedInk)
                     .lineLimit(1)
             }
         }
@@ -646,9 +643,11 @@ struct SearchView: View {
                     Image(systemName: isFollowed ? "heart.fill" : "heart")
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(isFollowed ? KinoTheme.Palette.liveRed : KinoTheme.Palette.textTertiary)
-                        .frame(width: 28, height: 28)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(isFollowed ? "取消关注" : "关注主播")
             }
         }
         .padding(8)
@@ -665,7 +664,8 @@ struct SearchView: View {
                     KinoPosterImage(
                         urlString: card.cover,
                         cornerRadius: KinoTheme.Radius.small,
-                        placeholderIcon: "play.rectangle"
+                        placeholderIcon: "play.rectangle",
+                        fallbackTitle: card.title
                     )
                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
 
@@ -680,11 +680,7 @@ struct SearchView: View {
                     }
                 }
 
-                Text(card.title)
-                    .font(KinoTheme.Typography.cardTitle)
-                    .foregroundStyle(ink)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
+                KinoPosterTitle(title: card.title, ink: ink)
 
                 HStack(spacing: 6) {
                     Text(card.authorName)
@@ -714,14 +710,15 @@ struct SearchView: View {
                     KinoPosterImage(
                         urlString: card.cover,
                         cornerRadius: KinoTheme.Radius.small,
-                        placeholderIcon: "sparkles.tv"
+                        placeholderIcon: "sparkles.tv",
+                        fallbackTitle: card.title
                     )
                     .aspectRatio(3.0 / 4.0, contentMode: .fit)
 
                     if let score = card.score, !score.isEmpty {
                         Text("\(score)分")
                             .font(KinoTheme.Typography.telemetry)
-                            .foregroundStyle(tint)
+                            .foregroundStyle(.white)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2.5)
                             .background(Color.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -729,13 +726,10 @@ struct SearchView: View {
                     }
                 }
 
-                Text(card.title)
-                    .font(KinoTheme.Typography.cardTitle)
-                    .foregroundStyle(ink)
-                    .lineLimit(1)
+                KinoPosterTitle(title: card.title, ink: ink)
 
                 Text(card.indexShow.isEmpty ? (card.badge ?? "番剧") : card.indexShow)
-                    .font(KinoTheme.Typography.micro)
+                    .font(.caption)
                     .foregroundStyle(mutedInk)
                     .lineLimit(1)
             }

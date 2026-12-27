@@ -23,14 +23,16 @@ struct MusicPlayerView: View {
     @State private var showingLyrics: Bool = false
     @State private var ambientWashTint: MusicAmbientWashTint = .warmParchmentFallback
     @State private var fluidMeshColors: FluidMeshColorQuad = .obsidianCinemaFallback
-    @StateObject private var gyroObserver = FluidCoverGyroObserver()
+    @Environment(\.kinoArtworkMotion) private var artworkMotion
+    // Only the two drawing surfaces subscribe to device motion.
+    @State private var gyroObserver = FluidCoverGyroObserver()
+    private var motionActive: Bool {
+        isFullScreenDynamicMode && artworkMotion && coordinator.isPlaying && !showingLyrics
+    }
     @State private var dynamicSwipeOffset: CGFloat = 0
-    @State private var dynamicCrossDissolveOpacity: Double = 1.0
     #if canImport(UIKit)
     @State private var dynamicArtworkImage: UIImage?
-    @State private var previousDynamicArtworkImage: UIImage?
     @State private var dynamicArtworkURL: String = ""
-    @State private var dynamicArtworkRetry: Int = 0
     #endif
 
     private var dynamicMotionIntensity: MusicDynamicMotionIntensity {
@@ -77,10 +79,9 @@ struct MusicPlayerView: View {
                 if isFullScreenDynamicMode {
                     MusicFluidMeshBackdropView(
                         colors: fluidMeshColors,
-                        isPlaying: coordinator.isPlaying,
+                        isPlaying: motionActive,
                         isSceneActive: scenePhase == .active,
-                        tiltX: gyroObserver.tiltX,
-                        tiltY: gyroObserver.tiltY
+                        gyro: gyroObserver
                     )
                     .transition(.opacity)
                 } else {
@@ -95,8 +96,6 @@ struct MusicPlayerView: View {
                     if isFullScreenDynamicMode {
                         fullScreenDynamicStage(
                             size: geo.size,
-                            isWideLandscape: isWideLandscape,
-                            isCompactLandscape: isCompactLandscape,
                             isPadPortrait: isPadPortrait
                         )
                         .transition(.opacity)
@@ -142,10 +141,7 @@ struct MusicPlayerView: View {
             .onDisappear {
                 gyroObserver.stop()
             }
-            .onChange(of: isFullScreenDynamicMode) { _ in
-                syncGyroLifecycle()
-            }
-            .onChange(of: scenePhase) { _ in
+            .onChange(of: motionActive) { _ in
                 syncGyroLifecycle()
             }
             .onChange(of: normalizedCurrentArtworkURL) { _ in
@@ -168,7 +164,7 @@ struct MusicPlayerView: View {
     }
 
     private func syncGyroLifecycle() {
-        if isFullScreenDynamicMode && scenePhase == .active {
+        if motionActive {
             gyroObserver.start()
         } else {
             gyroObserver.stop()
@@ -293,10 +289,11 @@ struct MusicPlayerView: View {
     // MARK: - iPhone Portrait Listening Room Stage
 
     private func iPhoneGalleryStage(size: CGSize) -> some View {
-        let usableHeight = max(460, size.height - bottomDockClearance)
-        let sleeveSide = min(size.width - 56, usableHeight * 0.42, 326)
-        let horizontalPad: CGFloat = 26
-        let lyricStageHeight = min(92, max(70, usableHeight * 0.115))
+        let usableHeight = max(0, size.height - bottomDockClearance)
+        let compact = usableHeight < 620
+        let sleeveSide = max(0, min(size.width - 56, usableHeight - (compact ? 332 : 372), 326))
+        let horizontalPad: CGFloat = size.width < 360 ? 16 : 26
+        let lyricStageHeight = compact ? 56 : min(92, max(70, usableHeight * 0.115))
         let titleText = coordinator.currentTrack?.title ?? "轻点播放开始听歌"
         let subtitleText = artistSubtitle
 
@@ -341,11 +338,11 @@ struct MusicPlayerView: View {
             VStack(spacing: 0) {
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(titleText)
-                            .font(typography.font(for: .songTitle, size: 23.5))
-                            .tracking(MusicTypographyRegistry.tracking(for: .songTitle, size: 23.5, text: titleText))
-                            .foregroundStyle(palette.titleInk)
-                            .lineLimit(1)
+                        KinoMarqueeText(
+                            text: titleText,
+                            font: typography.font(for: .songTitle, size: compact ? 21 : 23.5),
+                            color: palette.titleInk
+                        )
                         Text(subtitleText)
                             .font(typography.font(for: .subtitle, size: 13))
                             .tracking(MusicTypographyRegistry.tracking(for: .subtitle, size: 13, text: subtitleText))
@@ -395,7 +392,7 @@ struct MusicPlayerView: View {
                     isPlaying: coordinator.isPlaying,
                     isBuffering: coordinator.isBuffering,
                     palette: palette,
-                    playSize: 62,
+                    playSize: compact ? 54 : 62,
                     onCycleMode: { coordinator.cyclePlaybackMode() },
                     onPrevious: { coordinator.previousTrack() },
                     onTogglePlayPause: { coordinator.togglePlayPause() },
@@ -802,46 +799,35 @@ struct MusicPlayerView: View {
 
     private func fullScreenDynamicStage(
         size: CGSize,
-        isWideLandscape: Bool,
-        isCompactLandscape: Bool,
         isPadPortrait: Bool
     ) -> some View {
         let luminousPalette = MusicCanvasPalette(isDark: true)
-        let spacious = isWideLandscape && size.height >= 550
+        let layout = MusicCoverLayout(size: size)
+        let landscape = layout.landscape
+        let spacious = landscape && size.height >= 550
         let short = size.height < 480
+        let compact = size.height < 650 && !landscape
         let titleText = coordinator.currentTrack?.title ?? "轻点播放开始听歌"
         let subtitleText = artistSubtitle
-        let horizontalPad: CGFloat = isPadPortrait ? 40 : (isWideLandscape ? 44 : 26)
-        let consoleMaxWidth: CGFloat = isWideLandscape ? min(size.width * 0.44, 460) : (isPadPortrait ? min(size.width - 80, 540) : .infinity)
-        let titleSize: CGFloat = spacious ? 30 : (isPadPortrait ? 26 : (short ? 20 : 23.5))
-        let subtitleSize: CGFloat = spacious ? 15 : (short ? 12 : 13.5)
-        let lyricLines = short ? 2 : (spacious ? 5 : (isPadPortrait ? 4 : 3))
-        let lyricHeight: CGFloat = short ? 54 : (spacious ? 184 : (isPadPortrait ? 144 : 102))
-        let playSize: CGFloat = short ? 52 : (isPadPortrait ? 66 : 62)
-
-        #if canImport(UIKit)
-        // Strictly match current track URL so a previous song's cover can NEVER stay stuck after swiping!
-        let activeDynamicImage: UIImage? = {
-            let key = normalizedCurrentArtworkURL
-            guard !key.isEmpty else { return nil }
-            if dynamicArtworkURL == key, let img = dynamicArtworkImage {
-                return img
-            }
-            if let mem = MusicArtworkImageLoader.memoryCached(for: key, rawURL: coordinator.currentTrack?.artworkURL, maxPixelSize: 1024) {
-                return mem
-            }
-            if let coordImg = coordinator.currentArtworkImage {
-                return coordImg
-            }
-            return nil
-        }()
-        let isTallPortraitArt: Bool = {
-            guard let img = activeDynamicImage, img.size.height > 1 else { return false }
-            return (img.size.width / img.size.height) < 0.85
-        }()
-        #else
-        let isTallPortraitArt = false
-        #endif
+        let titleSize: CGFloat = spacious ? 30 : (isPadPortrait ? 27 : (short || compact ? 21 : 24))
+        let subtitleSize: CGFloat = spacious ? 16 : (short ? 12 : 14)
+        let lyricLines = short || compact ? 2 : (spacious ? 5 : (isPadPortrait ? 4 : 3))
+        let lyricHeight: CGFloat = short || compact ? 54 : (spacious ? 184 : (isPadPortrait ? 144 : 102))
+        let playSize: CGFloat = short || compact ? 52 : (isPadPortrait ? 66 : 62)
+        let gap: CGFloat = short ? 5 : (compact ? 8 : 14)
+        let key = normalizedCurrentArtworkURL
+        let cached = dynamicArtworkURL == key ? dynamicArtworkImage : nil
+        let image = cached ?? coordinator.currentArtworkImage
+            ?? MusicArtworkImageLoader.memoryCached(for: key, rawURL: coordinator.currentTrack?.artworkURL, maxPixelSize: 1024)
+        let fullBleed = layout.fullBleed(for: image?.size)
+        let cover = FluidCinemaCoverStageView(
+            artworkImage: image, artworkURL: key, fluidColors: fluidMeshColors,
+            isPlaying: motionActive, gyro: gyroObserver, fullBleed: fullBleed,
+            dragOffsetX: dynamicSwipeOffset, motionIntensity: dynamicMotionIntensity
+        )
+        .id(image == nil ? "" : key)
+        .transition(.opacity)
+        .accessibilityHidden(true)
 
         let coverSwipeGesture = DragGesture(minimumDistance: 14)
             .onChanged { val in
@@ -902,43 +888,8 @@ struct MusicPlayerView: View {
             }
 
         let coverInteractiveStage = ZStack {
-            if !isTallPortraitArt {
-                #if canImport(UIKit)
-                FluidCinemaCoverStageView(
-                    artworkImage: activeDynamicImage,
-                    previousArtworkImage: previousDynamicArtworkImage,
-                    artworkURL: normalizedCurrentArtworkURL,
-                    fluidColors: fluidMeshColors,
-                    isPlaying: coordinator.isPlaying && scenePhase == .active,
-                    tiltX: gyroObserver.tiltX,
-                    tiltY: gyroObserver.tiltY,
-                    containerSize: size,
-                    isWideLandscape: isWideLandscape,
-                    isCompactLandscape: isCompactLandscape,
-                    isPadPortrait: isPadPortrait,
-                    dragOffsetX: dynamicSwipeOffset,
-                    crossDissolveOpacity: dynamicCrossDissolveOpacity,
-                    motionIntensity: dynamicMotionIntensity
-                )
-                #else
-                FluidCinemaCoverStageView(
-                    artworkURL: normalizedCurrentArtworkURL,
-                    fluidColors: fluidMeshColors,
-                    isPlaying: coordinator.isPlaying && scenePhase == .active,
-                    tiltX: gyroObserver.tiltX,
-                    tiltY: gyroObserver.tiltY,
-                    containerSize: size,
-                    isWideLandscape: isWideLandscape,
-                    isCompactLandscape: isCompactLandscape,
-                    isPadPortrait: isPadPortrait,
-                    dragOffsetX: dynamicSwipeOffset,
-                    crossDissolveOpacity: dynamicCrossDissolveOpacity,
-                    motionIntensity: dynamicMotionIntensity
-                )
-                #endif
-            } else {
-                Color.clear
-            }
+            Color.clear
+            if !fullBleed { cover }
         }
         .contentShape(Rectangle())
         .onTapGesture {
@@ -950,16 +901,23 @@ struct MusicPlayerView: View {
             onOpenDrawer()
         }
         .gesture(coverSwipeGesture)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("查看歌词")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { showingLyrics = true }
+        .accessibilityAction(named: "打开工具") { onOpenDrawer() }
 
         let consoleBlock = VStack(spacing: 0) {
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    if isWideLandscape {
+                    if spacious || short || compact || !artworkMotion {
                         Text(titleText)
                             .font(typography.font(for: .songTitle, size: titleSize))
                             .tracking(MusicTypographyRegistry.tracking(for: .songTitle, size: titleSize, text: titleText))
                             .foregroundStyle(Color(hex: 0xFAF8F4))
                             .lineLimit(2)
+                            .minimumScaleFactor(0.86)
+                            .fixedSize(horizontal: false, vertical: true)
                     } else {
                         KinoMarqueeText(
                             text: titleText,
@@ -1000,13 +958,13 @@ struct MusicPlayerView: View {
                 KinoHaptics.shared.selection()
                 showingLyrics = true
             }
-            .padding(.top, spacious ? 26 : (short ? 6 : 14))
+            .padding(.top, spacious ? 26 : gap)
 
             LuminousVibrancyProgressBar(
                 clock: coordinator.clock,
                 onSeek: { coordinator.seek(to: $0) }
             )
-            .padding(.top, short ? 6 : 14)
+            .padding(.top, gap)
 
             LuminousCinemaTransportBar(
                 playbackMode: coordinator.playbackMode,
@@ -1019,157 +977,95 @@ struct MusicPlayerView: View {
                 onNext: { coordinator.nextTrack(userInitiated: true) },
                 onQueue: onOpenPlaylist
             )
-            .padding(.top, short ? 6 : 14)
+            .padding(.top, gap)
 
-            Capsule()
-                .fill(Color.white.opacity(0.26))
-                .frame(width: 36, height: 2.5)
-                .blendMode(.plusLighter)
-                .padding(.top, short ? 6 : 14)
-                .padding(.bottom, 8)
+            if !landscape {
+                Capsule()
+                    .fill(Color.white.opacity(0.32))
+                    .frame(width: 36, height: 3)
+                    .padding(.top, gap)
+                    .padding(.bottom, 8)
+            }
         }
-        .frame(maxWidth: consoleMaxWidth)
+        .frame(width: layout.consoleWidth)
         .contentShape(Rectangle())
         .gesture(playerAreaNavigationGesture)
 
         return ZStack {
-            // Case A: Tall 3:4 portrait artwork fills edge-to-edge behind the console
-            if isTallPortraitArt {
-                #if canImport(UIKit)
-                FluidCinemaCoverStageView(
-                    artworkImage: activeDynamicImage,
-                    previousArtworkImage: previousDynamicArtworkImage,
-                    artworkURL: normalizedCurrentArtworkURL,
-                    fluidColors: fluidMeshColors,
-                    isPlaying: coordinator.isPlaying && scenePhase == .active,
-                    tiltX: gyroObserver.tiltX,
-                    tiltY: gyroObserver.tiltY,
-                    containerSize: size,
-                    isWideLandscape: isWideLandscape,
-                    isCompactLandscape: isCompactLandscape,
-                    isPadPortrait: isPadPortrait,
-                    dragOffsetX: dynamicSwipeOffset,
-                    crossDissolveOpacity: dynamicCrossDissolveOpacity,
-                    motionIntensity: dynamicMotionIntensity
-                )
-                #endif
-            }
+            if fullBleed { cover }
 
             // A continuous falloff across the entire canvas keeps the type readable
             // on bright artwork without drawing any surface behind individual lines.
             LinearGradient(
                 stops: [
                     .init(color: .clear, location: 0.16),
-                    .init(color: Color.black.opacity(isTallPortraitArt ? 0.46 : 0.14), location: 0.56),
-                    .init(color: Color.black.opacity(isTallPortraitArt ? 0.66 : 0.24), location: 1)
+                    .init(color: Color.black.opacity(fullBleed ? 0.52 : 0.16), location: 0.56),
+                    .init(color: Color.black.opacity(fullBleed ? 0.74 : 0.30), location: 1)
                 ],
-                startPoint: isWideLandscape ? .leading : .top,
-                endPoint: isWideLandscape ? .trailing : .bottom
+                startPoint: landscape ? .leading : .top,
+                endPoint: landscape ? .trailing : .bottom
             )
             .ignoresSafeArea()
             .allowsHitTesting(false)
 
-            if isWideLandscape {
-                HStack(alignment: .center, spacing: 36) {
+            if landscape {
+                HStack(spacing: layout.gap) {
                     coverInteractiveStage
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     consoleBlock
-                        .padding(.vertical, 24)
                 }
-                .padding(.horizontal, horizontalPad)
+                .padding(.horizontal, layout.inset)
             } else {
                 VStack(spacing: 0) {
-                    broadsheetTopTrim(height: 12)
+                    broadsheetTopTrim(height: compact ? 4 : 12)
                     coverInteractiveStage
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     consoleBlock
-                        .padding(.horizontal, isPadPortrait ? 0 : horizontalPad)
                 }
             }
         }
+        .animation(.easeInOut(duration: reduceMotion ? 0.12 : 0.38), value: key)
         .preferredColorScheme(.dark)
-        .onChange(of: normalizedCurrentArtworkURL) { newKey in
-            #if canImport(UIKit)
-            dynamicArtworkRetry = 0
-            if dynamicArtworkURL != newKey {
-                // Keep previous cover as cross-dissolve backdrop so track switching NEVER flashes a black box!
-                if let prev = dynamicArtworkImage {
-                    previousDynamicArtworkImage = prev
-                }
-                if let mem = MusicArtworkImageLoader.memoryCached(for: newKey, rawURL: coordinator.currentTrack?.artworkURL, maxPixelSize: 1024) {
-                    dynamicArtworkImage = mem
-                    dynamicArtworkURL = newKey
-                    dynamicCrossDissolveOpacity = 0.0
-                    withAnimation(.easeInOut(duration: 0.45)) {
-                        dynamicCrossDissolveOpacity = 1.0
-                    }
-                } else {
-                    dynamicArtworkImage = nil
-                    dynamicArtworkURL = ""
-                    dynamicCrossDissolveOpacity = 0.0
-                }
-            }
-            #endif
+        .task(id: "\(key)|\(coordinator.artworkRevision)") {
+            await resolveArtwork(key)
         }
-        .task(id: "\(normalizedCurrentArtworkURL)|\(coordinator.artworkRevision)|\(dynamicArtworkRetry)") {
-            let key = normalizedCurrentArtworkURL
-            let raw = coordinator.currentTrack?.artworkURL
-            #if canImport(UIKit)
-            guard !key.isEmpty else {
-                dynamicArtworkImage = nil
-                previousDynamicArtworkImage = nil
-                dynamicArtworkURL = ""
-                dynamicCrossDissolveOpacity = 1.0
-                fluidMeshColors = .obsidianCinemaFallback
-                return
-            }
-            if let cached = MusicArtworkImageLoader.memoryCached(for: key, rawURL: raw, maxPixelSize: 1024)
-                ?? coordinator.currentArtworkImage {
-                if dynamicArtworkURL != key {
-                    if let prev = dynamicArtworkImage { previousDynamicArtworkImage = prev }
-                    dynamicArtworkImage = cached
-                    dynamicArtworkURL = key
-                    dynamicCrossDissolveOpacity = 0.0
-                    withAnimation(.easeInOut(duration: 0.45)) {
-                        dynamicCrossDissolveOpacity = 1.0
-                    }
+    }
+
+    @MainActor
+    private func resolveArtwork(_ key: String) async {
+        guard !Task.isCancelled, normalizedCurrentArtworkURL == key else { return }
+        let raw = coordinator.currentTrack?.artworkURL
+        guard !key.isEmpty else {
+            dynamicArtworkImage = nil
+            dynamicArtworkURL = ""
+            handleExtractedPalette(.fallback)
+            return
+        }
+        var image = MusicArtworkImageLoader.memoryCached(for: key, rawURL: raw, maxPixelSize: 1024)
+            ?? coordinator.currentArtworkImage ?? (dynamicArtworkURL == key ? dynamicArtworkImage : nil)
+        if image == nil {
+            dynamicArtworkImage = nil
+            dynamicArtworkURL = ""
+            for attempt in 0..<3 {
+                if attempt > 0 {
+                    do { try await Task.sleep(nanoseconds: 1_100_000_000) }
+                    catch { return }
                 }
-                if let pal = MusicVinylTintExtractor.shared.cachedPalette(for: key) {
-                    handleExtractedPalette(pal)
-                } else {
-                    let extracted = await MusicVinylTintExtractor.shared.extractPalette(for: key, image: cached)
-                    if !Task.isCancelled {
-                        handleExtractedPalette(extracted)
-                    }
-                }
-                return
-            }
-            if let image = await MusicArtworkImageLoader.load(for: key, rawURL: raw, maxPixelSize: 1024) {
+                image = await MusicArtworkImageLoader.load(for: key, rawURL: raw, maxPixelSize: 1024)
                 guard !Task.isCancelled else { return }
-                if let prev = dynamicArtworkImage { previousDynamicArtworkImage = prev }
-                dynamicArtworkImage = image
-                dynamicArtworkURL = key
-                dynamicCrossDissolveOpacity = 0.0
-                withAnimation(.easeInOut(duration: 0.45)) {
-                    dynamicCrossDissolveOpacity = 1.0
-                }
-                let extracted = await MusicVinylTintExtractor.shared.extractPalette(for: key, image: image)
-                if !Task.isCancelled {
-                    handleExtractedPalette(extracted)
-                }
-            } else if !Task.isCancelled && dynamicArtworkRetry < 2 {
-                // Automatic recovery for transient mainland direct-connect glitches
-                try? await Task.sleep(nanoseconds: 1_100_000_000)
-                if !Task.isCancelled {
-                    dynamicArtworkRetry += 1
-                }
-            } else if !Task.isCancelled {
-                previousDynamicArtworkImage = nil
-                dynamicCrossDissolveOpacity = 1
-                fluidMeshColors = .obsidianCinemaFallback
+                if image != nil { break }
             }
-            #endif
         }
+        guard !Task.isCancelled, normalizedCurrentArtworkURL == key else { return }
+        guard let image else {
+            handleExtractedPalette(.fallback)
+            return
+        }
+        withAnimation(.easeInOut(duration: reduceMotion ? 0.12 : 0.38)) {
+            dynamicArtworkURL = key
+            dynamicArtworkImage = image
+        }
+        let palette = await MusicVinylTintExtractor.shared.extractPalette(for: key, image: image)
+        guard !Task.isCancelled, normalizedCurrentArtworkURL == key else { return }
+        handleExtractedPalette(palette)
     }
 
     private var artistSubtitle: String {
@@ -1347,6 +1243,7 @@ private struct FloatingLyricWhisperView: View {
         let currentActive = activeIndex
         let frameAlignment: Alignment = (alignment == .center) ? .center : .leading
         let hasLyrics = !indices.isEmpty
+        let hintInk = palette.isDark ? Color(hex: 0xE6DFD5).opacity(0.80) : palette.lyricIntroInk
 
         Group {
             if hasLyrics {
@@ -1374,10 +1271,10 @@ private struct FloatingLyricWhisperView: View {
                     } else {
                         Image(systemName: "text.quote")
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(palette.subtitleInk.opacity(0.72))
+                            .foregroundStyle(hintInk)
                         Text("轻点封面查看歌词")
-                            .font(typography.font(for: .subtitle, size: 12.5))
-                            .foregroundStyle(palette.subtitleInk.opacity(0.82))
+                            .font(typography.font(for: .subtitle, size: 13))
+                            .foregroundStyle(hintInk)
                             .lineLimit(1)
                     }
                     Spacer(minLength: 6)

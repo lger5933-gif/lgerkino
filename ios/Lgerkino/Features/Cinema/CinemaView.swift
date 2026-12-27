@@ -1210,7 +1210,7 @@ struct CinemaView: View {
             VStack(alignment: .leading, spacing: 7) {
                 ZStack(alignment: .top) {
                     // Single clip pass for image + subtle top vignette + hairline border (eliminates double clip & dual gradients per grid cell).
-                    KinoPosterImage(urlString: vod.vodPic, cornerRadius: 0, maxPixelSize: 460, showBorder: false)
+                    KinoPosterImage(urlString: vod.vodPic, cornerRadius: 0, maxPixelSize: 460, showBorder: false, fallbackTitle: vod.vodName)
                         .aspectRatio(2 / 3, contentMode: .fit)
 
                     if hasTopBadges {
@@ -1251,19 +1251,13 @@ struct CinemaView: View {
                         .strokeBorder(KinoTheme.Palette.hairline, lineWidth: 0.6)
                 }
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(vod.vodName)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
-                        .lineLimit(1)
-
-                    if let meta = vod.vodYear ?? vod.typeName ?? vod.vodArea, !meta.isEmpty {
-                        Text(meta)
-                            .font(.system(size: 11, weight: .regular))
-                            .foregroundStyle(KinoTheme.Palette.textTertiary)
-                            .lineLimit(1)
-                    }
-                }
+                KinoPosterTitle(title: vod.vodName, ink: KinoTheme.Palette.textPrimary)
+                let facts = [vod.vodYear, vod.typeName, vod.vodArea, vod.siteName]
+                    .compactMap { $0 }.filter { !$0.isEmpty }.prefix(2)
+                Text(facts.joined(separator: " · "))
+                    .font(.caption)
+                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+                    .lineLimit(1)
             }
         }
         .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))

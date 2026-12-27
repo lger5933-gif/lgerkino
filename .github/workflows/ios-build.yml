@@ -92,7 +92,7 @@ jobs:
             CODE_SIGN_IDENTITY="-" \
             DEVELOPMENT_TEAM=""
 
-      - name: Collect synthetic offline layout previews
+      - name: Collect synthetic offline and artwork previews
         continue-on-error: true
         run: |
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/KinoTests.xcresult" --output-path "$RUNNER_TEMP/test-attachments"
@@ -103,13 +103,19 @@ jobs:
           dest = root / "layout"
           dest.mkdir(exist_ok=True)
           for case in json.loads((src / "manifest.json").read_text()):
+              if case["testIdentifier"] == "ArtworkLayoutTests/testArtworkPreviews()":
+                  for item in case["attachments"]:
+                      for label in ("hero", "compact", "landscape", "portrait", "lock", "tablet", "tall"):
+                          if item["suggestedHumanReadableName"].startswith(f"artwork-{label}_"):
+                              shutil.copyfile(src / item["exportedFileName"], dest / f"artwork-{label}.png")
               if case["testIdentifier"] != "OfflineLayoutTests/testCompactAndRegularDownloadLayouts()":
                   continue
               for item in case["attachments"]:
                   for width in (320, 393):
                       if item["suggestedHumanReadableName"].startswith(f"kino-layout-{width}_"):
                           shutil.copyfile(src / item["exportedFileName"], dest / f"offline-{width}.png")
-          assert len(list(dest.glob("*.png"))) == 2
+          assert len(list(dest.glob("offline-*.png"))) == 2
+          assert len(list(dest.glob("artwork-*.png"))) == 7
           PY
 
       - name: Upload layout previews

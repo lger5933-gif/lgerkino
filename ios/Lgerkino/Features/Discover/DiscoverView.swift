@@ -32,13 +32,14 @@ struct DiscoverView: View {
     @State private var navPath: [Route] = []
     @State private var viewportSize: CGSize = CGSize(width: 393, height: 852)
     @State private var selectedHeroIndex: Int = 0
+    @State private var heroVisible = true
     @State private var heroAmbientPaint: KinoCoverPaint?
     @Environment(\.scenePhase) private var scenePhase
     @State private var filterRequestID = UUID()
     @State private var displayedFilter: DiscoverCatalogFilter?
 
     private var focusedHero: DiscoverItem? {
-        guard scenePhase == .active, isTabActive, navPath.isEmpty, catalogFilter.isDefault,
+        guard heroVisible, scenePhase == .active, isTabActive, navPath.isEmpty, catalogFilter.isDefault,
               !showingSearchSheet, !showingFilterSheet, !showingLayoutEditor, !showingTokenConfig,
               container.activePlaybackRequest == nil else { return nil }
         let candidates = heroCandidates
@@ -166,6 +167,16 @@ struct DiscoverView: View {
                         } else {
                             // Symmetrical Cinema Hero Stage (TabletWide 21:9 Banner vs Full-Inset Poster Frame)
                             insetHeroSection(hPad: hPad)
+                                .modifier(KinoArtworkMotionPolicy(visible: focusedHero != nil))
+                                .background {
+                                    GeometryReader { proxy in
+                                        let frame = proxy.frame(in: .named("discoverViewport"))
+                                        let visible = frame.maxY > 64 && frame.minY < viewportSize.height - 64
+                                        Color.clear
+                                            .onAppear { heroVisible = visible }
+                                            .onChange(of: visible) { heroVisible = $0 }
+                                    }
+                                }
                                 .padding(.top, 6)
                                 .padding(.bottom, KinoTheme.Spacing.sectionGap)
 
@@ -218,6 +229,7 @@ struct DiscoverView: View {
                     .frame(maxWidth: profile.maxContentWidth, alignment: .leading)
                     .frame(maxWidth: .infinity)
                 }
+                .coordinateSpace(name: "discoverViewport")
                 .refreshable {
                     await Task { @MainActor in
                         KinoHaptics.shared.soft()
@@ -340,7 +352,7 @@ struct DiscoverView: View {
                 guard selectedChannel.supportsCatalogFilter, !catalogFilter.isDefault else { return }
                 await loadFilteredCatalog(reset: true)
             }
-            .task(id: focusedHero?.id) {
+            .task(id: focusedHero.map { "\($0.id)|\(heroURL($0))" }) {
                 guard let focused = focusedHero else { return }
                 await prepareHero(focused)
             }
@@ -373,14 +385,18 @@ struct DiscoverView: View {
 
     // MARK: - Editorial Masthead + Symmetrical 5-Channel Rail (Non-Sticky, Zero Duplicates, Zero Hairline)
 
+    private func heroURL(_ item: DiscoverItem) -> String {
+        DiscoverHeroPresentation.artwork(item, wide: isRegularLayout || profile.tier == .phoneLandscape)
+    }
+
     private func prepareHero(_ item: DiscoverItem) async {
         // A quick swipe should not trigger a network search for every poster.
         try? await Task.sleep(nanoseconds: 160_000_000)
         guard !Task.isCancelled else { return }
-        if !item.heroArtworkURL.isEmpty,
-           let paint = await KinoCoverPainter.shared.paint(for: item.heroArtworkURL), !Task.isCancelled {
-            heroAmbientPaint = paint
-        }
+        let url = heroURL(item)
+        let paint: KinoCoverPaint? = url.isEmpty ? nil : await KinoCoverPainter.shared.paint(for: url)
+        guard !Task.isCancelled else { return }
+        heroAmbientPaint = paint
         guard !Task.isCancelled, !ProcessInfo.processInfo.isLowPowerModeEnabled,
               ProcessInfo.processInfo.thermalState == .nominal else { return }
         try? await Task.sleep(nanoseconds: 650_000_000)

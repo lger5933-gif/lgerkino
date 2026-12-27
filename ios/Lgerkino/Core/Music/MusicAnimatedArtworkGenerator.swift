@@ -25,7 +25,7 @@ public enum MusicAnimatedArtworkAspect: String, Sendable {
 #if canImport(UIKit)
 
 /// Pure-local unified aesthetic looping MP4 synthesizer for iOS/iPadOS 26 Lock Screen (`MPMediaItemAnimatedArtwork`).
-/// Transforms any HD album cover into a crisp 4.0-second 120-BPM beat-pulsing, fluid-aurora looping video
+/// Transforms any HD album cover into a crisp 4.0-second looping video with a periodic light pulse
 /// in both 1:1 and 3:4 aspect ratios with fast-start (`moov` front) H.264 encoding and disk LRU caching.
 public actor MusicAnimatedArtworkGenerator {
     public static let shared = MusicAnimatedArtworkGenerator()
@@ -61,13 +61,13 @@ public actor MusicAnimatedArtworkGenerator {
             }
         }
 
-        // Purge legacy v3 (pre-orientation-fix) cached MP4s in the background so users never see upside-down art.
+        // Discard old renders so the preview and video share the same composition.
         DispatchQueue.global(qos: .utility).async {
             let fileMgr = FileManager.default
             guard let files = try? fileMgr.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
             for file in files {
                 let name = file.lastPathComponent
-                if name.hasSuffix(".mp4") && !name.hasPrefix("v4-") {
+                if name.hasSuffix(".mp4") && !name.hasPrefix("v5-") {
                     try? fileMgr.removeItem(at: file)
                 }
             }
@@ -131,8 +131,8 @@ public actor MusicAnimatedArtworkGenerator {
         aspect: MusicAnimatedArtworkAspect,
         isDark: Bool
     ) async -> URL? {
-        let safeKey = Self.sha256Hex("\(cacheKey)|\(aspect.rawValue)|rhythm-aurora|v4")
-        let targetURL = cacheDirectory.appendingPathComponent("v4-\(safeKey).mp4")
+        let safeKey = Self.sha256Hex("\(cacheKey)|\(aspect.rawValue)|rhythm-aurora|v5")
+        let targetURL = cacheDirectory.appendingPathComponent("v5-\(safeKey).mp4")
 
         if fm.fileExists(atPath: targetURL.path),
            let attrs = try? fm.attributesOfItem(atPath: targetURL.path),
@@ -223,7 +223,7 @@ public actor MusicAnimatedArtworkGenerator {
         }
     }
 
-    // MARK: - CoreGraphics + AVAssetWriter Seamless 4.0s (96-Frame 120-BPM Groove) H.264 Synthesis
+    // MARK: - CoreGraphics + AVAssetWriter Seamless 4.0s (96 frames) H.264 Synthesis
 
     private struct LockScreenPalette {
         let primary: (r: CGFloat, g: CGFloat, b: CGFloat)
@@ -428,6 +428,12 @@ public actor MusicAnimatedArtworkGenerator {
         }
     }
 
+    /// Continuous at both ends of the loop, including the speed of the pulse.
+    nonisolated static func lightPulse(phase: Double) -> CGFloat {
+        let wave = 0.5 + 0.5 * cos(phase * 4)
+        return CGFloat(wave * wave)
+    }
+
     private nonisolated static func drawFrame(
         in ctx: CGContext,
         canvasSize: CGSize,
@@ -446,10 +452,7 @@ public actor MusicAnimatedArtworkGenerator {
         let sin2P = CGFloat(sin(phase * 2.0))
         let cos2P = CGFloat(cos(phase * 2.0))
 
-        // Crisp 4-beat musical kick envelope per 4.0s seamless loop (120 BPM groove)
-        let beatCycles = (phase / (2.0 * Double.pi)) * 4.0
-        let beatFrac = beatCycles - floor(beatCycles)
-        let beatKick = CGFloat(exp(-beatFrac * 4.8))
+        let beatKick = lightPulse(phase: phase)
         let grooveWave = CGFloat(0.5 + 0.5 * sin(phase * 2.0))
 
         // 1. Deep nocturnal obsidian base
@@ -507,23 +510,25 @@ public actor MusicAnimatedArtworkGenerator {
         if isTall && sourceRatio >= 0.85 {
             // Restrained, silky floating album sleeve with soft optical floor reflection
             let baseSide = w * 0.76
-            let pulseScale: CGFloat = 1.0 + beatKick * 0.032 + grooveWave * 0.014
+            let pulseScale: CGFloat = 1.0 + beatKick * 0.012 + grooveWave * 0.016
             let sleeveSide = baseSide * pulseScale
+            let sleeveWidth = sleeveSide * min(1, sourceRatio)
+            let sleeveHeight = sleeveSide * min(1, 1 / sourceRatio)
             let centerX = w * 0.5 + sinP * 6.0
             let centerY = h * 0.42 + cos2P * 5.0 - beatKick * 2.5
             let tiltAngle = CGFloat(sin(phase)) * 0.018 + CGFloat(sin(phase * 2.0)) * 0.008
 
             // Subtle optical floor reflection beneath the floating album sleeve
-            let reflTop = centerY + sleeveSide * 0.5 + 14.0
-            let reflH = min(sleeveSide * 0.34, max(40, h - reflTop - 24))
-            let reflRect = CGRect(x: centerX - sleeveSide * 0.48, y: reflTop, width: sleeveSide * 0.96, height: reflH)
+            let reflTop = centerY + sleeveHeight * 0.5 + 14.0
+            let reflH = min(sleeveHeight * 0.34, max(40, h - reflTop - 24))
+            let reflRect = CGRect(x: centerX - sleeveWidth * 0.48, y: reflTop, width: sleeveWidth * 0.96, height: reflH)
             ctx.saveGState()
             let reflPath = UIBezierPath(roundedRect: reflRect, cornerRadius: sleeveSide * 0.06).cgPath
             ctx.addPath(reflPath)
             ctx.clip()
             ctx.setAlpha(0.24)
             // Intentional optical mirror flip (directly drawing CGImage in flipped CGContext mirrors top<->bottom)
-            ctx.draw(source, in: CGRect(x: reflRect.minX, y: reflRect.minY, width: reflRect.width, height: sleeveSide * 0.96))
+            ctx.draw(source, in: CGRect(x: reflRect.minX, y: reflRect.minY, width: reflRect.width, height: sleeveHeight * 0.96))
             ctx.setAlpha(1.0)
             if let reflFade = CGGradient(
                 colorsSpace: colorSpace,
@@ -547,7 +552,8 @@ public actor MusicAnimatedArtworkGenerator {
             ctx.translateBy(x: centerX, y: centerY)
             ctx.rotate(by: tiltAngle)
 
-            let sleeveRect = CGRect(x: -sleeveSide * 0.5, y: -sleeveSide * 0.5, width: sleeveSide, height: sleeveSide)
+            let sleeveRect = CGRect(x: -sleeveWidth * 0.5, y: -sleeveHeight * 0.5,
+                                    width: sleeveWidth, height: sleeveHeight)
             let radius = sleeveSide * 0.07
             let clipPath = UIBezierPath(roundedRect: sleeveRect, cornerRadius: radius).cgPath
 
@@ -574,7 +580,7 @@ public actor MusicAnimatedArtworkGenerator {
                 colorsSpace: colorSpace,
                 colors: [
                     UIColor.white.withAlphaComponent(0).cgColor,
-                    UIColor.white.withAlphaComponent(0.18 + beatKick * 0.14).cgColor,
+                    UIColor.white.withAlphaComponent(0.08 + beatKick * 0.05).cgColor,
                     UIColor.white.withAlphaComponent(0).cgColor
                 ] as CFArray,
                 locations: [0.0, 0.5, 1.0]
@@ -620,7 +626,7 @@ public actor MusicAnimatedArtworkGenerator {
             }
         } else {
             // 1:1 Lock Screen widget/compact slot or tall 3:4 full-bleed cover: restrained beat breathing + sway
-            let scale: CGFloat = 1.03 + beatKick * 0.032 + grooveWave * 0.014
+            let scale: CGFloat = 1.05 + beatKick * 0.010 + grooveWave * 0.010
             let coverScale = max(w / imgW, h / imgH) * scale
             let drawW = imgW * coverScale
             let drawH = imgH * coverScale
@@ -633,7 +639,7 @@ public actor MusicAnimatedArtworkGenerator {
             ctx.rotate(by: tiltAngle)
             let drawRect = CGRect(
                 x: -drawW * 0.5,
-                y: isTall ? (-h * 0.5) : (-drawH * 0.5),
+                y: isTall ? (-h * 0.52) : (-drawH * 0.5),
                 width: drawW,
                 height: drawH
             )
@@ -646,8 +652,8 @@ public actor MusicAnimatedArtworkGenerator {
                 colorsSpace: colorSpace,
                 colors: [
                     UIColor.clear.cgColor,
-                    UIColor(red: p3.r, green: p3.g, blue: p3.b, alpha: 0.22 + beatKick * 0.16).cgColor,
-                    UIColor.white.withAlphaComponent(0.14 + beatKick * 0.12).cgColor,
+                    UIColor(red: p3.r, green: p3.g, blue: p3.b, alpha: 0.10 + beatKick * 0.06).cgColor,
+                    UIColor.white.withAlphaComponent(0.06 + beatKick * 0.04).cgColor,
                     UIColor.clear.cgColor
                 ] as CFArray,
                 locations: [0.0, 0.42, 0.55, 1.0]
