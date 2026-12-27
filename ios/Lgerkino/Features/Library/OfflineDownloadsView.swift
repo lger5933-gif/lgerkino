@@ -49,10 +49,11 @@ struct OfflineDownloadsView: View {
                     LazyVStack(alignment: .leading, spacing: 14) {
                         storageSummaryCard
                         ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
+                            HStack(spacing: 6) {
                                 ForEach(0..<4, id: \.self) { index in
                                     KinoFilterPill(title: ["全部", "已完成", "下载中", "待处理"][index],
-                                                   isSelected: selectedFilter == index, namespace: filterMotion) {
+                                                   isSelected: selectedFilter == index, namespace: filterMotion,
+                                                   horizontalInset: 11) {
                                         withAnimation(reduceMotion ? nil : KinoTheme.Motion.pillGlide) {
                                             selectedFilter = index
                                         }
@@ -189,9 +190,10 @@ struct OfflineDownloadsView: View {
                         .foregroundStyle(record.status == .failed ? KinoTheme.Palette.liveRed : KinoTheme.Palette.textSecondary)
                         .lineLimit(record.status == .failed ? 4 : 2)
 
-                    if record.status == .downloading || record.status == .queued {
+                    if record.status == .downloading || record.status == .queued || (record.status == .paused && record.progress > 0) {
                         if record.progress > 0 {
-                            ProgressView(value: record.progress).tint(accentPalette.primary)
+                            ProgressView(value: record.progress)
+                                .tint(record.status == .paused ? KinoTheme.Palette.textSecondary : accentPalette.primary)
                                 .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: record.progress)
                         } else {
                             ProgressView().controlSize(.small)
@@ -219,7 +221,6 @@ struct OfflineDownloadsView: View {
                             .kinoLiquidGlass(tint: accentPalette.primary, interactive: true, in: Circle())
                     }
                     .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
-
                     .accessibilityLabel("播放缓存")
                     Button {
                         KinoHaptics.shared.tap()
@@ -245,11 +246,13 @@ struct OfflineDownloadsView: View {
                         KinoHaptics.shared.tap()
                         manager.retry(id: record.id)
                     } label: {
-                        Image(systemName: record.status == .paused ? "arrow.down" : "arrow.clockwise")
-                            .font(.system(size: 13, weight: .semibold))
+                        Label(record.status == .paused ? "继续下载" : "重试下载",
+                              systemImage: record.status == .paused ? "arrow.down" : "arrow.clockwise")
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(accentPalette.bright)
-                            .frame(width: 44, height: 44)
-                            .kinoLiquidGlass(interactive: true, in: Circle())
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
+                            .kinoLiquidGlass(interactive: true, in: Capsule())
                     }
                     .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                     .accessibilityLabel(record.status == .paused ? "继续下载" : "重试下载")

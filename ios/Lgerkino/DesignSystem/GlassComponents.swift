@@ -770,6 +770,7 @@ public struct KinoFilterPill: View {
     public let isSelected: Bool
     public let namespace: Namespace.ID?
     public let matchID: String
+    private let horizontalInset: CGFloat
     public let action: () -> Void
 
     public init(
@@ -778,6 +779,7 @@ public struct KinoFilterPill: View {
         isSelected: Bool,
         namespace: Namespace.ID? = nil,
         matchID: String = "activePill",
+        horizontalInset: CGFloat = 14,
         action: @escaping () -> Void
     ) {
         self.title = title
@@ -785,6 +787,7 @@ public struct KinoFilterPill: View {
         self.isSelected = isSelected
         self.namespace = namespace
         self.matchID = matchID
+        self.horizontalInset = horizontalInset
         self.action = action
     }
 
@@ -804,7 +807,7 @@ public struct KinoFilterPill: View {
                     .lineLimit(1)
             }
             .foregroundStyle(isSelected ? Color(hex: 0xFBF9F4) : KinoTheme.Palette.ink.opacity(isTranslucent ? 0.84 : 0.74))
-            .padding(.horizontal, 14)
+            .padding(.horizontal, horizontalInset)
             .padding(.vertical, 9)
             .background {
                 if isSelected {
