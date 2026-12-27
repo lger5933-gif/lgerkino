@@ -104,6 +104,9 @@ struct AdaptiveRootView: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
+        .overlay(alignment: .top) {
+            StoreSaveWarning(store: container.store)
+        }
         .fullScreenCover(item: $container.activePlaybackRequest) { request in
             FullScreenPlayerView(request: request)
                 .environmentObject(container)
@@ -1097,6 +1100,22 @@ private struct LiquidGlassDockChromeModifier: ViewModifier {
                     )
                 }
                 #endif
+        }
+    }
+}
+
+private struct StoreSaveWarning: View {
+    @ObservedObject var store: LocalStore
+
+    var body: some View {
+        if store.saveFailed || store.syncSettingsSaveFailed {
+            Button { store.retryPendingWrites() } label: {
+                Label("未能保存本机更改，请检查剩余空间并轻点重试", systemImage: "exclamationmark.triangle")
+                    .font(.footnote.weight(.medium))
+                    .padding(12)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            }
+            .padding(.horizontal)
         }
     }
 }

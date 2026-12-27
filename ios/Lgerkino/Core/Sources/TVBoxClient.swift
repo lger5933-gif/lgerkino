@@ -1187,7 +1187,9 @@ public actor TVBoxClient {
                 result = try await fetchTVBoxHome(site: site)
             }
             recordSuccess(for: site.id, latencyMs: Date().timeIntervalSince(start) * 1000)
-            saveHomeCache(siteId: site.id, result: result)
+            if !result.list.isEmpty || !result.categories.isEmpty {
+                saveHomeCache(siteId: site.id, result: result)
+            }
             return result
         } catch {
             recordFailure(for: site.id, error: error)

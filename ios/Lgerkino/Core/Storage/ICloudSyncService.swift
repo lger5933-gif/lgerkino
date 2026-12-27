@@ -97,6 +97,7 @@ public enum ICloudSyncError: Error, LocalizedError {
     case noDriveFileBound
     case bookmarkAccessDenied
     case remoteRecordNotFound
+    case concurrentChange
     case payloadEncodingFailed
     case appleSignInCancelled
     case appleSignInFailed(String)
@@ -115,6 +116,8 @@ public enum ICloudSyncError: Error, LocalizedError {
             return "无法访问已绑定的 iCloud 云盘文件，请重新选择文件授权。"
         case .remoteRecordNotFound:
             return "iCloud 中还没有历史备份记录，请先执行「双向智能合并」或「以本机覆盖 iCloud」上传。"
+        case .concurrentChange:
+            return "同步进行中或数据已经变化。已保留本机更改，请稍后重试。"
         case .payloadEncodingFailed:
             return "备份数据序列化失败。"
         case .appleSignInCancelled:
@@ -308,10 +311,15 @@ public final class ICloudSyncService: NSObject, ObservableObject {
 
     // MARK: - Unified Sync Entry Point
 
+    private var syncInProgress = false
+
     public func sync(
         store: LocalStore,
         direction: ICloudSyncDirection = .bidirectionalMerge
     ) async throws -> ICloudSyncResult {
+        guard !syncInProgress else { throw ICloudSyncError.concurrentChange }
+        syncInProgress = true
+        defer { syncInProgress = false }
         switch activeMode {
         case .nativeCloudKit:
             return try await syncViaCloudKit(store: store, direction: direction)
@@ -338,6 +346,7 @@ public final class ICloudSyncService: NSObject, ObservableObject {
         let db = makeContainer().privateCloudDatabase
         let recordID = CKRecord.ID(recordName: Self.cloudKitRecordName)
 
+        let beforeRead = store.document
         let existingRecord: CKRecord?
         do {
             existingRecord = try await db.record(for: recordID)
@@ -353,7 +362,11 @@ public final class ICloudSyncService: NSObject, ObservableObject {
             remoteDoc = nil
         }
 
+        try Task.checkCancellation()
         let baseline = store.document
+        if direction == .pullOverwriteLocal && baseline != beforeRead {
+            throw ICloudSyncError.concurrentChange
+        }
         let finalDoc: CinemaStoreDocument
         switch direction {
         case .bidirectionalMerge:
@@ -388,7 +401,7 @@ public final class ICloudSyncService: NSObject, ObservableObject {
 
         if direction != .pushOverwriteRemote {
             guard store.document == baseline else {
-                throw CinemaBackupError.invalidJSON("同步过程中本机数据已变化，已保留本机修改，请重新同步")
+                throw ICloudSyncError.concurrentChange
             }
             store.replaceDocumentAfterSync(finalDoc)
         }
@@ -397,10 +410,9 @@ public final class ICloudSyncService: NSObject, ObservableObject {
     }
 
     private static func extractPayloadData(from record: CKRecord) -> Data? {
-        if let asset = record["payloadAsset"] as? CKAsset,
-           let fileURL = asset.fileURL,
-           let data = try? Data(contentsOf: fileURL) {
-            return data
+        if let asset = record["payloadAsset"] as? CKAsset {
+            guard let fileURL = asset.fileURL else { return nil }
+            return try? Data(contentsOf: fileURL)
         }
         if let rawData = record["payloadData"] as? Data {
             return rawData
@@ -432,16 +444,25 @@ public final class ICloudSyncService: NSObject, ObservableObject {
         }
         defer { fileURL.stopAccessingSecurityScopedResource() }
 
+        let beforeRead = store.document
         let remoteDoc: CinemaStoreDocument?
+        let originalBytes: Data?
         if direction == .pushOverwriteRemote {
+            originalBytes = nil
             remoteDoc = nil
         } else {
-            remoteDoc = try await Task.detached(priority: .utility) {
+            let remote = try await Task.detached(priority: .utility) {
                 try Self.coordinatedReadDocument(at: fileURL)
             }.value
+            originalBytes = remote.0
+            remoteDoc = remote.1
         }
 
+        try Task.checkCancellation()
         let baseline = store.document
+        if direction == .pullOverwriteLocal && baseline != beforeRead {
+            throw ICloudSyncError.concurrentChange
+        }
         let finalDoc: CinemaStoreDocument
         switch direction {
         case .bidirectionalMerge:
@@ -462,13 +483,13 @@ public final class ICloudSyncService: NSObject, ObservableObject {
         if direction != .pullOverwriteLocal {
             let encoded = try CinemaBackupCodec.encode(store.externalSnapshot(finalDoc))
             try await Task.detached(priority: .utility) {
-                try Self.coordinatedWriteData(encoded, to: fileURL)
+                try Self.coordinatedWriteData(encoded, to: fileURL, expected: originalBytes)
             }.value
         }
 
         if direction != .pushOverwriteRemote {
             guard store.document == baseline else {
-                throw CinemaBackupError.invalidJSON("同步过程中本机数据已变化，已保留本机修改，请重新同步")
+                throw ICloudSyncError.concurrentChange
             }
             store.replaceDocumentAfterSync(finalDoc)
         }
@@ -492,7 +513,7 @@ public final class ICloudSyncService: NSObject, ObservableObject {
         return document
     }
 
-    private nonisolated static func coordinatedReadDocument(at url: URL) throws -> CinemaStoreDocument {
+    private nonisolated static func coordinatedReadDocument(at url: URL) throws -> (Data, CinemaStoreDocument) {
         var readData: Data?
         var coordError: NSError?
         let coordinator = NSFileCoordinator(filePresenter: nil)
@@ -501,15 +522,18 @@ public final class ICloudSyncService: NSObject, ObservableObject {
         }
         if let coordError { throw coordError }
         guard let readData else { throw CinemaBackupError.emptyPayload }
-        return try checkedDocument(readData)
+        return (readData, try checkedDocument(readData))
     }
 
-    private nonisolated static func coordinatedWriteData(_ data: Data, to url: URL) throws {
+    private nonisolated static func coordinatedWriteData(_ data: Data, to url: URL, expected: Data?) throws {
         var writeError: Error?
         var coordError: NSError?
         let coordinator = NSFileCoordinator(filePresenter: nil)
         coordinator.coordinate(writingItemAt: url, options: .forReplacing, error: &coordError) { actualURL in
             do {
+                if let expected, try Data(contentsOf: actualURL) != expected {
+                    throw ICloudSyncError.concurrentChange
+                }
                 try data.write(to: actualURL, options: .atomic)
             } catch {
                 writeError = error

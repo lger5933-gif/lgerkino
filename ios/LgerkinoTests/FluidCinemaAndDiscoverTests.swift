@@ -8,6 +8,55 @@ import UIKit
 #endif
 
 final class FluidCinemaAndDiscoverTests: XCTestCase {
+    @MainActor
+    func testClearingLastTrackRemovesCheckpointAndCancelsPlayback() async {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let checkpoints = PlaybackCheckpointStore(fileURL: dir.appendingPathComponent("checkpoint.json"))
+        let store = MusicStore(baseDirectory: dir)
+        let player = MusicPlayerCoordinator(keychain: KeychainStore(service: UUID().uuidString),
+                                            store: store, checkpointStore: checkpoints)
+        let track = MusicTrack(sourceKind: .netease, sourceID: "test", title: "Test", artists: ["Test"], duration: 90)
+        player.play(tracks: [track])
+        XCTAssertNotNil(checkpoints.load())
+        player.fadeOutAndPauseForVideo()
+        XCTAssertFalse(player.isPlaying)
+        XCTAssertFalse(player.isBuffering)
+        player.removeFromQueue(at: IndexSet(integer: 0))
+        await Task.yield()
+        XCTAssertNil(checkpoints.load())
+        XCTAssertTrue(store.document.lastQueue.isEmpty)
+        XCTAssertNil(player.currentTrack)
+        XCTAssertFalse(player.isPlaying)
+    }
+
+    func testResumeDeletionIsScopedToOneShow() {
+        let show = UUID().uuidString
+        let first = "vod:\(show):0:ep1"
+        let other = "vod:\(show)2:0:ep1"
+        let store = PlaybackResumeStore.shared
+        defer { store.removeHistory(showID: show + "2") }
+        store.save(key: first, position: 42, duration: 120, force: true)
+        store.save(key: other, position: 30, duration: 120, force: true)
+        store.removeHistory(showID: show)
+        XCTAssertNil(store.position(for: first))
+        XCTAssertEqual(store.position(for: other), 30)
+    }
+
+    @MainActor
+    func testOfflineIndexFailureCanRecover() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let manager = OfflineDownloadManager(rootDirectory: dir)
+        let index = dir.appendingPathComponent("index.json")
+        try FileManager.default.createDirectory(at: index, withIntermediateDirectories: true)
+        manager.persistIndex()
+        XCTAssertTrue(manager.indexSaveFailed)
+        try FileManager.default.removeItem(at: index)
+        manager.persistIndex()
+        XCTAssertFalse(manager.indexSaveFailed)
+    }
+
     func testWatchlistMergeAndDeletionRoundTrip() throws {
         let old = DiscoverWatchlistItem(id: "a", title: "Old", addedAt: 2)
         let new = DiscoverWatchlistItem(id: "a", title: "New", addedAt: 5)

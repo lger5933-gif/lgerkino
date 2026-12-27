@@ -80,6 +80,12 @@ struct OfflineDownloadsView: View {
         }
         .searchable(text: $query, prompt: "搜索片名或集数")
         .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .top) {
+            if manager.indexSaveFailed {
+                Button("离线列表未保存，请检查剩余空间并轻点重试") { manager.persistIndex() }
+                    .font(.footnote).padding(10).background(.regularMaterial)
+            }
+        }
         .navigationTitle("离线缓存")
         .navigationBarTitleDisplayMode(.inline)
         .kinoRestoreNavigationPop()

@@ -603,18 +603,26 @@ public final class MusicPlayerCoordinator: ObservableObject {
         showBanner("已添加到下一首播放")
     }
 
+    private var pauseRevision = 0
+
     public func togglePlayPause() {
         KinoHaptics.shared.tap()
+        if isPlaying && (resolveTask != nil || switchDebounceTask != nil) {
+            pause()
+            return
+        }
         switchDebounceTask?.cancel()
         switchDebounceTask = nil
         cancelDuckFadeAndRestoreVolume()
-        if player == nil || player?.currentItem == nil {
+        if player?.currentItem == nil || player?.currentItem?.status == .failed {
             if currentTrack != nil {
                 startCurrentTrack(autoplay: true, resumeAt: currentTime > 0.5 ? currentTime : 0)
             } else {
+                let revision = pauseRevision
+                let generation = playGeneration
                 Task {
                     await ensureStarterQueueIfEmpty()
-                    if currentTrack != nil {
+                    if revision == pauseRevision, generation == playGeneration, currentTrack != nil {
                         startCurrentTrack(autoplay: true)
                     }
                 }
@@ -634,6 +642,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
     }
 
     public func pause() {
+        pauseRevision &+= 1
+        stopRadioRequests()
         resolveTask?.cancel()
         resolveTask = nil
         resolveTimeoutTask?.cancel()
@@ -659,13 +669,23 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
     /// Invoked when leaving Music Mode for Cinema or when a video begins playing.
     public func pauseForCinemaMode() {
-        guard isPlaying || player != nil || resolveTask != nil || switchDebounceTask != nil else { return }
+        guard isPlaying || player != nil || resolveTask != nil || switchDebounceTask != nil else {
+            pauseRevision &+= 1
+            stopRadioRequests()
+            return
+        }
         pause()
     }
 
     /// Smoothly fades out audio volume over `duration` (default 400ms linear fade) before pausing,
     /// recording the paused track so the shell can offer a subtle resume toast once video playback ends.
     public func fadeOutAndPauseForVideo(duration: TimeInterval = 0.40) {
+        if resolveTask != nil || switchDebounceTask != nil || player?.currentItem == nil {
+            pauseForCinemaMode()
+            return
+        }
+        pauseRevision &+= 1
+        stopRadioRequests()
         switchDebounceTask?.cancel()
         switchDebounceTask = nil
         duckFadeTask?.cancel()
@@ -739,7 +759,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
             return
         }
 
-        if player == nil {
+        if player?.currentItem == nil || player?.currentItem?.status == .failed {
             startCurrentTrack(autoplay: true, resumeAt: currentTime > 0.5 ? currentTime : 0)
         } else {
             activateAudioSession()
@@ -1300,9 +1320,14 @@ public final class MusicPlayerCoordinator: ObservableObject {
             }
         }
         if queue.isEmpty {
+            isPrivateFM = false
+            savedStandardQueue = []
             pause()
             playGeneration &+= 1
             cancelAllInFlightTrackTasks(stopPlayer: true)
+            invalidatePreloadedNext()
+            syncUpcomingIndices(resetShuffleHistory: true)
+            dismissVideoResumePrompt()
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             currentTime = 0
             duration = 0
@@ -1421,6 +1446,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         failoverAttemptsForCurrentTrack = 0
 
         isBuffering = true
+        isPlaying = autoplay
         currentTime = resumeAt
         livePlaybackTime = resumeAt
         duration = track.duration
@@ -1482,6 +1508,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 excludingURLs: excluded
             )
             if Task.isCancelled || self.playGeneration != gen || self.currentTrack?.id != track.id { return }
+            self.resolveTask = nil
             self.resolveTimeoutTask?.cancel()
             self.resolveTimeoutTask = nil
 
@@ -1976,6 +2003,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
     /// Automatically fails over across CDN mirrors and alternate built-in sources on 403/404, stall, or decode failure.
     private func handleCurrentItemFailure(expectedGeneration: UInt64? = nil) {
+        guard isPlaying else { return }
         if let expectedGeneration, expectedGeneration != playGeneration { return }
         startupWatchdogTask?.cancel()
         startupWatchdogTask = nil

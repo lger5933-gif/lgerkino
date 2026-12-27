@@ -247,6 +247,7 @@ public enum OfflineHLSRewriter {
 public final class OfflineDownloadManager: ObservableObject {
     public static let shared = OfflineDownloadManager()
 
+    @Published private(set) var indexSaveFailed = false
     @Published public private(set) var records: [OfflineDownloadRecord] = []
 
     public let rootDirectory: URL
@@ -619,8 +620,11 @@ public final class OfflineDownloadManager: ObservableObject {
     }
 
     public func persistIndex() {
-        if let data = try? JSONEncoder().encode(records) {
-            try? data.write(to: indexFileURL, options: .atomic)
+        do {
+            try JSONEncoder().encode(records).write(to: indexFileURL, options: .atomic)
+            if indexSaveFailed { indexSaveFailed = false }
+        } catch {
+            if !indexSaveFailed { indexSaveFailed = true }
         }
     }
 

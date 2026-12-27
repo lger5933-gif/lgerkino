@@ -8,6 +8,8 @@ public final class LocalStore: ObservableObject {
     @Published public private(set) var document: CinemaStoreDocument {
         didSet { sortedHistory = nil }
     }
+    @Published private(set) var saveFailed = false
+    @Published private(set) var syncSettingsSaveFailed = false
     private var sortedHistory: [WatchHistoryItem]?
     @Published public var iCloudSyncConfig: ICloudSyncConfig {
         didSet { persistICloudSyncConfig() }
@@ -201,6 +203,7 @@ public final class LocalStore: ObservableObject {
         var copy = snapshot
         if !cloudDriveConfig.syncConfigAcrossDevices || snapshot.cloudDriveConfig?.syncConfigAcrossDevices == false {
             copy.cloudDriveConfig = nil
+            copy.deletedRecords?.mountedDrives = [:]
         }
         return copy
     }
@@ -1112,6 +1115,12 @@ public final class LocalStore: ObservableObject {
         var safe = merged
         if !cloudDriveConfig.syncConfigAcrossDevices || merged.cloudDriveConfig == nil {
             safe.cloudDriveConfig = document.cloudDriveConfig
+            if let deleted = document.deletedRecords, !deleted.mountedDrives.isEmpty {
+                if safe.deletedRecords == nil { safe.deletedRecords = DeletedRecordsSnapshot() }
+                safe.deletedRecords?.mountedDrives = deleted.mountedDrives
+            } else {
+                safe.deletedRecords?.mountedDrives = [:]
+            }
         }
         document = safe
         persist(immediate: true)
@@ -1158,17 +1167,19 @@ public final class LocalStore: ObservableObject {
         let primaryURL = storeFileURL
         let backupURL = backupFileURL
 
-        if immediate {
-            ioQueue.async {
-                Self.writeSnapshotToDisk(snapshot, primaryURL: primaryURL, backupURL: backupURL)
+        let queue = ioQueue
+        let work = DispatchWorkItem { [weak self] in
+            queue.async { [weak self] in
+                let failed = !Self.writeSnapshotToDisk(snapshot, primaryURL: primaryURL, backupURL: backupURL)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.saveFailed != failed else { return }
+                    self.saveFailed = failed
+                }
             }
-            return
         }
-
-        let work = DispatchWorkItem { [ioQueue] in
-            ioQueue.async {
-                Self.writeSnapshotToDisk(snapshot, primaryURL: primaryURL, backupURL: backupURL)
-            }
+        if immediate {
+            work.perform()
+            return
         }
         flushWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
@@ -1178,7 +1189,7 @@ public final class LocalStore: ObservableObject {
         _ snapshot: CinemaStoreDocument,
         primaryURL: URL,
         backupURL: URL
-    ) {
+    ) -> Bool {
         do {
             let data = try CinemaBackupCodec.encode(snapshot)
             let fm = FileManager.default
@@ -1188,8 +1199,9 @@ public final class LocalStore: ObservableObject {
             }
             try data.write(to: primaryURL, options: .atomic)
         } catch {
-            // Non-fatal persistence error; keep in-memory state intact
+            return false
         }
+        return true
     }
 
     private static func loadDocument(primary: URL, backup: URL) -> CinemaStoreDocument {
@@ -1206,12 +1218,23 @@ public final class LocalStore: ObservableObject {
         )
     }
 
+    func retryPendingWrites() {
+        if saveFailed { persist(immediate: true) }
+        if syncSettingsSaveFailed { persistICloudSyncConfig() }
+    }
+
     private func persistICloudSyncConfig() {
         let cfg = iCloudSyncConfig
         let url = iCloudSyncConfigURL
-        ioQueue.async {
-            if let data = try? JSONEncoder().encode(cfg) {
-                try? data.write(to: url, options: .atomic)
+        ioQueue.async { [weak self] in
+            let failed: Bool
+            do {
+                try JSONEncoder().encode(cfg).write(to: url, options: .atomic)
+                failed = false
+            } catch { failed = true }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.syncSettingsSaveFailed != failed else { return }
+                self.syncSettingsSaveFailed = failed
             }
         }
     }

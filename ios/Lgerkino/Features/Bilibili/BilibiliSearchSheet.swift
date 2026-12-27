@@ -211,7 +211,7 @@ struct BilibiliSearchView: View {
                     Task { await runSearch(reset: true) }
                 }
                 .onChange(of: session.query) { newValue in
-                    if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if newValue.trimmingCharacters(in: .whitespacesAndNewlines) != session.submittedQuery {
                         session.clearCurrentResults()
                     }
                 }

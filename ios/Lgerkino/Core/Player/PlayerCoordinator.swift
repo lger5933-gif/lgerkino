@@ -746,8 +746,8 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
 
     private var wantsPlayback = true
 
-    public func load(request incoming: PlaybackMediaRequest, autoplay: Bool = true) {
-        let request = Self.applyingStoredResume(to: incoming)
+    public func load(request incoming: PlaybackMediaRequest, autoplay: Bool = true, restorePosition: Bool = true) {
+        let request = restorePosition ? Self.applyingStoredResume(to: incoming) : incoming
         streamPrepareTask?.cancel()
         streamPrepareTask = nil
         fileSizeProbeTask?.cancel()
@@ -794,7 +794,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         lastFreezeRecoveryAt = 0
         avFrameRateSignalSeen = false
         videoHeartbeat.reset()
-        if request.id != previousRequestId {
+        if request.id != previousRequestId || restorePosition {
             didAttemptBiliMP4Fallback = false
             angelLiveRecoveryLog = []
             angelLiveRecoveryInFlight = false
@@ -978,11 +978,12 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
             bilibiliContext: req.bilibiliContext
         )
         showToast("切换内核：\(engine.shortLabel)")
-        load(request: updated, autoplay: wantsPlayback)
+        load(request: updated, autoplay: wantsPlayback, restorePosition: false)
     }
 
     public func reloadCurrentStream() {
         guard let req = currentRequest else { return }
+        vodRecoveryStage = 0
         showToast("正在重新连接直播流…")
         load(request: req)
     }
@@ -1236,9 +1237,21 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
             await MainActor.run {
                 guard let self,
                       self.activeLoadGeneration == generation,
-                      !self.didReachFirstFrame,
+                      self.wantsPlayback, !self.didReachFirstFrame,
                       self.errorMessage == nil,
                       self.currentRequest?.isLive == false else { return }
+                #if canImport(KSPlayer)
+                if self.videoHeartbeat.lastBeat > 0 || self.isPiPActive || self.ksLayer?.player.isExternalPlaybackActive == true {
+                    self.markVodFirstFrame()
+                    return
+                }
+                #if canImport(UIKit)
+                if UIApplication.shared.applicationState != .active {
+                    if let current = self.currentRequest { self.armVodStartupWatchdog(for: current) }
+                    return
+                }
+                #endif
+                #endif
                 self.recoverStalledVodStartup()
             }
         }
@@ -1284,7 +1297,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
                 guard let self else { return }
                 self.vodStallWatchdog = nil
                 guard self.activeLoadGeneration == generation,
-                      self.isBuffering,
+                      self.wantsPlayback, self.isBuffering,
                       self.currentRequest?.isLive == false else { return }
                 let now = CACurrentMediaTime()
                 guard now - self.lastVodStallReloadAt > 60 else { return }
@@ -1357,7 +1370,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
                     self?.didAttemptBiliMP4Fallback = false
                     self?.showToast("已切换：\(updatedCtx.activeQualityLabel)")
                     guard let self else { return }
-                    self.load(request: nextReq, autoplay: self.wantsPlayback)
+                    self.load(request: nextReq, autoplay: self.wantsPlayback, restorePosition: false)
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -1405,7 +1418,8 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
                 )
                 await MainActor.run {
                     self?.showToast("已切换至兼容 MP4 流")
-                    self?.load(request: nextReq)
+                    guard let self else { return }
+                    self.load(request: nextReq, autoplay: self.wantsPlayback, restorePosition: false)
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -1657,6 +1671,9 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     // MARK: - Transport Controls
 
     public func play() {
+        if !wantsPlayback, !didReachFirstFrame, let request = currentRequest {
+            armVodStartupWatchdog(for: request)
+        }
         wantsPlayback = true
         #if canImport(KSPlayer)
         ksLayer?.play()
@@ -1690,6 +1707,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     }
 
     public func seek(to time: TimeInterval, autoPlay: Bool = true) {
+        wantsPlayback = autoPlay
         let clamped: TimeInterval
         if duration > 0 {
             clamped = min(max(time, 0), duration)
@@ -1724,7 +1742,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         let cmTime = CMTime(seconds: clamped, preferredTimescale: 600)
         avPlayer?.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor in
-                if autoPlay { self?.play() }
+                if autoPlay, self?.wantsPlayback == true { self?.play() }
                 self?.updateNowPlayingInfo()
             }
         }
@@ -2840,7 +2858,6 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
         case .readyToPlay:
             noteStallEnded()
             disarmAngelLiveStallWatchdog()
-            markVodFirstFrame()
             isBuffering = false
             bufferingSpeedText = nil
             duration = layer.player.duration
@@ -2876,7 +2893,16 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
         case .bufferFinished:
             noteStallEnded()
             disarmAngelLiveStallWatchdog()
-            markVodFirstFrame()
+            guard wantsPlayback else {
+                if layer.player.isPlaying { layer.pause() }
+                isBuffering = false
+                isPlaying = false
+                return
+            }
+            if didReachFirstFrame || layer.player is KSAVPlayer || videoHeartbeat.lastBeat > 0
+                || layer.player.tracks(mediaType: .video).isEmpty {
+                markVodFirstFrame()
+            }
             isBuffering = false
             isPlaying = true
             applyAspectModeToBackend()
@@ -2927,6 +2953,8 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
     }
 
     public func player(layer: KSPlayerLayer, currentTime: TimeInterval, totalTime: TimeInterval) {
+        guard layer === ksLayer else { return }
+        if !didReachFirstFrame, videoHeartbeat.lastBeat > 0 { markVodFirstFrame() }
         evaluateResume(at: currentTime)
         healStaleTransportFlags(layer: layer, mediaTime: currentTime)
         evaluateVideoFreeze(layer: layer, mediaTime: currentTime)
