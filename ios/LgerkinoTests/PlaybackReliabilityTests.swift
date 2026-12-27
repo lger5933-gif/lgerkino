@@ -1,4 +1,5 @@
 import XCTest
+import Combine
 @testable import Lgerkino
 
 final class PlaybackReliabilityTests: XCTestCase {
@@ -101,9 +102,37 @@ final class PlaybackReliabilityTests: XCTestCase {
         XCTAssertEqual(reused.byteSize, 800)
         XCTAssertEqual(manager.records.count, 4)
         manager.resumeAll(.paused)
-        XCTAssertEqual(manager.records.filter { $0.status == .downloading }.count, 2)
+        // This synchronous MainActor turn still owns both cancelling writers.
+        XCTAssertEqual(manager.records.filter { $0.status == .queued }.count, 4)
         manager.pauseAll()
         let restored = OfflineDownloadManager(rootDirectory: dir)
+        XCTAssertEqual(restored.records.count, 4)
         XCTAssertTrue(restored.records.allSatisfy { $0.status == .paused })
+        restored.resumeAll(.paused)
+        XCTAssertEqual(restored.records.filter { $0.status == .downloading }.count, 2)
+        XCTAssertEqual(restored.records.filter { $0.status == .queued }.count, 2)
+        restored.pauseAll()
+    }
+
+    @MainActor
+    func testImmediateResumeWaitsForCancelledWriters() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let manager = OfflineDownloadManager(rootDirectory: dir)
+        let url = dir.appendingPathComponent("missing.mp4")
+        for number in 1...3 {
+            manager.enqueue(title: "剧集", subtitle: String(number), posterURL: "", url: url)
+        }
+        manager.pauseAll()
+        let restarted = expectation(description: "Both download slots restart after cancellation")
+        let observation = manager.$records
+            .filter { $0.filter { $0.status == .downloading }.count == 2 }
+            .first()
+            .sink { _ in restarted.fulfill() }
+        manager.resumeAll(.paused)
+        XCTAssertTrue(manager.records.allSatisfy { $0.status == .queued })
+        await fulfillment(of: [restarted], timeout: 5)
+        observation.cancel()
+        manager.pauseAll()
     }
 }
