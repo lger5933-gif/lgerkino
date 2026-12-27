@@ -58,4 +58,52 @@ final class PlaybackReliabilityTests: XCTestCase {
         XCTAssertFalse(OfflineValidation.supportsPlaylist("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvideo.m3u8"))
         XCTAssertFalse(OfflineValidation.supportsPlaylist(simple + "\n#EXT-X-MAP:URI=\"remote.mp4\""))
     }
+
+    func testOfflineInitializationFilesAreLocalAndRequired() throws {
+        let map = "#EXT-X-MAP:URI=\"init.mp4?key=a,b\""
+        let raw = "#EXTM3U\n\(map)\n#EXTINF:4,\na.m4s\n#EXT-X-DISCONTINUITY\n\(map)\n#EXTINF:3,\nb.m4s\n#EXT-X-ENDLIST"
+        XCTAssertTrue(OfflineValidation.supportsPlaylist(raw))
+        XCTAssertFalse(OfflineValidation.supportsPlaylist(raw.replacingOccurrences(of: map, with: map + ",BYTERANGE=\"12@0\"")))
+        XCTAssertFalse(OfflineValidation.supportsPlaylist(raw.replacingOccurrences(of: map, with: "#EXT-X-KEY:METHOD=AES-128")))
+        let plan = OfflineHLSRewriter.rewriteForLocalStorage(sanitizedPlaylist: raw)
+        XCTAssertEqual(plan.segmentURLs.map { $0.remoteURL }, ["init.mp4?key=a,b", "a.m4s", "b.m4s"])
+        XCTAssertFalse(plan.localPlaylist.contains("?key"))
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("local.m3u8")
+        try Data(plan.localPlaylist.utf8).write(to: file)
+        for part in plan.segmentURLs.reversed() {
+            XCTAssertFalse(OfflineValidation.localPlaylistComplete(file))
+            try Data([1]).write(to: dir.appendingPathComponent(part.localName))
+        }
+        XCTAssertTrue(OfflineValidation.localPlaylistComplete(file))
+    }
+
+    @MainActor
+    func testBatchPauseAndSelectiveRecovery() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = try XCTUnwrap(URL(string: "https://example.invalid/show.m3u8"))
+        let failed = OfflineDownloadRecord(title: "剧集", subtitle: "1", posterURL: "", kind: .hlsPlaylist,
+                                           sourceURL: url.absoluteString, status: .failed, progress: 0.4, byteSize: 800)
+        try JSONEncoder().encode([failed]).write(to: dir.appendingPathComponent("index.json"))
+        let manager = OfflineDownloadManager(rootDirectory: dir)
+        for number in 2...4 {
+            _ = manager.enqueue(title: "剧集", subtitle: String(number), posterURL: "", url: url)
+        }
+        manager.pauseAll()
+        XCTAssertEqual(manager.records.filter { $0.status == .paused }.count, 3)
+        XCTAssertEqual(manager.records.last?.status, .failed)
+        let reused = manager.enqueue(title: "剧集", subtitle: "1", posterURL: "", url: url)
+        XCTAssertEqual(reused.id, failed.id)
+        XCTAssertEqual(reused.byteSize, 800)
+        XCTAssertEqual(manager.records.count, 4)
+        manager.resumeAll(.paused)
+        XCTAssertEqual(manager.records.filter { $0.status == .downloading }.count, 2)
+        manager.pauseAll()
+        let restored = OfflineDownloadManager(rootDirectory: dir)
+        XCTAssertTrue(restored.records.allSatisfy { $0.status == .paused })
+    }
 }

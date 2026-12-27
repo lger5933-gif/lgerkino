@@ -1819,6 +1819,9 @@ struct MusicLyricView: View {
     @State private var showTranslation: Bool = true
     @State private var showingSyncSheet: Bool = false
     @State private var isUserScrolling: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    private var shouldBreathe: Bool { coordinator.isPlaying && !reduceMotion && scenePhase == .active }
     @State private var dotBreathing: Bool = false
     @State private var resumeAutoScrollTask: Task<Void, Never>?
 
@@ -1850,10 +1853,10 @@ struct MusicLyricView: View {
             }
             .musicSwipeRightToReturn(isEnabled: true, edgeOnly: false, onDismiss: onDismiss)
             .onAppear {
-                dotBreathing = coordinator.isPlaying
+                dotBreathing = shouldBreathe
             }
-            .onChange(of: coordinator.isPlaying) { playing in
-                dotBreathing = playing
+            .onChange(of: shouldBreathe) { enabled in
+                dotBreathing = enabled
             }
             .onDisappear {
                 resumeAutoScrollTask?.cancel()
@@ -2082,7 +2085,7 @@ struct MusicLyricView: View {
                                 isUserScrolling = false
                                 resumeAutoScrollTask?.cancel()
                                 coordinator.seek(to: max(0, line.startTime - coordinator.lyricTimeOffset))
-                                withAnimation(Self.lyricSpring) {
+                                withAnimation(reduceMotion ? nil : Self.lyricSpring) {
                                     proxy.scrollTo(idx, anchor: .center)
                                 }
                             } label: {
@@ -2147,7 +2150,7 @@ struct MusicLyricView: View {
                           let idx = coordinator.lyrics.activeLineIndex(at: effectiveTime),
                           coordinator.lyrics.lines.indices.contains(idx) else { return }
                     DispatchQueue.main.async {
-                        withAnimation(Self.lyricSpring) {
+                        withAnimation(reduceMotion ? nil : Self.lyricSpring) {
                             proxy.scrollTo(idx, anchor: .center)
                         }
                     }
@@ -2157,23 +2160,30 @@ struct MusicLyricView: View {
                     resumeAutoScrollTask?.cancel()
                     let targetIdx = coordinator.lyrics.activeLineIndex(at: effectiveTime)
                     if let targetIdx, coordinator.lyrics.lines.indices.contains(targetIdx) {
-                        withAnimation(Self.lyricSpring) {
+                        withAnimation(reduceMotion ? nil : Self.lyricSpring) {
                             proxy.scrollTo(targetIdx, anchor: .center)
                         }
                     } else if !coordinator.lyrics.lines.isEmpty {
-                        withAnimation(Self.lyricSpring) {
+                        withAnimation(reduceMotion ? nil : Self.lyricSpring) {
                             proxy.scrollTo(0, anchor: .top)
                         }
+                    }
+                }
+                .onChange(of: isUserScrolling) { browsing in
+                    guard !browsing, let idx = coordinator.lyrics.activeLineIndex(at: effectiveTime),
+                          coordinator.lyrics.lines.indices.contains(idx) else { return }
+                    withAnimation(reduceMotion ? nil : Self.lyricSpring) {
+                        proxy.scrollTo(idx, anchor: .center)
                     }
                 }
                 .onChange(of: activeIdx) { newIdx in
                     guard !isUserScrolling else { return }
                     if let newIdx, coordinator.lyrics.lines.indices.contains(newIdx) {
-                        withAnimation(Self.lyricSpring) {
+                        withAnimation(reduceMotion ? nil : Self.lyricSpring) {
                             proxy.scrollTo(newIdx, anchor: .center)
                         }
                     } else if newIdx == nil, !coordinator.lyrics.lines.isEmpty {
-                        withAnimation(Self.lyricSpring) {
+                        withAnimation(reduceMotion ? nil : Self.lyricSpring) {
                             proxy.scrollTo(0, anchor: .top)
                         }
                     }
@@ -2203,7 +2213,7 @@ struct MusicLyricView: View {
                     .scaleEffect(isActive && dotBreathing ? 1.32 : 0.92)
                     .opacity(isActive ? (dotBreathing ? 0.95 : 0.55) : 0)
                     .animation(
-                        isActive && coordinator.isPlaying
+                        isActive && shouldBreathe
                             ? .easeInOut(duration: 1.5).repeatForever(autoreverses: true)
                             : .easeOut(duration: 0.25),
                         value: dotBreathing
@@ -2233,9 +2243,9 @@ struct MusicLyricView: View {
             .padding(.trailing, centeredAlignment ? 0 : 28)
             .frame(maxWidth: .infinity, alignment: centeredAlignment ? .center : .leading)
         }
-        .scaleEffect(isActive ? 1.12 : 1.0, anchor: centeredAlignment ? .center : .leading)
-        .animation(Self.lyricSpring.delay(waveDelay), value: isActive)
-        .animation(KinoTheme.Motion.control.delay(waveDelay), value: distance)
+        .scaleEffect(isActive && !reduceMotion ? 1.12 : 1.0, anchor: centeredAlignment ? .center : .leading)
+        .animation(reduceMotion ? nil : Self.lyricSpring.delay(waveDelay), value: isActive)
+        .animation(reduceMotion ? nil : KinoTheme.Motion.control.delay(waveDelay), value: distance)
         .animation(KinoTheme.Motion.control, value: isUserScrolling)
         .contentShape(Rectangle())
     }

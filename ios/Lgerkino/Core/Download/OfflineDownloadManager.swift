@@ -37,10 +37,40 @@ enum OfflineValidation {
         else { throw URLError(.badServerResponse) }
     }
 
+    // Only complete initialization files are supported. Never ignore range attributes.
+    static func mapURI(_ line: String) -> String? {
+        let prefix = "#EXT-X-MAP:URI=\""
+        guard line.hasPrefix(prefix), line.hasSuffix("\""), line.count > prefix.count + 1 else { return nil }
+        let uri = String(line.dropFirst(prefix.count).dropLast())
+        guard !uri.contains("\""), !uri.contains(where: { $0.isWhitespace }) else { return nil }
+        return uri
+    }
+
     static func supportsPlaylist(_ text: String) -> Bool {
-        let upper = text.uppercased()
-        return upper.hasPrefix("#EXTM3U") && upper.contains("#EXTINF:") && upper.contains("#EXT-X-ENDLIST")
-            && !["#EXT-X-STREAM-INF", "#EXT-X-BYTERANGE", "#EXT-X-MAP", "#EXT-X-KEY", "URI="].contains { upper.contains($0) }
+        let lines = text.split(whereSeparator: { $0.isNewline }).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard lines.first == "#EXTM3U" else { return false }
+        var pending = false, ended = false, hasMedia = false, pendingMap = false
+        for line in lines where !line.isEmpty {
+            if line.hasPrefix("#EXT-X-MAP") {
+                guard !ended, !pending, !pendingMap, mapURI(line) != nil else { return false }
+                pendingMap = true
+            } else if line.hasPrefix("#EXTINF:") {
+                guard !pending, !ended else { return false }
+                pending = true
+            } else if line == "#EXT-X-ENDLIST" {
+                guard !pending, !pendingMap, !ended else { return false }
+                ended = true
+            } else if line.hasPrefix("#") {
+                let upper = line.uppercased()
+                if ["#EXT-X-STREAM-INF", "#EXT-X-BYTERANGE", "#EXT-X-KEY", "#EXT-X-GAP", "URI="].contains(where: { upper.contains($0) }) { return false }
+            } else {
+                guard pending else { return false }
+                hasMedia = true
+                pending = false
+                pendingMap = false
+            }
+        }
+        return ended && hasMedia
     }
 
     static func webURL(_ raw: String, relativeTo base: URL) -> URL? {
@@ -66,8 +96,11 @@ enum OfflineValidation {
 
     static func localPlaylistComplete(_ url: URL) -> Bool {
         guard let text = try? String(contentsOf: url, encoding: .utf8), supportsPlaylist(text) else { return false }
-        let paths = text.components(separatedBy: .newlines).filter { !$0.isEmpty && !$0.hasPrefix("#") }
-        guard !paths.isEmpty, paths.count == text.components(separatedBy: "#EXTINF:").count - 1 else { return false }
+        let paths = text.components(separatedBy: .newlines).compactMap { raw -> String? in
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if let map = mapURI(line) { return map }
+            return line.isEmpty || line.hasPrefix("#") ? nil : line
+        }
         return paths.allSatisfy { path in
             guard path.hasPrefix("seg_"), !path.contains("/"), !path.contains("..") else { return false }
             let file = url.deletingLastPathComponent().appendingPathComponent(path)
@@ -180,11 +213,19 @@ public enum OfflineHLSRewriter {
         var outLines: [String] = []
         var segments: [(localName: String, remoteURL: String)] = []
         var segIndex = 0
+        var maps: [String: String] = [:]
 
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty { continue }
-            if trimmed.hasPrefix("#") {
+            if let uri = OfflineValidation.mapURI(trimmed) {
+                let name = maps[uri] ?? "seg_init_\(maps.count).mp4"
+                if maps[uri] == nil {
+                    maps[uri] = name
+                    segments.append((localName: name, remoteURL: uri))
+                }
+                outLines.append("#EXT-X-MAP:URI=\"\(name)\"")
+            } else if trimmed.hasPrefix("#") {
                 outLines.append(trimmed)
             } else {
                 let ext = URL(string: trimmed)?.pathExtension.lowercased()
@@ -285,7 +326,18 @@ public final class OfflineDownloadManager: ObservableObject {
                 && $0.status != .failed
         }) {
             if existing.status == .paused { retry(id: existing.id) }
-            return existing
+            return records.first(where: { $0.id == existing.id }) ?? existing
+        }
+        // Reuse the partial HLS files when retrying the same episode from its detail page.
+        if let failed = records.first(where: {
+            $0.status == .failed && $0.sourceURL == url.absoluteString && $0.title == title &&
+            $0.subtitle == subtitle && $0.kind == resolvedKind && $0.headers == headers
+        }) {
+            if let danmuSnapshot, !danmuSnapshot.isEmpty {
+                _ = try? saveDanmuSnapshot(danmuSnapshot, for: failed.id)
+            }
+            retry(id: failed.id)
+            return records.first(where: { $0.id == failed.id }) ?? failed
         }
         let record = OfflineDownloadRecord(
             title: title,
@@ -305,6 +357,28 @@ public final class OfflineDownloadManager: ObservableObject {
 
         pumpQueue()
         return record
+    }
+
+    public func pauseAll() {
+        for i in records.indices where records[i].status == .downloading || records[i].status == .queued {
+            activeTasks[records[i].id]?.cancel()
+            records[i].status = .paused
+        }
+        persistIndex()
+    }
+
+    public func resumeAll(_ status: OfflineDownloadStatus) {
+        guard status == .paused || status == .failed else { return }
+        for i in records.indices where records[i].status == status {
+            records[i].status = .queued
+            records[i].errorMessage = nil
+            if records[i].kind != .hlsPlaylist {
+                records[i].progress = 0
+                records[i].byteSize = 0
+            }
+        }
+        persistIndex()
+        pumpQueue()
     }
 
     public func pause(id: String) {
@@ -471,12 +545,15 @@ public final class OfflineDownloadManager: ObservableObject {
             return
         }
         guard OfflineValidation.supportsPlaylist(raw) else { throw OfflineIssue.unsupported }
-        let sanitized = HLSM3U8Sanitizer.sanitize(playlist: raw, baseURL: finalURL).sanitizedPlaylist
+        // A discontinuity may inherit its initialization file from a previous block.
+        // Preserve every block for fragmented MP4, resolving relative URLs at download time.
+        let sanitized = raw.contains("#EXT-X-MAP:") ? raw : HLSM3U8Sanitizer.sanitize(playlist: raw, baseURL: finalURL).sanitizedPlaylist
         let plan = OfflineHLSRewriter.rewriteForLocalStorage(sanitizedPlaylist: sanitized)
         let total = plan.segmentURLs.count
-        guard total > 0, total == sanitized.components(separatedBy: "#EXTINF:").count - 1 else { throw OfflineIssue.invalidMedia }
+        guard total > 0, OfflineValidation.supportsPlaylist(plan.localPlaylist) else { throw OfflineIssue.invalidMedia }
         let stamp = itemDir.appendingPathComponent(".playlist-id")
-        let digest = Data(SHA256.hash(data: Data(sanitized.utf8)))
+        let identity = raw.contains("#EXT-X-MAP:") ? finalURL.absoluteString + "\n" + sanitized : sanitized
+        let digest = Data(SHA256.hash(data: Data(identity.utf8)))
         if (try? Data(contentsOf: stamp)) != digest {
             for file in try FileManager.default.contentsOfDirectory(at: itemDir, includingPropertiesForKeys: nil)
                 where file.lastPathComponent.hasPrefix("seg_") || file.lastPathComponent == "local.m3u8" {
@@ -520,6 +597,7 @@ public final class OfflineDownloadManager: ObservableObject {
                 }
             }
         }
+        try Task.checkCancellation()
         let local = itemDir.appendingPathComponent("local.m3u8")
         try Data(plan.localPlaylist.utf8).write(to: local, options: .atomic)
         guard OfflineValidation.localPlaylistComplete(local) else { throw OfflineIssue.missing }

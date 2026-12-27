@@ -155,6 +155,17 @@ public enum KinoAccentPalette: String, CaseIterable, Identifiable, Codable, Send
     }
     /// Bright accent for ink/icons; on the light (daylight) scheme it resolves to the deep tone for contrast.
     public var bright: Color { KinoDynamicColor.make(dark: brightHex, light: deepHex) }
+    /// Consistent white lettering on action surfaces, including the brighter mint palette.
+    var actionGradient: LinearGradient {
+        let rgb = deepHex
+        func shade(_ amount: Double) -> Color {
+            Color(red: Double((rgb >> 16) & 255) * amount / 255,
+                  green: Double((rgb >> 8) & 255) * amount / 255,
+                  blue: Double(rgb & 255) * amount / 255)
+        }
+        return LinearGradient(colors: [shade(self == .mint ? 0.84 : 0.98), shade(0.78)],
+                              startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
     public var deep: Color { Color(hex: deepHex) }
     public var glow: Color { KinoDynamicColor.make(dark: brightHex, darkOpacity: 0.16, light: primaryHex, lightOpacity: 0.14) }
     public var stroke: Color { KinoDynamicColor.make(dark: brightHex, darkOpacity: 0.40, light: primaryHex, lightOpacity: 0.36) }

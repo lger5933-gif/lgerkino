@@ -8,6 +8,7 @@ import UIKit
 /// Diagonal 22°-sheen skeleton block driven by a lightweight shared TimelineView clock.
 /// Automatically freezes on a static placeholder when `accessibilityReduceMotion` is enabled or tab is inactive.
 public struct KinoSkeletonBlock: View {
+    @Environment(\.scenePhase) private var scenePhase
     public var cornerRadius: CGFloat = KinoTheme.Radius.card
     @Environment(\.kinoGlassTheme) private var glassTheme
     @Environment(\.kinoIsTabActive) private var isTabActive
@@ -25,7 +26,7 @@ public struct KinoSkeletonBlock: View {
             ? Color(hex: 0xFBF9F4, opacity: 0.72)
             : Color.white.opacity(0.11)
 
-        if reduceMotion || !isTabActive {
+        if reduceMotion || !isTabActive || scenePhase != .active {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .fill(baseColor)
         } else {
@@ -267,13 +268,14 @@ public struct KinoEmptyState: View {
                     .font(.system(size: 24, weight: .light))
                     .foregroundStyle(accentPalette.primary)
             }
+            .accessibilityHidden(true)
             Text(title)
-                .font(KinoTheme.Typography.editorialTitle(size: 18, weight: .semibold))
+                .font(.headline)
                 .foregroundStyle(KinoTheme.Palette.textPrimary)
                 .multilineTextAlignment(.center)
             if let subtitle, !subtitle.isEmpty {
                 Text(subtitle)
-                    .font(.system(size: 13.5))
+                    .font(.subheadline)
                     .foregroundStyle(KinoTheme.Palette.textSecondary)
                     .multilineTextAlignment(.center)
                     .lineSpacing(3)
@@ -285,8 +287,8 @@ public struct KinoEmptyState: View {
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(Color(hex: 0xFAF6EE))
                         .padding(.horizontal, 18)
-                        .padding(.vertical, 9)
-                        .background(accentPalette.primary, in: Capsule(style: .continuous))
+                        .frame(minHeight: 44)
+                        .background(accentPalette.actionGradient, in: Capsule(style: .continuous))
                 }
                 .buttonStyle(KinoPressButtonStyle(scale: 0.96))
                 .padding(.top, 4)
@@ -307,6 +309,8 @@ public struct KinoMarqueeText: View {
     public var alignment: Alignment = .leading
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.kinoIsTabActive) private var isTabActive
+    @Environment(\.scenePhase) private var scenePhase
     @State private var containerWidth: CGFloat = 0
     @State private var textWidth: CGFloat = 0
     @State private var offsetX: CGFloat = 0
@@ -320,7 +324,7 @@ public struct KinoMarqueeText: View {
     }
 
     private var needsScroll: Bool {
-        !reduceMotion && containerWidth > 10 && textWidth > containerWidth + 8
+        isTabActive && scenePhase == .active && !reduceMotion && containerWidth > 10 && textWidth > containerWidth + 8
     }
 
     public var body: some View {
@@ -379,7 +383,7 @@ public struct KinoMarqueeText: View {
             offsetX = 0
             animationToken &+= 1
         }
-        .task(id: "\(text)-\(Int(containerWidth))-\(Int(textWidth))-\(animationToken)-\(reduceMotion)") {
+        .task(id: "\(text)-\(Int(containerWidth))-\(Int(textWidth))-\(animationToken)-\(needsScroll)") {
             offsetX = 0
             guard needsScroll else { return }
             let distance = textWidth + 42

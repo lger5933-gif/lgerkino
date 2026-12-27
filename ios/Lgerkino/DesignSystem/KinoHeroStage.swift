@@ -728,6 +728,7 @@ struct EditorialFilmReelPullIndicator: View {
     @ObservedObject var tracker: EditorialPullRefreshTracker
     let theme: KinoGlassTheme
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var spinAngle: Double = 0
 
     private var pullProgress: CGFloat {
@@ -748,13 +749,12 @@ struct EditorialFilmReelPullIndicator: View {
 
     private var statusText: String {
         if tracker.isRefreshing {
-            return "装片刷新…"
+            return "正在刷新…"
         }
         if pullProgress >= 1.0 {
-            return "松开换卷"
+            return "松开刷新"
         }
-        let frameCount = min(24, max(1, Int((displayProgress * 24.0).rounded())))
-        return String(format: "FRM %02d", frameCount)
+        return "下拉刷新 · \(Int(displayProgress * 100))%"
     }
 
     private var resolvedOpacity: Double {
@@ -773,9 +773,11 @@ struct EditorialFilmReelPullIndicator: View {
             if isActive {
                 indicatorPill
                     .opacity(resolvedOpacity)
-                    .scaleEffect(resolvedScale)
-                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                    .scaleEffect(reduceMotion ? 1 : resolvedScale)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.92)))
                     .onAppear(perform: syncSpin)
+                    .onChange(of: reduceMotion) { _ in syncSpin() }
+                    .onDisappear { spinAngle = 0 }
                     .onChange(of: tracker.isRefreshing) { _ in
                         syncSpin()
                     }
@@ -832,7 +834,7 @@ struct EditorialFilmReelPullIndicator: View {
     }
 
     private func syncSpin() {
-        if tracker.isRefreshing {
+        if tracker.isRefreshing && !reduceMotion {
             spinAngle = 0
             withAnimation(.linear(duration: 0.95).repeatForever(autoreverses: false)) {
                 spinAngle = 360

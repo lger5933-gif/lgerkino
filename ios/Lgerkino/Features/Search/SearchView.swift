@@ -26,6 +26,7 @@ struct SearchView: View {
 
     @State private var navPath: [SearchRoute] = []
     @State private var viewportWidth: CGFloat = 393
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var query: String = ""
     @State private var appliedSearchID: UUID?
     @State private var scope: GlobalSearchScope = .all
@@ -223,7 +224,7 @@ struct SearchView: View {
                 submitQuery()
             }
 
-            if aggregator.isSearching {
+            if aggregator.isSearching && (query.isEmpty || query == aggregator.activeQuery) {
                 Button {
                     KinoHaptics.shared.soft()
                     aggregator.cancelSearch()
@@ -239,10 +240,13 @@ struct SearchView: View {
                     .background(KinoTheme.Palette.amberGlow, in: Capsule(style: .continuous))
                 }
                 .buttonStyle(.plain)
-            } else if !query.isEmpty {
+                .accessibilityLabel("停止当前搜索")
+            }
+            if !query.isEmpty && (!aggregator.isSearching || query != aggregator.activeQuery) {
                 Button {
                     KinoHaptics.shared.soft()
                     query = ""
+                    isSearchFocused = true
                     encyclopediaTask?.cancel()
                     encyclopediaMatch = nil
                     aggregator.resetResults()
@@ -250,6 +254,8 @@ struct SearchView: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 16))
                         .foregroundStyle(mutedInk)
+                        .frame(width: 32, height: 40)
+                        .accessibilityLabel("清空搜索")
                 }
                 .buttonStyle(.plain)
 
@@ -258,10 +264,10 @@ struct SearchView: View {
                 } label: {
                     Text("搜索")
                         .font(KinoTheme.Typography.metaMedium)
-                        .foregroundStyle(Color(hex: 0x0B0C10))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(KinoTheme.Palette.amberButtonGradient, in: Capsule(style: .continuous))
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 36)
+                        .background(accentPalette.actionGradient, in: Capsule(style: .continuous))
                 }
                 .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
             }
@@ -294,7 +300,7 @@ struct SearchView: View {
                         namespace: scopeNamespace,
                         matchID: "globalSearchScope"
                     ) {
-                        withAnimation(KinoTheme.Motion.pillGlide) {
+                        withAnimation(reduceMotion ? nil : KinoTheme.Motion.pillGlide) {
                             scope = item
                         }
                         aggregator.selectScope(item)
@@ -351,6 +357,7 @@ struct SearchView: View {
 
         return HStack(spacing: 10) {
             Text("找到 \(hits) 条结果")
+                .monospacedDigit()
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(ink)
             Spacer(minLength: 4)
@@ -359,6 +366,7 @@ struct SearchView: View {
                     .progressViewStyle(.linear)
                     .tint(tint)
                     .frame(maxWidth: 88)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: completed)
                 Text("\(completed)/\(total)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(mutedInk)
@@ -958,7 +966,7 @@ struct SearchView: View {
             )
             guard !Task.isCancelled, aggregator.activeQuery == trimmed else { return }
             if let first = hits.first {
-                withAnimation(KinoTheme.Motion.reveal) {
+                withAnimation(reduceMotion ? nil : KinoTheme.Motion.reveal) {
                     encyclopediaMatch = first
                 }
             }

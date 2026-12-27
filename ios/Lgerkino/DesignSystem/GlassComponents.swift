@@ -432,6 +432,9 @@ public struct KinoPressButtonStyle: ButtonStyle {
 
 /// Minimalist rotating Warm Amber orbital spinner for ultra-clean buffering states.
 public struct KinoOrbitSpinner: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var canAnimate: Bool { isTabActive && scenePhase == .active && !reduceMotion }
     @Environment(\.kinoIsTabActive) private var isTabActive
     public var size: CGFloat = 18
     public var lineWidth: CGFloat = 2.2
@@ -458,8 +461,9 @@ public struct KinoOrbitSpinner: View {
                 .rotationEffect(.degrees(rotating ? 360 : 0))
         }
         .frame(width: size, height: size)
-        .onAppear { syncAnimation(active: isTabActive) }
-        .onChange(of: isTabActive) { active in syncAnimation(active: active) }
+        .onAppear { syncAnimation(active: canAnimate) }
+        .onChange(of: canAnimate) { syncAnimation(active: $0) }
+        .accessibilityLabel("加载中")
         .onDisappear { rotating = false }
     }
 
@@ -478,6 +482,9 @@ public struct KinoOrbitSpinner: View {
 
 /// Projector-aperture loader used app-wide: six blades turn around an accent light that breathes.
 public struct KinoIrisLoader: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var canAnimate: Bool { isTabActive && scenePhase == .active && !reduceMotion }
     public var size: CGFloat = 22
     @Environment(\.kinoAccentPalette) private var accentPalette
     @Environment(\.kinoIsTabActive) private var isTabActive
@@ -517,8 +524,8 @@ public struct KinoIrisLoader: View {
         }
         .frame(width: size, height: size)
         .accessibilityLabel("加载中")
-        .onAppear { syncAnimation(active: isTabActive) }
-        .onChange(of: isTabActive) { active in syncAnimation(active: active) }
+        .onAppear { syncAnimation(active: canAnimate) }
+        .onChange(of: canAnimate) { syncAnimation(active: $0) }
         .onDisappear {
             turning = false
             breathing = false
@@ -544,6 +551,8 @@ public struct KinoIrisLoader: View {
 
 /// Breathing status dot with subtle halo pulse for LIVE & active stream indicators.
 public struct KinoPulseDot: View {
+    @Environment(\.scenePhase) private var scenePhase
+    private var canAnimate: Bool { isTabActive && scenePhase == .active && !reduceMotion }
     @Environment(\.kinoIsTabActive) private var isTabActive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     public var color: Color = KinoTheme.Palette.liveRed
@@ -569,9 +578,8 @@ public struct KinoPulseDot: View {
                 .frame(width: size, height: size)
         }
         .frame(width: size * 1.6, height: size * 1.6)
-        .onAppear { syncAnimation(active: isTabActive && !reduceMotion) }
-        .onChange(of: isTabActive) { active in syncAnimation(active: active && !reduceMotion) }
-        .onChange(of: reduceMotion) { reduced in syncAnimation(active: isTabActive && !reduced) }
+        .onAppear { syncAnimation(active: canAnimate) }
+        .onChange(of: canAnimate) { syncAnimation(active: $0) }
         .onDisappear { pulsing = false }
     }
 
@@ -590,6 +598,8 @@ public struct KinoPulseDot: View {
 
 /// Animated 3-bar cinema equalizer wave indicating active playback.
 public struct KinoPlayingWaveView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    private var canAnimate: Bool { isTabActive && scenePhase == .active && !reduceMotion }
     @Environment(\.kinoIsTabActive) private var isTabActive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     public var color: Color = KinoTheme.Palette.amberBright
@@ -617,15 +627,16 @@ public struct KinoPlayingWaveView: View {
                 .animation((animate && !reduceMotion) ? .easeInOut(duration: 0.48).repeatForever(autoreverses: true).delay(0.22) : .linear(duration: 0.01), value: animate)
         }
         .frame(height: height, alignment: .bottom)
-        .onAppear { animate = isTabActive && !reduceMotion }
-        .onChange(of: isTabActive) { active in animate = active && !reduceMotion }
-        .onChange(of: reduceMotion) { reduced in animate = isTabActive && !reduced }
+        .onAppear { animate = canAnimate }
+        .onChange(of: canAnimate) { animate = $0 }
         .onDisappear { animate = false }
     }
 }
 
 /// Ultra-lightweight GPU opacity breath for loading skeletons (respects Reduce Motion).
 public struct KinoShimmerModifier: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
+    private var canAnimate: Bool { isTabActive && scenePhase == .active && !reduceMotion }
     @Environment(\.kinoIsTabActive) private var isTabActive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dim = false
@@ -633,9 +644,8 @@ public struct KinoShimmerModifier: ViewModifier {
     public func body(content: Content) -> some View {
         content
             .opacity(reduceMotion ? 0.85 : (dim ? 0.48 : 0.96))
-            .onAppear { syncAnimation(active: isTabActive && !reduceMotion) }
-            .onChange(of: isTabActive) { active in syncAnimation(active: active && !reduceMotion) }
-            .onChange(of: reduceMotion) { reduced in syncAnimation(active: isTabActive && !reduced) }
+            .onAppear { syncAnimation(active: canAnimate) }
+            .onChange(of: canAnimate) { syncAnimation(active: $0) }
             .onDisappear { dim = false }
     }
 
@@ -661,6 +671,7 @@ public extension View {
 // MARK: - Warm Amber Primary Capsule Button
 
 public struct KinoAmberButton: View {
+    @Environment(\.kinoAccentPalette) private var accent
     public let title: String
     public let icon: String?
     public let action: () -> Void
@@ -683,10 +694,10 @@ public struct KinoAmberButton: View {
             }
             .foregroundStyle(Color(hex: 0xFBF9F4))
             .padding(.horizontal, 18)
-            .padding(.vertical, 10)
+            .frame(minHeight: 44)
             .background {
                 Capsule(style: .continuous)
-                    .fill(KinoTheme.Palette.amberButtonGradient)
+                    .fill(accent.actionGradient)
                     .overlay {
                         Capsule(style: .continuous)
                             .strokeBorder(Color.white.opacity(0.32), lineWidth: 0.5)
@@ -748,6 +759,8 @@ public struct KinoGlassButton: View {
 // MARK: - Interactive Filter Pill (120Hz Zero-Blur Optical Pill)
 
 public struct KinoFilterPill: View {
+    @Environment(\.kinoAccentPalette) private var accent
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.kinoGlassTheme) private var rawGlassTheme
     @Environment(\.colorScheme) private var kinoGlassScheme
     private var glassTheme: KinoGlassTheme { rawGlassTheme.resolved(for: kinoGlassScheme) }
@@ -787,12 +800,12 @@ public struct KinoFilterPill: View {
                         .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
                 }
                 Text(title)
-                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                    .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
             }
             .foregroundStyle(isSelected ? Color(hex: 0xFBF9F4) : KinoTheme.Palette.ink.opacity(isTranslucent ? 0.84 : 0.74))
             .padding(.horizontal, 14)
-            .padding(.vertical, 7.5)
+            .padding(.vertical, 9)
             .background {
                 if isSelected {
                     selectedBackground
@@ -810,17 +823,19 @@ public struct KinoFilterPill: View {
             }
         }
         .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .transaction { if reduceMotion { $0.animation = nil } }
     }
 
     @ViewBuilder
     private var selectedBackground: some View {
         let base = Capsule(style: .continuous)
-            .fill(KinoTheme.Palette.amberButtonGradient)
+            .fill(accent.actionGradient)
             .overlay {
                 Capsule(style: .continuous)
                     .strokeBorder(Color.white.opacity(0.32), lineWidth: 0.6)
             }
-        if let namespace {
+        if let namespace, !reduceMotion {
             base.matchedGeometryEffect(id: matchID, in: namespace)
         } else {
             base

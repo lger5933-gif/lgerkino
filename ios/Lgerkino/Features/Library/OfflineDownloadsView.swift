@@ -6,7 +6,12 @@ import UIKit
 /// Offline Downloads Hub — manage cached MP4/MKV/HLS/Bilibili videos, play offline, and export to iOS Files / AirDrop.
 struct OfflineDownloadsView: View {
     @EnvironmentObject private var container: AppContainer
-    @ObservedObject private var manager = OfflineDownloadManager.shared
+    @ObservedObject private var manager: OfflineDownloadManager
+
+    init(manager: OfflineDownloadManager? = nil) {
+        _manager = ObservedObject(wrappedValue: manager ?? .shared)
+    }
+
     @Environment(\.kinoAccentPalette) private var accentPalette
 
     @State private var exportFileURL: URL?
@@ -15,9 +20,14 @@ struct OfflineDownloadsView: View {
     @State private var exportError: String?
     @State private var preparingExport: String?
     @State private var selectedFilter = 0
+    @State private var query = ""
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var filterMotion
 
     private var filtered: [OfflineDownloadRecord] {
-        manager.records.filter {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return manager.records.filter {
+            guard term.isEmpty || ($0.title + " " + $0.subtitle).localizedStandardContains(term) else { return false }
             switch selectedFilter {
             case 1: return $0.status == .completed
             case 2: return $0.status == .queued || $0.status == .downloading
@@ -32,33 +42,30 @@ struct OfflineDownloadsView: View {
             ObsidianBackdrop(accentIntensity: 0.78)
 
             if manager.records.isEmpty {
-                VStack(spacing: 14) {
-                    Image(systemName: "arrow.down.circle.dotted")
-                        .font(.system(size: 46, weight: .light))
-                        .foregroundStyle(accentPalette.bright)
-                    Text("暂无离线缓存")
-                        .font(.system(size: 18, weight: .bold))
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    Text("在视频或 Bilibili 详情页点击「缓存」按钮即可离线保存，支持 HLS 去广告切片下载与导出到「文件」App。")
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 36)
-                }
+                KinoEmptyState(systemImage: "arrow.down.circle", title: "暂无离线缓存",
+                               subtitle: "在影视或哔哩哔哩详情页选择「缓存」。完成后，可在这里离线播放或导出到「文件」。")
             } else {
                 ScrollView(showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 14) {
                         storageSummaryCard
-                        Picker("任务状态", selection: $selectedFilter) {
-                            Text("全部").tag(0)
-                            Text("已完成").tag(1)
-                            Text("下载中").tag(2)
-                            Text("待处理").tag(3)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(0..<4, id: \.self) { index in
+                                    KinoFilterPill(title: ["全部", "已完成", "下载中", "待处理"][index],
+                                                   isSelected: selectedFilter == index, namespace: filterMotion) {
+                                        withAnimation(reduceMotion ? nil : KinoTheme.Motion.pillGlide) {
+                                            selectedFilter = index
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        .pickerStyle(.segmented)
                         if filtered.isEmpty {
-                            Text("此分类暂无任务").foregroundStyle(KinoTheme.Palette.textSecondary)
-                                .frame(maxWidth: .infinity).padding(.vertical, 36)
+                            KinoEmptyState(systemImage: "magnifyingglass", title: "没有匹配的任务",
+                                           actionTitle: "查看全部") {
+                                query = ""
+                                selectedFilter = 0
+                            }
                         }
                         ForEach(filtered) { record in
                             downloadRow(record)
@@ -70,6 +77,8 @@ struct OfflineDownloadsView: View {
                 }
             }
         }
+        .searchable(text: $query, prompt: "搜索片名或集数")
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle("离线缓存")
         .navigationBarTitleDisplayMode(.inline)
         .kinoRestoreNavigationPop()
@@ -97,64 +106,107 @@ struct OfflineDownloadsView: View {
     }
 
     private var storageSummaryCard: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("已占用本地空间")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
-                Text(manager.formattedTotalStorage)
-                    .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
+        let records = manager.records
+        let done = records.filter { $0.status == .completed }.count
+        let active = records.filter { $0.status == .queued || $0.status == .downloading }.count
+        let failed = records.filter { $0.status == .failed }.count
+        let paused = records.count - active - done - failed
+        let fraction = Double(done) / Double(max(1, records.count))
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 14) {
+                ZStack {
+                    Circle().stroke(accentPalette.stroke.opacity(0.38), lineWidth: 4)
+                    Circle().trim(from: 0, to: CGFloat(fraction))
+                        .stroke(accentPalette.bright, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .animation(reduceMotion ? nil : KinoTheme.Motion.glide, value: fraction)
+                    Image(systemName: done == records.count ? "checkmark" : "arrow.down")
+                        .font(.headline).foregroundStyle(accentPalette.bright)
+                }
+                .frame(width: 42, height: 42)
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("已完成 \(done) / \(records.count) · 缓存大小")
+                        .font(.caption).foregroundStyle(KinoTheme.Palette.textSecondary)
+                    Text(manager.formattedTotalStorage)
+                        .font(.system(.title2, design: .rounded).bold().monospacedDigit())
+                }
+                Spacer(minLength: 0)
+                if active + paused + failed > 0 {
+                    Menu {
+                        if active > 0 {
+                            Button("全部暂停（\(active)）") { manager.pauseAll() }
+                        }
+                        if paused > 0 {
+                            Button("继续所有暂停任务（\(paused)）") { manager.resumeAll(.paused) }
+                        }
+                        if failed > 0 {
+                            Button("重试所有失败任务（\(failed)）") { manager.resumeAll(.failed) }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle").font(.title2).frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("管理全部缓存任务")
+                }
             }
-            Spacer()
-            Text("\(manager.records.count) 个任务")
-                .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
-                .foregroundStyle(accentPalette.bright)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .kinoLiquidGlass(interactive: false, in: Capsule(style: .continuous))
+            if active + paused + failed > 0 {
+                Divider()
+                Text("进行中 \(active)   ·   暂停 \(paused)   ·   失败 \(failed)")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+            }
         }
-        .padding(16)
-        .kinoLiquidGlass(interactive: false, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .foregroundStyle(KinoTheme.Palette.textPrimary)
+        .padding(18)
+        .background(LinearGradient(colors: [accentPalette.glow, .clear], startPoint: .topLeading, endPoint: .bottomTrailing),
+                    in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .kinoLiquidGlass(interactive: false, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
     private func downloadRow(_ record: OfflineDownloadRecord) -> some View {
-        HStack(spacing: 12) {
-            KinoPosterImage(
-                urlString: record.posterURL,
-                cornerRadius: 10,
-                placeholderIcon: "film",
-                maxPixelSize: 220,
-                showBorder: true
-            )
-            .frame(width: 86, height: 54)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                KinoPosterImage(
+                    urlString: record.posterURL,
+                    cornerRadius: 10,
+                    placeholderIcon: "film",
+                    maxPixelSize: 220,
+                    showBorder: true
+                )
+                .frame(width: 86, height: 54)
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(record.title)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(record.title)
+                        .font(.headline)
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        .lineLimit(2)
 
-                if !record.subtitle.isEmpty {
-                    Text(record.subtitle).font(.caption).lineLimit(1).foregroundStyle(KinoTheme.Palette.textSecondary)
-                }
-                Text(statusDescription(record))
-                    .font(.system(size: 11.5, design: .rounded).monospacedDigit())
-                    .foregroundStyle(record.status == .failed ? KinoTheme.Palette.liveRed : KinoTheme.Palette.textSecondary)
-                    .lineLimit(record.status == .failed ? 4 : 2)
+                    if !record.subtitle.isEmpty {
+                        Text(record.subtitle).font(.caption).lineLimit(1).foregroundStyle(KinoTheme.Palette.textSecondary)
+                    }
+                    Text(statusDescription(record))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(record.status == .failed ? KinoTheme.Palette.liveRed : KinoTheme.Palette.textSecondary)
+                        .lineLimit(record.status == .failed ? 4 : 2)
 
-                if record.status == .downloading || record.status == .queued {
-                    if record.progress > 0 {
-                        ProgressView(value: record.progress).tint(accentPalette.primary)
-                    } else {
-                        ProgressView().controlSize(.small)
+                    if record.status == .downloading || record.status == .queued {
+                        if record.progress > 0 {
+                            ProgressView(value: record.progress).tint(accentPalette.primary)
+                                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: record.progress)
+                        } else {
+                            ProgressView().controlSize(.small)
+                        }
                     }
                 }
+
+                Spacer(minLength: 0)
             }
-
-            Spacer(minLength: 4)
-
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                if record.status == .completed {
+                    Label("可离线播放", systemImage: "checkmark.circle.fill")
+                        .font(.caption.weight(.medium)).foregroundStyle(accentPalette.bright)
+                }
+                Spacer(minLength: 0)
                 if record.status == .completed, let fileURL = manager.localFileURL(for: record) {
                     Button {
                         KinoHaptics.shared.tap()
@@ -163,11 +215,12 @@ struct OfflineDownloadsView: View {
                         Image(systemName: "play.fill")
                             .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(.white)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 44, height: 44)
                             .kinoLiquidGlass(tint: accentPalette.primary, interactive: true, in: Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
 
+                    .accessibilityLabel("播放缓存")
                     Button {
                         KinoHaptics.shared.tap()
                         export(fileURL, id: record.id)
@@ -175,15 +228,15 @@ struct OfflineDownloadsView: View {
                         Image(systemName: preparingExport == record.id ? "hourglass" : "square.and.arrow.up")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(KinoTheme.Palette.textPrimary)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 44, height: 44)
                             .kinoLiquidGlass(interactive: true, in: Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                     .disabled(preparingExport != nil)
                     .accessibilityLabel(fileURL.pathExtension == "m3u8" ? "导出完整分片压缩包" : "导出视频")
                 } else if record.status == .downloading || record.status == .queued {
                     Button { manager.pause(id: record.id) } label: {
-                        Image(systemName: "pause.fill").frame(width: 40, height: 40)
+                        Image(systemName: "pause.fill").frame(width: 44, height: 44)
                     }
                     .foregroundStyle(accentPalette.bright)
                     .accessibilityLabel("暂停下载")
@@ -192,13 +245,14 @@ struct OfflineDownloadsView: View {
                         KinoHaptics.shared.tap()
                         manager.retry(id: record.id)
                     } label: {
-                        Image(systemName: "arrow.clockwise")
+                        Image(systemName: record.status == .paused ? "arrow.down" : "arrow.clockwise")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(accentPalette.bright)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 44, height: 44)
                             .kinoLiquidGlass(interactive: true, in: Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
+                    .accessibilityLabel(record.status == .paused ? "继续下载" : "重试下载")
                 }
 
                 Button(role: .destructive) {
@@ -208,10 +262,12 @@ struct OfflineDownloadsView: View {
                     Image(systemName: "trash")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(KinoTheme.Palette.liveRed)
-                        .frame(width: 34, height: 34)
+                        .frame(width: 44, height: 44)
                         .kinoLiquidGlass(interactive: true, in: Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
+                .accessibilityLabel("删除缓存")
+                .disabled(preparingExport == record.id)
             }
         }
         .padding(12)

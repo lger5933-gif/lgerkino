@@ -19,6 +19,14 @@ struct DiscoverCinemaHeroCarousel: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.kinoIsTabActive) private var isTabActive
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var dragging = false
+    @State private var paused = false
+    private var canAdvance: Bool {
+        cappedCount > 1 && isTabActive && scenePhase == .active && !reduceMotion && !voiceOver && !dragging && !paused
+    }
+
     @State private var livePageOffset: CGFloat = 0
     @State private var userInteractedAt: Date = .distantPast
 
@@ -108,12 +116,18 @@ struct DiscoverCinemaHeroCarousel: View {
                     viewportWidth: stageWidth,
                     selectedIndex: $selectedIndex,
                     livePageOffset: $livePageOffset,
+                    reduceMotion: reduceMotion,
+                    onDrag: { active in
+                        dragging = active
+                        userInteractedAt = Date()
+                    },
                     onTapCenter: {
                         guard items.indices.contains(safeIndex) else { return }
                         KinoHaptics.shared.tap()
                         onSelect(items[safeIndex])
                     },
                     onStepIndex: { target in
+                        userInteractedAt = Date()
                         guard items.indices.contains(target) else { return }
                         KinoHaptics.shared.selection()
                         selectedIndex = target
@@ -133,9 +147,9 @@ struct DiscoverCinemaHeroCarousel: View {
                             onSelect(focused)
                         } label: {
                             HStack(spacing: 6) {
-                                Image(systemName: "play.fill")
+                                Image(systemName: "info.circle.fill")
                                     .font(.system(size: 11, weight: .bold))
-                                Text("立即观看")
+                                Text("查看详情")
                                     .font(.system(size: 13.5, weight: .semibold))
                             }
                             .foregroundStyle(Color(hex: 0x1A1816))
@@ -179,29 +193,42 @@ struct DiscoverCinemaHeroCarousel: View {
             .frame(width: stageWidth, height: cardHeight)
             .clipped()
 
-            // Minimal centered film-reel dot indicator (zero clunky orange bar)
             if totalCount > 1 {
-                HStack(spacing: 6) {
+                HStack(spacing: 2) {
                     ForEach(0..<totalCount, id: \.self) { idx in
-                        let isCurrent = idx == safeIndex
-                        Circle()
-                            .fill(
-                                isCurrent
-                                    ? EditorialPalette.primaryInk(for: glassTheme)
-                                    : EditorialPalette.tertiaryInk(for: glassTheme).opacity(0.36)
-                            )
-                            .frame(width: isCurrent ? 6.5 : 4.5, height: isCurrent ? 6.5 : 4.5)
-                            .contentShape(Rectangle().inset(by: -6))
-                            .onTapGesture {
-                                guard idx != safeIndex else { return }
-                                userInteractedAt = Date()
-                                KinoHaptics.shared.selection()
-                                selectedIndex = idx
-                            }
-                            .animation(KinoMotion.resolve(KinoTheme.Motion.glide, reduceMotion: reduceMotion), value: safeIndex)
+                        let current = idx == safeIndex
+                        Button {
+                            guard !current else { return }
+                            userInteractedAt = Date()
+                            KinoHaptics.shared.selection()
+                            selectedIndex = idx
+                        } label: {
+                            Capsule()
+                                .fill(current ? accentColor : EditorialPalette.tertiaryInk(for: glassTheme).opacity(0.48))
+                                .frame(width: current ? 18 : 5, height: 5)
+                                .frame(width: 22, height: 40)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("第 \(idx + 1) 张，\(items[idx].title)")
+                        .accessibilityAddTraits(current ? .isSelected : [])
+                    }
+                    if !reduceMotion && !voiceOver {
+                        Button {
+                            paused.toggle()
+                            userInteractedAt = Date()
+                        } label: {
+                            Image(systemName: paused ? "play.fill" : "pause.fill")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(EditorialPalette.secondaryInk(for: glassTheme))
+                                .frame(width: 40, height: 40)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(KinoPressButtonStyle())
+                        .accessibilityLabel(paused ? "继续轮播" : "暂停轮播")
                     }
                 }
-                .padding(.top, 2)
+                .animation(reduceMotion ? nil : KinoTheme.Motion.glide, value: safeIndex)
             }
         }
         .onAppear {
@@ -211,8 +238,9 @@ struct DiscoverCinemaHeroCarousel: View {
         .onChange(of: safeIndex) { newIdx in
             prefetchHeroNeighbors(around: newIdx)
         }
-        .task(id: "\(items.count)-\(isTabActive)-\(reduceMotion)") {
-            guard items.count > 1, isTabActive, !reduceMotion else { return }
+        .onDisappear { dragging = false }
+        .task(id: "\(cappedCount)-\(canAdvance)") {
+            guard canAdvance else { return }
             let count = min(items.count, 10)
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 8_000_000_000)
@@ -273,6 +301,8 @@ private struct DiscoverHeroPagingScrollBridge: UIViewRepresentable {
     let viewportWidth: CGFloat
     @Binding var selectedIndex: Int
     @Binding var livePageOffset: CGFloat
+    let reduceMotion: Bool
+    let onDrag: (Bool) -> Void
     let onTapCenter: () -> Void
     let onStepIndex: (Int) -> Void
 
@@ -359,13 +389,23 @@ private struct DiscoverHeroPagingScrollBridge: UIViewRepresentable {
             if !isUserInteracting && lastProgrammaticIndex != clampedIdx {
                 lastProgrammaticIndex = clampedIdx
                 if abs(scroll.contentOffset.x - targetX) > 1.0 {
-                    scroll.setContentOffset(CGPoint(x: targetX, y: 0), animated: animated)
+                    let glide = animated && !parent.reduceMotion && abs(scroll.contentOffset.x - targetX) <= stride * 1.1
+                    isApplyingProgrammaticOffset = !glide
+                    scroll.setContentOffset(CGPoint(x: targetX, y: 0), animated: glide)
+                    isApplyingProgrammaticOffset = false
+                    if !glide {
+                        DispatchQueue.main.async {
+                            guard self.parent.selectedIndex == clampedIdx, !self.isUserInteracting else { return }
+                            self.parent.livePageOffset = CGFloat(clampedIdx)
+                        }
+                    }
                 }
             }
         }
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             isUserInteracting = true
+            parent.onDrag(true)
             let stride = max(1, parent.stepStride)
             dragStartIndex = min(max(0, Int((scrollView.contentOffset.x / stride).rounded())), max(0, parent.itemCount - 1))
         }
@@ -424,12 +464,13 @@ private struct DiscoverHeroPagingScrollBridge: UIViewRepresentable {
 
         private func finishInteraction(_ scrollView: UIScrollView) {
             isUserInteracting = false
+            parent.onDrag(false)
             let count = max(1, parent.itemCount)
             let stride = max(1, parent.stepStride)
             let settled = min(max(0, Int((scrollView.contentOffset.x / stride).rounded())), count - 1)
             let snapX = CGFloat(settled) * stride
             if abs(scrollView.contentOffset.x - snapX) > 0.5 {
-                scrollView.setContentOffset(CGPoint(x: snapX, y: 0), animated: true)
+                scrollView.setContentOffset(CGPoint(x: snapX, y: 0), animated: !parent.reduceMotion)
             }
             lastProgrammaticIndex = settled
             if parent.selectedIndex != settled {
@@ -448,12 +489,12 @@ private struct DiscoverHeroPagingScrollBridge: UIViewRepresentable {
             if locInViewportX < centerMin && current > 0 {
                 let target = current - 1
                 lastProgrammaticIndex = target
-                scrollView.setContentOffset(CGPoint(x: CGFloat(target) * parent.stepStride, y: 0), animated: true)
+                scrollView.setContentOffset(CGPoint(x: CGFloat(target) * parent.stepStride, y: 0), animated: !parent.reduceMotion)
                 parent.onStepIndex(target)
             } else if locInViewportX > centerMax && current + 1 < parent.itemCount {
                 let target = current + 1
                 lastProgrammaticIndex = target
-                scrollView.setContentOffset(CGPoint(x: CGFloat(target) * parent.stepStride, y: 0), animated: true)
+                scrollView.setContentOffset(CGPoint(x: CGFloat(target) * parent.stepStride, y: 0), animated: !parent.reduceMotion)
                 parent.onStepIndex(target)
             } else {
                 parent.onTapCenter()

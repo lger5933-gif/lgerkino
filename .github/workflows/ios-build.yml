@@ -91,6 +91,21 @@ jobs:
             CODE_SIGN_IDENTITY="-" \
             DEVELOPMENT_TEAM=""
 
+      - name: Collect synthetic offline layout previews
+        continue-on-error: true
+        run: |
+          DATA=$(xcrun simctl get_app_container "${{ steps.sim.outputs.udid }}" com.lgerkino.app data)
+          mkdir -p "$RUNNER_TEMP/layout"
+          cp "$DATA"/tmp/kino-layout-{320,393}.png "$RUNNER_TEMP/layout/"
+
+      - name: Upload layout previews
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-layouts
+          path: ${{ runner.temp }}/layout/*.png
+          retention-days: 7
+
       - name: Archive Release unsigned app
         working-directory: ios
         run: |
