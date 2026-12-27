@@ -32,20 +32,25 @@ final class OfflineLayoutTests: XCTestCase {
             host.overrideUserInterfaceStyle = dark ? .dark : .light
             let view = try XCTUnwrap(host.view)
             view.frame = CGRect(x: 0, y: 0, width: width, height: 860)
-            host.beginAppearanceTransition(true, animated: false)
-            host.endAppearanceTransition()
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let window = UIWindow(windowScene: scene)
+            window.rootViewController = host
+            window.isHidden = false
+            defer { window.isHidden = true; window.rootViewController = nil }
             view.layoutIfNeeded()
             try await Task.sleep(nanoseconds: 250_000_000)
             view.layoutIfNeeded()
-            let image = UIGraphicsImageRenderer(bounds: view.bounds).image { context in
-                view.layer.render(in: context.cgContext)
+            let rect = CGRect(x: (view.bounds.width - width) / 2, y: (view.bounds.height - 860) / 2,
+                              width: width, height: 860)
+            let image = UIGraphicsImageRenderer(size: rect.size).image { context in
+                context.cgContext.translateBy(x: -rect.minX, y: -rect.minY)
+                view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
             }
-            let data = try XCTUnwrap(image.pngData())
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("kino-layout-\(Int(width)).png")
-            try data.write(to: url)
+            let attachment = XCTAttachment(image: image, quality: .original)
+            attachment.name = "kino-layout-\(Int(width))"
+            attachment.lifetime = .keepAlways
+            add(attachment)
             XCTAssertEqual(image.size.width, width)
-            host.beginAppearanceTransition(false, animated: false)
-            host.endAppearanceTransition()
         }
     }
 }

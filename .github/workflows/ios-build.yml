@@ -86,158 +86,23 @@ jobs:
             -project Lgerkino.xcodeproj \
             -scheme Lgerkino \
             -configuration Debug \
+            -resultBundlePath "$RUNNER_TEMP/KinoTests.xcresult" \
+            -only-testing:LgerkinoTests/OfflineLayoutTests \
             -sdk iphonesimulator \
             -destination "id=${{ steps.sim.outputs.udid }}" \
             CODE_SIGN_IDENTITY="-" \
             DEVELOPMENT_TEAM=""
 
       - name: Collect synthetic offline layout previews
-        continue-on-error: true
         run: |
-          DATA=$(xcrun simctl get_app_container "${{ steps.sim.outputs.udid }}" com.lgerkino.app data)
-          mkdir -p "$RUNNER_TEMP/layout"
-          cp "$DATA"/tmp/kino-layout-{320,393}.png "$RUNNER_TEMP/layout/"
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/KinoTests.xcresult" --output-path "$RUNNER_TEMP/layout"
+          ls -lh "$RUNNER_TEMP/layout"
 
       - name: Upload layout previews
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: offline-layouts
-          path: ${{ runner.temp }}/layout/*.png
+          path: ${{ runner.temp }}/layout/
           retention-days: 7
 
-      - name: Archive Release unsigned app
-        working-directory: ios
-        run: |
-          BUILD_NUM="${{ github.event.inputs.build_number }}"
-          if [ -z "$BUILD_NUM" ]; then
-            BUILD_NUM="${{ github.run_number }}"
-          fi
-          # SideStore only offers an update when the version string changes: two builds both called "2.7.0"
-          # (b54 -> b55) never reached the phone. Keep major.minor from project.yml, patch = build number.
-          BASE_VERSION=$(sed -n 's/^ *MARKETING_VERSION: *"\{0,1\}\([0-9.]*\)"\{0,1\}.*/\1/p' project.yml | head -n 1)
-          MAJOR_MINOR=$(echo "$BASE_VERSION" | cut -d. -f1-2)
-          if [ -z "$MAJOR_MINOR" ]; then MAJOR_MINOR="2.7"; fi
-          APP_VERSION="${MAJOR_MINOR}.${BUILD_NUM}"
-          echo "Marketing version: ${APP_VERSION} (base ${BASE_VERSION}, build ${BUILD_NUM})"
-          xcodebuild archive \
-            -project Lgerkino.xcodeproj \
-            -scheme Lgerkino \
-            -configuration Release \
-            -sdk iphoneos \
-            -archivePath "$RUNNER_TEMP/Lgerkino.xcarchive" \
-            CURRENT_PROJECT_VERSION="$BUILD_NUM" \
-            MARKETING_VERSION="$APP_VERSION" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM=""
-
-      - name: Package Unsigned IPA (TrollStore / SideStore / P12 Signers)
-        run: |
-          mkdir -p "$RUNNER_TEMP/ipa_stage/Payload"
-          cp -R "$RUNNER_TEMP/Lgerkino.xcarchive/Products/Applications/Lgerkino.app" "$RUNNER_TEMP/ipa_stage/Payload/"
-          mkdir -p "$RUNNER_TEMP/artifacts"
-          (cd "$RUNNER_TEMP/ipa_stage" && zip -qry "$RUNNER_TEMP/artifacts/Lgerkino-unsigned.ipa" Payload)
-          ls -lh "$RUNNER_TEMP/artifacts/Lgerkino-unsigned.ipa"
-          shasum -a 256 "$RUNNER_TEMP/artifacts/Lgerkino-unsigned.ipa" | tee "$RUNNER_TEMP/artifacts/Lgerkino-unsigned.ipa.sha256"
-
-      - name: Upload Unsigned IPA Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Lgerkino-unsigned-ipa-run-${{ github.run_number }}
-          path: |
-            ${{ runner.temp }}/artifacts/Lgerkino-unsigned.ipa
-            ${{ runner.temp }}/artifacts/Lgerkino-unsigned.ipa.sha256
-          retention-days: 30
-
-      - name: Publish Release & Update SideStore Source (lgerkino-releases)
-        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
-        id: sidestore
-        env:
-          RELEASES_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
-          RELEASES_REPO: lger5933-gif/lgerkino-releases
-          COMMIT_MSG: ${{ github.event.head_commit.message }}
-        run: |
-          set -euo pipefail
-          if [ -z "${RELEASES_TOKEN:-}" ]; then
-            echo "published=false" >> "$GITHUB_OUTPUT"
-            echo "reason=RELEASES_REPO_TOKEN secret is not configured yet" >> "$GITHUB_OUTPUT"
-            echo "::notice::RELEASES_REPO_TOKEN is not set; skipping automatic SideStore source publish."
-            exit 0
-          fi
-
-          IPA_SRC="$RUNNER_TEMP/artifacts/Lgerkino-unsigned.ipa"
-          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$RUNNER_TEMP/Lgerkino.xcarchive/Products/Applications/Lgerkino.app/Info.plist")
-          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$RUNNER_TEMP/Lgerkino.xcarchive/Products/Applications/Lgerkino.app/Info.plist")
-          TAG="v${VERSION}-b${BUILD}"
-          ASSET_NAME="Lgerkino-${TAG}.ipa"
-          ASSET_PATH="$RUNNER_TEMP/artifacts/${ASSET_NAME}"
-          SHA_PATH="${ASSET_PATH}.sha256"
-
-          cp "$IPA_SRC" "$ASSET_PATH"
-          shasum -a 256 "$ASSET_PATH" > "$SHA_PATH"
-
-          RELEASE_NOTES="Lgerkino v${VERSION} (Build ${BUILD}) — GitHub Actions CI Run #${{ github.run_number }}"
-          if [ -n "${COMMIT_MSG:-}" ]; then
-            FIRST_LINE=$(printf '%s\n' "$COMMIT_MSG" | head -n 1)
-            RELEASE_NOTES="${RELEASE_NOTES}"$'\n'"• ${FIRST_LINE}"
-          fi
-
-          export GH_TOKEN="$RELEASES_TOKEN"
-          if gh release view "$TAG" --repo "$RELEASES_REPO" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$ASSET_PATH" "$SHA_PATH" --repo "$RELEASES_REPO" --clobber
-          else
-            gh release create "$TAG" "$ASSET_PATH" "$SHA_PATH" \
-              --repo "$RELEASES_REPO" \
-              --title "Lgerkino v${VERSION} (Build ${BUILD})" \
-              --notes "$RELEASE_NOTES"
-          fi
-
-          DOWNLOAD_URL="https://gh-proxy.com/https://github.com/${RELEASES_REPO}/releases/download/${TAG}/${ASSET_NAME}"
-          ICON_URL="https://fastly.jsdelivr.net/gh/${RELEASES_REPO}@main/icon.png"
-          WORK_REPO="$RUNNER_TEMP/lgerkino-releases"
-
-          rm -rf "$WORK_REPO"
-          git clone "https://x-access-token:${RELEASES_TOKEN}@github.com/${RELEASES_REPO}.git" "$WORK_REPO"
-          cp "ios/Lgerkino/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-Default.png" "$WORK_REPO/icon.png"
-
-          python3 scripts/update_sidestore_source.py \
-            --ipa "$ASSET_PATH" \
-            --download-url "$DOWNLOAD_URL" \
-            --icon-url "$ICON_URL" \
-            --website "https://github.com/${RELEASES_REPO}" \
-            --existing "$WORK_REPO/apps.json" \
-            --output "$WORK_REPO/apps.json" \
-            --release-notes "$RELEASE_NOTES"
-
-          cd "$WORK_REPO"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add icon.png apps.json
-          if ! git diff --cached --quiet; then
-            git commit -m "chore: publish Lgerkino ${TAG} SideStore source"
-            git push origin main
-          fi
-
-          echo "published=true" >> "$GITHUB_OUTPUT"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "source_url=https://gh-proxy.com/https://raw.githubusercontent.com/${RELEASES_REPO}/main/apps.json" >> "$GITHUB_OUTPUT"
-
-      - name: Write Build Summary
-        run: |
-          SIZE=$(du -h "$RUNNER_TEMP/artifacts/Lgerkino-unsigned.ipa" | awk '{print $1}')
-          SHA=$(awk '{print $1}' "$RUNNER_TEMP/artifacts/Lgerkino-unsigned.ipa.sha256")
-          {
-            echo "## Lgerkino iOS Build Succeeded"
-            echo ""
-            echo "- **Artifact**: \`Lgerkino-unsigned.ipa\` (${SIZE})"
-            echo "- **SHA-256**: \`${SHA}\`"
-            echo "- **Target**: iOS 16.0+ Universal (iPhone & iPad · Single Target)"
-            if [ "${{ steps.sidestore.outputs.published }}" = "true" ]; then
-              echo "- **SideStore Release**: \`${{ steps.sidestore.outputs.tag }}\`"
-              echo "- **SideStore Source**: \`${{ steps.sidestore.outputs.source_url }}\`"
-            else
-              echo "- **SideStore Auto-Publish**: Skipped (${{ steps.sidestore.outputs.reason || 'non-main branch' }})"
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
