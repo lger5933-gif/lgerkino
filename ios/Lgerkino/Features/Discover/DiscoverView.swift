@@ -12,6 +12,7 @@ struct DiscoverView: View {
     @Environment(\.kinoGlassTheme) private var rawGlassTheme
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var container: AppContainer
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var discover: DiscoverCatalogService
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.kinoAccentPalette) private var accentPalette
@@ -138,15 +139,21 @@ struct DiscoverView: View {
                 .frame(height: 320)
                 .ignoresSafeArea(edges: .top)
                 .allowsHitTesting(false)
-                .animation(KinoTheme.Motion.ambient, value: heroAmbientPaint?.red)
+                .animation(reduceMotion ? nil : KinoTheme.Motion.ambient, value: heroAmbientPaint?.red)
 
                 ScrollView(showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        // Non-sticky editorial masthead & symmetrical 5-channel switcher scroll naturally with the page (zero floating bar, zero hairline)
-                        if profile.tier != .phoneLandscape {
+                        if profile.tier == .phoneLandscape && viewportWidth >= 540 {
+                            HStack(spacing: 14) {
+                                channelSegmentRail(hPad: 0)
+                                mastheadActions
+                            }
+                            .padding(.horizontal, hPad)
+                            .padding(.vertical, 8)
+                        } else {
                             editorialMasthead(hPad: hPad)
+                            channelSegmentRail(hPad: hPad)
                         }
-                        channelSegmentRail(hPad: hPad)
 
                         // Expandable multi-dimensional live catalog filter matrix (Movie / Series / Anime)
                         if selectedChannel.supportsCatalogFilter && showCatalogFilterMatrix {
@@ -159,7 +166,7 @@ struct DiscoverView: View {
                             )
                             .padding(.top, 4)
                             .padding(.bottom, 16)
-                            .transition(.opacity.combined(with: .move(edge: .top)))
+                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -8)))
                         }
 
                         if selectedChannel.supportsCatalogFilter && !catalogFilter.isDefault {
@@ -440,44 +447,42 @@ struct DiscoverView: View {
 
             Spacer(minLength: 0)
 
-            HStack(spacing: 4) {
-                Button { showingWatchlist = true } label: {
-                    Label("想看", systemImage: "bookmark")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(accentColor)
-                        .frame(minHeight: 44)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                if selectedChannel.supportsCatalogFilter {
-                    editorialIconButton(
-                        systemName: "slider.horizontal.3",
-                        showsActiveDot: !catalogFilter.isDefault || showCatalogFilterMatrix,
-                        accessibilityLabel: "展开片库筛选"
-                    ) {
-                        withAnimation(KinoTheme.Motion.reveal) {
-                            showCatalogFilterMatrix.toggle()
-                        }
-                    }
-                }
-
-                editorialIconButton(
-                    systemName: "magnifyingglass",
-                    accessibilityLabel: "搜索片库"
-                ) {
-                    showingSearchSheet = true
-                }
-
-                editorialIconButton(
-                    systemName: "ellipsis",
-                    accessibilityLabel: "发现设置与数据源"
-                ) {
-                    showingFilterSheet = true
-                }
-            }
+            mastheadActions
         }
         .padding(.horizontal, hPad)
         .padding(.top, isRegularLayout ? 14 : 6)
         .padding(.bottom, 10)
+    }
+
+    private var mastheadActions: some View {
+        HStack(spacing: viewportWidth < 360 ? 0 : 4) {
+            WatchlistShortcut(count: container.store.discoverWatchlist.count) { showingWatchlist = true }
+            if selectedChannel.supportsCatalogFilter {
+                editorialIconButton(
+                    systemName: "slider.horizontal.3",
+                    showsActiveDot: !catalogFilter.isDefault || showCatalogFilterMatrix,
+                    accessibilityLabel: showCatalogFilterMatrix ? "收起片库筛选" : "展开片库筛选"
+                ) {
+                    withAnimation(reduceMotion ? nil : KinoTheme.Motion.reveal) {
+                        showCatalogFilterMatrix.toggle()
+                    }
+                }
+            }
+
+            editorialIconButton(
+                systemName: "magnifyingglass",
+                accessibilityLabel: "搜索片库"
+            ) {
+                showingSearchSheet = true
+            }
+
+            editorialIconButton(
+                systemName: "ellipsis",
+                accessibilityLabel: "发现设置与数据源"
+            ) {
+                showingFilterSheet = true
+            }
+        }
     }
 
     private func channelSegmentRail(hPad: CGFloat) -> some View {
@@ -490,7 +495,7 @@ struct DiscoverView: View {
 
                 Button {
                     KinoHaptics.shared.selection()
-                    withAnimation(KinoTheme.Motion.glide) {
+                    withAnimation(reduceMotion ? nil : KinoTheme.Motion.glide) {
                         selectedChannel = channel
                     }
                 } label: {
@@ -499,7 +504,7 @@ struct DiscoverView: View {
                         .foregroundStyle(isSelected ? activeInk : secondaryInk)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
-                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .background {
                             if isSelected {
                                 Capsule(style: .continuous)
@@ -510,9 +515,10 @@ struct DiscoverView: View {
                         .contentShape(Capsule(style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
-        .padding(4)
+        .padding(3)
         .background(
             cardSurface.opacity(glassTheme == .daylight ? 0.90 : 0.72),
             in: Capsule(style: .continuous)
@@ -523,8 +529,7 @@ struct DiscoverView: View {
         }
         .frame(maxWidth: isRegularLayout ? 460 : .infinity)
         .padding(.horizontal, hPad)
-        .padding(.top, profile.tier == .phoneLandscape ? 8 : 0)
-        .padding(.bottom, 12)
+        .padding(.bottom, profile.tier == .phoneLandscape ? 0 : 12)
     }
 
     private func filteredCatalogResultsSection(hPad: CGFloat) -> some View {
@@ -556,7 +561,7 @@ struct DiscoverView: View {
                     subtitle: "部分片源缺少地区或类型信息，可放宽筛选或重新加载",
                     actionTitle: "重置筛选"
                 ) {
-                    withAnimation(KinoTheme.Motion.control) {
+                    withAnimation(reduceMotion ? nil : KinoTheme.Motion.control) {
                         catalogFilter = DiscoverCatalogFilter()
                     }
                 }
@@ -1499,10 +1504,38 @@ private struct DiscoverLayoutEditorSheet: View {
 }
 
 
+struct WatchlistShortcut: View {
+    @Environment(\.kinoAccentPalette) private var accent
+    let count: Int
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: count > 0 ? "bookmark.fill" : "bookmark")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("想看").font(.system(size: 14, weight: .semibold))
+            }
+            .foregroundStyle(accent.bright)
+            .padding(.horizontal, 10)
+            .frame(height: 36)
+            .background(accent.glow, in: Capsule())
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+            .fixedSize()
+        }
+        .buttonStyle(KinoPressButtonStyle())
+        .accessibilityLabel("我的想看")
+        .accessibilityValue("\(count) 部")
+    }
+}
+
 struct DiscoverWatchlistSheet: View {
     @ObservedObject var store: LocalStore
     let onPick: (DiscoverItem) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.kinoGlassTheme) private var theme
+    @Environment(\.kinoAccentPalette) private var accent
     @State private var query = ""
 
     var body: some View {
@@ -1514,44 +1547,83 @@ struct DiscoverWatchlistSheet: View {
         }
         NavigationStack {
             List {
+                if matches.isEmpty {
+                    KinoEmptyState(
+                        systemImage: saved.isEmpty ? "bookmark" : "magnifyingglass",
+                        title: saved.isEmpty ? "还没有想看的影片" : "没有找到匹配的影片",
+                        subtitle: saved.isEmpty ? "在发现页或影片详情轻点「想看」，就能把影片留在这里。" : "试试片名或原名中的几个字。",
+                        actionTitle: saved.isEmpty ? nil : "清空搜索",
+                        action: { query = "" }
+                    )
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                }
                 ForEach(matches) { item in
                     Button { onPick(item.toDiscoverItem()) } label: {
-                        HStack(spacing: 14) {
-                            KinoPosterImage(urlString: item.posterURL ?? "", cornerRadius: 8,
-                                            maxPixelSize: 240, fallbackTitle: item.title)
-                                .frame(width: 56, height: 82)
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(item.title).font(.headline).lineLimit(2)
-                                Text([item.mediaType.displayName, item.year.map(String.init)]
-                                    .compactMap { $0 }.joined(separator: " · "))
-                                    .font(.subheadline).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                        }
-                        .contentShape(Rectangle())
+                        WatchlistRow(item: item)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.985))
+                    .listRowInsets(EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 16))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparatorTint(EditorialPalette.hairline(for: theme))
                     .swipeActions(allowsFullSwipe: false) {
                         Button("移出想看", role: .destructive) { store.removeFromDiscoverWatchlist(id: item.id) }
                     }
                 }
             }
             .listStyle(.plain)
-            .overlay {
-                if matches.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "bookmark").font(.largeTitle)
-                        Text(saved.isEmpty ? "还没有想看的影片" : "没有找到匹配的影片").font(.headline)
-                        Text(saved.isEmpty ? "在发现页打开影片详情，轻点「想看」即可加入。" : "试试其他片名或清空搜索。")
-                            .foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    }.padding()
-                }
-            }
-            .navigationTitle("我的想看 · \(saved.count)")
+            .scrollContentBackground(.hidden)
+            .background(EditorialPalette.canvas(for: theme).ignoresSafeArea())
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle(term.isEmpty ? "我的想看 · \(saved.count)" : "搜索结果 · \(matches.count)")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, prompt: "搜索片名或原名")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
         }
+        .tint(accent.bright)
+        .kinoThemedColorScheme()
+    }
+}
+
+struct WatchlistRow: View {
+    let item: DiscoverWatchlistItem
+    @Environment(\.kinoGlassTheme) private var theme
+    @Environment(\.kinoAccentPalette) private var accent
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        HStack(spacing: 14) {
+            KinoPosterImage(urlString: item.posterURL ?? "", cornerRadius: 9,
+                            maxPixelSize: 240, fallbackTitle: item.title)
+                .frame(width: 64, height: 94)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(item.title)
+                    .font(.headline)
+                    .foregroundStyle(EditorialPalette.primaryInk(for: theme))
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                if let original = item.originalTitle, !original.isEmpty, original != item.title {
+                    Text(original).font(.caption).lineLimit(1)
+                }
+                HStack(spacing: 8) {
+                    Text([item.mediaType.displayName, item.year.map(String.init)]
+                        .compactMap { $0 }.joined(separator: " · "))
+                    if let rating = item.rating, rating > 0, rating <= 10, !typeSize.isAccessibilitySize {
+                        Label(String(format: "%.1f", rating), systemImage: "star.fill")
+                            .foregroundStyle(accent.bright)
+                            .fixedSize()
+                    }
+                }
+                .font(.caption.weight(.medium)).monospacedDigit()
+            }
+            .foregroundStyle(EditorialPalette.secondaryInk(for: theme))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(EditorialPalette.tertiaryInk(for: theme))
+                .accessibilityHidden(true)
+        }
+        .multilineTextAlignment(.leading)
+        .contentShape(Rectangle())
     }
 }

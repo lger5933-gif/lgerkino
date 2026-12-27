@@ -290,6 +290,7 @@ private struct InlineAVPlayerSurface: UIViewRepresentable {
 /// - Center: 3 circular Liquid Glass transport buttons `[↺10] [▶/⏸] [↻10]`
 /// - Bottom: time pill + scrub bar + speed pill + `⤢` seamless fullscreen button
 struct InlineWatchPlayerView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var container: AppContainer
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var pip = InlinePiP()
@@ -315,6 +316,11 @@ struct InlineWatchPlayerView: View {
         inlineBody
             // Video chrome stays dark in every app theme.
             .environment(\.colorScheme, .dark)
+    }
+
+    private var isRecovering: Bool {
+        if case .recovering = session.recoveryState { return true }
+        return false
     }
 
     @ViewBuilder
@@ -358,20 +364,8 @@ struct InlineWatchPlayerView: View {
 
             ExternalSubtitleOverlayView(manager: subtitleManager, currentTime: session.currentTime)
 
-            if session.isBuffering {
-                KinoBreathingDotsView(color: .white)
-            }
-
-            if case .recovering(_, let toSource, _, _) = session.recoveryState {
-                VStack(spacing: 8) {
-                    KinoBreathingDotsView(color: accentPalette.bright)
-                    Text("当前线路不可用，正在为您切换至 \(toSource)…")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .background(Color.black.opacity(0.65), in: Capsule(style: .continuous))
-                }
+            if session.isBuffering && !showHUD && !isRecovering && session.errorMessage == nil {
+                KinoBreathingDotsView(color: .white).allowsHitTesting(false)
             }
 
             // Tap surface to toggle HUD
@@ -386,7 +380,7 @@ struct InlineWatchPlayerView: View {
 
             if let message = session.errorMessage {
                 VStack(spacing: 10) {
-                    Text(message).font(.caption).lineLimit(3)
+                    Text(message).font(.caption).lineLimit(3).multilineTextAlignment(.center)
                     HStack {
                         Button("重试", action: onRetry)
                         Button("全屏播放") { onExpandFullscreen(session.currentTime) }
@@ -396,9 +390,37 @@ struct InlineWatchPlayerView: View {
                 .foregroundStyle(.white)
                 .padding()
                 .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal, 52)
+            } else if case .recovering(_, let source, _, _) = session.recoveryState {
+                VStack(spacing: 10) {
+                    KinoIrisLoader(size: 24)
+                    Text("正在切换至 \(source)…")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(14)
+                .background(.black.opacity(0.66), in: RoundedRectangle(cornerRadius: 16))
+                .padding(.horizontal, 50)
+                .allowsHitTesting(false)
             } else if showHUD {
-                hudOverlay
-                    .transition(.opacity)
+                GeometryReader { proxy in
+                    hudOverlay(compact: proxy.size.height < 204)
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                }
+                .transition(.opacity)
+            }
+            if isRecovering || session.errorMessage != nil {
+                VStack {
+                    HStack {
+                        backButton
+                        Spacer()
+                    }
+                    Spacer()
+                }
+                .padding(.leading, 8)
+                .padding(.top, 4)
             }
         }
         .aspectRatio(16 / 9, contentMode: .fit)
@@ -424,24 +446,30 @@ struct InlineWatchPlayerView: View {
         }
     }
 
-    private var hudOverlay: some View {
+    private var backButton: some View {
+        Button {
+            KinoHaptics.shared.tap()
+            onBack()
+        } label: {
+            Image(systemName: "chevron.left")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 38, height: 38)
+                .kinoLiquidGlass(tint: nil, interactive: true, clear: true, in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
+        .accessibilityLabel("返回")
+    }
+
+    private func hudOverlay(compact: Bool) -> some View {
         VStack(spacing: 0) {
             // Top bar: Back + 5-in-1 Liquid Glass Chrome Capsule
             HStack {
-                Button {
-                    KinoHaptics.shared.tap()
-                    onBack()
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 40, height: 40)
-                        .contentShape(Circle())
-                        .kinoLiquidGlass(tint: nil, interactive: true, clear: true, in: Circle())
-                }
-                .buttonStyle(.plain)
+                backButton
 
-                Spacer()
+                Spacer(minLength: 0)
 
                 KinoGlassGroup(spacing: 4) {
                     HStack(spacing: 2) {
@@ -462,12 +490,14 @@ struct InlineWatchPlayerView: View {
                             session.isDanmuEnabled.toggle()
                             scheduleHUDAutoHide()
                         }
+                        .accessibilityLabel(session.isDanmuEnabled ? "关闭弹幕" : "开启弹幕")
                         hudIconButton(
                             subtitleManager.activeTrackName != nil ? "text.bubble.fill" : "text.bubble",
                             tint: subtitleManager.activeTrackName != nil ? accentPalette.bright : .white
                         ) {
                             onOpenSubtitlePicker?()
                         }
+                        .accessibilityLabel("字幕选择")
                         Menu {
                             Toggle("智能补帧", isOn: $container.smartFrameInterpolation60FPS)
                             Toggle("影院画质增强", isOn: $container.nativeQualityEnhancement)
@@ -487,9 +517,9 @@ struct InlineWatchPlayerView: View {
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.top, 10)
+            .padding(.top, compact ? 2 : 10)
 
-            Spacer()
+            Spacer(minLength: 0)
 
             // Center 3 circular Liquid Glass transport buttons [↺10] [▶/⏸] [↻10]
             HStack(spacing: 26) {
@@ -504,7 +534,8 @@ struct InlineWatchPlayerView: View {
                         .frame(width: 44, height: 44)
                         .kinoLiquidGlass(tint: nil, interactive: true, clear: true, in: Circle())
                 }
-                .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
+                .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
+                .accessibilityLabel("快退 10 秒")
 
                 Button {
                     KinoHaptics.shared.tap()
@@ -514,10 +545,16 @@ struct InlineWatchPlayerView: View {
                     Image(systemName: session.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 22, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: 54, height: 54)
+                        .modifier(KinoSymbolReplaceTransition())
+                        .animation(reduceMotion ? nil : KinoTheme.Motion.control, value: session.isPlaying)
+                        .frame(width: compact ? 46 : 54, height: compact ? 46 : 54)
+                        .overlay {
+                            if session.isBuffering { KinoOrbitSpinner(size: compact ? 46 : 54) }
+                        }
                         .kinoLiquidGlass(tint: nil, interactive: true, clear: true, in: Circle())
                 }
-                .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
+                .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
+                .accessibilityLabel(session.isPlaying ? "暂停" : "播放")
 
                 Button {
                     KinoHaptics.shared.tap()
@@ -530,13 +567,14 @@ struct InlineWatchPlayerView: View {
                         .frame(width: 44, height: 44)
                         .kinoLiquidGlass(tint: nil, interactive: true, clear: true, in: Circle())
                 }
-                .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
+                .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
+                .accessibilityLabel("快进 10 秒")
             }
 
-            Spacer()
+            Spacer(minLength: 0)
 
             // Bottom time pill + scrub slider + speed + fullscreen expand
-            VStack(spacing: 6) {
+            VStack(spacing: compact ? 0 : 6) {
                 HStack(spacing: 8) {
                     Text("\(formatClock(isScrubbing ? scrubValue : session.currentTime)) / \(formatClock(session.duration))")
                         .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
@@ -545,7 +583,7 @@ struct InlineWatchPlayerView: View {
                         .padding(.vertical, 4)
                         .kinoLiquidGlass(tint: nil, interactive: false, clear: true, in: Capsule(style: .continuous))
 
-                    Spacer()
+                    Spacer(minLength: 0)
 
                     Button {
                         KinoHaptics.shared.selection()
@@ -573,7 +611,8 @@ struct InlineWatchPlayerView: View {
                             .frame(width: 30, height: 30)
                             .kinoLiquidGlass(tint: nil, interactive: true, clear: true, in: Circle())
                     }
-                    .buttonStyle(KinoPressButtonStyle(scale: 0.92, triggerHaptic: false))
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
+                    .accessibilityLabel("全屏播放")
                 }
 
                 InlineCinemaScrubber(
@@ -588,7 +627,7 @@ struct InlineWatchPlayerView: View {
                 )
             }
             .padding(.horizontal, 12)
-            .padding(.bottom, 8)
+            .padding(.bottom, compact ? 2 : 8)
             .background(
                 LinearGradient(
                     colors: [Color.clear, Color.black.opacity(0.62)],
@@ -638,6 +677,7 @@ struct InlineWatchPlayerView: View {
 private struct InlineCinemaScrubber: View {
     @Binding var value: TimeInterval
     @Binding var isEditing: Bool
+    @GestureState private var touching = false
     let currentTime: TimeInterval
     let duration: TimeInterval
     let onCommit: (TimeInterval) -> Void
@@ -667,6 +707,7 @@ private struct InlineCinemaScrubber: View {
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
+                    .updating($touching) { _, active, _ in active = true }
                     .onChanged { gesture in
                         isEditing = true
                         let pct = min(max(gesture.location.x / width, 0), 1)
@@ -682,5 +723,17 @@ private struct InlineCinemaScrubber: View {
             )
         }
         .frame(height: 28)
+        .onChange(of: touching) { active in if !active { isEditing = false } }
+        .onDisappear { isEditing = false }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("播放进度")
+        .accessibilityValue("\(PlayerTimeFormatter.formatCompact(currentTime)) / \(PlayerTimeFormatter.formatCompact(duration))")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: onCommit(min(duration, currentTime + 10))
+            case .decrement: onCommit(max(0, currentTime - 10))
+            @unknown default: break
+            }
+        }
     }
 }

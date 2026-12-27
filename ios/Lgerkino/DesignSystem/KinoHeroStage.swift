@@ -417,7 +417,7 @@ enum EditorialPalette {
     static let lightCardHex: UInt32 = 0xFBF9F4
     static let lightElevatedHex: UInt32 = 0xFFFDF8
     static let lightInkHex: UInt32 = 0x1F1C19
-    static let lightMutedInkHex: UInt32 = 0x7D756D
+    static let lightMutedInkHex: UInt32 = 0x686058
     static let lightAccentHex: UInt32 = 0xB84A32
 
     static let darkCanvasHex: UInt32 = 0x0F0E0D
@@ -456,14 +456,11 @@ enum EditorialPalette {
     }
 
     static func tertiaryInk(for theme: KinoGlassTheme) -> Color {
-        theme == .daylight ? Color(hex: 0x9A9086) : Color(hex: 0x7A7268)
+        theme == .daylight ? Color(hex: 0x736B63) : Color(hex: 0x958B81)
     }
 
     static func accent(for theme: KinoGlassTheme, palette: KinoAccentPalette = .terracotta) -> Color {
-        if palette == .terracotta {
-            return theme == .daylight ? Color(hex: lightAccentHex) : Color(hex: darkAccentHex)
-        }
-        return palette.primary
+        Color(hex: theme == .daylight ? palette.paperInkHex : palette.darkInkHex)
     }
 
     static var onMediaPrimary: Color { KinoTheme.Palette.onMediaPrimary }

@@ -533,6 +533,9 @@ public struct KinoFullBleedBackdrop: View {
 
 /// Soft breathing dot matrix displayed when hero cover artwork takes longer than 0.3s to decode.
 public struct KinoBreathingDotsView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var canAnimate: Bool { isTabActive && scenePhase == .active && !reduceMotion }
     @Environment(\.kinoIsTabActive) private var isTabActive
     public var color: Color = .white
     @State private var phase: Bool = false
@@ -545,9 +548,9 @@ public struct KinoBreathingDotsView: View {
         HStack(spacing: 8) {
             ForEach(0..<4, id: \.self) { index in
                 Circle()
-                    .fill(color.opacity(phase ? 0.75 : 0.22))
+                    .fill(color.opacity(reduceMotion ? 0.72 : (phase ? 0.75 : 0.22)))
                     .frame(width: 7, height: 7)
-                    .scaleEffect(phase ? 1.15 : 0.78)
+                    .scaleEffect(reduceMotion ? 1 : (phase ? 1.10 : 0.82))
                     .animation(
                         phase
                             ? .easeInOut(duration: 0.75)
@@ -558,8 +561,10 @@ public struct KinoBreathingDotsView: View {
                     )
             }
         }
-        .onAppear { phase = isTabActive }
-        .onChange(of: isTabActive) { active in phase = active }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("加载中")
+        .onAppear { phase = canAnimate }
+        .onChange(of: canAnimate) { active in phase = active }
         .onDisappear { phase = false }
     }
 }

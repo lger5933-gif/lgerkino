@@ -412,12 +412,12 @@ public struct KinoPressButtonStyle: ButtonStyle {
     }
 
     public func makeBody(configuration: Configuration) -> some View {
-        // Pure GPU scale + opacity using unified Motion.tap (replaces legacy per-button curves)
-        configuration.label
-            .scaleEffect((configuration.isPressed && !reduceMotion) ? scale : 1.0)
+        let pressed = configuration.isPressed && !reduceMotion
+        return configuration.label
+            .scaleEffect(pressed ? scale : 1.0)
             .opacity(configuration.isPressed ? 0.88 : 1.0)
-            .offset(y: (configuration.isPressed && !reduceMotion) ? 1.0 : 0.0)
-            .animation(KinoMotion.resolve(KinoTheme.Motion.tap, reduceMotion: reduceMotion), value: configuration.isPressed)
+            .offset(y: pressed ? 1.0 : 0.0)
+            .animation(KinoMotion.resolve(configuration.isPressed ? .easeOut(duration: 0.09) : KinoTheme.Motion.tap, reduceMotion: reduceMotion), value: configuration.isPressed)
             .onChange(of: configuration.isPressed) { pressed in
                 if pressed && triggerHaptic {
                     MainActor.assumeIsolated {
@@ -432,6 +432,7 @@ public struct KinoPressButtonStyle: ButtonStyle {
 
 /// Minimalist rotating Warm Amber orbital spinner for ultra-clean buffering states.
 public struct KinoOrbitSpinner: View {
+    @Environment(\.kinoAccentPalette) private var accent
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var canAnimate: Bool { isTabActive && scenePhase == .active && !reduceMotion }
@@ -453,7 +454,7 @@ public struct KinoOrbitSpinner: View {
                 .trim(from: 0.08, to: 0.72)
                 .stroke(
                     AngularGradient(
-                        colors: [KinoTheme.Palette.amber.opacity(0.05), KinoTheme.Palette.amber, KinoTheme.Palette.amberBright],
+                        colors: [accent.bright.opacity(0.05), accent.primary, accent.bright],
                         center: .center
                     ),
                     style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
@@ -690,7 +691,8 @@ public struct KinoAmberButton: View {
                         .font(.system(size: 12.5, weight: .bold))
                 }
                 Text(title)
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(.subheadline.weight(.semibold))
+                    .multilineTextAlignment(.center)
             }
             .foregroundStyle(Color(hex: 0xFBF9F4))
             .padding(.horizontal, 18)
@@ -734,11 +736,13 @@ public struct KinoGlassButton: View {
                         .font(.system(size: 12.5, weight: .medium))
                 }
                 Text(title)
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(.subheadline.weight(.semibold))
+                    .multilineTextAlignment(.center)
             }
             .foregroundStyle(KinoTheme.Palette.textPrimary)
             .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.vertical, 7)
+            .frame(minHeight: 44)
             .background {
                 Capsule(style: .continuous)
                     .fill(
@@ -800,7 +804,7 @@ public struct KinoFilterPill: View {
             HStack(spacing: 5) {
                 if let icon {
                     Image(systemName: icon)
-                        .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                        .font(.caption.weight(.semibold))
                 }
                 Text(title)
                     .font(.subheadline.weight(.semibold))
@@ -824,6 +828,8 @@ public struct KinoFilterPill: View {
                         }
                 }
             }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -929,6 +935,7 @@ public struct KinoTelemetryBadge: View {
 // MARK: - Section Header
 
 public struct KinoSectionHeader: View {
+    @Environment(\.kinoAccentPalette) private var sectionAccent
     public let title: String
     public let subtitle: String?
     public let badge: String?
@@ -954,6 +961,7 @@ public struct KinoSectionHeader: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(title)
+                        .accessibilityAddTraits(.isHeader)
                         .font(KinoTheme.Typography.sectionTitle)
                         .foregroundStyle(KinoTheme.Palette.textPrimary)
 
@@ -983,9 +991,12 @@ public struct KinoSectionHeader: View {
                         Image(systemName: "chevron.right")
                             .font(.system(size: 10.5, weight: .semibold))
                     }
-                    .foregroundStyle(KinoTheme.Palette.amber)
+                    .foregroundStyle(sectionAccent.bright)
+                    .padding(.leading, 8)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
             }
         }
     }

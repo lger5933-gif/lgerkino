@@ -4,6 +4,7 @@ import SwiftUI
 /// Features Wbi recommendations, video-only dynamics, followed/popular bangumi, favorites,
 /// watch later, cloud history, dedicated search, QR/Cookie Keychain auth & Angel Live cookie sharing.
 struct BilibiliView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var container: AppContainer
     @EnvironmentObject private var bili: BilibiliClient
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -280,20 +281,28 @@ struct BilibiliView: View {
     // MARK: - Feed Filter Pills
 
     private var feedFilterBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(BiliFeedTab.allCases) { feed in
-                    KinoFilterPill(
-                        title: feed.rawValue,
-                        isSelected: activeFeed == feed,
-                        namespace: feedNamespace,
-                        matchID: "biliFeed"
-                    ) {
-                        withAnimation(KinoTheme.Motion.pillGlide) {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(BiliFeedTab.allCases) { feed in
+                        KinoFilterPill(
+                            title: feed.rawValue,
+                            isSelected: activeFeed == feed,
+                            namespace: feedNamespace,
+                            matchID: "biliFeed"
+                        ) {
                             activeFeed = feed
+                            Task { await loadFeedIfNeeded(feed) }
                         }
-                        Task { await loadFeedIfNeeded(feed) }
+                        .id(feed)
                     }
+                }
+                .animation(reduceMotion ? nil : KinoTheme.Motion.glide, value: activeFeed)
+            }
+            .onAppear { proxy.scrollTo(activeFeed, anchor: .center) }
+            .onChange(of: activeFeed) { feed in
+                withAnimation(reduceMotion ? nil : KinoTheme.Motion.glide) {
+                    proxy.scrollTo(feed, anchor: .center)
                 }
             }
         }
@@ -963,14 +972,14 @@ struct BilibiliView: View {
     }
 
     private func showDynamicToast(_ text: String) {
-        withAnimation(KinoTheme.Motion.standard) {
+        withAnimation(reduceMotion ? nil : KinoTheme.Motion.standard) {
             dynamicToast = text
         }
         Task {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             await MainActor.run {
                 if dynamicToast == text {
-                    withAnimation(KinoTheme.Motion.standard) {
+                    withAnimation(reduceMotion ? nil : KinoTheme.Motion.standard) {
                         dynamicToast = nil
                     }
                 }

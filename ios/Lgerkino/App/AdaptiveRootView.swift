@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -9,6 +10,8 @@ import UIKit
 /// - iPhone & iPad Portrait/Compact: Ultra-slim Floating Glass Dock.
 struct AdaptiveRootView: View {
     @EnvironmentObject private var container: AppContainer
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var musicPlaying = false
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.kinoGlassTheme) private var glassTheme
     @Environment(\.kinoAccentPalette) private var accentPalette
@@ -47,7 +50,7 @@ struct AdaptiveRootView: View {
                     }
                 }
             }
-            .animation(.easeInOut(duration: 0.28), value: container.appMode)
+            .animation(KinoMotion.resolve(KinoTheme.Motion.cinemaFade, reduceMotion: reduceMotion), value: container.appMode)
             .onAppear {
                 // Also evaluate on launch: previously the rail only updated on a later width change.
                 syncSidebarRail(width: geo.size.width, isPad: isPadIdiom, animated: false)
@@ -104,6 +107,9 @@ struct AdaptiveRootView: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
+        .onReceive(container.musicCoordinator.$isPlaying.removeDuplicates()) { playing in
+            musicPlaying = playing
+        }
         .overlay(alignment: .top) {
             StoreSaveWarning(store: container.store)
         }
@@ -124,7 +130,7 @@ struct AdaptiveRootView: View {
         let autoRail = width >= 660 && width < 840
         guard autoRail != isSidebarCompactRail else { return }
         if animated {
-            withAnimation(KinoTheme.Motion.standard) { isSidebarCompactRail = autoRail }
+            withAnimation(reduceMotion ? nil : KinoTheme.Motion.standard) { isSidebarCompactRail = autoRail }
         } else {
             isSidebarCompactRail = autoRail
         }
@@ -138,9 +144,7 @@ struct AdaptiveRootView: View {
             if !visitedTabs.contains(tab) {
                 visitedTabs.insert(tab)
             }
-            withAnimation(KinoTheme.Motion.pillGlide) {
-                container.selectTab(tab)
-            }
+            container.selectTab(tab)
         }
     }
 
@@ -158,7 +162,7 @@ struct AdaptiveRootView: View {
                         .allowsHitTesting(isActive)
                         .accessibilityHidden(!isActive)
                         .zIndex(isActive ? 1 : 0)
-                        .animation(.easeOut(duration: 0.16), value: isActive)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isActive)
                 }
             }
         }
@@ -199,9 +203,10 @@ struct AdaptiveRootView: View {
             ? min(420, max(260, windowWidth - 32))
             : max(260, windowWidth - horizontalInset * 2)
         let showDock = container.isRootTabBarVisible && !isKeyboardVisible
-        // Generous clearance: dock (58) + bottom padding + breathing room.
+        let hasAccessory = musicPlaying || container.musicResumePromptTrack != nil
+        // Reserve room for the 44pt mini player and its inter-item gap only when present.
         let chromeInset: CGFloat = container.isRootTabBarVisible
-            ? 58 + dockBottomPadding + 38
+            ? 58 + dockBottomPadding + 16 + (hasAccessory ? 52 : 0)
             : 0
         return ZStack(alignment: .bottom) {
             persistentTabStage()
@@ -211,6 +216,7 @@ struct AdaptiveRootView: View {
             // Anti-bleed 72pt bottom progressive blur + alpha gradient mask feathering scrolling content under the dock.
             BottomProgressiveDockScrim(bottomSafeArea: bottomSafeArea)
                 .opacity(showDock ? 1 : 0)
+                .animation(.easeOut(duration: 0.16), value: showDock)
                 .allowsHitTesting(false)
                 .zIndex(10)
 
@@ -229,8 +235,8 @@ struct AdaptiveRootView: View {
                                 container.dismissMusicResumePrompt()
                             }
                         )
-                        .transition(.move(edge: .bottom).combined(with: .scale(scale: 0.88)).combined(with: .opacity))
-                    } else if container.musicCoordinator.isPlaying {
+                        .transition(reduceMotion ? .opacity : .offset(y: 12).combined(with: .opacity))
+                    } else if musicPlaying {
                         MicroVinylCapsuleHost(
                             coordinator: container.musicCoordinator,
                             namespace: dockNamespace,
@@ -238,7 +244,7 @@ struct AdaptiveRootView: View {
                                 container.enterMusicMode()
                             }
                         )
-                        .transition(.move(edge: .bottom).combined(with: .scale(scale: 0.85)).combined(with: .opacity))
+                        .transition(reduceMotion ? .opacity : .offset(y: 12).combined(with: .opacity))
                     }
                 }
 
@@ -259,14 +265,14 @@ struct AdaptiveRootView: View {
             .padding(.bottom, dockBottomPadding)
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .opacity(showDock ? 1 : 0)
-            .offset(y: showDock ? 0 : 96)
+            .offset(y: showDock || reduceMotion ? 0 : 24)
             .allowsHitTesting(showDock)
             .accessibilityHidden(!showDock)
             .zIndex(20)
+            .animation(KinoMotion.resolve(KinoTheme.Motion.control, reduceMotion: reduceMotion), value: showDock)
+            .animation(KinoMotion.resolve(KinoTheme.Motion.glide, reduceMotion: reduceMotion), value: hasAccessory)
+            .animation(KinoMotion.resolve(KinoTheme.Motion.control, reduceMotion: reduceMotion), value: container.musicResumePromptTrack?.id)
         }
-        .animation(KinoTheme.Motion.control, value: showDock)
-        .animation(KinoTheme.Motion.glide, value: container.selectedTab)
-        .animation(KinoTheme.Motion.reveal, value: container.musicResumePromptTrack?.id)
         // Tab content follows the keyboard; the dock hides while typing instead of floating over it.
     }
 
@@ -298,7 +304,7 @@ struct AdaptiveRootView: View {
                     HStack {
                         Button {
                             KinoHaptics.shared.selection()
-                            withAnimation(KinoTheme.Motion.standard) {
+                            withAnimation(reduceMotion ? nil : KinoTheme.Motion.standard) {
                                 isSidebarOrbMode = false
                                 isSidebarCompactRail = false
                             }
@@ -331,7 +337,7 @@ struct AdaptiveRootView: View {
                     .transition(.opacity)
             }
         }
-        .animation(KinoTheme.Motion.standard, value: sidebarWidth)
+        .animation(reduceMotion ? nil : KinoTheme.Motion.standard, value: sidebarWidth)
     }
 
     private var iPadSidebar: some View {
@@ -354,7 +360,7 @@ struct AdaptiveRootView: View {
 
                 Button {
                     KinoHaptics.shared.selection()
-                    withAnimation(KinoTheme.Motion.standard) {
+                    withAnimation(reduceMotion ? nil : KinoTheme.Motion.standard) {
                         isSidebarCompactRail.toggle()
                     }
                 } label: {
@@ -369,7 +375,7 @@ struct AdaptiveRootView: View {
                 if !isSidebarCompactRail {
                     Button {
                         KinoHaptics.shared.selection()
-                        withAnimation(KinoTheme.Motion.standard) {
+                        withAnimation(reduceMotion ? nil : KinoTheme.Motion.standard) {
                             isSidebarOrbMode = true
                         }
                     } label: {
@@ -490,7 +496,7 @@ struct AdaptiveRootView: View {
                     .opacity(isSidebarCompactRail ? 0 : 1)
                     .clipped()
             }
-            .frame(height: isSidebarCompactRail ? 54 : 42)
+            .frame(height: isSidebarCompactRail ? 54 : 44)
             .background {
                 if isSelected {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -519,6 +525,9 @@ struct AdaptiveRootView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .animation(reduceMotion ? nil : KinoTheme.Motion.glide, value: isSelected)
+        .accessibilityLabel(tab.title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -538,19 +547,18 @@ private struct FloatingGlassDock: View {
     let onSelect: (AppTab) -> Void
 
     /// Finger-tracking index while the user drags across the dock (native iOS 26 liquid lens scrub).
-    @State private var scrubIndex: Int?
-    @State private var scrubStartIndex: Int?
+    @GestureState private var scrubIndex: Int?
 
     private var glassTheme: KinoGlassTheme { rawGlassTheme.resolved(for: dockScheme) }
     /// Unified glide curve respecting Reduce Motion.
-    private var glideAnim: Animation { KinoMotion.resolve(KinoTheme.Motion.glide, reduceMotion: reduceMotion) }
+    private var glideAnim: Animation? { reduceMotion ? nil : (scrubIndex == nil ? KinoTheme.Motion.glide : KinoTheme.Motion.control) }
 
     var body: some View {
         let isDaylight = glassTheme == .daylight
         let isTranslucent = glassTheme == .translucent
-        let selectedIndex = tabs.firstIndex(of: selectedTab) ?? 0
+        let selectedIndex = tabs.firstIndex(of: selectedTab) ?? -1
         let highlighted = scrubIndex ?? selectedIndex
-        let isScrubbing = scrubIndex != nil
+        let isScrubbing = scrubIndex != nil && !reduceMotion
 
         KinoGlassGroup(spacing: 8) {
             HStack(spacing: isWideIsland ? 6 : 2) {
@@ -562,16 +570,16 @@ private struct FloatingGlassDock: View {
                         VStack(spacing: 2.5) {
                             Image(systemName: isOn ? tab.selectedSystemImage : tab.systemImage)
                                 .font(.system(size: 18, weight: isOn ? .semibold : .medium))
-                                .scaleEffect(isOn ? (isScrubbing ? 1.14 : 1.04) : 1.0)
+                                .scaleEffect(isOn && !reduceMotion ? (isScrubbing ? 1.08 : 1.04) : 1.0)
                                 .frame(height: 22)
 
                             Text(tab.title)
-                                .font(.system(size: 9.5, weight: isOn ? .semibold : .medium))
+                                .font(.system(size: 10.5, weight: isOn ? .semibold : .medium))
                                 .lineLimit(1)
                         }
                         .foregroundStyle(
                             isOn
-                                ? activeForeground(isDaylight: isDaylight)
+                                ? accentPalette.bright
                                 : inactiveForeground(isDaylight: isDaylight)
                         )
                         .frame(maxWidth: .infinity)
@@ -583,7 +591,6 @@ private struct FloatingGlassDock: View {
                                     isTranslucent: isTranslucent,
                                     scrubbing: isScrubbing
                                 )
-                                .scaleEffect(x: (isScrubbing && !reduceMotion) ? 1.08 : 1.0, y: 1.0)
                             }
                         }
                         .contentShape(Rectangle())
@@ -597,6 +604,9 @@ private struct FloatingGlassDock: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
             .simultaneousGesture(scrubGesture)
+            .onChange(of: scrubIndex) { index in
+                if let index, index != selectedIndex { KinoHaptics.shared.selection() }
+            }
             .modifier(
                 LiquidGlassDockChromeModifier(
                     glassTheme: glassTheme,
@@ -643,39 +653,22 @@ private struct FloatingGlassDock: View {
         }
     }
 
-    private func activeForeground(isDaylight: Bool) -> Color {
-        isDaylight ? accentPalette.deep : accentPalette.bright
-    }
-
     private func inactiveForeground(isDaylight: Bool) -> Color {
         isDaylight ? Color(hex: 0x1F1C19).opacity(0.68) : Color(hex: 0xF4F0E8).opacity(0.72)
     }
 
+    // GestureState also clears the highlight when the system interrupts a drag.
     private var scrubGesture: some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .local)
-            .onChanged { value in
-                guard dockWidth > 16, !tabs.isEmpty else { return }
-                let inner = dockWidth - 12
-                let x = min(max(0, value.location.x - 6), inner - 0.5)
-                let idx = min(tabs.count - 1, max(0, Int(x / (inner / CGFloat(tabs.count)))))
-                if scrubStartIndex == nil {
-                    let startX = min(max(0, value.startLocation.x - 6), inner - 0.5)
-                    scrubStartIndex = min(tabs.count - 1, max(0, Int(startX / (inner / CGFloat(tabs.count)))))
-                }
-                if scrubIndex != idx {
-                    if scrubIndex != nil { KinoHaptics.shared.selection() }
-                    scrubIndex = idx
-                }
+            .updating($scrubIndex) { value, index, _ in
+                index = KinoLayoutMetrics.dockIndex(x: value.location.x, width: dockWidth, count: tabs.count)
             }
-            .onEnded { _ in
-                // Only commit when the finger ended on a different tab than it started on; a drag that
-                // returns to its start tab is delivered as a normal tap by that tab's Button.
-                if let idx = scrubIndex, let start = scrubStartIndex, idx != start,
-                   tabs.indices.contains(idx), tabs[idx] != selectedTab {
-                    onSelect(tabs[idx])
+            .onEnded { value in
+                let start = KinoLayoutMetrics.dockIndex(x: value.startLocation.x, width: dockWidth, count: tabs.count)
+                if let end = KinoLayoutMetrics.dockIndex(x: value.location.x, width: dockWidth, count: tabs.count),
+                   end != start, tabs[end] != selectedTab {
+                    onSelect(tabs[end])
                 }
-                scrubIndex = nil
-                scrubStartIndex = nil
             }
     }
 
@@ -780,22 +773,30 @@ private struct MicroVinylCapsule: View {
         let capsule = Capsule(style: .continuous)
 
         HStack(spacing: 10) {
-            MicroSpinningVinylThumb(urlString: track.artworkURL, isPlaying: isPlaying)
-                .frame(width: 30, height: 30)
+            Button(action: onTapOpen) {
+                HStack(spacing: 10) {
+                    MicroSpinningVinylThumb(urlString: track.artworkURL, isPlaying: isPlaying)
+                        .frame(width: 30, height: 30)
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text(track.title)
-                    .font(KinoTheme.Typography.editorialTitle(size: 13, weight: .semibold))
-                    .foregroundStyle(isDaylight ? Color(hex: 0x1F1C19) : Color(hex: 0xF4F0E8))
-                    .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(track.title)
+                            .font(KinoTheme.Typography.editorialTitle(size: 13, weight: .semibold))
+                            .foregroundStyle(isDaylight ? Color(hex: 0x1F1C19) : Color(hex: 0xF4F0E8))
+                            .lineLimit(1)
 
-                Text(track.artistDisplay)
-                    .font(KinoTheme.Typography.monoMeta(size: 10, weight: .regular))
-                    .foregroundStyle(isDaylight ? Color(hex: 0x7D756D) : Color(hex: 0xA8A095))
-                    .lineLimit(1)
+                        Text(track.artistDisplay)
+                            .font(KinoTheme.Typography.monoMeta(size: 10, weight: .regular))
+                            .foregroundStyle(isDaylight ? Color(hex: 0x686058) : Color(hex: 0xA8A095))
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 6)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
-
-            Spacer(minLength: 6)
+            .buttonStyle(KinoPressButtonStyle(scale: 0.98, triggerHaptic: false))
+            .accessibilityHint("打开音乐播放器")
 
             Button {
                 onTogglePlayPause()
@@ -803,8 +804,8 @@ private struct MicroVinylCapsule: View {
                 Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(isDaylight ? Color(hex: 0x1F1C19) : Color(hex: 0xF4F0E8))
-                    .frame(width: 32, height: 32)
-                    .contentShape(Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(KinoPressButtonStyle(scale: 0.90, triggerHaptic: false))
             .accessibilityLabel(isPlaying ? "暂停音乐" : "播放音乐")
@@ -817,9 +818,6 @@ private struct MicroVinylCapsule: View {
                 .padding(.horizontal, 18)
         }
         .contentShape(capsule)
-        .onTapGesture {
-            onTapOpen()
-        }
         .background {
             ZStack {
                 capsule.fill(.ultraThinMaterial)
@@ -890,12 +888,13 @@ private struct MicroVinylProgressLine: View {
 
 /// Smooth GPU rotation for the 30pt micro-vinyl sleeve that pauses immediately when playback stops or app backgrounds.
 private struct MicroSpinningVinylThumb: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     let urlString: String?
     let isPlaying: Bool
 
     var body: some View {
-        let shouldAnimate = isPlaying && scenePhase == .active
+        let shouldAnimate = isPlaying && scenePhase == .active && !reduceMotion
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !shouldAnimate)) { context in
             let angle = shouldAnimate
                 ? Angle.degrees(context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 12.0) * 30.0)
@@ -971,20 +970,23 @@ private struct MusicResumeToast: View {
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(accentPalette.bright)
                 }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(isDaylight ? Color(hex: 0x7D756D) : Color(hex: 0xA8A095))
-                    .frame(width: 20, height: 20)
+                    .foregroundStyle(isDaylight ? Color(hex: 0x686058) : Color(hex: 0xA8A095))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("关闭提示")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.leading, 16)
+        .padding(.trailing, 2)
         .background {
             ZStack {
                 capsule.fill(.ultraThinMaterial)

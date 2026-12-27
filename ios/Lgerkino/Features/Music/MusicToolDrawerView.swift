@@ -4,6 +4,7 @@ import SwiftUI
 // MARK: - Minimal Monochrome Half-Sheet Tool Drawer (Long-Press Cover / Pull Down Top)
 
 struct MusicToolDrawerView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var coordinator: MusicPlayerCoordinator
     let palette: MusicCanvasPalette
     let onSwitchToCinema: () -> Void
@@ -44,7 +45,7 @@ struct MusicToolDrawerView: View {
                 .padding(.bottom, 10)
 
             // Top bar: Left "切回影视", Right "发现" + "设置"
-            HStack(spacing: 14) {
+            HStack(spacing: 6) {
                 Button {
                     KinoHaptics.shared.selection()
                     onDismiss()
@@ -60,10 +61,12 @@ struct MusicToolDrawerView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
                     .background(palette.tile, in: Capsule())
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
 
-                Spacer()
+                Spacer(minLength: 0)
 
                 Menu {
                     ForEach(RadioPreference.allCases, id: \.self) { mode in
@@ -87,12 +90,15 @@ struct MusicToolDrawerView: View {
                         Circle()
                             .fill(coordinator.isPrivateFM ? palette.vermilion : palette.textTertiary.opacity(0.45))
                             .frame(width: 5.5, height: 5.5)
-                        Text("FM ⌄")
+                        Text("FM")
                             .font(.system(size: 13, weight: .medium))
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
                     }
                     .foregroundStyle(coordinator.isPrivateFM ? palette.vermilion : palette.textSecondary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
 
                 Button {
                     KinoHaptics.shared.selection()
@@ -106,8 +112,10 @@ struct MusicToolDrawerView: View {
                             .font(.system(size: 13.5, weight: .medium))
                     }
                     .foregroundStyle(palette.textSecondary)
+                    .frame(minWidth: 48, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
 
                 Button {
                     KinoHaptics.shared.selection()
@@ -120,11 +128,13 @@ struct MusicToolDrawerView: View {
                             .font(.system(size: 13.5, weight: .medium))
                     }
                     .foregroundStyle(palette.textSecondary)
+                    .frame(minWidth: 48, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
             }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 12)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 6)
 
             if let mins = coordinator.sleepTimerRemainingMinutes {
                 HStack {
@@ -171,7 +181,7 @@ struct MusicToolDrawerView: View {
                                     let active = dynamicMotionIntensityRaw == level.rawValue
                                     Button {
                                         KinoHaptics.shared.selection()
-                                        withAnimation(KinoTheme.Motion.control) {
+                                        withAnimation(reduceMotion ? nil : KinoTheme.Motion.control) {
                                             dynamicMotionIntensityRaw = level.rawValue
                                         }
                                     } label: {
@@ -262,7 +272,8 @@ struct MusicToolDrawerView: View {
                         .lineLimit(1)
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+            .accessibilityAddTraits(isHighlighted ? .isSelected : [])
         }
     }
 
@@ -334,7 +345,6 @@ struct MusicToolDrawerView: View {
             togglePanel(.comments)
             if activePanel == .comments { loadComments() }
         case .shareCard:
-            onDismiss()
             onOpenShareCard()
         case .fmDislike:
             coordinator.dislikeCurrentFMTrack()
@@ -343,7 +353,7 @@ struct MusicToolDrawerView: View {
     }
 
     private func togglePanel(_ panel: InlinePanel) {
-        withAnimation(.easeInOut(duration: 0.2)) {
+        withAnimation(reduceMotion ? nil : KinoTheme.Motion.control) {
             activePanel = (activePanel == panel) ? .none : panel
         }
     }

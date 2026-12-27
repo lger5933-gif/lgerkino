@@ -6,7 +6,7 @@ import UIKit
 
 // MARK: - Module 6: Unified Motion, Skeleton, Numeric Transition & Empty State Components
 
-/// Diagonal 22°-sheen skeleton block driven by a lightweight shared TimelineView clock.
+/// Diagonal sheen skeleton block driven by a lightweight shared TimelineView clock.
 /// Automatically freezes on a static placeholder when `accessibilityReduceMotion` is enabled or tab is inactive.
 public struct KinoSkeletonBlock: View {
     @Environment(\.scenePhase) private var scenePhase
@@ -35,18 +35,14 @@ public struct KinoSkeletonBlock: View {
                 let period: Double = 1.45
                 let t = context.date.timeIntervalSinceReferenceDate
                     .truncatingRemainder(dividingBy: period) / period
-                let sweepOffset = CGFloat(t * 2.4 - 0.7) // -0.7 ... +1.7
+                let sweepOffset = CGFloat(t * 1.64 - 0.32)
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(baseColor)
                     .overlay {
                         LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: max(0, sweepOffset - 0.28)),
-                                .init(color: highlightColor, location: min(1, max(0, sweepOffset))),
-                                .init(color: .clear, location: min(1, sweepOffset + 0.28))
-                            ],
-                            startPoint: UnitPoint(x: 0.0, y: 0.2),
-                            endPoint: UnitPoint(x: 1.0, y: 0.6)
+                            colors: [.clear, highlightColor, .clear],
+                            startPoint: UnitPoint(x: sweepOffset - 0.28, y: 0.44),
+                            endPoint: UnitPoint(x: sweepOffset + 0.28, y: 0.56)
                         )
                         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                     }
@@ -101,7 +97,7 @@ public struct KinoWideSkeletonCard: View {
     }
 }
 
-/// Staggered first-screen entrance for the first 8 items (30ms step, 10pt rise + fade, plays once).
+/// First-screen entrance, capped at a 110ms delay and a 6pt rise.
 /// Items beyond index 7 appear immediately without animation so scrolling remains locked at 120Hz.
 public struct KinoStaggeredRevealModifier: ViewModifier {
     let index: Int
@@ -119,11 +115,11 @@ public struct KinoStaggeredRevealModifier: ViewModifier {
             content
         } else {
             content
-                .opacity(shown ? 1 : 0)
-                .offset(y: (shown || reduceMotion) ? 0 : 10)
+                .opacity(shown || reduceMotion ? 1 : 0)
+                .offset(y: (shown || reduceMotion) ? 0 : 6)
                 .onAppear {
                     guard !shown, isTabActive else { return }
-                    let delay = reduceMotion ? 0 : Double(min(index, 7)) * 0.03
+                    let delay = reduceMotion ? 0 : Double(max(0, min(index, 5))) * 0.022
                     let anim = KinoMotion.resolve(KinoTheme.Motion.reveal, reduceMotion: reduceMotion)
                     withAnimation(anim.delay(delay)) {
                         shown = true
@@ -264,6 +260,7 @@ public struct KinoEmptyState: View {
             ZStack {
                 Circle()
                     .fill(accentPalette.primary.opacity(glassTheme == .daylight ? 0.10 : 0.16))
+                    .overlay(Circle().strokeBorder(accentPalette.primary.opacity(0.22), lineWidth: 0.75))
                     .frame(width: 60, height: 60)
                 Image(systemName: systemImage)
                     .font(.system(size: 24, weight: .light))
@@ -283,16 +280,8 @@ public struct KinoEmptyState: View {
                     .frame(maxWidth: 300)
             }
             if let actionTitle, let action {
-                Button(action: action) {
-                    Text(actionTitle)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(Color(hex: 0xFAF6EE))
-                        .padding(.horizontal, 18)
-                        .frame(minHeight: 44)
-                        .background(accentPalette.actionGradient, in: Capsule(style: .continuous))
-                }
-                .buttonStyle(KinoPressButtonStyle(scale: 0.96))
-                .padding(.top, 4)
+                KinoAmberButton(actionTitle, action: action)
+                    .padding(.top, 4)
             }
         }
         .padding(.horizontal, 24)

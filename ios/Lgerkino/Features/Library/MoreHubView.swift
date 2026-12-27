@@ -15,9 +15,9 @@ private enum PassportPalette {
     /// Unified icon & primary ink: warm charcoal (light) / warm ivory (dark)
     static let ink = KinoDynamicColor.make(dark: 0xF4F0E8, light: 0x1F1C19)
     /// Muted ink: warm gray (light) / warm stone (dark)
-    static let inkMuted = KinoDynamicColor.make(dark: 0xA8A095, light: 0x7D756D)
+    static let inkMuted = KinoDynamicColor.make(dark: 0xA8A095, light: 0x686058)
     /// Faint archival ink
-    static let inkFaint = KinoDynamicColor.make(dark: 0x6F6860, light: 0xA49B91)
+    static let inkFaint = KinoDynamicColor.make(dark: 0x958B81, light: 0x736B63)
     /// Default soul accent: Cinnabar Terracotta
     static let cinnabar = KinoDynamicColor.make(dark: 0xDC6B4E, light: 0xB84A32)
     /// Soft cinnabar tint
@@ -115,6 +115,7 @@ private struct PassportCollageItem: Identifiable {
 /// Cinema/Bilibili/Music/Cloud portals, Cloud/Sync Config, Theme & Dock Customizer (4/5-slot resilient),
 /// and playback/storage preferences.
 struct MoreHubView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var container: AppContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -797,78 +798,81 @@ struct MoreHubView: View {
     private var appearanceSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionTitle("外观", eyebrow: "APPEARANCE")
-            VStack(spacing: 0) {
-                HStack(spacing: 12) {
-                    settingsIcon("circle.lefthalf.filled")
-                    Text("界面材质")
-                        .font(.system(size: 14))
-                        .foregroundStyle(PassportPalette.ink)
-                    Spacer(minLength: 8)
-                    Picker("界面材质", selection: Binding<KinoGlassTheme>(
-                        get: { container.glassTheme },
-                        set: { theme in
-                            KinoHaptics.shared.selection()
-                            withAnimation(.easeInOut(duration: 0.3)) {
-                                container.glassTheme = theme
-                            }
-                        }
-                    )) {
-                        ForEach(KinoGlassTheme.allCases) { theme in
-                            Text(theme.displayName).tag(theme)
+            VStack(alignment: .leading, spacing: 14) {
+                appearanceLabel("界面材质", icon: "circle.lefthalf.filled")
+                Picker("界面材质", selection: Binding(
+                    get: { container.glassTheme },
+                    set: { theme in
+                        KinoHaptics.shared.selection()
+                        withAnimation(reduceMotion ? nil : KinoTheme.Motion.cinemaFade) {
+                            container.glassTheme = theme
                         }
                     }
-                    .pickerStyle(.segmented)
-                    .frame(width: 204)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-
-                rowDivider
-
-                HStack(spacing: 12) {
-                    settingsIcon("paintpalette")
-                    Text("主题色")
-                        .font(.system(size: 14))
-                        .foregroundStyle(PassportPalette.ink)
-                    Spacer(minLength: 8)
-                    HStack(spacing: 8) {
-                        ForEach(KinoAccentPalette.allCases) { palette in
-                            let isSelected = container.accentPalette == palette
-                            Button {
-                                KinoHaptics.shared.selection()
-                                withAnimation(KinoTheme.Motion.snappy) {
-                                    container.accentPalette = palette
-                                }
-                            } label: {
-                                Circle()
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [palette.bright, palette.primary, palette.deep],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        )
-                                    )
-                                    .frame(width: 19, height: 19)
-                                    .padding(3)
-                                    .overlay {
-                                        Circle()
-                                            .strokeBorder(isSelected ? PassportPalette.ink : Color.clear, lineWidth: 1.4)
-                                    }
-                                    .contentShape(Circle())
-                            }
-                            .buttonStyle(KinoPressButtonStyle(scale: 0.9, triggerHaptic: false))
-                            .accessibilityLabel(palette.displayName)
-                        }
+                )) {
+                    ForEach(KinoGlassTheme.allCases) { theme in
+                        Text(theme.displayName).tag(theme)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
+                .pickerStyle(.segmented)
+                .labelsHidden()
+
+                Rectangle().fill(PassportPalette.hairline).frame(height: 0.5)
+                HStack {
+                    appearanceLabel("主题色", icon: "paintpalette")
+                    Spacer(minLength: 4)
+                    Text(container.accentPalette.displayName)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(container.accentPalette.bright)
+                }
+                let compact = viewportWidth < 380
+                let columns = Array(repeating: GridItem(.flexible(), spacing: 0), count: compact ? 4 : KinoAccentPalette.allCases.count)
+                LazyVGrid(columns: columns, spacing: 4) {
+                    ForEach(KinoAccentPalette.allCases) { palette in
+                        swatch(palette)
+                    }
+                }
             }
+            .padding(16)
             .passportCard()
         }
     }
 
-    // MARK: - Navigation (startup page + resilient 4/5-slot dock customizer)
+    private func appearanceLabel(_ title: String, icon: String) -> some View {
+        HStack(spacing: 10) {
+            settingsIcon(icon)
+            Text(title).font(.subheadline.weight(.medium)).foregroundStyle(PassportPalette.ink)
+        }
+    }
+
+    private func swatch(_ palette: KinoAccentPalette) -> some View {
+        let selected = container.accentPalette == palette
+        return Button {
+            guard !selected else { return }
+            KinoHaptics.shared.selection()
+            container.accentPalette = palette
+        } label: {
+            Circle()
+                .fill(palette.actionGradient)
+                .frame(width: 30, height: 30)
+                .overlay {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                        .opacity(selected ? 1 : 0)
+                }
+                .padding(3)
+                .overlay(Circle().strokeBorder(selected ? palette.bright : Color.clear, lineWidth: 1.5))
+                .scaleEffect(selected || reduceMotion ? 1 : 0.92)
+                .animation(reduceMotion ? nil : KinoTheme.Motion.control, value: selected)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
+        .accessibilityLabel(palette.displayName)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    // MARK: - Navigation
 
     private var dockCustomizerSection: some View {
         VStack(alignment: .leading, spacing: 10) {

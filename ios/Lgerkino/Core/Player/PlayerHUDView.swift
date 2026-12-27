@@ -8,6 +8,7 @@ import UIKit
 /// - Isolated 5Hz timeline scrubber subview eliminates main-thread HUD button lag
 /// - Tactile micro-animations: orbital buffering ring with live speed, directional skip kick, heart burst & floating drag time bubble
 struct PlayerHUDView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var container: AppContainer
     @ObservedObject var coordinator: PlayerCoordinator
     @ObservedObject var danmuEngine: DanmuEngine
@@ -109,7 +110,7 @@ struct PlayerHUDView: View {
                         .padding(.top, isHUDVisible ? 64 : 18)
                         Spacer()
                     }
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : .offset(y: -8).combined(with: .opacity))
                 }
 
                 // Toast notification pill
@@ -125,13 +126,16 @@ struct PlayerHUDView: View {
                         Spacer()
                     }
                     .allowsHitTesting(false)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : .offset(y: -8).combined(with: .opacity))
                 }
 
                 // Center buffering orbital pill or smart error card
                 if let err = coordinator.errorMessage {
                     let isBili = coordinator.currentRequest?.bilibiliContext != nil
                     let altEngine: PlayerEnginePreference = coordinator.activeEngineLabel == "FFmpeg" ? .avPlayer : .ffmpeg
+                    let actions = viewportWidth < 410 && !isLandscape
+                        ? AnyLayout(VStackLayout(spacing: 8))
+                        : AnyLayout(HStackLayout(spacing: 8))
                     VStack(spacing: 12) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 22))
@@ -144,9 +148,9 @@ struct PlayerHUDView: View {
                             .foregroundStyle(KinoTheme.Palette.textSecondary)
                             .multilineTextAlignment(.center)
                             .lineLimit(3)
-                            .frame(maxWidth: min(290, viewportWidth - 64))
+                            .frame(maxWidth: max(1, min(290, viewportWidth - 64)))
 
-                        HStack(spacing: 8) {
+                        actions {
                             if isBili {
                                 KinoAmberButton("兼容重试", icon: "play.circle") {
                                     coordinator.retryWithBilibiliMP4Fallback()
@@ -169,22 +173,24 @@ struct PlayerHUDView: View {
                     }
                     .padding(18)
                     .playerChromeGlass(in: RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous), interactive: false)
-                    .transition(.scale(scale: 0.94).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : .scale(scale: 0.97).combined(with: .opacity))
                 } else if coordinator.isBuffering && !isHUDVisible {
                     KinoOrbitSpinner(size: 20, lineWidth: 2.2)
                         .padding(11)
                         .playerChromeGlass(in: Circle(), interactive: false)
                         .allowsHitTesting(false)
-                        .transition(.scale(scale: 0.90).combined(with: .opacity))
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
                 }
 
                 // Screen-lock minimal unlock button OR full slim HUD bars
-                if isScreenLocked {
+                if coordinator.errorMessage != nil {
+                    EmptyView()
+                } else if isScreenLocked {
                     if isHUDVisible {
                         HStack {
                             Button {
                                 KinoHaptics.shared.lockEngage()
-                                withAnimation(KinoTheme.Motion.snappy) {
+                                withAnimation(reduceMotion ? nil : KinoTheme.Motion.control) {
                                     isScreenLocked = false
                                 }
                                 onInteraction()
@@ -197,6 +203,7 @@ struct PlayerHUDView: View {
                                     .playerChromeGlass(in: Circle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("解锁屏幕")
                             .padding(.leading, 16)
                             Spacer()
                         }
@@ -208,7 +215,7 @@ struct PlayerHUDView: View {
                         HStack {
                             Button {
                                 KinoHaptics.shared.lockEngage()
-                                withAnimation(KinoTheme.Motion.snappy) {
+                                withAnimation(reduceMotion ? nil : KinoTheme.Motion.control) {
                                     isScreenLocked = true
                                 }
                                 onInteraction()
@@ -221,6 +228,7 @@ struct PlayerHUDView: View {
                                     .playerChromeGlass(in: Circle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("锁定屏幕")
                             .padding(.leading, isLandscape ? 18 : 14)
 
                             Spacer()
@@ -252,11 +260,11 @@ struct PlayerHUDView: View {
                 }
 
                 // Native in-HUD floating speed selector (avoids iOS compact-landscape UIKit popover stretch/displacement)
-                if showSpeedPicker && isHUDVisible && !isScreenLocked {
+                if showSpeedPicker && isHUDVisible && !isScreenLocked && coordinator.errorMessage == nil {
                     Color.black.opacity(0.001)
                         .ignoresSafeArea()
                         .onTapGesture {
-                            withAnimation(KinoTheme.Motion.snappy) {
+                            withAnimation(reduceMotion ? nil : KinoTheme.Motion.control) {
                                 showSpeedPicker = false
                             }
                             onInteraction()
@@ -274,13 +282,16 @@ struct PlayerHUDView: View {
                         .padding(.bottom, isLandscape ? 92 : 98)
                     }
                     .zIndex(25)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : .offset(y: 12).combined(with: .opacity))
                 }
             }
             .frame(width: hudGeo.size.width, height: hudGeo.size.height)
-            .animation(KinoTheme.Motion.snappy, value: coordinator.isBuffering)
-            .animation(KinoTheme.Motion.snappy, value: coordinator.toastBanner)
-            .animation(KinoTheme.Motion.snappy, value: showSpeedPicker)
+            .animation(reduceMotion ? nil : KinoTheme.Motion.control, value: coordinator.isBuffering)
+            .animation(reduceMotion ? nil : KinoTheme.Motion.control, value: coordinator.toastBanner)
+            .animation(reduceMotion ? nil : KinoTheme.Motion.control, value: showSpeedPicker)
+        }
+        .onChange(of: coordinator.errorMessage) { error in
+            if error != nil { showSpeedPicker = false }
         }
         .onChange(of: isHUDVisible) { visible in
             if !visible && showSpeedPicker {
@@ -376,10 +387,10 @@ struct PlayerHUDView: View {
                     userName: anchorName,
                     roomTitle: coordinator.currentRequest?.title ?? anchorName
                 )
-                if nowFollowed {
+                if nowFollowed && !reduceMotion {
                     withAnimation(KinoTheme.Motion.bouncy) { followHeartPop = true }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
-                        withAnimation(KinoTheme.Motion.snappy) { followHeartPop = false }
+                        withAnimation(reduceMotion ? nil : KinoTheme.Motion.control) { followHeartPop = false }
                     }
                 }
                 coordinator.showToast(nowFollowed ? "已关注 \(anchorName)" : "已取消关注")
@@ -479,18 +490,19 @@ struct PlayerHUDView: View {
                         coordinator.seekBy(delta: -10)
                         onInteraction()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                            withAnimation(KinoTheme.Motion.snappy) { skipBackSpin = 0 }
+                            withAnimation(reduceMotion ? nil : KinoTheme.Motion.control) { skipBackSpin = 0 }
                         }
                     } label: {
                         Image(systemName: "gobackward.10")
                             .font(.system(size: isLandscape ? 22 : 20, weight: .semibold))
                             .foregroundStyle(.white)
-                            .rotationEffect(.degrees(skipBackSpin))
+                            .rotationEffect(.degrees(reduceMotion ? 0 : skipBackSpin))
                             .frame(width: sideSize, height: sideSize)
                             .contentShape(Circle())
                             .playerChromeGlass(in: Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
+                    .accessibilityLabel("快退 10 秒")
                 }
 
                 Button {
@@ -511,7 +523,7 @@ struct PlayerHUDView: View {
                             .shadow(color: Color.black.opacity(0.28), radius: 2, y: 1)
                             .modifier(KinoSymbolReplaceTransition())
                             .offset(x: coordinator.isPlaying ? 0 : 2)
-                            .animation(KinoTheme.Motion.snappy, value: coordinator.isPlaying)
+                            .animation(reduceMotion ? nil : KinoTheme.Motion.control, value: coordinator.isPlaying)
                             .frame(width: mainSize, height: mainSize)
                             .contentShape(Circle())
                             .playerChromeGlass(in: Circle())
@@ -519,7 +531,8 @@ struct PlayerHUDView: View {
                     .frame(width: mainSize + 18, height: mainSize + 18)
                     .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+                .accessibilityLabel(coordinator.isPlaying ? "暂停" : "播放")
 
                 if !isLive {
                     Button {
@@ -528,18 +541,19 @@ struct PlayerHUDView: View {
                         coordinator.seekBy(delta: 10)
                         onInteraction()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                            withAnimation(KinoTheme.Motion.snappy) { skipForwardSpin = 0 }
+                            withAnimation(reduceMotion ? nil : KinoTheme.Motion.control) { skipForwardSpin = 0 }
                         }
                     } label: {
                         Image(systemName: "goforward.10")
                             .font(.system(size: isLandscape ? 22 : 20, weight: .semibold))
                             .foregroundStyle(.white)
-                            .rotationEffect(.degrees(skipForwardSpin))
+                            .rotationEffect(.degrees(reduceMotion ? 0 : skipForwardSpin))
                             .frame(width: sideSize, height: sideSize)
                             .contentShape(Circle())
                             .playerChromeGlass(in: Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
+                    .accessibilityLabel("快进 10 秒")
                 }
             }
         }
@@ -590,7 +604,7 @@ struct PlayerHUDView: View {
             if !isLive {
                 Button {
                     KinoHaptics.shared.selection()
-                    withAnimation(KinoTheme.Motion.snappy) {
+                    withAnimation(reduceMotion ? nil : KinoTheme.Motion.control) {
                         showSpeedPicker.toggle()
                     }
                     onInteraction()
@@ -704,7 +718,7 @@ struct PlayerHUDView: View {
                 Button {
                     KinoHaptics.shared.selection()
                     coordinator.setPlaybackRate(rate)
-                    withAnimation(KinoTheme.Motion.snappy) {
+                    withAnimation(reduceMotion ? nil : KinoTheme.Motion.control) {
                         showSpeedPicker = false
                     }
                     onInteraction()
@@ -1773,11 +1787,13 @@ private struct PlayerTimePillView: View {
 /// Full-width white cinema scrubber with isolated timeline observation. Dragging
 /// exposes the target time to the left pill without republishing the HUD state.
 private struct PlayerCinemaScrubberBar: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var timeline: PlayerTimelineState
     @Binding var previewTime: TimeInterval?
     let onSeekCommit: (TimeInterval) -> Void
     let onScrubInteract: () -> Void
 
+    @GestureState private var touching = false
     @State private var isDragging = false
     @State private var dragTime: TimeInterval = 0
     @State private var dragStartOrigin: TimeInterval = 0
@@ -1835,8 +1851,8 @@ private struct PlayerCinemaScrubberBar: View {
                     .shadow(color: Color.black.opacity(0.35), radius: 2.5, y: 1)
                     .offset(x: thumbX)
             }
-            .frame(height: 32)
-            .animation(.spring(response: 0.22, dampingFraction: 0.82), value: isDragging)
+            .frame(height: 44)
+            .animation(reduceMotion ? nil : KinoTheme.Motion.tap, value: isDragging)
             .overlay(alignment: .topLeading) {
                 if isDragging {
                     HStack(spacing: 6) {
@@ -1857,7 +1873,9 @@ private struct PlayerCinemaScrubberBar: View {
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
+                    .updating($touching) { _, active, _ in active = true }
                     .onChanged { value in
+                        guard timeline.duration > 0, timeline.duration.isFinite else { return }
                         let now = Date().timeIntervalSinceReferenceDate
                         if !isDragging {
                             dragStartOrigin = timeline.currentTime
@@ -1874,6 +1892,7 @@ private struct PlayerCinemaScrubberBar: View {
                         previewTime = dragTime
                     }
                     .onEnded { value in
+                        guard isDragging else { return }
                         let fraction = min(max(value.location.x / width, 0), 1)
                         let target = Double(fraction) * timeline.duration
                         isDragging = false
@@ -1882,13 +1901,27 @@ private struct PlayerCinemaScrubberBar: View {
                     }
             )
         }
-        .frame(height: 32)
-        .accessibilityElement()
+        .frame(height: 44)
+        .onChange(of: touching) { active in
+            if !active { isDragging = false; previewTime = nil }
+        }
+        .onDisappear { isDragging = false; previewTime = nil }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("播放进度")
+        .accessibilityAdjustableAction { direction in
+            guard timeline.duration.isFinite, timeline.duration > 0 else { return }
+            switch direction {
+            case .increment: onSeekCommit(min(timeline.duration, timeline.currentTime + 10))
+            case .decrement: onSeekCommit(max(0, timeline.currentTime - 10))
+            @unknown default: break
+            }
+        }
         .accessibilityValue(Text("\(PlayerTimeFormatter.formatCompact(active)) / \(PlayerTimeFormatter.formatCompact(timeline.duration))"))
     }
 }
 
 private struct PlayerIntroSkipBanner: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var timeline: PlayerTimelineState
     let introSkipSeconds: TimeInterval
     let onSkip: () -> Void
@@ -1901,15 +1934,16 @@ private struct PlayerIntroSkipBanner: View {
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
-            .transition(.move(edge: .trailing).combined(with: .opacity))
+            .transition(reduceMotion ? .opacity : .offset(x: 14).combined(with: .opacity))
         }
     }
 }
 
 /// SF Symbol "replace" morph on iOS 17+ (pause <-> play), plain swap on iOS 16.
 struct KinoSymbolReplaceTransition: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func body(content: Content) -> some View {
-        if #available(iOS 17.0, *) {
+        if #available(iOS 17.0, *), !reduceMotion {
             content.contentTransition(.symbolEffect(.replace))
         } else {
             content

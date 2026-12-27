@@ -153,17 +153,29 @@ public enum KinoAccentPalette: String, CaseIterable, Identifiable, Codable, Send
         }
         return Color(hex: primaryHex)
     }
-    /// Bright accent for ink/icons; on the light (daylight) scheme it resolves to the deep tone for contrast.
-    public var bright: Color { KinoDynamicColor.make(dark: brightHex, light: deepHex) }
+    // Text on paper and tinted controls needs a deeper shade than a decorative swatch.
+    var paperInkHex: UInt32 {
+        switch self {
+        case .terracotta: return 0xA13C26
+        case .rosePink: return 0xAF2152
+        case .classicSlate: return 0x445E83
+        case .ocean: return 0x1E57BC
+        case .violet: return 0x6D28D9
+        case .mint: return 0x07684B
+        case .amber: return 0x954023
+        }
+    }
+    var darkInkHex: UInt32 { self == .terracotta ? 0xE98266 : brightHex }
+    public var bright: Color { KinoDynamicColor.make(dark: darkInkHex, light: paperInkHex) }
     /// Consistent white lettering on action surfaces, including the brighter mint palette.
     var actionGradient: LinearGradient {
-        let rgb = deepHex
+        let rgb = self == .mint ? paperInkHex : deepHex
         func shade(_ amount: Double) -> Color {
             Color(red: Double((rgb >> 16) & 255) * amount / 255,
                   green: Double((rgb >> 8) & 255) * amount / 255,
                   blue: Double(rgb & 255) * amount / 255)
         }
-        return LinearGradient(colors: [shade(self == .mint ? 0.84 : 0.98), shade(0.78)],
+        return LinearGradient(colors: [shade(0.98), shade(0.78)],
                               startPoint: .topLeading, endPoint: .bottomTrailing)
     }
     public var deep: Color { Color(hex: deepHex) }
@@ -325,15 +337,15 @@ public enum KinoTheme {
 
         /// Strict monochromatic icon discipline: Warm Charcoal `#1F1C19` / Warm Ivory `#F4F0E8`
         public static let iconPrimary = KinoDynamicColor.make(dark: 0xF4F0E8, light: 0x1F1C19)
-        /// Muted icon ink: Warm Gray `#7D756D` / Warm Stone `#A8A095`
-        public static let iconMuted = KinoDynamicColor.make(dark: 0xA8A095, light: 0x7D756D)
+        /// Muted icon ink: Warm Gray `#686058` / Warm Stone `#A8A095`
+        public static let iconMuted = KinoDynamicColor.make(dark: 0xA8A095, light: 0x686058)
 
         /// Primary high-contrast ink: Warm Ivory (`#F4F0E8`) / Warm Charcoal (`#1F1C19`)
         public static let textPrimary = KinoDynamicColor.make(dark: 0xF4F0E8, light: 0x1F1C19)
-        /// Secondary metadata ink: Warm Stone (`#A8A095`) / Warm Gray (`#7D756D`)
-        public static let textSecondary = KinoDynamicColor.make(dark: 0xA8A095, light: 0x7D756D)
-        /// Tertiary subtle caption ink: Driftwood (`#7A7268` / `#968E84`)
-        public static let textTertiary = KinoDynamicColor.make(dark: 0x7A7268, light: 0x968E84)
+        /// Secondary metadata ink: Warm Stone (`#A8A095`) / Warm Gray (`#686058`)
+        public static let textSecondary = KinoDynamicColor.make(dark: 0xA8A095, light: 0x686058)
+        /// Tertiary subtle caption ink: Driftwood (`#958B81` / `#736B63`)
+        public static let textTertiary = KinoDynamicColor.make(dark: 0x958B81, light: 0x736B63)
 
         /// Always-crisp light ink guaranteed legible on dark media backdrops / poster scrims regardless of theme.
         public static let onMediaPrimary = Color(hex: 0xF6F2EA)
@@ -353,7 +365,7 @@ public enum KinoTheme {
 
         public static func onCanvasAdaptiveSecondaryInk(paint: KinoCoverPaint?, theme: KinoGlassTheme) -> Color {
             if theme == .daylight {
-                return Color(hex: 0x7D756D)
+                return Color(hex: 0x686058)
             }
             if let paint {
                 return paint.secondaryInk
@@ -700,15 +712,10 @@ public struct KinoPageEntranceModifier: ViewModifier {
 
     public func body(content: Content) -> some View {
         content
-            .opacity(revealed ? 1 : 0)
+            .opacity(revealed || reduceMotion ? 1 : 0)
             .offset(y: (revealed || reduceMotion) ? 0 : offsetY)
             .animation(KinoMotion.resolve(KinoTheme.Motion.reveal, reduceMotion: reduceMotion), value: revealed)
             .onAppear {
-                if isTabActive && !revealed {
-                    revealed = true
-                }
-            }
-            .task(id: isTabActive) {
                 if isTabActive && !revealed {
                     revealed = true
                 }
@@ -731,6 +738,12 @@ public extension View {
 
 /// Pure width-aware layout calculator supporting iPhone, iPad Slide Over, iPad 1/2 Split View, and full-screen iPadOS.
 public enum KinoLayoutMetrics {
+    static func dockIndex(x: CGFloat, width: CGFloat, count: Int) -> Int? {
+        guard count > 0, width > 12, width.isFinite, x.isFinite else { return nil }
+        let fraction = min(1, max(0, (x - 6) / (width - 12)))
+        return min(count - 1, Int(fraction * CGFloat(count)))
+    }
+
     /// Horizontal outer gutter adapted to available container width.
     public static func horizontalPadding(forWidth width: CGFloat, isRegular: Bool) -> CGFloat {
         if width >= 960 { return 30 }

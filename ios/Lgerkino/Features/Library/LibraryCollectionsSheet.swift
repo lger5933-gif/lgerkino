@@ -6,6 +6,9 @@ struct WatchHistorySheet: View {
     @EnvironmentObject private var container: AppContainer
     @Environment(\.dismiss) private var dismiss
 
+    @Environment(\.kinoAccentPalette) private var accent
+    @Environment(\.kinoGlassTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var searchText: String = ""
     @State private var navPath: [VodItem] = []
     @State private var confirmingClearAll: Bool = false
@@ -24,21 +27,29 @@ struct WatchHistorySheet: View {
     var body: some View {
         NavigationStack(path: $navPath) {
             ZStack {
-                ObsidianBackdrop(accentIntensity: 0.72)
-
-                if container.store.history.isEmpty {
-                    emptyView(icon: "clock.arrow.circlepath", title: "暂无观影历史", detail: "观看任意影片或导入桌面端 cinema-store.json 后，这里会精确记录每一秒进度。")
-                } else {
-                    ScrollView(showsIndicators: false) {
-                        VStack(spacing: 12) {
+                EditorialPalette.canvas(for: theme).ignoresSafeArea()
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(spacing: 12) {
+                        if container.store.history.isEmpty {
+                            KinoEmptyState(systemImage: "clock.arrow.circlepath", title: "暂无观影历史",
+                                           subtitle: "播放影片后，可以在这里找回进度。")
+                        } else {
                             searchBar
-                            ForEach(filteredHistory) { item in
-                                historyRow(item)
+                            let results = filteredHistory
+                            if results.isEmpty {
+                                KinoEmptyState(systemImage: "magnifyingglass", title: "没有找到匹配的记录",
+                                               subtitle: "可以按片名、站点或剧集搜索。", actionTitle: "清空搜索") {
+                                    searchText = ""
+                                }
                             }
+                            ForEach(results) { item in historyRow(item) }
                         }
-                        .padding(16)
                     }
+                    .padding(16)
+                    .frame(maxWidth: 720)
+                    .frame(maxWidth: .infinity)
                 }
+                .scrollDismissesKeyboard(.interactively)
             }
             .navigationTitle("观影历史 (\(container.store.history.count))")
             .navigationBarTitleDisplayMode(.inline)
@@ -74,70 +85,86 @@ struct WatchHistorySheet: View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(KinoTheme.Palette.textSecondary)
-            TextField("筛选片名或站点...", text: $searchText)
+            TextField("片名、站点或剧集", text: $searchText)
                 .font(KinoTheme.Typography.body)
                 .foregroundStyle(KinoTheme.Palette.textPrimary)
+            if !searchText.isEmpty {
+                Button { searchText = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("清空搜索")
+            }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .frame(minHeight: 48)
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
         .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.75)
     }
 
     private func historyRow(_ item: WatchHistoryItem) -> some View {
-        Button {
-            KinoHaptics.shared.tap()
-            navPath.append(item.asVodItem)
-        } label: {
-            HStack(spacing: 12) {
-                KinoPosterImage(urlString: item.vodPic, cornerRadius: 8, maxPixelSize: 180)
-                    .frame(width: 58, height: 84)
-
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
+        HStack(spacing: 4) {
+            Button {
+                KinoHaptics.shared.tap()
+                navPath.append(item.asVodItem)
+            } label: {
+                HStack(spacing: 12) {
+                    KinoPosterImage(urlString: item.vodPic, cornerRadius: 8, maxPixelSize: 180, fallbackTitle: item.vodName)
+                        .frame(width: 58, height: 86)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 6) {
                         Text(item.vodName)
-                            .font(KinoTheme.Typography.cardTitle)
+                            .font(.headline)
                             .foregroundStyle(KinoTheme.Palette.textPrimary)
+                            .lineLimit(2)
+                        Text([item.episodeName, item.siteName, item.routeName].filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.caption)
+                            .foregroundStyle(KinoTheme.Palette.textSecondary)
                             .lineLimit(1)
-                        Spacer(minLength: 4)
-                        Button {
-                            container.store.removeHistory(id: item.id)
-                            KinoHaptics.shared.soft()
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(KinoTheme.Palette.textTertiary)
-                                .padding(4)
+                        if item.duration > 0 {
+                            ProgressView(value: item.progressFraction)
+                                .tint(accent.bright)
+                                .accessibilityLabel("观看进度")
+                            ViewThatFits(in: .horizontal) {
+                                Text("\(PlayerTimeFormatter.format(item.position)) / \(PlayerTimeFormatter.format(item.duration))")
+                                Text(PlayerTimeFormatter.format(item.position))
+                            }
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        } else {
+                            Text(EditorialMetadataHygiene.formatResumeMono(position: item.position))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(accent.bright)
                         }
                     }
-
-                    Text("\(item.siteName) · \(item.routeName) · \(item.episodeName)")
-                        .font(KinoTheme.Typography.meta)
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-                        .lineLimit(1)
-
-                    HStack {
-                        Text("\(PlayerTimeFormatter.format(item.position)) / \(PlayerTimeFormatter.format(item.duration))")
-                            .font(KinoTheme.Typography.telemetry)
-                            .foregroundStyle(KinoTheme.Palette.amberBright)
-                        Spacer()
-                        Text("\(Int((item.progressFraction * 100).rounded()))%")
-                            .font(KinoTheme.Typography.telemetry)
-                            .foregroundStyle(KinoTheme.Palette.textTertiary)
-                    }
-
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.08))
-                        Capsule()
-                            .fill(KinoTheme.Palette.amberButtonGradient)
-                            .scaleEffect(x: max(0.03, item.progressFraction), y: 1, anchor: .leading)
-                    }
-                    .frame(height: 3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .multilineTextAlignment(.leading)
+                .contentShape(Rectangle())
             }
-            .padding(11)
-            .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.74)
+            .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
+
+            Button {
+                KinoHaptics.shared.soft()
+                withAnimation(reduceMotion ? nil : KinoTheme.Motion.control) {
+                    container.store.removeHistory(id: item.id)
+                }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.body)
+                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
+            .accessibilityLabel("移除《\(item.vodName)》的观看记录")
         }
-        .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
+        .padding(.vertical, 10)
+        .padding(.leading, 10)
+        .padding(.trailing, 2)
+        .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.74)
     }
 }
 
@@ -145,59 +172,62 @@ struct WatchHistorySheet: View {
 
 struct FavoritesSheet: View {
     @EnvironmentObject private var container: AppContainer
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dismiss) private var dismiss
-
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var navPath: [VodItem] = []
 
-    private var columns: [GridItem] {
-        let count = horizontalSizeClass == .regular ? 5 : 3
-        return Array(repeating: GridItem(.flexible(), spacing: 12), count: count)
-    }
+    private let columns = [GridItem(.adaptive(minimum: 104, maximum: 176), spacing: 12, alignment: .top)]
 
     var body: some View {
         NavigationStack(path: $navPath) {
             ZStack {
                 ObsidianBackdrop(accentIntensity: 0.72)
 
-                if container.store.favorites.isEmpty {
-                    emptyView(icon: "star", title: "尚未收藏任何影片", detail: "在影片详情页点击「收藏」，或通过 iCloud 同步其他设备的收藏片单。")
-                } else {
-                    ScrollView(showsIndicators: false) {
-                        LazyVGrid(columns: columns, spacing: 14) {
+                ScrollView(showsIndicators: false) {
+                    if container.store.favorites.isEmpty {
+                        KinoEmptyState(systemImage: "star", title: "还没有收藏影片",
+                                       subtitle: "在影片详情页轻点「收藏」，就能在这里快速打开。")
+                    } else {
+                        LazyVGrid(columns: columns, spacing: 20) {
                             ForEach(container.store.favorites) { fav in
                                 Button {
                                     KinoHaptics.shared.tap()
                                     navPath.append(fav.asVodItem)
                                 } label: {
                                     VStack(alignment: .leading, spacing: 6) {
-                                        ZStack(alignment: .topTrailing) {
-                                            KinoPosterImage(urlString: fav.vodPic, cornerRadius: KinoTheme.Radius.small)
-                                                .aspectRatio(2 / 3, contentMode: .fit)
-                                            Button {
-                                                container.store.removeFavorite(id: fav.id)
-                                                KinoHaptics.shared.soft()
-                                            } label: {
-                                                Image(systemName: "star.fill")
-                                                    .font(.system(size: 11))
-                                                    .foregroundStyle(KinoTheme.Palette.amberBright)
-                                                    .padding(6)
-                                                    .background(Color.black.opacity(0.68), in: Circle())
+                                        Color.clear.aspectRatio(2.0 / 3.0, contentMode: .fit)
+                                            .overlay {
+                                                KinoPosterImage(urlString: fav.vodPic, cornerRadius: KinoTheme.Radius.small,
+                                                                maxPixelSize: 480, fallbackTitle: fav.vodName)
                                             }
-                                            .padding(5)
-                                        }
-
-                                        Text(fav.vodName)
-                                            .font(.system(size: 13, weight: .medium))
-                                            .foregroundStyle(KinoTheme.Palette.textPrimary)
-                                            .lineLimit(1)
+                                        KinoPosterTitle(title: fav.vodName, ink: KinoTheme.Palette.textPrimary)
                                         Text(fav.siteName)
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(KinoTheme.Palette.textTertiary)
+                                            .font(.caption)
+                                            .foregroundStyle(KinoTheme.Palette.textSecondary)
                                             .lineLimit(1)
                                     }
+                                    .multilineTextAlignment(.leading)
+                                    .contentShape(Rectangle())
                                 }
-                                .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+                                .buttonStyle(KinoPressButtonStyle(scale: 0.98, triggerHaptic: false))
+                                .overlay(alignment: .topTrailing) {
+                                    Button {
+                                        KinoHaptics.shared.soft()
+                                        withAnimation(reduceMotion ? nil : KinoTheme.Motion.control) {
+                                            container.store.removeFavorite(id: fav.id)
+                                        }
+                                    } label: {
+                                        Image(systemName: "star.fill")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.white)
+                                            .frame(width: 30, height: 30)
+                                            .background(.black.opacity(0.62), in: Circle())
+                                            .frame(width: 44, height: 44)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
+                                    .accessibilityLabel("取消收藏《\(fav.vodName)》")
+                                }
                             }
                         }
                         .padding(16)

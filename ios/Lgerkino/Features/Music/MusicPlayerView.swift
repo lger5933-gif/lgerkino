@@ -29,7 +29,7 @@ struct MusicPlayerView: View {
     private var motionActive: Bool {
         isFullScreenDynamicMode && artworkMotion && coordinator.isPlaying && !showingLyrics
     }
-    @State private var dynamicSwipeOffset: CGFloat = 0
+    @GestureState(resetTransaction: Transaction(animation: KinoTheme.Motion.glide)) private var dynamicSwipeOffset: CGFloat = 0
     #if canImport(UIKit)
     @State private var dynamicArtworkImage: UIImage?
     @State private var dynamicArtworkURL: String = ""
@@ -126,7 +126,7 @@ struct MusicPlayerView: View {
                             .padding(.top, 52)
                         Spacer()
                     }
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -8)))
                     .allowsHitTesting(false)
                 }
             }
@@ -829,61 +829,26 @@ struct MusicPlayerView: View {
         .transition(.opacity)
         .accessibilityHidden(true)
 
+        // Follow one bounded drag. The gesture resets even if the system cancels it.
         let coverSwipeGesture = DragGesture(minimumDistance: 14)
-            .onChanged { val in
-                let dx = val.translation.width
-                let dy = val.translation.height
-                if abs(dx) > abs(dy) * 1.1 {
-                    // 1:1 finger tracking for responsive swipe-to-skip
-                    dynamicSwipeOffset = dx
-                }
+            .updating($dynamicSwipeOffset) { value, offset, _ in
+                let dx = value.translation.width
+                guard !reduceMotion, abs(dx) > abs(value.translation.height) * 1.1 else { return }
+                let limit = max(1, size.width * 0.35)
+                offset = dx / (1 + abs(dx) / limit)
             }
-            .onEnded { val in
-                let dx = val.translation.width
-                let dy = val.translation.height
-                let predictedX = val.predictedEndTranslation.width
-                let anim = KinoMotion.resolve(KinoTheme.Motion.hero, reduceMotion: reduceMotion)
+            .onEnded { value in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                let predictedX = value.predictedEndTranslation.width
                 if abs(dx) > abs(dy) * 1.1 {
-                    if dx < -54 || predictedX < -150 {
-                        KinoHaptics.shared.selection()
-                        let exitX = -max(size.width * 0.55, 220)
-                        withAnimation(KinoMotion.resolve(KinoTheme.Motion.control, reduceMotion: reduceMotion)) {
-                            dynamicSwipeOffset = exitX
-                        }
-                        coordinator.nextTrack(userInitiated: true)
-                        dynamicSwipeOffset = -exitX * 0.45
-                        withAnimation(anim) {
-                            dynamicSwipeOffset = 0
-                        }
-                    } else if dx > 54 || predictedX > 150 {
-                        KinoHaptics.shared.selection()
-                        let exitX = max(size.width * 0.55, 220)
-                        withAnimation(KinoMotion.resolve(KinoTheme.Motion.control, reduceMotion: reduceMotion)) {
-                            dynamicSwipeOffset = exitX
-                        }
-                        coordinator.previousTrack()
-                        dynamicSwipeOffset = -exitX * 0.45
-                        withAnimation(anim) {
-                            dynamicSwipeOffset = 0
-                        }
-                    } else {
-                        withAnimation(anim) {
-                            dynamicSwipeOffset = 0
-                        }
-                    }
-                } else {
-                    withAnimation(anim) {
-                        dynamicSwipeOffset = 0
-                    }
-                    if abs(dy) > abs(dx) * 1.15 {
-                        if dy > 42 {
-                            KinoHaptics.shared.selection()
-                            onOpenDrawer()
-                        } else if dy < -42 {
-                            KinoHaptics.shared.selection()
-                            onOpenPlaylist()
-                        }
-                    }
+                    guard abs(dx) > 54 || (dx * predictedX > 0 && abs(predictedX) > 150) else { return }
+                    KinoHaptics.shared.selection()
+                    if dx < 0 { coordinator.nextTrack(userInitiated: true) }
+                    else { coordinator.previousTrack() }
+                } else if abs(dy) > abs(dx) * 1.15 && abs(dy) > 42 {
+                    KinoHaptics.shared.selection()
+                    if dy > 0 { onOpenDrawer() } else { onOpenPlaylist() }
                 }
             }
 
@@ -1206,6 +1171,7 @@ private struct MusicSignalChainSheet: View {
 // MARK: - Isolated Multi-Line Editorial Lyric Preview Stage (Upright Roman Mixed Formatter)
 
 private struct FloatingLyricWhisperView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let lyrics: MusicLyricDocument
     let lyricOffset: TimeInterval
     @ObservedObject var clock: MusicPlaybackClock
@@ -1294,7 +1260,7 @@ private struct FloatingLyricWhisperView: View {
         }
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
-        .animation(.easeInOut(duration: 0.26), value: currentActive)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: currentActive)
         .animation(.easeInOut(duration: 0.24), value: hasLyrics)
     }
 
@@ -1339,7 +1305,7 @@ private struct FloatingLyricWhisperView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: frameAlignment)
-                .transition(.opacity.combined(with: .offset(y: 4)))
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 4)))
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -1367,6 +1333,7 @@ private struct FloatingLyricWhisperView: View {
 // MARK: - Gallery Full-Bleed Album Cover Card (No Half-Vinyl Collage · Cover-Tinted Aura)
 
 private struct GalleryAlbumCoverCard: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let artworkURL: String?
     let side: CGFloat
     let isPlaying: Bool
@@ -1385,7 +1352,7 @@ private struct GalleryAlbumCoverCard: View {
         let isHeroScale = side >= 180
         let cornerRadius: CGFloat = isHeroScale ? 16 : 10
         let auraColor = Color(red: meshColors.c0.r, green: meshColors.c0.g, blue: meshColors.c0.b)
-        let activeScale: CGFloat = isFocused ? (isPlaying ? 1.0 : 0.965) : 1.0
+        let activeScale: CGFloat = isFocused && !reduceMotion ? (isPlaying ? 1.0 : 0.965) : 1.0
 
         ZStack {
             if isFocused && isHeroScale {
@@ -1445,7 +1412,7 @@ private struct GalleryAlbumCoverCard: View {
             )
         }
         .scaleEffect(activeScale)
-        .animation(.spring(response: 0.46, dampingFraction: 0.82), value: isPlaying)
+        .animation(reduceMotion ? nil : KinoTheme.Motion.reveal, value: isPlaying)
         .animation(.easeInOut(duration: 0.55), value: ambientWashTint)
         .onAppear {
             if let cached = MusicVinylTintExtractor.shared.cachedPalette(for: normalizedArtworkURL) {
@@ -1500,6 +1467,7 @@ private struct GalleryAlbumCoverCard: View {
 // MARK: - Locked 120Hz Interactive Album Cover Carousel
 
 private struct VinylAlbumCarousel: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let prevTrack: MusicTrack?
     let currentTrack: MusicTrack?
     let nextTrack: MusicTrack?
@@ -1523,7 +1491,9 @@ private struct VinylAlbumCarousel: View {
 
     @State private var dragOffset: CGFloat = 0
     @State private var axisLock: DragAxis = .none
-    @State private var isCommitting: Bool = false
+    @GestureState private var dragging = false
+    @State private var pendingDirection: CGFloat?
+    private var isCommitting: Bool { pendingDirection != nil }
 
     private var pageSpan: CGFloat {
         if let customPageSpan, customPageSpan > 0 {
@@ -1534,7 +1504,7 @@ private struct VinylAlbumCarousel: View {
 
     var body: some View {
         let span = max(1, pageSpan)
-        let progress = max(-1.15, min(1.15, dragOffset / span))
+        let progress = max(-1, min(1, dragOffset / span))
         let absP = abs(progress)
 
         let centerScale = 1.0 - absP * 0.10
@@ -1625,10 +1595,25 @@ private struct VinylAlbumCarousel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
         .gesture(carouselGesture)
+        .onChange(of: dragging) { active in
+            if !active && !isCommitting {
+                axisLock = .none
+                withAnimation(reduceMotion ? nil : KinoTheme.Motion.control) { dragOffset = 0 }
+            }
+        }
+        .onChange(of: currentTrack?.id) { _ in resetCarousel() }
+        .onDisappear { resetCarousel() }
+        .task(id: pendingDirection) {
+            guard let direction = pendingDirection else { return }
+            do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
+            guard !Task.isCancelled, pendingDirection == direction else { return }
+            finishSwitch(direction)
+        }
     }
 
     private var carouselGesture: some Gesture {
         DragGesture(minimumDistance: 8)
+            .updating($dragging) { _, active, _ in active = true }
             .onChanged { value in
                 guard !isCommitting else { return }
                 let dx = value.translation.width
@@ -1644,7 +1629,7 @@ private struct VinylAlbumCarousel: View {
 
                 guard axisLock == .horizontal else { return }
                 let hasTarget = (dx < 0 && nextTrack != nil) || (dx > 0 && prevTrack != nil)
-                dragOffset = hasTarget ? dx : dx * 0.26
+                if !reduceMotion { dragOffset = hasTarget ? max(-pageSpan, min(pageSpan, dx)) : dx * 0.18 }
             }
             .onEnded { value in
                 defer { axisLock = .none }
@@ -1663,6 +1648,7 @@ private struct VinylAlbumCarousel: View {
                     return
                 }
 
+                guard axisLock == .horizontal else { return }
                 let distanceThreshold = pageSpan * 0.22
                 let velocityThreshold = pageSpan * 0.38
 
@@ -1671,7 +1657,7 @@ private struct VinylAlbumCarousel: View {
                 } else if (dx > distanceThreshold || predictedX > velocityThreshold) && prevTrack != nil {
                     commitSwitch(direction: 1)
                 } else {
-                    withAnimation(.interactiveSpring(response: 0.30, dampingFraction: 0.84)) {
+                    withAnimation(reduceMotion ? nil : KinoTheme.Motion.glide) {
                         dragOffset = 0
                     }
                 }
@@ -1680,26 +1666,27 @@ private struct VinylAlbumCarousel: View {
 
     private func commitSwitch(direction: CGFloat) {
         guard !isCommitting else { return }
-        isCommitting = true
-        let target = direction * pageSpan
-
-        withAnimation(.easeOut(duration: 0.21)) {
-            dragOffset = target
+        if reduceMotion {
+            finishSwitch(direction)
+            return
         }
+        pendingDirection = direction
+        withAnimation(.easeOut(duration: 0.20)) { dragOffset = direction * pageSpan }
+    }
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
-            var tx = Transaction()
-            tx.disablesAnimations = true
-            withTransaction(tx) {
-                if direction < 0 {
-                    onNext()
-                } else {
-                    onPrevious()
-                }
-                dragOffset = 0
-            }
-            isCommitting = false
+    private func finishSwitch(_ direction: CGFloat) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            if direction < 0 { onNext() } else { onPrevious() }
+            resetCarousel()
         }
+    }
+
+    private func resetCarousel() {
+        pendingDirection = nil
+        axisLock = .none
+        dragOffset = 0
     }
 }
 

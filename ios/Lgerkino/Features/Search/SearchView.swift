@@ -45,7 +45,6 @@ struct SearchView: View {
     @State private var liveLaunchError: String?
 
     @FocusState private var isSearchFocused: Bool
-    @Namespace private var scopeNamespace
 
     private var visibleGroups: [SearchSourceGroup] {
         aggregator.groups(for: scope)
@@ -158,6 +157,13 @@ struct SearchView: View {
         }
     }
 
+    private func openSourceSelection() {
+        isSearchFocused = false
+        exclusionSnapshotBeforeSheet = aggregator.excludedSourceIds
+        customModeSnapshotBeforeSheet = aggregator.hasCustomSourceSelection
+        showingExclusionSheet = true
+    }
+
     // MARK: - Header
 
     private var header: some View {
@@ -170,9 +176,7 @@ struct SearchView: View {
 
             Button {
                 KinoHaptics.shared.tap()
-                exclusionSnapshotBeforeSheet = aggregator.excludedSourceIds
-                customModeSnapshotBeforeSheet = aggregator.hasCustomSourceSelection
-                showingExclusionSheet = true
+                openSourceSelection()
             } label: {
                 let isCustom = aggregator.isUsingCustomSourceSelection
                 let activeCount = isCustom ? aggregator.activeSourceCount(for: scope) : 0
@@ -194,6 +198,8 @@ struct SearchView: View {
                     tintOpacity: 0.65,
                     highlighted: isCustom
                 )
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
             .frame(minHeight: 44)
@@ -206,7 +212,7 @@ struct SearchView: View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(isSearchFocused ? KinoTheme.Palette.amber : mutedInk)
+                .foregroundStyle(isSearchFocused ? tint : mutedInk)
 
             TextField(
                 "",
@@ -214,7 +220,9 @@ struct SearchView: View {
                 prompt: Text(viewportWidth < 360 ? "片名、主播或 BV 号" : "片名、演员、主播或 BV 号")
                     .foregroundColor(KinoTheme.Palette.textTertiary)
             )
-            .font(.system(size: 15, weight: .regular))
+            .font(.body)
+            .tint(tint)
+            .accessibilityLabel("搜索片名、演员、主播或 BV 号")
             .foregroundStyle(ink)
             .focused($isSearchFocused)
             .submitLabel(.search)
@@ -237,7 +245,9 @@ struct SearchView: View {
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(KinoTheme.Palette.amberGlow, in: Capsule(style: .continuous))
+                    .background(accentPalette.glow, in: Capsule(style: .continuous))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("停止当前搜索")
@@ -254,7 +264,8 @@ struct SearchView: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 16))
                         .foregroundStyle(mutedInk)
-                        .frame(width: 32, height: 40)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                         .accessibilityLabel("清空搜索")
                 }
                 .buttonStyle(.plain)
@@ -268,6 +279,8 @@ struct SearchView: View {
                         .padding(.horizontal, 14)
                         .frame(minHeight: 36)
                         .background(accentPalette.actionGradient, in: Capsule(style: .continuous))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
             }
@@ -280,33 +293,16 @@ struct SearchView: View {
                 .strokeBorder(isSearchFocused ? tint : EditorialPalette.hairline(for: glassTheme),
                               lineWidth: isSearchFocused ? 1.4 : 0.7)
         }
-        .animation(KinoTheme.Motion.standard, value: isSearchFocused)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isSearchFocused)
     }
 
     // MARK: - Scope Filter Bar
 
     private var scopeBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(GlobalSearchScope.allCases) { item in
-                    let count = aggregator.hitCount(for: item)
-                    let label = (!aggregator.activeQuery.isEmpty && count > 0)
-                        ? "\(item.rawValue) · \(count)"
-                        : item.rawValue
-
-                    KinoFilterPill(
-                        title: label,
-                        isSelected: scope == item,
-                        namespace: scopeNamespace,
-                        matchID: "globalSearchScope"
-                    ) {
-                        withAnimation(reduceMotion ? nil : KinoTheme.Motion.pillGlide) {
-                            scope = item
-                        }
-                        aggregator.selectScope(item)
-                    }
-                }
-            }
+        SearchScopeBar(scope: scope, showsCounts: !aggregator.activeQuery.isEmpty,
+                       hitCount: { aggregator.hitCount(for: $0) }) { item in
+            scope = item
+            aggregator.selectScope(item)
         }
     }
 
@@ -489,7 +485,7 @@ struct SearchView: View {
             Menu {
                 Button(role: .destructive) {
                     KinoHaptics.shared.tap()
-                    withAnimation(KinoTheme.Motion.standard) {
+                    withAnimation(reduceMotion ? nil : KinoTheme.Motion.control) {
                         aggregator.setSourceExcluded(group.sourceId, excluded: true)
                     }
                 } label: {
@@ -746,7 +742,7 @@ struct SearchView: View {
                 actionTitle: aggregator.recentQueries.isEmpty ? nil : "清空"
             ) {
                 KinoHaptics.shared.soft()
-                withAnimation(KinoTheme.Motion.standard) {
+                withAnimation(reduceMotion ? nil : KinoTheme.Motion.control) {
                     aggregator.clearRecentQueries()
                 }
             }
@@ -778,25 +774,27 @@ struct SearchView: View {
                                         .foregroundStyle(ink)
                                         .lineLimit(1)
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
 
                             Button {
                                 KinoHaptics.shared.soft()
-                                withAnimation(KinoTheme.Motion.standard) {
+                                withAnimation(reduceMotion ? nil : KinoTheme.Motion.control) {
                                     aggregator.removeRecentQuery(term)
                                 }
                             } label: {
                                 Image(systemName: "xmark")
                                     .font(.system(size: 10, weight: .semibold))
                                     .foregroundStyle(KinoTheme.Palette.textTertiary)
-                                    .padding(3)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("移除搜索记录 \(term)")
                         }
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 8)
+                        .padding(.leading, 11)
                         .kinoGlassCard(cornerRadius: KinoTheme.Radius.small, tintOpacity: 0.64)
                     }
                 }
@@ -805,51 +803,35 @@ struct SearchView: View {
     }
 
     private var emptyOrLoadingResultsCard: some View {
-        VStack(spacing: 12) {
+        Group {
             if aggregator.isSearching {
-                KinoIrisLoader()
-                    .tint(KinoTheme.Palette.amber)
-                    .scaleEffect(1.05)
-                Text("正在搜索「\(aggregator.activeQuery)」…")
-                    .font(KinoTheme.Typography.cardTitle)
-                    .foregroundStyle(ink)
-            } else if aggregator.activeSourceCount(for: scope) == 0 {
-                Image(systemName: "line.3.horizontal.decrease.circle")
-                    .font(.system(size: 26, weight: .light))
-                    .foregroundStyle(KinoTheme.Palette.amber)
-                Text("当前未勾选任何搜索源")
-                    .font(KinoTheme.Typography.cardTitle)
-                    .foregroundStyle(ink)
-                Button {
-                    KinoHaptics.shared.tap()
-                    exclusionSnapshotBeforeSheet = aggregator.excludedSourceIds
-                    customModeSnapshotBeforeSheet = aggregator.hasCustomSourceSelection
-                    showingExclusionSheet = true
-                } label: {
-                    Text("去选择搜索源")
-                        .font(KinoTheme.Typography.metaMedium)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .background(KinoTheme.Palette.amber, in: Capsule(style: .continuous))
+                VStack(spacing: 14) {
+                    KinoIrisLoader(size: 28)
+                    Text("正在搜索「\(aggregator.activeQuery)」")
+                        .font(.headline)
+                        .lineLimit(2)
+                        .foregroundStyle(ink)
+                        .multilineTextAlignment(.center)
                 }
-                .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+                .padding(36)
+            } else if aggregator.activeSourceCount(for: scope) == 0 {
+                KinoEmptyState(systemImage: "line.3.horizontal.decrease.circle", title: "当前范围没有启用的搜索源",
+                               subtitle: "选择搜索源后会自动重新搜索。", actionTitle: "选择搜索源",
+                               action: openSourceSelection)
+            } else if scope != .all {
+                KinoEmptyState(systemImage: "magnifyingglass", title: "「\(scope.rawValue)」中没有匹配结果",
+                               subtitle: "可以扩大搜索范围，或换几个关键词。", actionTitle: "搜索全部") {
+                    scope = .all
+                    aggregator.selectScope(.all)
+                }
             } else {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 26, weight: .light))
-                    .foregroundStyle(KinoTheme.Palette.textTertiary)
-                Text("暂无匹配结果")
-                    .font(KinoTheme.Typography.cardTitle)
-                    .foregroundStyle(ink)
-                Text(scope == .all ? "试试缩短片名，或检查已启用的搜索源。" : "试试切换到「全部」或换一个关键词。")
-                    .foregroundStyle(mutedInk)
-                    .font(.subheadline)
-                    .multilineTextAlignment(.center)
+                KinoEmptyState(systemImage: "magnifyingglass", title: "没有找到匹配结果",
+                               subtitle: "试试缩短片名，或检查已启用的搜索源。", actionTitle: "修改关键词") {
+                    isSearchFocused = true
+                }
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 36)
-        .padding(.horizontal, 20)
         .kinoGlassCard(cornerRadius: KinoTheme.Radius.large, tintOpacity: 0.62)
     }
 
@@ -1218,5 +1200,64 @@ private struct SearchSourceExclusionSheet: View {
             }
         }
         .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+    }
+}
+
+struct SearchScopeBar: View {
+    @Environment(\.kinoGlassTheme) private var glassTheme
+    @Environment(\.kinoAccentPalette) private var accentPalette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var scopeNamespace
+    let scope: GlobalSearchScope
+    let showsCounts: Bool
+    let hitCount: (GlobalSearchScope) -> Int
+    let select: (GlobalSearchScope) -> Void
+
+    var body: some View {
+        let ink = EditorialPalette.primaryInk(for: glassTheme)
+        let mutedInk = EditorialPalette.secondaryInk(for: glassTheme)
+        let tint = EditorialPalette.accent(for: glassTheme, palette: accentPalette)
+        // Equal columns keep tap targets still as results stream in.
+        HStack(spacing: 4) {
+            ForEach(GlobalSearchScope.allCases) { item in
+                let selected = scope == item
+                let hits = hitCount(item)
+                Button {
+                    guard !selected else { return }
+                    KinoHaptics.shared.selection()
+                    select(item)
+                } label: {
+                    VStack(spacing: 2) {
+                        Text(item.rawValue)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                        if showsCounts {
+                            Text(String(hits))
+                                .font(.caption.monospacedDigit())
+                                .lineLimit(1).minimumScaleFactor(0.75)
+                        }
+                    }
+                    .foregroundStyle(selected ? tint : mutedInk)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .padding(.vertical, 2)
+                    .background {
+                        if selected {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(EditorialPalette.elevatedSurface(for: glassTheme))
+                                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(accentPalette.stroke, lineWidth: 1))
+                                .matchedGeometryEffect(id: "globalSearchScope", in: scopeNamespace)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(item.rawValue)
+                .accessibilityValue(showsCounts ? "\(hits) 条结果" : "")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .background(ink.opacity(0.055), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .animation(reduceMotion ? nil : KinoTheme.Motion.control, value: scope)
     }
 }

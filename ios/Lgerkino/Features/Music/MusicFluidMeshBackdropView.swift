@@ -929,11 +929,13 @@ struct FluidCinemaCoverStageView: View {
 // MARK: - Apple Vibrancy Luminous Progress Bar (Dynamic Cover Mode)
 
 struct LuminousVibrancyProgressBar: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var clock: MusicPlaybackClock
     let onSeek: (TimeInterval) -> Void
 
     @State private var isDragging: Bool = false
     @State private var dragProgress: Double = 0
+    @GestureState private var touching = false
     @State private var lastDetentBucket: Int = -1
 
     private var displayedProgress: Double {
@@ -976,6 +978,7 @@ struct LuminousVibrancyProgressBar: View {
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
+                        .updating($touching) { _, active, _ in active = true }
                         .onChanged { val in
                             let ratio = min(max(Double(val.location.x / width), 0), 1)
                             if !isDragging {
@@ -1003,21 +1006,27 @@ struct LuminousVibrancyProgressBar: View {
                             }
                         }
                 )
-                .animation(.spring(response: 0.24, dampingFraction: 0.78), value: isDragging)
+                .animation(reduceMotion ? nil : KinoTheme.Motion.tap, value: isDragging)
             }
             .frame(height: 24)
 
             HStack {
                 Text(Self.formatTime(displayedCurrentTime))
-                    .scaleEffect(isDragging ? 1.09 : 1.0, anchor: .leading)
+                    .scaleEffect(isDragging && !reduceMotion ? 1.05 : 1.0, anchor: .leading)
                 Spacer()
                 Text("-\(Self.formatTime(max(0, clock.duration - displayedCurrentTime)))")
-                    .scaleEffect(isDragging ? 1.09 : 1.0, anchor: .trailing)
+                    .scaleEffect(isDragging && !reduceMotion ? 1.05 : 1.0, anchor: .trailing)
             }
             .font(.system(size: 11, weight: .medium, design: .monospaced).monospacedDigit())
             .foregroundStyle(Color.white.opacity(isDragging ? 0.96 : 0.74))
             .blendMode(.plusLighter)
-            .animation(.spring(response: 0.24, dampingFraction: 0.80), value: isDragging)
+            .animation(reduceMotion ? nil : KinoTheme.Motion.tap, value: isDragging)
+        }
+        .onChange(of: touching) { active in
+            if !active && isDragging { isDragging = false; clock.scrubbingTime = nil }
+        }
+        .onDisappear {
+            if isDragging { isDragging = false; clock.scrubbingTime = nil }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("播放进度")
@@ -1044,6 +1053,7 @@ struct LuminousVibrancyProgressBar: View {
 // MARK: - Harmonized Dark Luminous 5-Button Transport Bar (Zero Harsh Grey Shadow)
 
 struct LuminousCinemaTransportBar: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let playbackMode: MusicPlaybackMode
     let isPlaying: Bool
     let isBuffering: Bool
@@ -1095,18 +1105,13 @@ struct LuminousCinemaTransportBar: View {
                         ProgressView()
                             .tint(.black)
                             .scaleEffect(0.95)
-                    } else if #available(iOS 17.0, *) {
-                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: playSize * 0.37, weight: .semibold))
-                            .foregroundStyle(Color(hex: 0x191819))
-                            .offset(x: isPlaying ? 0 : 2)
-                            .contentTransition(.symbolEffect(.replace))
                     } else {
                         Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: playSize * 0.37, weight: .semibold))
                             .foregroundStyle(Color(hex: 0x191819))
                             .offset(x: isPlaying ? 0 : 2)
-                            .transition(.scale(scale: 0.82).combined(with: .opacity))
+                            .modifier(KinoSymbolReplaceTransition())
+                            .animation(reduceMotion ? nil : KinoTheme.Motion.control, value: isPlaying)
                     }
                 }
                 .frame(width: playSize, height: playSize)

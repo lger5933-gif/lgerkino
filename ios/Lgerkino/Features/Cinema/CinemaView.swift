@@ -7,6 +7,7 @@ import SwiftUI
 /// - Dynamic Category pills + collapsible multi-dimensional Filter drawer
 /// - Adaptive poster grid with infinite scroll pagination
 struct CinemaView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.kinoGlassTheme) private var glassTheme
     @Environment(\.kinoAccentPalette) private var accentPalette
     @EnvironmentObject private var container: AppContainer
@@ -415,7 +416,7 @@ struct CinemaView: View {
             ? min(376, max(276, (effectiveContentWidth * 0.31).rounded()))
             : 326
 
-        return VStack(spacing: 10) {
+        return VStack(spacing: 0) {
             TabView(selection: $heroIndex) {
                 ForEach(Array(candidates.enumerated()), id: \.element.item.id) { idx, route in
                     premiereHeroSlide(route: route, height: cardHeight, isRegularWide: isRegularWide)
@@ -444,27 +445,34 @@ struct CinemaView: View {
             }
 
             if candidates.count > 1 {
-                HStack(spacing: 6) {
-                    ForEach(0..<candidates.count, id: \.self) { idx in
-                        let isCurrent = (heroIndex % candidates.count) == idx
-                        Capsule(style: .continuous)
-                            .fill(isCurrent ? KinoTheme.Palette.amberBright : Color.white.opacity(0.22))
-                            .frame(width: isCurrent ? 20 : 5.5, height: 4.5)
-                            .onTapGesture {
-                                KinoHaptics.shared.selection()
-                                withAnimation(KinoTheme.Motion.pillGlide) {
-                                    heroIndex = idx
-                                }
-                            }
+                HStack(spacing: 0) {
+                    ForEach(candidates.indices, id: \.self) { idx in
+                        let current = heroIndex == idx
+                        Button {
+                            guard !current else { return }
+                            KinoHaptics.shared.selection()
+                            withAnimation(reduceMotion ? nil : KinoTheme.Motion.glide) { heroIndex = idx }
+                        } label: {
+                            Capsule()
+                                .fill(current ? accentPalette.bright : KinoTheme.Palette.textSecondary.opacity(0.38))
+                                .frame(width: current ? 22 : 6, height: 6)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("第 \(idx + 1) 张，\(candidates[idx].item.vodName)")
+                        .accessibilityAddTraits(current ? .isSelected : [])
                     }
                 }
-                .animation(KinoTheme.Motion.pillGlide, value: heroIndex)
+                .animation(reduceMotion ? nil : KinoTheme.Motion.glide, value: heroIndex)
                 .frame(maxWidth: .infinity)
             }
         }
+        .onChange(of: candidates.count) { count in
+            if heroIndex >= count { heroIndex = 0 }
+        }
     }
 
-    @ViewBuilder
     private func premiereHeroSlide(route: VodDetailRoute, height: CGFloat, isRegularWide: Bool) -> some View {
         let item = route.item
         let isConfigEntry = !isAggregatedActive
@@ -888,24 +896,11 @@ struct CinemaView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(Self.aggregatedGenreTags, id: \.self) { tag in
-                        let active = selectedAggGenreTag == tag
-                        Button {
-                            KinoHaptics.shared.selection()
-                            withAnimation(KinoTheme.Motion.glide) {
+                        KinoFilterPill(title: tag, isSelected: selectedAggGenreTag == tag, horizontalInset: 12) {
+                            withAnimation(reduceMotion ? nil : KinoTheme.Motion.control) {
                                 selectedAggGenreTag = tag
                             }
-                        } label: {
-                            Text(tag)
-                                .font(.system(size: 12.5, weight: active ? .semibold : .medium))
-                                .foregroundStyle(active ? Color(hex: 0xFAF6EE) : KinoTheme.Palette.textPrimary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(active ? accentPalette.primary : KinoTheme.Palette.surfaceElevated, in: Capsule())
-                                .overlay {
-                                    Capsule().strokeBorder(active ? Color.clear : KinoTheme.Palette.hairline, lineWidth: 0.5)
-                                }
                         }
-                        .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
                     }
                 }
             }
@@ -918,7 +913,7 @@ struct CinemaView: View {
                         namespace: categoryNamespace,
                         matchID: "aggSource"
                     ) {
-                        withAnimation(KinoTheme.Motion.pillGlide) {
+                        withAnimation(reduceMotion ? nil : KinoTheme.Motion.pillGlide) {
                             selectedAggSourceFilterId = "__ALL__"
                         }
                     }
@@ -930,7 +925,7 @@ struct CinemaView: View {
                             namespace: categoryNamespace,
                             matchID: "aggSource"
                         ) {
-                            withAnimation(KinoTheme.Motion.pillGlide) {
+                            withAnimation(reduceMotion ? nil : KinoTheme.Motion.pillGlide) {
                                 selectedAggSourceFilterId = site.id
                             }
                         }
@@ -1018,7 +1013,7 @@ struct CinemaView: View {
                 if !currentFilterGroups.isEmpty {
                     Button {
                         KinoHaptics.shared.selection()
-                        withAnimation(KinoTheme.Motion.standard) {
+                        withAnimation(reduceMotion ? nil : KinoTheme.Motion.standard) {
                             showFilterPanel.toggle()
                         }
                     } label: {
@@ -1049,7 +1044,7 @@ struct CinemaView: View {
 
             if showFilterPanel && !currentFilterGroups.isEmpty {
                 filterDrawerPanel
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -8)))
             }
         }
     }
@@ -1367,7 +1362,7 @@ struct CinemaView: View {
         pageError = nil
         errorMessage = nil
         categoryItems = []
-        withAnimation(KinoTheme.Motion.pillGlide) {
+        withAnimation(reduceMotion ? nil : KinoTheme.Motion.pillGlide) {
             selectedCategoryId = typeId
             activeFilters = [:]
             showFilterPanel = false

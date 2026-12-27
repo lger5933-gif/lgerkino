@@ -20,6 +20,9 @@ struct MusicModeRootView: View {
     }
 
     @State private var activeSpace: ActiveSpace = .player
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private enum DrawerDestination { case settings, share }
+    @State private var pendingSheet: DrawerDestination?
     @State private var showingDrawer: Bool = false
     @State private var showingSettings: Bool = false
     @State private var showingShareCard: Bool = false
@@ -46,12 +49,12 @@ struct MusicModeRootView: View {
                 bottomDockClearance: dockClearance,
                 onOpenDrawer: { showingDrawer = true },
                 onOpenPlaylist: {
-                    withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                    withAnimation(KinoMotion.resolve(KinoTheme.Motion.reveal, reduceMotion: reduceMotion)) {
                         activeSpace = .playlist
                     }
                 },
                 onOpenDiscover: {
-                    withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                    withAnimation(KinoMotion.resolve(KinoTheme.Motion.reveal, reduceMotion: reduceMotion)) {
                         activeSpace = .discover
                     }
                 }
@@ -59,7 +62,6 @@ struct MusicModeRootView: View {
             .modifier(KinoArtworkMotionPolicy(
                 visible: activeSpace == .player && !showingDrawer && !showingSettings && !showingShareCard
             ))
-            .accessibilityHidden(activeSpace != .player)
             .overlay(alignment: .trailing) {
                 Color.clear
                     .frame(width: 34)
@@ -69,7 +71,7 @@ struct MusicModeRootView: View {
                             .onEnded { val in
                                 if val.translation.width < -32 && abs(val.translation.height) < 90 {
                                     KinoHaptics.shared.selection()
-                                    withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+                                    withAnimation(KinoMotion.resolve(KinoTheme.Motion.reveal, reduceMotion: reduceMotion)) {
                                         activeSpace = .discover
                                     }
                                 }
@@ -77,19 +79,22 @@ struct MusicModeRootView: View {
                     )
             }
 
+            .accessibilityHidden(activeSpace != .player)
+            .allowsHitTesting(activeSpace == .player)
+
             // Space 2: Swipe-Up Tactile Vinyl Playlist Space
             if activeSpace == .playlist {
                 MusicLibraryView(
                     coordinator: coordinator,
                     palette: palette,
                     onDismissToPlayer: {
-                        withAnimation(.spring(response: 0.40, dampingFraction: 0.86)) {
+                        withAnimation(KinoMotion.resolve(KinoTheme.Motion.reveal, reduceMotion: reduceMotion)) {
                             activeSpace = .player
                         }
                     }
                 )
                 .padding(.bottom, dockClearance)
-                .transition(.move(edge: .bottom))
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom))
                 .zIndex(2)
             }
 
@@ -99,13 +104,13 @@ struct MusicModeRootView: View {
                     coordinator: coordinator,
                     palette: palette,
                     onDismissToPlayer: {
-                        withAnimation(.spring(response: 0.40, dampingFraction: 0.86)) {
+                        withAnimation(KinoMotion.resolve(KinoTheme.Motion.reveal, reduceMotion: reduceMotion)) {
                             activeSpace = .player
                         }
                     }
                 )
                 .padding(.bottom, dockClearance)
-                .transition(.move(edge: .trailing))
+                .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                 .zIndex(3)
             }
         }
@@ -117,7 +122,15 @@ struct MusicModeRootView: View {
                     : palette.preferredColorScheme
             )
         )
-        .sheet(isPresented: $showingDrawer) {
+        .sheet(isPresented: $showingDrawer, onDismiss: {
+            // Wait for UIKit to finish dismissing, including interactive and reduced-motion transitions.
+            switch pendingSheet {
+            case .settings: showingSettings = true
+            case .share: showingShareCard = true
+            case nil: break
+            }
+            pendingSheet = nil
+        }) {
             MusicToolDrawerView(
                 coordinator: coordinator,
                 palette: palette,
@@ -125,20 +138,17 @@ struct MusicModeRootView: View {
                     container.enterCinemaMode()
                 },
                 onOpenDiscover: {
-                    withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                    withAnimation(KinoMotion.resolve(KinoTheme.Motion.reveal, reduceMotion: reduceMotion)) {
                         activeSpace = .discover
                     }
                 },
                 onOpenSettings: {
+                    pendingSheet = .settings
                     showingDrawer = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
-                        showingSettings = true
-                    }
                 },
                 onOpenShareCard: {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
-                        showingShareCard = true
-                    }
+                    pendingSheet = .share
+                    showingDrawer = false
                 },
                 onDismiss: { showingDrawer = false }
             )

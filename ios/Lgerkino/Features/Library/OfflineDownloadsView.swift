@@ -23,6 +23,7 @@ struct OfflineDownloadsView: View {
     @State private var query = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var filterMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var filtered: [OfflineDownloadRecord] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -47,6 +48,7 @@ struct OfflineDownloadsView: View {
             } else {
                 ScrollView(showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 14) {
+                        let results = filtered
                         storageSummaryCard
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
@@ -61,18 +63,20 @@ struct OfflineDownloadsView: View {
                                 }
                             }
                         }
-                        if filtered.isEmpty {
+                        if results.isEmpty {
                             KinoEmptyState(systemImage: "magnifyingglass", title: "没有匹配的任务",
                                            actionTitle: "查看全部") {
                                 query = ""
                                 selectedFilter = 0
                             }
                         }
-                        ForEach(filtered) { record in
+                        ForEach(results) { record in
                             downloadRow(record)
                         }
                     }
+                    .frame(maxWidth: 760, alignment: .leading)
                     .padding(.horizontal, 16)
+                    .frame(maxWidth: .infinity)
                     .padding(.top, 12)
                     .padding(.bottom, 44)
                 }
@@ -158,9 +162,14 @@ struct OfflineDownloadsView: View {
             }
             if active + paused + failed > 0 {
                 Divider()
-                Text("进行中 \(active)   ·   暂停 \(paused)   ·   失败 \(failed)")
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+                let stats = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                    : AnyLayout(HStackLayout(spacing: 6))
+                stats {
+                    statusCount("进行中", count: active, icon: "arrow.down.circle", tint: accentPalette.bright)
+                    statusCount("暂停", count: paused, icon: "pause.circle", tint: KinoTheme.Palette.textPrimary)
+                    statusCount("失败", count: failed, icon: "exclamationmark.circle", tint: KinoTheme.Palette.liveRed)
+                }
             }
         }
         .foregroundStyle(KinoTheme.Palette.textPrimary)
@@ -170,17 +179,34 @@ struct OfflineDownloadsView: View {
         .kinoLiquidGlass(interactive: false, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
+    private func statusCount(_ title: String, count: Int, icon: String, tint: Color) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .foregroundStyle(count > 0 ? tint : KinoTheme.Palette.textTertiary)
+                .accessibilityHidden(true)
+            Text("\(title) \(count)").monospacedDigit()
+                .foregroundStyle(KinoTheme.Palette.textSecondary)
+        }
+        .font(.caption.weight(.medium))
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private func downloadRow(_ record: OfflineDownloadRecord) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
+            let metadata = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+            metadata {
                 KinoPosterImage(
                     urlString: record.posterURL,
                     cornerRadius: 10,
                     placeholderIcon: "film",
                     maxPixelSize: 220,
-                    showBorder: true
+                    showBorder: true,
+                    fallbackTitle: record.title
                 )
                 .frame(width: 86, height: 54)
+                .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(record.title)
@@ -206,11 +232,10 @@ struct OfflineDownloadsView: View {
                         }
                     }
                 }
-
-                Spacer(minLength: 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack(spacing: 6) {
-                if record.status == .completed {
+                if record.status == .completed && !typeSize.isAccessibilitySize {
                     Label("可离线播放", systemImage: "checkmark.circle.fill")
                         .font(.caption.weight(.medium)).foregroundStyle(accentPalette.bright)
                 }
@@ -243,8 +268,13 @@ struct OfflineDownloadsView: View {
                     .accessibilityLabel(fileURL.pathExtension == "m3u8" ? "导出完整分片压缩包" : "导出视频")
                 } else if record.status == .downloading || record.status == .queued {
                     Button { manager.pause(id: record.id) } label: {
-                        Image(systemName: "pause.fill").frame(width: 44, height: 44)
+                        Label("暂停下载", systemImage: "pause.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
+                            .kinoLiquidGlass(interactive: true, in: Capsule())
                     }
+                    .buttonStyle(KinoPressButtonStyle())
                     .foregroundStyle(accentPalette.bright)
                     .accessibilityLabel("暂停下载")
                 } else if record.status == .failed || record.status == .paused {

@@ -356,6 +356,8 @@ struct WatchNowView: View {
     @State private var historyFailed = false
     @State private var biliRecentHistory: [BiliVideoCard] = []
     @State private var showingWatchlist = false
+    @State private var showingHistory = false
+    @State private var confirmingClearHistory = false
     @State private var showingConfigCenter: Bool = false
     @StateObject private var embeddedBiliSearchSession = BilibiliSearchSession()
 
@@ -500,6 +502,19 @@ struct WatchNowView: View {
                     CloudFilesBrowserView()
                 }
             }
+            .sheet(isPresented: $showingHistory) {
+                WatchHistorySheet()
+                    .environmentObject(container)
+                    .environment(\.kinoGlassTheme, container.glassTheme)
+                    .environment(\.kinoAccentPalette, container.accentPalette)
+            }
+            .alert("确认清空所有观影历史？", isPresented: $confirmingClearHistory) {
+                Button("清空", role: .destructive) {
+                    container.store.clearHistory()
+                    KinoHaptics.shared.warning()
+                }
+                Button("取消", role: .cancel) {}
+            }
             .sheet(isPresented: $showingWatchlist) {
                 DiscoverWatchlistSheet(store: container.store) { item in
                     showingWatchlist = false
@@ -550,7 +565,7 @@ struct WatchNowView: View {
     // MARK: - Editorial Header (`在看`, Status-Bar Safe)
 
     private func editorialHeader(hPad: CGFloat, activeEntry: WatchNowEntry?) -> some View {
-        HStack(alignment: .center) {
+        HStack(alignment: .center, spacing: 4) {
             Text("在看")
                 .font(EditorialTypography.serifTitle(size: isRegularLayout ? 34 : 30, weight: .bold))
                 .foregroundStyle(primaryInk)
@@ -558,12 +573,15 @@ struct WatchNowView: View {
 
             Spacer()
 
-            Button { container.selectTab(.library) } label: {
+            WatchlistShortcut(count: container.store.discoverWatchlist.count) { showingWatchlist = true }
+
+            Button { showingHistory = true } label: {
                 Image(systemName: "clock.arrow.circlepath")
                     .font(.system(size: 18, weight: .medium))
                     .foregroundStyle(primaryInk)
                     .frame(width: 44, height: 44)
             }
+            .buttonStyle(KinoPressButtonStyle())
             .accessibilityLabel("观看历史")
 
             Menu {
@@ -578,7 +596,7 @@ struct WatchNowView: View {
                 if !container.store.history.isEmpty {
                     Button(role: .destructive) {
                         KinoHaptics.shared.tap()
-                        container.store.clearHistory()
+                        confirmingClearHistory = true
                     } label: {
                         Label("清空观影历史", systemImage: "xmark.bin")
                     }
@@ -645,7 +663,7 @@ struct WatchNowView: View {
             let remaining = Array(others.dropFirst(split ? 3 : 0))
             if !remaining.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
-                    shelfHeader(title: "接着看", trailingText: "全部历史") { container.selectTab(.library) }
+                    shelfHeader(title: "接着看", trailingText: "全部历史") { showingHistory = true }
                         .padding(.horizontal, hPad)
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(alignment: .top, spacing: 14) {
@@ -820,7 +838,7 @@ struct WatchNowView: View {
                             .frame(width: width, alignment: .leading)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.98, triggerHaptic: false))
                     }
                 }.padding(.horizontal, hPad)
             }
@@ -850,7 +868,6 @@ struct WatchNowView: View {
 
     private func quickAccessStrip(hPad: CGFloat) -> some View {
         HStack(spacing: isRegularLayout ? 12 : 8) {
-            quickAccessChip(icon: "bookmark", title: "想看") { showingWatchlist = true }
             quickAccessChip(icon: "film.stack", title: "片源") { navPath.append(.cinema) }
             quickAccessChip(icon: "play.tv", title: "B 站") { navPath.append(.bilibili) }
             quickAccessChip(icon: "externaldrive", title: "网盘") { navPath.append(.cloudFiles) }
@@ -1045,44 +1062,36 @@ struct WatchNowView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: shelfSpacing) {
                     ForEach(container.store.discoverWatchlist.prefix(20)) { item in
-                        VStack(alignment: .leading, spacing: 6) {
-                            KinoPosterImage(
-                                urlString: item.posterURL ?? "",
-                                cornerRadius: 12,
-                                placeholderIcon: item.mediaType == .anime ? "sparkles.tv" : "film",
-                                maxPixelSize: 400,
-                                showBorder: false,
-                                fallbackTitle: item.title
-                            )
-                            .frame(width: cardWidth, height: cardHeight)
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(EditorialPalette.innerStroke(for: glassTheme), lineWidth: 0.5)
-                            }
-
-                            Text(item.title)
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(primaryInk)
-                                .lineLimit(1)
-
-                            HStack(spacing: 5) {
-                                if let r = item.rating, r > 0 {
-                                    Text(String(format: "%.1f", r))
-                                        .font(EditorialTypography.monoMeta(size: 10.5, weight: .bold))
-                                        .foregroundStyle(EditorialPalette.accent(for: glassTheme, palette: accentPalette))
-                                }
-                                Text(item.year.map(String.init) ?? item.mediaType.displayName)
-                                    .font(EditorialTypography.monoMeta(size: 10.5))
-                                    .foregroundStyle(secondaryInk)
-                                    .lineLimit(1)
-                            }
-                        }
-                        .frame(width: cardWidth, alignment: .leading)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
+                        Button {
                             KinoHaptics.shared.tap()
                             navPath.append(.discoverDetail(item.toDiscoverItem()))
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                KinoPosterImage(urlString: item.posterURL ?? "", cornerRadius: 12,
+                                                placeholderIcon: item.mediaType == .anime ? "sparkles.tv" : "film",
+                                                maxPixelSize: 400, showBorder: false, fallbackTitle: item.title)
+                                    .frame(width: cardWidth, height: cardHeight)
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .strokeBorder(EditorialPalette.innerStroke(for: glassTheme), lineWidth: 0.5)
+                                    }
+                                KinoPosterTitle(title: item.title, ink: primaryInk)
+                                HStack(spacing: 6) {
+                                    if let rating = item.rating, rating > 0 && rating <= 10 {
+                                        Text(String(format: "%.1f", rating))
+                                            .fontWeight(.semibold)
+                                            .foregroundStyle(accentColor)
+                                    }
+                                    Text(item.year.map(String.init) ?? item.mediaType.displayName)
+                                        .foregroundStyle(secondaryInk)
+                                        .lineLimit(1)
+                                }
+                                .font(.caption.monospacedDigit())
+                            }
+                            .frame(width: cardWidth, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.98, triggerHaptic: false))
                         .contextMenu {
                             Button(role: .destructive) {
                                 container.store.removeFromDiscoverWatchlist(id: item.id)
@@ -1168,9 +1177,10 @@ struct WatchNowView: View {
                 }
                 .foregroundStyle(secondaryInk)
             }
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(KinoPressButtonStyle(scale: 0.99, triggerHaptic: false))
     }
 
     private func openWatchNowEntry(_ entry: WatchNowEntry) {

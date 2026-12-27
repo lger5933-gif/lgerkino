@@ -15,9 +15,9 @@ private enum LiveEditorialPalette {
     /// Unified icon & primary ink: warm charcoal (light) / warm ivory (dark)
     static let ink = KinoDynamicColor.make(dark: 0xF4F0E8, light: 0x1F1C19)
     /// Muted ink: warm gray (light) / warm stone (dark)
-    static let inkMuted = KinoDynamicColor.make(dark: 0xA8A095, light: 0x7D756D)
+    static let inkMuted = KinoDynamicColor.make(dark: 0xA8A095, light: 0x686058)
     /// Faint ink for placeholders & disabled states
-    static let inkFaint = KinoDynamicColor.make(dark: 0x6F6860, light: 0xA49B91)
+    static let inkFaint = KinoDynamicColor.make(dark: 0x958B81, light: 0x736B63)
     /// Default soul accent: Cinnabar Terracotta
     static let cinnabar = KinoDynamicColor.make(dark: 0xDC6B4E, light: 0xB84A32)
     /// Soft cinnabar wash for micro-capsules
@@ -187,6 +187,7 @@ private struct LiveMattedFrame<Content: View>: View {
 /// Layer 2: Lightweight cinnabar underline tab strip (关注 / 平台广场 / IPTV).
 /// Layer 2.5: Single-line Smart Tuner Bar (platform/source Menu dropdown + horizontal categories with sub-category Menus).
 struct LiveView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var container: AppContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.kinoAccentPalette) private var accentPalette
@@ -351,8 +352,8 @@ struct LiveView: View {
                     Spacer()
                     HStack(spacing: 10) {
                         KinoIrisLoader()
-                            .tint(LiveEditorialPalette.cinnabar)
-                        Button("取消") { cancelLiveLaunch() }.foregroundStyle(LiveEditorialPalette.cinnabar)
+                            .tint(accentPalette.bright)
+                        Button("取消") { cancelLiveLaunch() }.foregroundStyle(accentPalette.bright)
                         Text("正在进入「\(resolvingTitle)」…")
                             .font(KinoTheme.Typography.metaMedium)
                             .foregroundStyle(LiveEditorialPalette.ink)
@@ -362,7 +363,7 @@ struct LiveView: View {
                     .padding(.vertical, 11)
                     .background(LiveEditorialPalette.matSurface, in: Capsule())
                     .overlay {
-                        Capsule().strokeBorder(LiveEditorialPalette.cinnabarStroke, lineWidth: 0.7)
+                        Capsule().strokeBorder(accentPalette.stroke, lineWidth: 0.7)
                     }
                     .shadow(color: LiveEditorialPalette.matShadow, radius: 10, x: 0, y: 4)
                     .padding(.bottom, horizontalSizeClass == .regular ? 34 : 114)
@@ -471,8 +472,8 @@ struct LiveView: View {
             if shouldShowSearchBar {
                 expandableSearchBar
                     .frame(maxWidth: horizontalSizeClass == .regular ? 460 : .infinity, alignment: .leading)
-                    .transition(.asymmetric(
-                        insertion: .opacity.combined(with: .move(edge: .top)),
+                    .transition(reduceMotion ? .opacity : .asymmetric(
+                        insertion: .opacity.combined(with: .offset(y: -8)),
                         removal: .opacity
                     ))
             }
@@ -484,7 +485,7 @@ struct LiveView: View {
                         let isSelected = mode == item
                         Button {
                             KinoHaptics.shared.selection()
-                            withAnimation(KinoTheme.Motion.pillGlide) {
+                            withAnimation(reduceMotion ? nil : KinoTheme.Motion.pillGlide) {
                                 mode = item
                             }
                         } label: {
@@ -495,7 +496,7 @@ struct LiveView: View {
                                     if item == .following && !followedStreamers.isEmpty {
                                         Text("(\(followedStreamers.count))")
                                             .font(LiveEditorialType.monoMeta(size: 11.5, weight: isSelected ? .semibold : .regular))
-                                            .foregroundStyle(isSelected ? LiveEditorialPalette.cinnabar : LiveEditorialPalette.inkMuted)
+                                            .foregroundStyle(isSelected ? accentPalette.bright : LiveEditorialPalette.inkMuted)
                                     }
                                 }
                                 .foregroundStyle(isSelected ? LiveEditorialPalette.ink : LiveEditorialPalette.inkMuted)
@@ -504,16 +505,18 @@ struct LiveView: View {
                                     Color.clear.frame(height: 2)
                                     if isSelected {
                                         Capsule()
-                                            .fill(LiveEditorialPalette.cinnabar)
+                                            .fill(accentPalette.bright)
                                             .frame(height: 2)
                                             .matchedGeometryEffect(id: "liveUnderline", in: modeUnderlineNamespace)
                                     }
                                 }
                             }
                             .fixedSize(horizontal: true, vertical: false)
+                            .frame(minWidth: 44, minHeight: 44, alignment: .bottom)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                     Spacer(minLength: 0)
                 }
@@ -540,28 +543,30 @@ struct LiveView: View {
                 if isLoading {
                     KinoIrisLoader()
                         .scaleEffect(0.66)
-                        .tint(LiveEditorialPalette.cinnabar)
+                        .tint(accentPalette.bright)
                 } else {
                     Image(systemName: systemImage)
                         .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(isActive ? LiveEditorialPalette.cinnabar : LiveEditorialPalette.ink)
+                        .foregroundStyle(isActive ? accentPalette.bright : LiveEditorialPalette.ink)
                 }
             }
             .frame(width: 34, height: 34)
             .background(LiveEditorialPalette.matSurface, in: Circle())
             .overlay {
                 Circle().strokeBorder(
-                    isActive ? LiveEditorialPalette.cinnabarStroke : LiveEditorialPalette.hairline,
+                    isActive ? accentPalette.stroke : LiveEditorialPalette.hairline,
                     lineWidth: 0.5
                 )
             }
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(KinoPressButtonStyle(scale: 0.93, triggerHaptic: false))
         .accessibilityLabel(accessibilityLabel)
     }
 
     private func toggleSearchBar() {
-        withAnimation(KinoTheme.Motion.standard) {
+        withAnimation(reduceMotion ? nil : KinoTheme.Motion.standard) {
             if isSearchExpanded {
                 isSearchExpanded = false
                 isSearchFieldFocused = false
@@ -657,12 +662,12 @@ struct LiveView: View {
                 } label: {
                     Text("搜索")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(LiveEditorialPalette.cinnabar)
+                        .foregroundStyle(accentPalette.bright)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4.5)
-                        .background(LiveEditorialPalette.cinnabarWash, in: Capsule())
+                        .background(accentPalette.glow, in: Capsule())
                         .overlay {
-                            Capsule().strokeBorder(LiveEditorialPalette.cinnabarStroke, lineWidth: 0.5)
+                            Capsule().strokeBorder(accentPalette.stroke, lineWidth: 0.5)
                         }
                 }
                 .buttonStyle(.plain)
@@ -732,18 +737,18 @@ struct LiveView: View {
                     .foregroundStyle(LiveEditorialPalette.inkMuted)
                 Button {
                     KinoHaptics.shared.tap()
-                    withAnimation(KinoTheme.Motion.pillGlide) {
+                    withAnimation(reduceMotion ? nil : KinoTheme.Motion.pillGlide) {
                         mode = .platforms
                     }
                 } label: {
                     Text("浏览平台广场")
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(LiveEditorialPalette.cinnabar)
+                        .foregroundStyle(accentPalette.bright)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 8)
-                        .background(LiveEditorialPalette.cinnabarWash, in: Capsule())
+                        .background(accentPalette.glow, in: Capsule())
                         .overlay {
-                            Capsule().strokeBorder(LiveEditorialPalette.cinnabarStroke, lineWidth: 0.6)
+                            Capsule().strokeBorder(accentPalette.stroke, lineWidth: 0.6)
                         }
                 }
                 .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
@@ -767,7 +772,7 @@ struct LiveView: View {
                             title: "全部",
                             isSelected: selectedFollowPlatform == "__ALL__"
                         ) {
-                            withAnimation(KinoTheme.Motion.pillGlide) {
+                            withAnimation(reduceMotion ? nil : KinoTheme.Motion.pillGlide) {
                                 selectedFollowPlatform = "__ALL__"
                             }
                         }
@@ -776,7 +781,7 @@ struct LiveView: View {
                                 title: plat.name,
                                 isSelected: selectedFollowPlatform == plat.id
                             ) {
-                                withAnimation(KinoTheme.Motion.pillGlide) {
+                                withAnimation(reduceMotion ? nil : KinoTheme.Motion.pillGlide) {
                                     selectedFollowPlatform = plat.id
                                 }
                             }
@@ -832,7 +837,7 @@ struct LiveView: View {
                             HStack(spacing: 6) {
                                 HStack(spacing: 4) {
                                     Circle()
-                                        .fill(liveState == false ? LiveEditorialPalette.inkFaint : LiveEditorialPalette.cinnabar)
+                                        .fill(liveState == false ? LiveEditorialPalette.inkFaint : accentPalette.bright)
                                         .frame(width: 5, height: 5)
                                     Text(streamer.platformName)
                                         .font(.system(size: 9.5, weight: .semibold))
@@ -902,7 +907,7 @@ struct LiveView: View {
 
             Button(role: .destructive) {
                 KinoHaptics.shared.soft()
-                withAnimation(KinoTheme.Motion.standard) {
+                withAnimation(reduceMotion ? nil : KinoTheme.Motion.standard) {
                     container.store.removeFollowedLiveStreamer(id: streamer.id)
                 }
             } label: {
@@ -948,7 +953,7 @@ struct LiveView: View {
                         .foregroundStyle(Color(hex: 0xFBF9F4))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8.5)
-                        .background(LiveEditorialPalette.cinnabar, in: Capsule())
+                        .background(accentPalette.actionGradient, in: Capsule())
                 }
                 .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
 
@@ -1002,12 +1007,12 @@ struct LiveView: View {
                     Image(systemName: "chevron.down")
                         .font(.system(size: 9, weight: .bold))
                 }
-                .foregroundStyle(LiveEditorialPalette.cinnabar)
+                .foregroundStyle(accentPalette.bright)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5.5)
-                .background(LiveEditorialPalette.cinnabarWash, in: Capsule())
+                .background(accentPalette.glow, in: Capsule())
                 .overlay {
-                    Capsule().strokeBorder(LiveEditorialPalette.cinnabarStroke, lineWidth: 0.6)
+                    Capsule().strokeBorder(accentPalette.stroke, lineWidth: 0.6)
                 }
                 .fixedSize(horizontal: true, vertical: false)
             }
@@ -1021,7 +1026,7 @@ struct LiveView: View {
             if isLoadingCategories && categories.isEmpty {
                 HStack(spacing: 6) {
                     KinoIrisLoader()
-                        .tint(LiveEditorialPalette.cinnabar)
+                        .tint(accentPalette.bright)
                         .scaleEffect(0.68)
                     Text("分区加载中…")
                         .font(.system(size: 12))
@@ -1078,14 +1083,14 @@ struct LiveView: View {
                         .lineLimit(1)
                     Image(systemName: "chevron.down")
                         .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(isSelected ? LiveEditorialPalette.cinnabar : LiveEditorialPalette.inkFaint)
+                        .foregroundStyle(isSelected ? accentPalette.bright : LiveEditorialPalette.inkFaint)
                 }
                 .foregroundStyle(isSelected ? LiveEditorialPalette.ink : LiveEditorialPalette.inkMuted)
                 .padding(.vertical, 4)
                 .overlay(alignment: .bottom) {
                     if isSelected {
                         Capsule()
-                            .fill(LiveEditorialPalette.cinnabar)
+                            .fill(accentPalette.bright)
                             .frame(width: 14, height: 1.5)
                             .offset(y: 2)
                     }
@@ -1112,7 +1117,7 @@ struct LiveView: View {
                 .overlay(alignment: .bottom) {
                     if isSelected {
                         Capsule()
-                            .fill(LiveEditorialPalette.cinnabar)
+                            .fill(accentPalette.bright)
                             .frame(width: 14, height: 1.5)
                             .offset(y: 2)
                     }
@@ -1138,7 +1143,7 @@ struct LiveView: View {
             } label: {
                 Text("返回分区")
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(LiveEditorialPalette.cinnabar)
+                    .foregroundStyle(accentPalette.bright)
             }
             .buttonStyle(.plain)
         }
@@ -1165,7 +1170,7 @@ struct LiveView: View {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(LiveEditorialPalette.cinnabar)
+                    .foregroundStyle(accentPalette.bright)
                 Text(message)
                     .font(.system(size: 12.5))
                     .foregroundStyle(LiveEditorialPalette.ink)
@@ -1183,7 +1188,7 @@ struct LiveView: View {
                             .foregroundStyle(Color(hex: 0xFBF9F4))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
-                            .background(LiveEditorialPalette.cinnabar, in: Capsule())
+                            .background(accentPalette.actionGradient, in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -1214,7 +1219,7 @@ struct LiveView: View {
         .background(LiveEditorialPalette.matSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(LiveEditorialPalette.cinnabarStroke, lineWidth: 0.6)
+                .strokeBorder(accentPalette.stroke, lineWidth: 0.6)
         }
     }
 
@@ -1277,7 +1282,7 @@ struct LiveView: View {
                                 if isLoadingMoreRooms {
                                     KinoIrisLoader()
                                         .scaleEffect(0.65)
-                                        .tint(LiveEditorialPalette.cinnabar)
+                                        .tint(accentPalette.bright)
                                 } else {
                                     Image(systemName: "chevron.down")
                                         .font(.system(size: 10.5, weight: .semibold))
@@ -1433,7 +1438,7 @@ struct LiveView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle")
                         .font(.system(size: 13))
-                        .foregroundStyle(LiveEditorialPalette.cinnabar)
+                        .foregroundStyle(accentPalette.bright)
                     Text(err)
                         .font(.system(size: 12.5))
                         .foregroundStyle(LiveEditorialPalette.ink)
@@ -1443,7 +1448,7 @@ struct LiveView: View {
                 .background(LiveEditorialPalette.matSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(LiveEditorialPalette.cinnabarStroke, lineWidth: 0.6)
+                        .strokeBorder(accentPalette.stroke, lineWidth: 0.6)
                 }
             }
             iptvChannelListSection
@@ -1466,7 +1471,7 @@ struct LiveView: View {
                         .foregroundStyle(Color(hex: 0xFBF9F4))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8.5)
-                        .background(LiveEditorialPalette.cinnabar, in: Capsule())
+                        .background(accentPalette.actionGradient, in: Capsule())
                 }
                 .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
 
@@ -1525,12 +1530,12 @@ struct LiveView: View {
                     Image(systemName: "chevron.down")
                         .font(.system(size: 9, weight: .bold))
                 }
-                .foregroundStyle(LiveEditorialPalette.cinnabar)
+                .foregroundStyle(accentPalette.bright)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5.5)
-                .background(LiveEditorialPalette.cinnabarWash, in: Capsule())
+                .background(accentPalette.glow, in: Capsule())
                 .overlay {
-                    Capsule().strokeBorder(LiveEditorialPalette.cinnabarStroke, lineWidth: 0.6)
+                    Capsule().strokeBorder(accentPalette.stroke, lineWidth: 0.6)
                 }
                 .fixedSize(horizontal: true, vertical: false)
             }
@@ -1608,7 +1613,7 @@ struct LiveView: View {
         return VStack(alignment: .leading, spacing: 10) {
             if container.iptvService.isLoading && channels.isEmpty {
                 HStack(spacing: 10) {
-                    KinoIrisLoader().tint(LiveEditorialPalette.cinnabar)
+                    KinoIrisLoader().tint(accentPalette.bright)
                     Text("加载频道中…")
                         .font(.system(size: 12.5))
                         .foregroundStyle(LiveEditorialPalette.inkMuted)
@@ -1693,12 +1698,12 @@ struct LiveView: View {
                             let progress = min(1, max(0.03, current.progress(at: Date())))
                             Text(current.title)
                                 .font(.system(size: 11))
-                                .foregroundStyle(LiveEditorialPalette.cinnabar)
+                                .foregroundStyle(accentPalette.bright)
                                 .lineLimit(1)
                             ZStack(alignment: .leading) {
                                 Capsule().fill(LiveEditorialPalette.recessed)
                                 Capsule()
-                                    .fill(LiveEditorialPalette.cinnabar)
+                                    .fill(accentPalette.bright)
                                     .scaleEffect(x: progress, y: 1, anchor: .leading)
                             }
                             .frame(height: 2)
@@ -1725,7 +1730,7 @@ struct LiveView: View {
             } label: {
                 Image(systemName: isFav || selectedIPTVGroup == "__FAV__" ? "star.fill" : "star")
                     .font(.system(size: 13.5))
-                    .foregroundStyle(isFav || selectedIPTVGroup == "__FAV__" ? LiveEditorialPalette.cinnabar : LiveEditorialPalette.inkFaint)
+                    .foregroundStyle(isFav || selectedIPTVGroup == "__FAV__" ? accentPalette.bright : LiveEditorialPalette.inkFaint)
                     .frame(width: 32, height: 32)
             }
             .buttonStyle(.plain)

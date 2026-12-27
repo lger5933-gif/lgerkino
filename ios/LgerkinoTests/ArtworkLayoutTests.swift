@@ -4,6 +4,38 @@ import XCTest
 @testable import Lgerkino
 
 final class ArtworkLayoutTests: XCTestCase {
+    func testDockDragClampsToVisibleSlots() {
+        for width: CGFloat in [288, 343, 361, 420] {
+            for count in 4...5 {
+                for index in 0..<count {
+                    let center = 6 + (CGFloat(index) + 0.5) * (width - 12) / CGFloat(count)
+                    XCTAssertEqual(KinoLayoutMetrics.dockIndex(x: center, width: width, count: count), index)
+                }
+                XCTAssertEqual(KinoLayoutMetrics.dockIndex(x: -50, width: width, count: count), 0)
+                XCTAssertEqual(KinoLayoutMetrics.dockIndex(x: width + 10, width: width, count: count), count - 1)
+            }
+        }
+        XCTAssertNil(KinoLayoutMetrics.dockIndex(x: 4, width: 0, count: 5))
+        XCTAssertNil(KinoLayoutMetrics.dockIndex(x: 4, width: 288, count: 0))
+        XCTAssertNil(KinoLayoutMetrics.dockIndex(x: .nan, width: 288, count: 4))
+    }
+
+    func testAccentTextContrastOnEditorialSurfaces() {
+        func luminance(_ rgb: UInt32) -> Double {
+            func linear(_ channel: UInt32) -> Double {
+                let c = Double(channel & 255) / 255
+                return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(rgb >> 16) + 0.7152 * linear(rgb >> 8) + 0.0722 * linear(rgb)
+        }
+        for palette in KinoAccentPalette.allCases {
+            let paper = luminance(EditorialPalette.lightCanvasHex)
+            let dark = luminance(EditorialPalette.darkElevatedHex)
+            XCTAssertGreaterThanOrEqual((paper + 0.05) / (luminance(palette.paperInkHex) + 0.05), 4.5, palette.rawValue)
+            XCTAssertGreaterThanOrEqual((luminance(palette.darkInkHex) + 0.05) / (dark + 0.05), 4.5, palette.rawValue)
+        }
+    }
+
     func testArtworkSelectionMatchesOrientationAndFallsBack() {
         let item = DiscoverItem(id: "sample", sourceKind: .tmdb, mediaType: .movie, title: "海风",
                                 posterURL: "https://example.invalid/t/p/w342/a.jpg", backdropURL: " wide ")
@@ -97,6 +129,31 @@ final class ArtworkLayoutTests: XCTestCase {
         let items = (0..<3).map { i in
             DiscoverItem(id: "item-\(i)", sourceKind: .tmdb, mediaType: .movie, title: i == 0 ? "穿过山海，去看下一场日落" : "北方以北",
                          year: 2026, posterURL: url, genres: ["剧情", "旅行"])
+        }
+        let saved = DiscoverWatchlistItem(id: "long", title: items[0].title, originalTitle: "Beyond the Mountains",
+                                          year: 2026, posterURL: url, rating: 8.5)
+        let other = DiscoverWatchlistItem(id: "short", title: "北方以北", mediaType: .anime)
+        for theme in [KinoGlassTheme.daylight, KinoGlassTheme.obsidian] {
+            let panel = VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    Text("发现").font(.title.bold())
+                    Spacer()
+                    WatchlistShortcut(count: 2) {}
+                }
+                SearchScopeBar(scope: .vod, showsCounts: true, hitCount: { $0 == .live ? 0 : 1234 }, select: { _ in })
+                WatchlistRow(item: saved)
+                Divider()
+                WatchlistRow(item: other)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(EditorialPalette.canvas(for: theme))
+            .environment(\.kinoGlassTheme, theme)
+            .environment(\.colorScheme, theme.colorScheme)
+            .environment(\.kinoAccentPalette, theme == .daylight ? .mint : .terracotta)
+            .dynamicTypeSize(theme == .daylight ? .xxLarge : .large)
+            try await capture(panel, width: theme == .daylight ? 320 : 393, height: 480,
+                              name: theme == .daylight ? "paper" : "obsidian")
         }
         let profile = DiscoverLayoutProfile.resolve(width: 320, height: 568)
         let carousel = DiscoverCinemaHeroCarousel(

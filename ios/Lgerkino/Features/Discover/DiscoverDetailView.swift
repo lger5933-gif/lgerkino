@@ -6,6 +6,7 @@ import CoreMotion
 /// Full-bleed cover-painted Discover Detail page with multi-platform rating badges,
 /// season selector, cast carousel, and background silent cross-source aggregation.
 struct DiscoverDetailView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.kinoGlassTheme) private var rawGlassTheme
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
@@ -146,7 +147,7 @@ struct DiscoverDetailView: View {
         ZStack {
             canvasColor
                 .ignoresSafeArea()
-                .animation(KinoTheme.Motion.ambient, value: heroPaint?.red)
+                .animation(reduceMotion ? nil : KinoTheme.Motion.ambient, value: heroPaint?.red)
 
             if profile.usesTwoColumnDetail {
                 twoColumnTabletBody
@@ -223,6 +224,7 @@ struct DiscoverDetailView: View {
         }
         .onChange(of: container.activePlaybackRequest != nil) { _ in syncActivity() }
         .onChange(of: scenePhase) { _ in syncActivity() }
+        .onChange(of: reduceMotion) { _ in syncActivity() }
         .onChange(of: tabActive) { _ in syncActivity() }
         .onChange(of: container.searchAggregator.excludedSourceIds) { _ in
             matchedVodSources = []
@@ -246,7 +248,7 @@ struct DiscoverDetailView: View {
             pendingEpisode = nil
             return
         }
-        gyroMotion.start()
+        if reduceMotion { gyroMotion.stop(animated: false) } else { gyroMotion.start() }
         if !hasCompletedSourceDiscovery && !isDiscoveringSources {
             startSourceDiscovery()
         }
@@ -504,7 +506,7 @@ struct DiscoverDetailView: View {
                     KinoCapsulePlayButton(
                         title: actionTitle(for: primaryVod),
                         systemImage: "play.fill",
-                        accentColor: accentPalette.primary
+                        accentColor: accentPalette.deep
                     ) {
                         stopSourceDiscovery()
                         selectedVodRoute = VodDetailRoute(item: primaryVod, initialAlternatives: matchedVodSources, autoplay: true)
@@ -513,7 +515,7 @@ struct DiscoverDetailView: View {
                     KinoCapsulePlayButton(
                         title: primaryBili.label == "B站番剧" ? "查看 B 站番剧" : "查看相关视频",
                         systemImage: "play.tv.fill",
-                        accentColor: accentPalette.primary
+                        accentColor: accentPalette.deep
                     ) {
                         stopSourceDiscovery()
                         selectedBiliTarget = primaryBili.target
@@ -561,21 +563,25 @@ struct DiscoverDetailView: View {
                     }
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: isInWatchlist ? "checkmark" : "plus")
+                        Image(systemName: isInWatchlist ? "bookmark.fill" : "bookmark")
                             .font(.system(size: 12.5, weight: .bold))
-                        if viewportWidth >= 390 {
-                            Text(isInWatchlist ? "已想看" : "想看")
+                        if viewportWidth >= 350 {
+                            Text(isInWatchlist && viewportWidth >= 390 ? "已想看" : "想看")
                                 .lineLimit(1)
                         }
                     }
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
                     .foregroundStyle(isInWatchlist ? Color(hex: 0xFAF6EE) : primaryInk)
-                    .padding(.horizontal, viewportWidth >= 390 ? 13 : 0)
+                    .padding(.horizontal, viewportWidth >= 350 ? 10 : 0)
                     .frame(minWidth: 44, minHeight: 44)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(isInWatchlist ? accentPalette.primary : primaryInk.opacity(0.09))
-                    )
+                    .background {
+                        if isInWatchlist {
+                            Capsule().fill(accentPalette.actionGradient)
+                        } else {
+                            Capsule().fill(primaryInk.opacity(0.09))
+                        }
+                    }
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isInWatchlist)
                     .overlay {
                         KinoCelebrateBurstOverlay(trigger: watchlistBurstCount, color: accentPalette.primary)
                     }
@@ -713,14 +719,14 @@ struct DiscoverDetailView: View {
                 .foregroundStyle(secondaryInk)
                 .lineLimit(isSynopsisExpanded ? nil : 4)
                 .onTapGesture {
-                    withAnimation(KinoTheme.Motion.snappy) {
+                    withAnimation(reduceMotion ? nil : KinoTheme.Motion.snappy) {
                         isSynopsisExpanded.toggle()
                     }
                 }
 
             if effectiveOverview.count > 100 {
                 Button(isSynopsisExpanded ? "收起简介" : "展开全部") {
-                    withAnimation(KinoTheme.Motion.snappy) {
+                    withAnimation(reduceMotion ? nil : KinoTheme.Motion.snappy) {
                         isSynopsisExpanded.toggle()
                     }
                 }
@@ -751,7 +757,7 @@ struct DiscoverDetailView: View {
                 Spacer()
                 HStack(spacing: 7) {
                     Button {
-                        withAnimation(KinoTheme.Motion.snappy) {
+                        withAnimation(reduceMotion ? nil : KinoTheme.Motion.snappy) {
                             showsEpisodeStills.toggle()
                         }
                     } label: {
@@ -1215,7 +1221,7 @@ final class EditorialGyroMotionModel: ObservableObject {
         }
     }
 
-    func stop() {
+    func stop(animated: Bool = true) {
         guard active else { return }
         active = false
         pump.stop()
@@ -1224,7 +1230,7 @@ final class EditorialGyroMotionModel: ObservableObject {
         smoothedX = 0
         smoothedY = 0
         if tiltX != 0 || tiltY != 0 {
-            withAnimation(.easeOut(duration: 0.32)) {
+            withAnimation(animated ? .easeOut(duration: 0.32) : nil) {
                 tiltX = 0
                 tiltY = 0
             }

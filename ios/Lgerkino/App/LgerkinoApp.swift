@@ -46,7 +46,7 @@ struct LgerkinoApp: App {
                 .environment(\.kinoGlassTheme, container.glassTheme)
                 .environment(\.kinoAccentPalette, container.accentPalette)
                 .preferredColorScheme(container.glassTheme.colorScheme)
-                .tint(KinoTheme.Palette.accent(for: container.accentPalette))
+                .tint(container.accentPalette.bright)
                 .onAppear {
                     ProMotionDisplayPacer.shared.setEnabled(container.proMotion120HzEnabled)
                     ProMotionDisplayPacer.shared.setAppActive(true)

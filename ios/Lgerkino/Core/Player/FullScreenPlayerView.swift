@@ -7,6 +7,7 @@ import SwiftUI
 /// - Minimalist Obsidian + Warm Amber glass HUD with auto-hide timer
 /// - Phase 2 live watch-history persistence, per-show speed memory, and lazy CatVod/T4 episode resolution
 public struct FullScreenPlayerView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var container: AppContainer
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -45,7 +46,7 @@ public struct FullScreenPlayerView: View {
                         .scaleEffect(coordinator.aspectMode == .autoCrop ? 1.12 : 1.0)
                         .clipped()
                         .allowsHitTesting(false)
-                        .animation(KinoTheme.Motion.standard, value: coordinator.aspectMode)
+                        .animation(reduceMotion ? nil : KinoTheme.Motion.glide, value: coordinator.aspectMode)
 
                     VideoEnhancementSurfaceView(
                         controller: coordinator.videoEnhancer,
@@ -55,7 +56,7 @@ public struct FullScreenPlayerView: View {
                     .scaleEffect(coordinator.aspectMode == .autoCrop ? 1.12 : 1.0)
                     .clipped()
                     .allowsHitTesting(false)
-                    .animation(KinoTheme.Motion.standard, value: coordinator.aspectMode)
+                    .animation(reduceMotion ? nil : KinoTheme.Motion.glide, value: coordinator.aspectMode)
                     #endif
 
                     // 2. Hardware-Adaptive 120Hz/60Hz Danmu Canvas (zero SwiftUI 5Hz redraws via live timeProvider)
@@ -585,7 +586,7 @@ public struct FullScreenPlayerView: View {
             try? await Task.sleep(nanoseconds: 4_200_000_000)
             guard !Task.isCancelled, !isTransientControlOpen else { return }
             if coordinator.isPlaying {
-                withAnimation(KinoTheme.Motion.standard) {
+                withAnimation(KinoMotion.resolve(.easeOut(duration: 0.20), reduceMotion: reduceMotion)) {
                     isHUDVisible = false
                 }
             }
