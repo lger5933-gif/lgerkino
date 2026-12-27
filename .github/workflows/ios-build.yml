@@ -13,6 +13,13 @@ on:
       - ".github/workflows/ios-build.yml"
   workflow_dispatch:
     inputs:
+      runner:
+        description: "ARM64 simulator host (use macos-15 when the latest pool is full)"
+        type: choice
+        options:
+          - macos-latest
+          - macos-15
+        default: macos-latest
       build_number:
         description: "Optional override for CFBundleVersion"
         required: false
@@ -25,11 +32,18 @@ concurrency:
 jobs:
   build-and-test:
     name: Build, Test & Package IPA
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Select iOS 26 SDK on the fallback runner
+        if: inputs.runner == 'macos-15'
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_26.*.app | sort -V | tail -1)
+          test -d "$XCODE/Contents/Developer"
+          echo "DEVELOPER_DIR=$XCODE/Contents/Developer" >> "$GITHUB_ENV"
 
       - name: Inspect Xcode environment
         run: |
