@@ -14,11 +14,12 @@ from typing import Any
 
 
 APP_DESCRIPTION = (
-    "Lgerkino 2.4 是一款专为 iPhone 与 iPad（iOS 16+ / iOS 26 Liquid Glass）打造的纯原生聚合影院客户端：\n"
-    "• 智能补帧 60fps & 原生画质增强：参考 tvbox-silicon 管线架构，内置 Apple VideoToolbox 神经引擎 / Metal GPU 60fps 动态补帧（保留静止字幕与台标原画锐度）、原生超分/CAS 清晰度增强，以及 BT.2408 SDR 转 10-bit HLG HDR 高光增强\n"
-    "• 真 120Hz ProMotion 高刷适配：新增实时 CADisplayLink 高刷驱动引擎与实测刷新率遥测，24/30/60fps 整倍刷新无 3:2 抖动，全局界面与播放器真 120Hz 丝滑响应\n"
-    "• 全屏退场防反复旋转 & 启动页自定义：彻底修复全屏横屏返回时界面反复旋转的问题，并支持在「更多」中自由选择启动默认进入发现页、直播页等页面\n"
-    "• 硬核播放与双端同步：内置 HLS 净网去广告代理、断流自动换源、外挂字幕、离线缓存、网盘直览、内置 NodeMobile 猫源、AngelLive 直播与 LAN/Gist/WebDAV 双向同步"
+    "在 iPhone 和 iPad 上浏览片单，查找影视、直播和哔哩哔哩内容，也可以打开自己的云盘媒体。\n\n"
+    "• 发现与在看　按地区、年份和类型筛选，收藏想看的作品，从上次进度继续播放。\n"
+    "• 播放与字幕　切换线路和分集，导入字幕，按设备和片源选择画质增强与智能补帧。\n"
+    "• 离线缓存　按片名或集数查找任务，批量暂停、继续或重试。支持直链和部分未加密的 HLS 点播流。\n"
+    "• 音乐　查看同步歌词、调整歌词时间，离线保存可下载的完整曲目。\n\n"
+    "部分功能需要自行配置媒体来源或登录相应服务。播放效果取决于设备、网络和媒体格式。"
 )
 
 
@@ -115,7 +116,7 @@ def build_source_json(
         "subtitle": "Lgerkino iOS / iPadOS 原生聚合影院自动发布源",
         "description": (
             "由 GitHub Actions 自动构建并同步发布的 Lgerkino 软件源。"
-            "在 iPhone 与 iPad 的 SideStore 中订阅本源后，即可一键安装与无损覆盖更新。"
+            "在 iPhone 或 iPad 的 SideStore 中添加软件源，即可查看版本并安装更新。"
         ),
         "iconURL": icon_url,
         "website": website,
@@ -126,7 +127,7 @@ def build_source_json(
                 "name": meta["name"],
                 "bundleIdentifier": meta["bundleIdentifier"],
                 "developerName": "Lgerkino",
-                "subtitle": "iPhone & iPad 纯原生聚合影院 · 直播 · 弹幕 · Bilibili",
+                "subtitle": "影视、直播与音乐 · iPhone 和 iPad",
                 "localizedDescription": APP_DESCRIPTION,
                 "iconURL": icon_url,
                 "tintColor": "#FF4D88",
