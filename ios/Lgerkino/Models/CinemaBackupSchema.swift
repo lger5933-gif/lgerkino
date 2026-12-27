@@ -1,5 +1,16 @@
 import Foundation
 
+private let strictBackupKey = CodingUserInfoKey(rawValue: "strictBackup")!
+
+private extension KeyedDecodingContainer {
+    func backupField<T: Decodable>(_ type: T.Type, forKey key: Key, decoder: Decoder) throws -> T? {
+        if decoder.userInfo[strictBackupKey] as? Bool == true {
+            return try decodeIfPresent(type, forKey: key)
+        }
+        return try? decodeIfPresent(type, forKey: key)
+    }
+}
+
 // MARK: - Desktop `cinema-store.json` Lossless Bidirectional Schema
 
 /// Tracks deletion tombstones (`id -> deletedAt ms`) so items deleted on iPhone stay deleted on iPad during two-way sync.
@@ -10,6 +21,7 @@ public struct DeletedRecordsSnapshot: Codable, Equatable, Sendable {
     public var liveSources: [String: Double]
     public var angelLiveSources: [String: Double]
     public var mountedDrives: [String: Double]
+    public var watchlist: [String: Double]
     public var followedLiveStreamers: [String: Double]
 
     public init(
@@ -19,6 +31,7 @@ public struct DeletedRecordsSnapshot: Codable, Equatable, Sendable {
         liveSources: [String: Double] = [:],
         angelLiveSources: [String: Double] = [:],
         mountedDrives: [String: Double] = [:],
+        watchlist: [String: Double] = [:],
         followedLiveStreamers: [String: Double] = [:]
     ) {
         self.subscriptions = subscriptions
@@ -27,6 +40,7 @@ public struct DeletedRecordsSnapshot: Codable, Equatable, Sendable {
         self.liveSources = liveSources
         self.angelLiveSources = angelLiveSources
         self.mountedDrives = mountedDrives
+        self.watchlist = watchlist
         self.followedLiveStreamers = followedLiveStreamers
     }
 
@@ -37,22 +51,24 @@ public struct DeletedRecordsSnapshot: Codable, Equatable, Sendable {
             && liveSources.isEmpty
             && angelLiveSources.isEmpty
             && mountedDrives.isEmpty
+            && watchlist.isEmpty
             && followedLiveStreamers.isEmpty
     }
 
     private enum CodingKeys: String, CodingKey {
-        case subscriptions, history, favorites, liveSources, angelLiveSources, mountedDrives, followedLiveStreamers
+        case subscriptions, history, favorites, liveSources, angelLiveSources, mountedDrives, watchlist, followedLiveStreamers
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.subscriptions = (try? c.decodeIfPresent([String: Double].self, forKey: .subscriptions)) ?? [:]
-        self.history = (try? c.decodeIfPresent([String: Double].self, forKey: .history)) ?? [:]
-        self.favorites = (try? c.decodeIfPresent([String: Double].self, forKey: .favorites)) ?? [:]
-        self.liveSources = (try? c.decodeIfPresent([String: Double].self, forKey: .liveSources)) ?? [:]
-        self.angelLiveSources = (try? c.decodeIfPresent([String: Double].self, forKey: .angelLiveSources)) ?? [:]
-        self.mountedDrives = (try? c.decodeIfPresent([String: Double].self, forKey: .mountedDrives)) ?? [:]
-        self.followedLiveStreamers = (try? c.decodeIfPresent([String: Double].self, forKey: .followedLiveStreamers)) ?? [:]
+        self.subscriptions = (try c.backupField([String: Double].self, forKey: .subscriptions, decoder: decoder)) ?? [:]
+        self.history = (try c.backupField([String: Double].self, forKey: .history, decoder: decoder)) ?? [:]
+        self.favorites = (try c.backupField([String: Double].self, forKey: .favorites, decoder: decoder)) ?? [:]
+        self.liveSources = (try c.backupField([String: Double].self, forKey: .liveSources, decoder: decoder)) ?? [:]
+        self.angelLiveSources = (try c.backupField([String: Double].self, forKey: .angelLiveSources, decoder: decoder)) ?? [:]
+        self.mountedDrives = (try c.backupField([String: Double].self, forKey: .mountedDrives, decoder: decoder)) ?? [:]
+        self.watchlist = (try c.backupField([String: Double].self, forKey: .watchlist, decoder: decoder)) ?? [:]
+        self.followedLiveStreamers = (try c.backupField([String: Double].self, forKey: .followedLiveStreamers, decoder: decoder)) ?? [:]
     }
 
     public func merged(with other: DeletedRecordsSnapshot?) -> DeletedRecordsSnapshot {
@@ -75,6 +91,7 @@ public struct DeletedRecordsSnapshot: Codable, Equatable, Sendable {
             liveSources: mergeMap(liveSources, other.liveSources),
             angelLiveSources: mergeMap(angelLiveSources, other.angelLiveSources),
             mountedDrives: mergeMap(mountedDrives, other.mountedDrives),
+            watchlist: mergeMap(watchlist, other.watchlist),
             followedLiveStreamers: mergeMap(followedLiveStreamers, other.followedLiveStreamers)
         )
     }
@@ -182,28 +199,28 @@ public struct CinemaStoreDocument: Codable, Equatable, Sendable {
         self.format = try c.decodeIfPresent(String.self, forKey: .format)
         self.exportedAt = try c.decodeIfPresent(Double.self, forKey: .exportedAt)
         self.settings = try c.decodeIfPresent(DesktopAppSettingsSnapshot.self, forKey: .settings)
-        self.subscriptions = (try? c.decodeIfPresent([SubscriptionItem].self, forKey: .subscriptions)) ?? []
-        self.sitePreferences = (try? c.decodeIfPresent([String: SitePreference].self, forKey: .sitePreferences)) ?? [:]
-        self.cachedSites = (try? c.decodeIfPresent([String: [SiteConfig]].self, forKey: .cachedSites)) ?? [:]
-        self.history = (try? c.decodeIfPresent([WatchHistoryItem].self, forKey: .history)) ?? []
-        self.favorites = (try? c.decodeIfPresent([FavoriteItem].self, forKey: .favorites)) ?? []
+        self.subscriptions = (try c.backupField([SubscriptionItem].self, forKey: .subscriptions, decoder: decoder)) ?? []
+        self.sitePreferences = (try c.backupField([String: SitePreference].self, forKey: .sitePreferences, decoder: decoder)) ?? [:]
+        self.cachedSites = (try c.backupField([String: [SiteConfig]].self, forKey: .cachedSites, decoder: decoder)) ?? [:]
+        self.history = (try c.backupField([WatchHistoryItem].self, forKey: .history, decoder: decoder)) ?? []
+        self.favorites = (try c.backupField([FavoriteItem].self, forKey: .favorites, decoder: decoder)) ?? []
         self.lastSiteId = try c.decodeIfPresent(String.self, forKey: .lastSiteId)
-        self.recentSiteIds = (try? c.decodeIfPresent([String].self, forKey: .recentSiteIds)) ?? []
-        self.liveSources = (try? c.decodeIfPresent([LiveSourceItem].self, forKey: .liveSources)) ?? []
-        self.liveFavorites = (try? c.decodeIfPresent([LiveFavoriteItem].self, forKey: .liveFavorites)) ?? []
+        self.recentSiteIds = (try c.backupField([String].self, forKey: .recentSiteIds, decoder: decoder)) ?? []
+        self.liveSources = (try c.backupField([LiveSourceItem].self, forKey: .liveSources, decoder: decoder)) ?? []
+        self.liveFavorites = (try c.backupField([LiveFavoriteItem].self, forKey: .liveFavorites, decoder: decoder)) ?? []
         self.lastLiveSourceId = try c.decodeIfPresent(String.self, forKey: .lastLiveSourceId)
         self.lastLiveChannelId = try c.decodeIfPresent(String.self, forKey: .lastLiveChannelId)
         self.livePrefs = try c.decodeIfPresent([String: AnyCodableValue].self, forKey: .livePrefs)
-        self.angelLiveSources = (try? c.decodeIfPresent([AngelLiveSourceItem].self, forKey: .angelLiveSources)) ?? []
-        self.angelLiveCookies = (try? c.decodeIfPresent([String: String].self, forKey: .angelLiveCookies)) ?? [:]
-        self.searchPrefs = (try? c.decodeIfPresent(SearchPreferences.self, forKey: .searchPrefs)) ?? SearchPreferences()
+        self.angelLiveSources = (try c.backupField([AngelLiveSourceItem].self, forKey: .angelLiveSources, decoder: decoder)) ?? []
+        self.angelLiveCookies = (try c.backupField([String: String].self, forKey: .angelLiveCookies, decoder: decoder)) ?? [:]
+        self.searchPrefs = (try c.backupField(SearchPreferences.self, forKey: .searchPrefs, decoder: decoder)) ?? SearchPreferences()
         self.windowBounds = try c.decodeIfPresent([String: AnyCodableValue].self, forKey: .windowBounds)
-        self.showMemories = (try? c.decodeIfPresent([String: ShowPlaybackMemory].self, forKey: .showMemories)) ?? [:]
-        self.deletedRecords = try? c.decodeIfPresent(DeletedRecordsSnapshot.self, forKey: .deletedRecords)
-        self.cloudDriveConfig = try? c.decodeIfPresent(CloudDriveMountConfig.self, forKey: .cloudDriveConfig)
-        self.followedLiveStreamers = (try? c.decodeIfPresent([FollowedLiveStreamer].self, forKey: .followedLiveStreamers)) ?? []
-        self.bilibiliSearchHistory = try? c.decodeIfPresent([String].self, forKey: .bilibiliSearchHistory)
-        self.discoverWatchlist = (try? c.decodeIfPresent([DiscoverWatchlistItem].self, forKey: .discoverWatchlist)) ?? []
+        self.showMemories = (try c.backupField([String: ShowPlaybackMemory].self, forKey: .showMemories, decoder: decoder)) ?? [:]
+        self.deletedRecords = try c.backupField(DeletedRecordsSnapshot.self, forKey: .deletedRecords, decoder: decoder)
+        self.cloudDriveConfig = try c.backupField(CloudDriveMountConfig.self, forKey: .cloudDriveConfig, decoder: decoder)
+        self.followedLiveStreamers = (try c.backupField([FollowedLiveStreamer].self, forKey: .followedLiveStreamers, decoder: decoder)) ?? []
+        self.bilibiliSearchHistory = try c.backupField([String].self, forKey: .bilibiliSearchHistory, decoder: decoder)
+        self.discoverWatchlist = (try c.backupField([DiscoverWatchlistItem].self, forKey: .discoverWatchlist, decoder: decoder)) ?? []
     }
 }
 
@@ -311,7 +328,7 @@ public enum CinemaBackupError: Error, LocalizedError, Equatable {
 
 public enum CinemaBackupCodec {
     /// Decodes a desktop `cinema-store.json` or portable `kino-film-backup-v1` JSON payload (handles UTF-8 BOM).
-    public static func decode(data: Data) throws -> CinemaStoreDocument {
+    public static func decode(data: Data, strict: Bool = false) throws -> CinemaStoreDocument {
         guard !data.isEmpty else { throw CinemaBackupError.emptyPayload }
         let cleanData: Data
         if data.starts(with: [0xEF, 0xBB, 0xBF]) {
@@ -320,7 +337,9 @@ public enum CinemaBackupCodec {
             cleanData = data
         }
         do {
-            return try JSONDecoder().decode(CinemaStoreDocument.self, from: cleanData)
+            let decoder = JSONDecoder()
+            decoder.userInfo[strictBackupKey] = strict
+            return try decoder.decode(CinemaStoreDocument.self, from: cleanData)
         } catch {
             throw CinemaBackupError.invalidJSON(error.localizedDescription)
         }
@@ -592,6 +611,10 @@ public enum CinemaBackupCodec {
             }
         }
 
+        let saved = Dictionary((local.discoverWatchlist + incoming.discoverWatchlist).map { ($0.id, $0) },
+                               uniquingKeysWith: { $0.addedAt >= $1.addedAt ? $0 : $1 })
+        let watchlist = saved.values.filter { (mergedDeleted.watchlist[$0.id] ?? -1) < $0.addedAt }
+            .sorted { $0.addedAt == $1.addedAt ? $0.id < $1.id : $0.addedAt > $1.addedAt }
         return CinemaStoreDocument(
             format: "kino-film-backup-v1",
             exportedAt: Date().timeIntervalSince1970 * 1000,
@@ -619,7 +642,8 @@ public enum CinemaBackupCodec {
             deletedRecords: mergedDeleted.isEmpty ? nil : mergedDeleted,
             cloudDriveConfig: mergedCloudDrive,
             followedLiveStreamers: mergedFollowedStreamers,
-            bilibiliSearchHistory: mergedBiliSearches.isEmpty ? nil : Array(mergedBiliSearches.prefix(20))
+            bilibiliSearchHistory: mergedBiliSearches.isEmpty ? nil : Array(mergedBiliSearches.prefix(20)),
+            discoverWatchlist: watchlist
         )
     }
 

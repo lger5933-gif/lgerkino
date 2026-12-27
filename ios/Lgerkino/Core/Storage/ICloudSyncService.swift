@@ -346,12 +346,14 @@ public final class ICloudSyncService: NSObject, ObservableObject {
         }
 
         let remoteDoc: CinemaStoreDocument?
-        if let existingRecord, let remoteData = Self.extractPayloadData(from: existingRecord) {
-            remoteDoc = try? CinemaBackupCodec.decode(data: remoteData)
+        if let existingRecord, direction != .pushOverwriteRemote {
+            guard let remoteData = Self.extractPayloadData(from: existingRecord) else { throw CinemaBackupError.emptyPayload }
+            remoteDoc = try Self.checkedDocument(remoteData)
         } else {
             remoteDoc = nil
         }
 
+        let baseline = store.document
         let finalDoc: CinemaStoreDocument
         switch direction {
         case .bidirectionalMerge:
@@ -370,13 +372,14 @@ public final class ICloudSyncService: NSObject, ObservableObject {
         }
 
         if direction != .pullOverwriteLocal {
-            let payloadData = try CinemaBackupCodec.encode(finalDoc)
+            let payloadData = try CinemaBackupCodec.encode(store.externalSnapshot(finalDoc))
             let tempURL = FileManager.default.temporaryDirectory
                 .appendingPathComponent("lgerkino-ck-\(UUID().uuidString).json")
             try payloadData.write(to: tempURL, options: .atomic)
             defer { try? FileManager.default.removeItem(at: tempURL) }
 
             let recordToSave = existingRecord ?? CKRecord(recordType: Self.cloudKitRecordType, recordID: recordID)
+            recordToSave["payloadData"] = nil
             recordToSave["payloadAsset"] = CKAsset(fileURL: tempURL)
             recordToSave["schemaVersion"] = NSNumber(value: 1)
             recordToSave["updatedAt"] = Date() as NSDate
@@ -384,6 +387,9 @@ public final class ICloudSyncService: NSObject, ObservableObject {
         }
 
         if direction != .pushOverwriteRemote {
+            guard store.document == baseline else {
+                throw CinemaBackupError.invalidJSON("同步过程中本机数据已变化，已保留本机修改，请重新同步")
+            }
             store.replaceDocumentAfterSync(finalDoc)
         }
 
@@ -426,10 +432,16 @@ public final class ICloudSyncService: NSObject, ObservableObject {
         }
         defer { fileURL.stopAccessingSecurityScopedResource() }
 
-        let remoteDoc: CinemaStoreDocument? = await Task.detached(priority: .utility) {
-            Self.coordinatedReadDocument(at: fileURL)
-        }.value
+        let remoteDoc: CinemaStoreDocument?
+        if direction == .pushOverwriteRemote {
+            remoteDoc = nil
+        } else {
+            remoteDoc = try await Task.detached(priority: .utility) {
+                try Self.coordinatedReadDocument(at: fileURL)
+            }.value
+        }
 
+        let baseline = store.document
         let finalDoc: CinemaStoreDocument
         switch direction {
         case .bidirectionalMerge:
@@ -448,13 +460,16 @@ public final class ICloudSyncService: NSObject, ObservableObject {
         }
 
         if direction != .pullOverwriteLocal {
-            let encoded = try CinemaBackupCodec.encode(finalDoc)
+            let encoded = try CinemaBackupCodec.encode(store.externalSnapshot(finalDoc))
             try await Task.detached(priority: .utility) {
                 try Self.coordinatedWriteData(encoded, to: fileURL)
             }.value
         }
 
         if direction != .pushOverwriteRemote {
+            guard store.document == baseline else {
+                throw CinemaBackupError.invalidJSON("同步过程中本机数据已变化，已保留本机修改，请重新同步")
+            }
             store.replaceDocumentAfterSync(finalDoc)
         }
 
@@ -465,15 +480,28 @@ public final class ICloudSyncService: NSObject, ObservableObject {
         return recordSyncSuccess(store: store, document: finalDoc, mode: .iCloudDriveDocument, direction: direction)
     }
 
-    private nonisolated static func coordinatedReadDocument(at url: URL) -> CinemaStoreDocument? {
+    nonisolated static func checkedDocument(_ data: Data) throws -> CinemaStoreDocument {
+        let document = try CinemaBackupCodec.decode(data: data, strict: true)
+        guard let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              fields["subscriptions"] is [Any], fields["history"] is [Any], fields["favorites"] is [Any] else {
+            throw CinemaBackupError.invalidJSON("云端备份不完整，已停止同步")
+        }
+        guard document.format == nil || document.format == "kino-film-backup-v1" else {
+            throw CinemaBackupError.invalidJSON("不支持此云端备份版本，已停止同步")
+        }
+        return document
+    }
+
+    private nonisolated static func coordinatedReadDocument(at url: URL) throws -> CinemaStoreDocument {
         var readData: Data?
         var coordError: NSError?
         let coordinator = NSFileCoordinator(filePresenter: nil)
         coordinator.coordinate(readingItemAt: url, options: .withoutChanges, error: &coordError) { actualURL in
             readData = try? Data(contentsOf: actualURL)
         }
-        guard let readData, !readData.isEmpty else { return nil }
-        return try? CinemaBackupCodec.decode(data: readData)
+        if let coordError { throw coordError }
+        guard let readData else { throw CinemaBackupError.emptyPayload }
+        return try checkedDocument(readData)
     }
 
     private nonisolated static func coordinatedWriteData(_ data: Data, to url: URL) throws {

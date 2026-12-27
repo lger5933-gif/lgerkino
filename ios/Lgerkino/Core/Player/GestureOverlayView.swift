@@ -474,6 +474,8 @@ private struct UIKitPlayerGestureSurface: UIViewRepresentable {
             volumeView?.subviews.compactMap { $0 as? UISlider }.first
         }
 
+        private static let doubleTapInterval: TimeInterval = 0.22
+
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view else { return }
             let now = CACurrentMediaTime()
@@ -491,7 +493,7 @@ private struct UIKitPlayerGestureSurface: UIViewRepresentable {
             let dt = now - lastTapTimestamp
             let dist = hypot(point.x - lastTapPoint.x, point.y - lastTapPoint.y)
 
-            if dt <= 0.22 && dist <= 72 {
+            if dt <= Self.doubleTapInterval && dist <= 72 {
                 // Fast double-tap detected!
                 pendingSingleTapWork?.cancel()
                 pendingSingleTapWork = nil
@@ -519,7 +521,7 @@ private struct UIKitPlayerGestureSurface: UIViewRepresentable {
                     self.parent.onSingleTap()
                 }
                 pendingSingleTapWork = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.20, execute: work)
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.doubleTapInterval, execute: work)
             }
         }
 
@@ -642,7 +644,7 @@ private struct UIKitPlayerGestureSurface: UIViewRepresentable {
                 }
 
             case .ended, .cancelled, .failed:
-                if activeAxis == .seek {
+                if gesture.state == .ended && activeAxis == .seek {
                     parent.onSeekCommit(previewTargetTime)
                 } else {
                     parent.onGestureEnd()

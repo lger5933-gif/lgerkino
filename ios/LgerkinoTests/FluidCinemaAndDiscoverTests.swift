@@ -8,6 +8,44 @@ import UIKit
 #endif
 
 final class FluidCinemaAndDiscoverTests: XCTestCase {
+    func testWatchlistMergeAndDeletionRoundTrip() throws {
+        let old = DiscoverWatchlistItem(id: "a", title: "Old", addedAt: 2)
+        let new = DiscoverWatchlistItem(id: "a", title: "New", addedAt: 5)
+        let other = DiscoverWatchlistItem(id: "b", title: "Other", addedAt: 1)
+        let local = CinemaStoreDocument(discoverWatchlist: [old, other])
+        let remote = CinemaStoreDocument(discoverWatchlist: [new])
+        let merged = CinemaBackupCodec.merge(local: local, incoming: remote)
+        XCTAssertEqual(merged.discoverWatchlist, [new, other])
+        let deleted = CinemaStoreDocument(deletedRecords: DeletedRecordsSnapshot(watchlist: ["a": 6]))
+        let saved = try ICloudSyncService.checkedDocument(CinemaBackupCodec.encode(deleted))
+        XCTAssertEqual(CinemaBackupCodec.merge(local: saved, incoming: merged).discoverWatchlist, [other])
+    }
+
+    func testSyncRejectsUnreadableOrTruncatedDocuments() throws {
+        for raw in ["{}", "[]", "{", #"{"subscriptions":[],"history":[],"favorites":[],"discoverWatchlist":[{}]}"#] {
+            XCTAssertThrowsError(try ICloudSyncService.checkedDocument(Data(raw.utf8)))
+        }
+    }
+
+    @MainActor
+    func testLocalOnlyDriveIsExcludedAndRetainedAfterSync() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = LocalStore(storageDirectory: dir)
+        store.setSyncCloudDriveConfigAcrossDevices(false)
+        XCTAssertNil(store.documentForExternalSync.cloudDriveConfig)
+        let incoming = CinemaStoreDocument(cloudDriveConfig: CloudDriveMountConfig())
+        XCTAssertNil(store.externalSnapshot(incoming).cloudDriveConfig)
+        store.replaceDocumentAfterSync(incoming)
+        XCTAssertFalse(store.cloudDriveConfig.syncConfigAcrossDevices)
+    }
+
+    func testDuplicateDriveParametersKeepFirstValue() {
+        let token = CloudPanPlayToken.parse("cloudpan://quark?sid=one&sid=two&fid=first&fid=second")
+        XCTAssertEqual(token?.shareId, "one")
+        XCTAssertEqual(token?.fileId, "first")
+    }
+
 
     func testPlaybackCheckpointStoreSyncRoundTripAndFiveSecondThrottle() {
         let tmpDir = FileManager.default.temporaryDirectory
@@ -240,16 +278,22 @@ final class FluidCinemaAndDiscoverTests: XCTestCase {
 
         // 3. Verify non-blocking MP4 video synthesis frame-0 orientation
         let cacheKey = "orientation-test-\(UUID().uuidString)"
-        if let mp4URL = await MusicAnimatedArtworkGenerator.shared.videoURL(
+        let generated = await MusicAnimatedArtworkGenerator.shared.videoURL(
             for: splitSource,
             cacheKey: cacheKey,
             aspect: .square1x1,
             isDark: true
-        ) {
+        )
+        do {
+            let mp4URL = try XCTUnwrap(generated)
             let asset = AVURLAsset(url: mp4URL)
             let gen = AVAssetImageGenerator(asset: asset)
             gen.appliesPreferredTrackTransform = true
             let frameCG = try gen.copyCGImage(at: .zero, actualTime: nil)
+            gen.requestedTimeToleranceBefore = .zero
+            gen.requestedTimeToleranceAfter = .zero
+            let later = try gen.copyCGImage(at: CMTime(seconds: 1, preferredTimescale: 24), actualTime: nil)
+            XCTAssertTrue(UIImage(cgImage: frameCG).pngData() != UIImage(cgImage: later).pngData())
             let topV = sampleRGB(frameCG, xNorm: 0.5, yNorm: 0.25)
             let botV = sampleRGB(frameCG, xNorm: 0.5, yNorm: 0.75)
             XCTAssertGreaterThan(topV.r, topV.b + 50, "Encoded MP4 frame 0 top must be red, got \(topV)")

@@ -503,9 +503,9 @@ struct CloudFilesBrowserView: View {
         let videoSiblings = entries.filter { !$0.isFolder && CloudFileNaturalSorter.isVideoFileName($0.name) }
         let episodes = videoSiblings.compactMap { item -> PlaybackEpisode? in
             guard let itemURL = item.directURL else { return nil }
-            return PlaybackEpisode(id: item.id, title: item.name, url: itemURL, headers: item.headers)
+            return PlaybackEpisode(id: "\(mountID)|\(item.id)", title: item.name, url: itemURL, headers: item.headers)
         }
-        let currentIdx = episodes.firstIndex(where: { $0.id == entry.id }) ?? 0
+        let currentIdx = episodes.firstIndex(where: { $0.id == "\(mountID)|\(entry.id)" }) ?? 0
 
         let req = PlaybackMediaRequest(
             id: "cloud-\(mountID)|\(entry.id)",
@@ -516,7 +516,7 @@ struct CloudFilesBrowserView: View {
             isLive: false,
             startTime: 0,
             preferredEngine: .auto,
-            episodes: episodes.isEmpty ? [PlaybackEpisode(id: entry.id, title: entry.name, url: url, headers: entry.headers)] : episodes,
+            episodes: episodes.isEmpty ? [PlaybackEpisode(id: "\(mountID)|\(entry.id)", title: entry.name, url: url, headers: entry.headers)] : episodes,
             currentEpisodeIndex: currentIdx
         )
         guard let subtitle = selectedSubtitle, let subtitleURL = subtitle.directURL else {

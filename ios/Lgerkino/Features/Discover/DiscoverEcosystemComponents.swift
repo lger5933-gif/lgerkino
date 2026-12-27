@@ -833,6 +833,9 @@ struct DiscoverHubOrCollectionView: View {
                             .padding(.vertical, 16)
                         }
                     }
+                    if hasMorePages && !isLoadingPage {
+                        Button("继续查找") { Task { await loadNextPage(reset: false) } }
+                    }
                 }
                 .padding(.top, 10)
                 .padding(.bottom, 52)
@@ -855,6 +858,7 @@ struct DiscoverHubOrCollectionView: View {
         defer { isLoadingPage = false }
         let targetPage = reset ? 1 : currentPage
         let fetched: [DiscoverItem]
+        var nextPage: Int?
         switch mode {
         case .hub(let hub):
             fetched = await discover.fetchHubPage(
@@ -864,8 +868,9 @@ struct DiscoverHubOrCollectionView: View {
                 baseURL: container.tmdbCustomBaseURL,
                 imageBaseURL: container.tmdbCustomImageBaseURL
             )
+            nextPage = fetched.isEmpty ? nil : targetPage + 1
         case .collection(let col):
-            fetched = await discover.exploreCatalog(
+            (fetched, nextPage) = await discover.exploreCatalog(
                 mediaType: col.mediaType,
                 filter: col.filter,
                 page: targetPage,
@@ -879,8 +884,8 @@ struct DiscoverHubOrCollectionView: View {
         var seen = Set(items.map(\.id))
         let fresh = fetched.filter { seen.insert($0.id).inserted }
         items.append(contentsOf: fresh)
-        hasMorePages = !fresh.isEmpty && fetched.count >= 10
-        currentPage = targetPage + 1
+        hasMorePages = nextPage != nil
+        currentPage = nextPage ?? targetPage
     }
 }
 

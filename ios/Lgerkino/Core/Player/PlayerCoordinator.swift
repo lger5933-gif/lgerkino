@@ -135,6 +135,14 @@ public final class PlaybackResumeStore: @unchecked Sendable {
         return "req:\(request.id)"
     }
 
+    func removeHistory(showID: String? = nil) {
+        let prefix = showID.map { "vod:\($0):" } ?? "vod:"
+        lock.lock()
+        defer { lock.unlock() }
+        entries = entries.filter { !$0.key.hasPrefix(prefix) }
+        UserDefaults.standard.set(entries, forKey: defaultsKey)
+    }
+
     /// Position to resume from, or nil when unknown / finished (>= 95%).
     public func position(for key: String) -> TimeInterval? {
         lock.lock()
@@ -167,10 +175,10 @@ public final class PlaybackResumeStore: @unchecked Sendable {
             lastFlush = now
             dirty = false
         }
-        lock.unlock()
         if let snapshot {
             UserDefaults.standard.set(snapshot, forKey: defaultsKey)
         }
+        lock.unlock()
     }
 }
 
@@ -736,7 +744,9 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
 
     // MARK: - Load & Lifecycle
 
-    public func load(request incoming: PlaybackMediaRequest) {
+    private var wantsPlayback = true
+
+    public func load(request incoming: PlaybackMediaRequest, autoplay: Bool = true) {
         let request = Self.applyingStoredResume(to: incoming)
         streamPrepareTask?.cancel()
         streamPrepareTask = nil
@@ -746,6 +756,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         let loadGen = activeLoadGeneration
 
         teardownCurrentBackend()
+        wantsPlayback = autoplay
 
         currentRequest = request
         enginePreference = request.preferredEngine
@@ -967,7 +978,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
             bilibiliContext: req.bilibiliContext
         )
         showToast("切换内核：\(engine.shortLabel)")
-        load(request: updated)
+        load(request: updated, autoplay: wantsPlayback)
     }
 
     public func reloadCurrentStream() {
@@ -1345,7 +1356,8 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
                 await MainActor.run {
                     self?.didAttemptBiliMP4Fallback = false
                     self?.showToast("已切换：\(updatedCtx.activeQualityLabel)")
-                    self?.load(request: nextReq)
+                    guard let self else { return }
+                    self.load(request: nextReq, autoplay: self.wantsPlayback)
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -1620,7 +1632,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         }
         if time > 0.5 && time < target - 6 && resumeRetryCount < 2 && CACurrentMediaTime() - lastSeekRequestAt > 3 {
             resumeRetryCount += 1
-            seek(to: target, autoPlay: true)
+            seek(to: target, autoPlay: wantsPlayback)
         }
     }
 
@@ -1645,6 +1657,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     // MARK: - Transport Controls
 
     public func play() {
+        wantsPlayback = true
         #if canImport(KSPlayer)
         ksLayer?.play()
         applyRateToBackend(effectiveRate)
@@ -1657,6 +1670,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     }
 
     public func pause() {
+        wantsPlayback = false
         #if canImport(KSPlayer)
         ksLayer?.pause()
         #else
@@ -1724,7 +1738,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     public func skipIntro() {
         guard let req = currentRequest, req.introSkipSeconds > 0 else { return }
         KinoHaptics.shared.tap()
-        seek(to: req.introSkipSeconds, autoPlay: true)
+        seek(to: req.introSkipSeconds, autoPlay: wantsPlayback)
         showToast("已跳过片头 (\(Int(req.introSkipSeconds))s)")
     }
 
@@ -2197,7 +2211,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         videoEnhancer.setFramePresentedHandler { heartbeat.beat() }
         #endif
         self.ksOptions = options
-        let layer = KSPlayerLayer(url: request.url, isAutoPlay: true, options: options, delegate: self)
+        let layer = KSPlayerLayer(url: request.url, isAutoPlay: wantsPlayback, options: options, delegate: self)
         layer.player.allowsExternalPlayback = true
         layer.player.usesExternalPlaybackWhileExternalScreenIsActive = true
         if let av = layer.player as? KSAVPlayer {
@@ -2205,6 +2219,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
             av.player.currentItem?.audioTimePitchAlgorithm = playbackRate > 2.0 ? .spectral : .timeDomain
         }
         self.ksLayer = layer
+        if !wantsPlayback { layer.prepareToPlay() }
         self.applyAspectModeToBackend()
         self.isPiPPossible = AVPictureInPictureController.isPictureInPictureSupported()
     }
@@ -2249,12 +2264,12 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
                         self.timelineState.duration = dur
                     }
                     if request.startTime > 0 {
-                        self.seek(to: request.startTime, autoPlay: true)
+                        self.seek(to: request.startTime, autoPlay: self.wantsPlayback)
                     } else if !request.isLive && request.introSkipSeconds > 0 && !self.didApplyIntroSkip {
                         self.didApplyIntroSkip = true
-                        self.seek(to: request.introSkipSeconds, autoPlay: true)
+                        self.seek(to: request.introSkipSeconds, autoPlay: self.wantsPlayback)
                         self.showToast("已自动跳过片头 (\(Int(request.introSkipSeconds))s)")
-                    } else {
+                    } else if self.wantsPlayback {
                         self.play()
                     }
                     self.refreshTracks()
@@ -2842,7 +2857,7 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
                 // Capped: an engine that keeps ignoring the resume seek must not be re-seeked forever.
                 if (!now.isFinite || abs(now - target) > 3) && resumeRetryCount < 2 {
                     resumeRetryCount += 1
-                    seek(to: target, autoPlay: true)
+                    seek(to: target, autoPlay: wantsPlayback)
                 } else {
                     resumeConfirmed = true
                     resumeTarget = nil
@@ -2854,7 +2869,7 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
                req.introSkipSeconds > 0,
                !didApplyIntroSkip {
                 didApplyIntroSkip = true
-                seek(to: req.introSkipSeconds, autoPlay: true)
+                seek(to: req.introSkipSeconds, autoPlay: wantsPlayback)
                 showToast("已自动跳过片头 (\(Int(req.introSkipSeconds))s)")
             }
             updateNowPlayingInfo()

@@ -733,6 +733,8 @@ public final class AppContainer: ObservableObject {
         }
         do {
             let result = try await tvboxClient.refreshSubscription(sub)
+            try Task.checkCancellation()
+            guard store.document.subscriptions.first(where: { $0.id == sub.id }) == sub else { throw CancellationError() }
             if !result.multiRepoEntries.isEmpty && result.sites.isEmpty {
                 // Multi-repo index detected; caller UI will let the user pick a sub-repo line
                 return result
@@ -753,7 +755,9 @@ public final class AppContainer: ObservableObject {
             reconcileActiveSite()
             return result
         } catch {
-            store.recordSubscriptionError(id: sub.id, error: error.localizedDescription)
+            if !(error is CancellationError), store.document.subscriptions.first(where: { $0.id == sub.id }) == sub {
+                store.recordSubscriptionError(id: sub.id, error: error.localizedDescription)
+            }
             throw error
         }
     }

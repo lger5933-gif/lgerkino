@@ -38,6 +38,7 @@ struct BilibiliDetailView: View {
         let epId: Int64?
     }
 
+    @State private var detailToken = UUID()
     @State private var currentTarget: BiliDetailTarget
     @State private var detail: BiliVideoDetail?
     @State private var actionState = BiliUserActionState()
@@ -321,6 +322,14 @@ struct BilibiliDetailView: View {
                 }
             } else if wasPresentingFullScreenPlayer {
                 wasPresentingFullScreenPlayer = false
+                if let video = detail {
+                    let token = detailToken
+                    Task {
+                        let state = await bili.fetchUserActionState(aid: video.aid, bvid: video.bvid)
+                        guard token == detailToken else { return }
+                        actionState = state
+                    }
+                }
                 episodeScrollTrigger &+= 1
             }
         }
@@ -1165,6 +1174,16 @@ struct BilibiliDetailView: View {
     private func loadTarget(_ target: BiliDetailTarget) async {
         isLoading = true
         errorMessage = nil
+        let token = UUID()
+        detailToken = token
+        detail = nil
+        creatorCard = nil
+        coverPaint = nil
+        commentsPreview = []
+        totalCommentsCount = 0
+        isFollowingCreator = false
+        actionState = BiliUserActionState()
+        baselineLiked = false
         selectedPartIndex = 0
         relatedVideos = []
 
@@ -1173,7 +1192,7 @@ struct BilibiliDetailView: View {
             switch target {
             case .video(let bvid, let card):
                 loaded = try await bili.fetchVideoDetail(bvid: bvid)
-                guard !Task.isCancelled, currentTarget.id == target.id else { return }
+                guard !Task.isCancelled, detailToken == token, currentTarget.id == target.id else { return }
                 if let card, card.cid > 0, let idx = loaded.playableCollection.firstIndex(where: { $0.cid == card.cid }) {
                     selectedPartIndex = idx
                 } else if let idx = loaded.playableCollection.firstIndex(where: { $0.bvid == bvid }) {
@@ -1181,7 +1200,7 @@ struct BilibiliDetailView: View {
                 }
             case .bangumi(let seasonId, let epId, _, _):
                 loaded = try await bili.fetchBangumiDetail(seasonId: seasonId, epId: epId)
-                guard !Task.isCancelled, currentTarget.id == target.id else { return }
+                guard !Task.isCancelled, detailToken == token, currentTarget.id == target.id else { return }
                 if let epId, let idx = loaded.playableCollection.firstIndex(where: { $0.epId == epId }) {
                     selectedPartIndex = idx
                 }
@@ -1207,7 +1226,9 @@ struct BilibiliDetailView: View {
 
             // Extract dynamic cover color for Screenshot 1 canvas
             Task {
-                self.coverPaint = await KinoCoverPainter.shared.paint(for: loaded.cover)
+                let paint = await KinoCoverPainter.shared.paint(for: loaded.cover)
+                guard !Task.isCancelled, detailToken == token, currentTarget.id == target.id else { return }
+                self.coverPaint = paint
             }
 
             if !loaded.bvid.isEmpty {
@@ -1217,19 +1238,25 @@ struct BilibiliDetailView: View {
                 async let commentsFetch: BiliCommentsPage? = loaded.aid > 0 ? (try? await bili.fetchVideoComments(aid: loaded.aid, sortMode: .hot, cursor: 0)) : nil
 
                 let loadedActionState = await stateFetch
+                guard !Task.isCancelled, detailToken == token, currentTarget.id == target.id else { return }
                 self.actionState = loadedActionState
                 self.baselineLiked = loadedActionState.liked
-                self.relatedVideos = (try? await relatedFetch) ?? []
+                let related = try? await relatedFetch
+                guard !Task.isCancelled, detailToken == token, currentTarget.id == target.id else { return }
+                self.relatedVideos = related ?? []
                 if let card = await creatorFetch {
+                    guard !Task.isCancelled, detailToken == token, currentTarget.id == target.id else { return }
                     self.creatorCard = card
                     self.isFollowingCreator = card.isFollowing
                 }
                 if let commentsPage = await commentsFetch {
+                    guard !Task.isCancelled, detailToken == token, currentTarget.id == target.id else { return }
                     self.commentsPreview = commentsPage.items
                     self.totalCommentsCount = commentsPage.totalCount
                 }
             }
         } catch {
+            guard !Task.isCancelled, detailToken == token, currentTarget.id == target.id else { return }
             self.errorMessage = error.localizedDescription
             self.isLoading = false
         }
@@ -1281,6 +1308,7 @@ struct BilibiliDetailView: View {
         let targetFollow = !isFollowingCreator
         do {
             try await bili.modifyCreatorRelation(mid: mid, follow: targetFollow)
+            guard detail?.ownerMid == mid else { return }
             isFollowingCreator = targetFollow
             KinoHaptics.shared.tap()
             showToast(targetFollow ? "已关注 UP 主" : "已取消关注")
@@ -1437,6 +1465,7 @@ struct BilibiliDetailView: View {
         defer { isTogglingLike = false }
         do {
             let nextLiked = try await bili.toggleLike(bvid: detail.bvid, currentlyLiked: actionState.liked)
+            guard self.detail?.aid == detail.aid else { return }
             actionState.liked = nextLiked
             KinoHaptics.shared.tap()
             showToast(nextLiked ? "已点赞" : "已取消点赞")
@@ -1453,6 +1482,7 @@ struct BilibiliDetailView: View {
         guard !detail.bvid.isEmpty else { return }
         do {
             try await bili.giveCoin(bvid: detail.bvid, count: 1)
+            guard self.detail?.aid == detail.aid else { return }
             actionState.coinCount = min(2, actionState.coinCount + 1)
             actionState.liked = true
             KinoHaptics.shared.confirm()
@@ -1470,6 +1500,7 @@ struct BilibiliDetailView: View {
         guard detail.aid > 0 else { return }
         do {
             let nextFav = try await bili.toggleDefaultFavorite(aid: detail.aid, currentlyFavorited: actionState.favorited)
+            guard self.detail?.aid == detail.aid else { return }
             actionState.favorited = nextFav
             KinoHaptics.shared.tap()
             showToast(nextFav ? "已加入默认收藏夹" : "已移出默认收藏夹")
@@ -1486,6 +1517,7 @@ struct BilibiliDetailView: View {
         guard !detail.bvid.isEmpty else { return }
         do {
             let updated = try await bili.performTripleCombo(bvid: detail.bvid)
+            guard self.detail?.aid == detail.aid else { return }
             actionState = updated
             KinoHaptics.shared.success()
             showToast("一键三连成功！点赞 · 投币 · 收藏")

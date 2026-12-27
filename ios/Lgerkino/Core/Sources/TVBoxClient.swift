@@ -536,7 +536,8 @@ public actor TVBoxClient {
             rawSites = []
         }
 
-        var sites: [SiteConfig] = apiSites
+        var seenIDs = Set<String>()
+        var sites = apiSites.filter { seenIDs.insert($0.id).inserted }
         var skippedJarCount = 0
 
         for (idx, item) in rawSites.enumerated() {
@@ -632,9 +633,11 @@ public actor TVBoxClient {
                 effectiveBaseUrl = nil
             }
 
+            let siteID = "\(subscription.id)::\(key)"
+            guard seenIDs.insert(siteID).inserted else { continue }
             sites.append(
                 SiteConfig(
-                    id: "\(subscription.id)::\(key)",
+                    id: siteID,
                     subscriptionId: subscription.id,
                     subscriptionName: subscription.name,
                     subscriptionType: effectiveSubType,

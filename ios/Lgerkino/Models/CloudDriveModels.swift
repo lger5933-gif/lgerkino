@@ -782,10 +782,10 @@ public struct CloudPanPlayToken: Equatable, Hashable, Sendable {
               let provider = CloudDriveProvider(rawValue: host) else {
             return nil
         }
-        let q = Dictionary(uniqueKeysWithValues: (comps.queryItems ?? []).compactMap { item -> (String, String)? in
+        let q = Dictionary((comps.queryItems ?? []).compactMap { item -> (String, String)? in
             guard let v = item.value else { return nil }
             return (item.name, v)
-        })
+        }, uniquingKeysWith: { first, _ in first })
         return CloudPanPlayToken(
             provider: provider,
             shareId: q["sid"] ?? "",

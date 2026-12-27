@@ -135,7 +135,7 @@ struct MusicPlayerView: View {
             .onAppear {
                 typography.ensureSystemCJKFontsAvailable()
                 syncCachedAmbientWash()
-                coordinator.syncLockScreenTheme(isDark: true)
+                coordinator.syncLockScreenTheme(isDark: palette.isDark)
                 syncGyroLifecycle()
             }
             .onDisappear {
@@ -148,7 +148,7 @@ struct MusicPlayerView: View {
                 syncCachedAmbientWash()
             }
             .onChange(of: palette.isDark) { _ in
-                coordinator.syncLockScreenTheme(isDark: true)
+                coordinator.syncLockScreenTheme(isDark: palette.isDark)
             }
             .fullScreenCover(isPresented: $showingLyrics) {
                 let activePalette = isFullScreenDynamicMode ? MusicCanvasPalette(isDark: true) : palette

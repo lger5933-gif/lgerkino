@@ -397,7 +397,7 @@ struct LiveView: View {
                 await refreshFollowedLiveStatuses()
             } else if mode == .platforms && rooms.isEmpty && activePlugin != nil && !isLoadingCategories && !isLoadingRooms {
                 await reloadCurrentAngelPlugin(forceSyncCategories: false)
-            } else if mode == .iptv && container.iptvService.activeData == nil && !selectedIPTVSourceId.isEmpty {
+            } else if mode == .iptv && container.iptvService.activeData?.sourceId != selectedIPTVSourceId && !selectedIPTVSourceId.isEmpty {
                 await reloadActiveIPTVSource(force: false)
             }
         }
@@ -1498,7 +1498,7 @@ struct LiveView: View {
 
     /// Single horizontal line combining IPTV source Menu dropdown + hairline + group tabs.
     private var iptvSmartTunerBar: some View {
-        let groups = container.iptvService.activeData?.groups ?? []
+        let groups = container.iptvService.activeData?.sourceId == selectedIPTVSourceId ? (container.iptvService.activeData?.groups ?? []) : []
         let favCount = container.store.liveFavorites.count
 
         return HStack(spacing: 10) {
@@ -1592,7 +1592,7 @@ struct LiveView: View {
             }
         }
 
-        let base = container.iptvService.activeData?.channels ?? []
+        let base = container.iptvService.activeData?.sourceId == selectedIPTVSourceId ? (container.iptvService.activeData?.channels ?? []) : []
         return base.filter { ch in
             let matchesGroup = selectedIPTVGroup == "__ALL__" || ch.group == selectedIPTVGroup
             let matchesQuery = query.isEmpty

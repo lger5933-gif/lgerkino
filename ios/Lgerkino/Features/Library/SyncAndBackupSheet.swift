@@ -361,7 +361,7 @@ struct SyncAndBackupSheet: View {
             HStack(spacing: 10) {
                 KinoGlassButton("新建并绑定云盘文件", icon: "doc.badge.plus") {
                     KinoHaptics.shared.tap()
-                    if let data = try? CinemaBackupCodec.encode(container.store.document) {
+                    if let data = try? CinemaBackupCodec.encode(container.store.documentForExternalSync) {
                         driveExportDoc = CinemaBackupFileDocument(data: data)
                         showingDriveCreator = true
                     } else {
@@ -401,7 +401,7 @@ struct SyncAndBackupSheet: View {
             HStack(spacing: 10) {
                 KinoGlassButton("导出本地备份", icon: "square.and.arrow.up") {
                     KinoHaptics.shared.tap()
-                    if let data = try? CinemaBackupCodec.encode(container.store.document) {
+                    if let data = try? CinemaBackupCodec.encode(container.store.documentForExternalSync) {
                         exportDoc = CinemaBackupFileDocument(data: data)
                         showingJSONExporter = true
                     } else {

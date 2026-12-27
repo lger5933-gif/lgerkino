@@ -40,7 +40,7 @@ struct DiscoverView: View {
 
     private var focusedHero: DiscoverItem? {
         guard heroVisible, scenePhase == .active, isTabActive, navPath.isEmpty, catalogFilter.isDefault,
-              !showingSearchSheet, !showingFilterSheet, !showingLayoutEditor, !showingTokenConfig,
+              !showingWatchlist, !showingSearchSheet, !showingFilterSheet, !showingLayoutEditor, !showingTokenConfig,
               container.activePlaybackRequest == nil else { return nil }
         let candidates = heroCandidates
         return candidates.indices.contains(selectedHeroIndex) ? candidates[selectedHeroIndex] : nil
@@ -56,6 +56,7 @@ struct DiscoverView: View {
     @State private var hasMoreFilteredCatalog: Bool = true
 
     @State private var showingFilterSheet: Bool = false
+    @State private var showingWatchlist = false
     @State private var showingSearchSheet: Bool = false
     @State private var showingLayoutEditor: Bool = false
     @State private var showingTokenConfig: Bool = false
@@ -195,8 +196,8 @@ struct DiscoverView: View {
                             if discover.isLoading && discover.shelfItems.isEmpty {
                                 loadingPlaceholderSection
                                     .padding(.bottom, 20)
-                            } else if let err = discover.lastError, discover.shelfItems.isEmpty {
-                                errorPlaceholderSection(err)
+                            } else if activeShelves.isEmpty && !discover.isLoading {
+                                errorPlaceholderSection(discover.lastError ?? "当前频道暂无片单，请刷新或调整发现页布局")
                                     .padding(.bottom, 20)
                             }
 
@@ -287,6 +288,12 @@ struct DiscoverView: View {
                     DiscoverHubOrCollectionView(mode: .collection(col)) { item in
                         navPath.append(.detail(item))
                     }
+                }
+            }
+            .sheet(isPresented: $showingWatchlist) {
+                DiscoverWatchlistSheet(store: container.store) { item in
+                    showingWatchlist = false
+                    navPath.append(.detail(item))
                 }
             }
             .sheet(isPresented: $showingSearchSheet) {
@@ -422,7 +429,7 @@ struct DiscoverView: View {
                     .foregroundStyle(primaryInk)
                     .tracking(0.4)
                     .fixedSize()
-                if viewportWidth >= 370 {
+                if viewportWidth >= 450 {
                     Text(issueDateLabel)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(secondaryInk)
@@ -434,6 +441,13 @@ struct DiscoverView: View {
             Spacer(minLength: 0)
 
             HStack(spacing: 4) {
+                Button { showingWatchlist = true } label: {
+                    Label("想看", systemImage: "bookmark")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(accentColor)
+                        .frame(minHeight: 44)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
                 if selectedChannel.supportsCatalogFilter {
                     editorialIconButton(
                         systemName: "slider.horizontal.3",
@@ -546,7 +560,7 @@ struct DiscoverView: View {
                         catalogFilter = DiscoverCatalogFilter()
                     }
                 }
-                Button("重新加载") { Task { await loadFilteredCatalog(reset: true) } }
+                Button(hasMoreFilteredCatalog ? "继续查找" : "重新加载") { Task { await loadFilteredCatalog(reset: !hasMoreFilteredCatalog) } }
                     .frame(maxWidth: .infinity)
             } else {
                 LazyVGrid(columns: KinoLayoutMetrics.gridColumns(count: profile.seeAllGridColumns, spacing: 12), spacing: 16) {
@@ -590,6 +604,8 @@ struct DiscoverView: View {
 
                 if isLoadingFilteredCatalog {
                     HStack { Spacer(); KinoIrisLoader(size: 18); Spacer() }.padding(.vertical, 12)
+                } else if hasMoreFilteredCatalog {
+                    Button("加载更多") { Task { await loadFilteredCatalog(reset: false) } }.frame(maxWidth: .infinity)
                 }
             }
         }
@@ -606,7 +622,7 @@ struct DiscoverView: View {
         guard !Task.isCancelled, token == filterRequestID, channel == selectedChannel, filter == catalogFilter else { return }
         let targetPage = reset ? 1 : filteredCatalogPage
         let media = selectedChannel.filterMediaType ?? .movie
-        let fetched = await discover.exploreCatalog(
+        let (fetched, nextPage) = await discover.exploreCatalog(
             mediaType: media,
             filter: catalogFilter,
             page: targetPage,
@@ -619,18 +635,12 @@ struct DiscoverView: View {
             displayedFilter = filter
             var seen = Set<String>()
             filteredCatalogItems = fetched.filter { seen.insert($0.id).inserted }
-            hasMoreFilteredCatalog = fetched.count >= 10
-            filteredCatalogPage = 2
         } else {
             var existing = Set(filteredCatalogItems.map(\.id))
-            let fresh = fetched.filter { existing.insert($0.id).inserted }
-            filteredCatalogItems.append(contentsOf: fresh)
-            if fresh.isEmpty || fetched.count < 10 {
-                hasMoreFilteredCatalog = false
-            } else {
-                filteredCatalogPage = targetPage + 1
-            }
+            filteredCatalogItems.append(contentsOf: fetched.filter { existing.insert($0.id).inserted })
         }
+        hasMoreFilteredCatalog = nextPage != nil
+        filteredCatalogPage = nextPage ?? targetPage
     }
 
     private func editorialIconButton(
@@ -1167,6 +1177,7 @@ private struct DiscoverCatalogSearchSheet: View {
 
     @State private var query: String = ""
     @State private var results: [DiscoverItem] = []
+    @State private var searchTask: Task<Void, Never>?
     @State private var isSearching: Bool = false
 
     var body: some View {
@@ -1267,6 +1278,12 @@ private struct DiscoverCatalogSearchSheet: View {
                     }
                 }
             }
+            .onChange(of: query) { _ in
+                searchTask?.cancel()
+                results = []
+                isSearching = false
+            }
+            .onDisappear { searchTask?.cancel() }
             .navigationTitle("片库搜索")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1280,14 +1297,16 @@ private struct DiscoverCatalogSearchSheet: View {
     private func performSearch() {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
+        searchTask?.cancel()
         isSearching = true
-        Task {
+        searchTask = Task {
             let hits = await container.discoverService.searchCatalog(
                 query: q,
                 tmdbToken: container.tmdbToken,
                 baseURL: container.tmdbCustomBaseURL,
                 imageBaseURL: container.tmdbCustomImageBaseURL
             )
+            guard !Task.isCancelled, q == query.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
             results = hits
             isSearching = false
         }
@@ -1475,6 +1494,64 @@ private struct DiscoverLayoutEditorSheet: View {
             .onAppear {
                 layout = container.discoverLayout
             }
+        }
+    }
+}
+
+
+struct DiscoverWatchlistSheet: View {
+    @ObservedObject var store: LocalStore
+    let onPick: (DiscoverItem) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    var body: some View {
+        let saved = store.discoverWatchlist
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = saved.filter {
+            term.isEmpty || $0.title.localizedCaseInsensitiveContains(term)
+                || ($0.originalTitle?.localizedCaseInsensitiveContains(term) ?? false)
+        }
+        NavigationStack {
+            List {
+                ForEach(matches) { item in
+                    Button { onPick(item.toDiscoverItem()) } label: {
+                        HStack(spacing: 14) {
+                            KinoPosterImage(urlString: item.posterURL ?? "", cornerRadius: 8,
+                                            maxPixelSize: 240, fallbackTitle: item.title)
+                                .frame(width: 56, height: 82)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(item.title).font(.headline).lineLimit(2)
+                                Text([item.mediaType.displayName, item.year.map(String.init)]
+                                    .compactMap { $0 }.joined(separator: " · "))
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .swipeActions(allowsFullSwipe: false) {
+                        Button("移出想看", role: .destructive) { store.removeFromDiscoverWatchlist(id: item.id) }
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .overlay {
+                if matches.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "bookmark").font(.largeTitle)
+                        Text(saved.isEmpty ? "还没有想看的影片" : "没有找到匹配的影片").font(.headline)
+                        Text(saved.isEmpty ? "在发现页打开影片详情，轻点「想看」即可加入。" : "试试其他片名或清空搜索。")
+                            .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }.padding()
+                }
+            }
+            .navigationTitle("我的想看 · \(saved.count)")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, prompt: "搜索片名或原名")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
         }
     }
 }

@@ -276,6 +276,7 @@ public final class KinoImageCache: @unchecked Sendable {
                 guard !candidates.isEmpty else { return nil }
 
                 var downloaded: Data?
+                var decoded: UIImage?
                 let activeGate: KinoImageDecodeGate
                 if isMusicHost {
                     activeGate = self.musicNetworkGate
@@ -292,12 +293,13 @@ public final class KinoImageCache: @unchecked Sendable {
                     let isBangumi = host.contains("bgm.tv")
                     let isDouban = host.contains("doubanio.com")
                     let isMusicCDN = Self.isMusicArtworkHost(host)
-                    let maxAttempts = (isTMDB || isBangumi || isDouban || isMusicCDN) ? 2 : 1
+                    let maxAttempts = isPrefetch ? 1 : 2
 
                     for attempt in 0..<maxAttempts {
                         if Task.isCancelled { break outer }
                         let timeout: TimeInterval = isMusicCDN ? (attempt == 0 ? 8 : 11) : (isBangumi ? 10 : 12)
                         var request = URLRequest(url: url, timeoutInterval: timeout)
+                        if attempt > 0 { request.cachePolicy = .reloadIgnoringLocalCacheData }
                         if isMusicCDN {
                             // Mainland China direct-connect music CDNs (NetEase / QQ / Kuwo / Kugou / Apple / JOOX)
                             // work fastest without forged self-Referer headers that some edge nodes throttle or reject.
@@ -329,9 +331,15 @@ public final class KinoImageCache: @unchecked Sendable {
                            (200..<300).contains(http.statusCode),
                            !candidate.isEmpty {
                             let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
-                            if !contentType.contains("text/html") {
-                                downloaded = candidate
-                                break outer
+                            if !contentType.contains("text/html"), !Task.isCancelled {
+                                await self.decodeGate.acquire()
+                                decoded = Self.downsampleImage(data: candidate, maxPixelSize: bucketSize)
+                                    ?? UIImage(data: candidate)?.preparingForDisplay()
+                                await self.decodeGate.release()
+                                if decoded != nil {
+                                    downloaded = candidate
+                                    break outer
+                                }
                             }
                         }
                         if attempt + 1 < maxAttempts || candidateIdx + 1 < candidates.count {
@@ -342,20 +350,6 @@ public final class KinoImageCache: @unchecked Sendable {
                 await activeGate.release()
                 guard !Task.isCancelled, let data = downloaded else { return nil }
 
-                // Decode under bounded concurrency before persisting so corrupt/HTML responses never poison disk cache.
-                // Force off-main-thread decode on fallback `UIImage(data:)` via `preparingForDisplay()`.
-                await self.decodeGate.acquire()
-                let decoded: UIImage?
-                if Task.isCancelled {
-                    decoded = nil
-                } else if let thumb = Self.downsampleImage(data: data, maxPixelSize: bucketSize) {
-                    decoded = thumb
-                } else if let raw = UIImage(data: data) {
-                    decoded = raw.preparingForDisplay() ?? raw
-                } else {
-                    decoded = nil
-                }
-                await self.decodeGate.release()
                 guard let decoded else { return nil }
                 try? data.write(to: fileURL, options: .atomic)
                 self.storeInMemory(decoded, key: taskKey)
@@ -804,9 +798,8 @@ public struct KinoPosterImage: View {
                 revealed = true
                 return
             }
-            if loadedImage != nil {
-                loadedImage = nil
-            }
+            // Keep a visible image during cache eviction or a higher-resolution request.
+            if loadedImage != nil { revealed = true }
             // Skip transient cells during a fast scroll. Memory hits above stay synchronous.
             if maxPixelSize <= 520 {
                 try? await Task.sleep(nanoseconds: 45_000_000)
@@ -826,8 +819,13 @@ public struct KinoPosterImage: View {
                         revealed = true
                     }
                 }
-            } else if !Task.isCancelled {
+            } else if !Task.isCancelled, loadedImage == nil {
                 failed = true
+                if retryNonce == 0 {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    guard !Task.isCancelled, loadedURL == urlString else { return }
+                    retryNonce += 1
+                }
             }
             #endif
         }

@@ -15,6 +15,9 @@ final class BilibiliSearchSession: ObservableObject {
     @Published var hasSearched: Bool = false
     @Published var errorMessage: String?
 
+    var submittedQuery = ""
+    var requestID = UUID()
+
     var currentResultsEmpty: Bool {
         switch scope {
         case .video: return videoResults.isEmpty
@@ -24,6 +27,9 @@ final class BilibiliSearchSession: ObservableObject {
     }
 
     func clearCurrentResults() {
+        requestID = UUID()
+        submittedQuery = ""
+        isSearching = false
         videoResults = []
         bangumiResults = []
         userResults = []
@@ -455,7 +461,13 @@ struct BilibiliSearchView: View {
 
     private func runSearch(reset: Bool) async {
         let trimmed = session.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty, reset || (!session.isSearching && trimmed == session.submittedQuery) else { return }
+        if reset { session.clearCurrentResults() }
+        let token = UUID()
+        session.requestID = token
+        session.submittedQuery = trimmed
+        let page = reset ? 1 : session.currentPage + 1
+        defer { if token == session.requestID { session.isSearching = false } }
 
         container.store.addBilibiliSearchHistory(trimmed)
 
@@ -468,30 +480,30 @@ struct BilibiliSearchView: View {
         session.isSearching = true
         session.hasSearched = true
         session.errorMessage = nil
-        if reset {
-            session.currentPage = 1
-        } else {
-            session.currentPage += 1
-        }
-
         do {
             switch session.scope {
             case .video:
-                let items = try await bili.searchVideos(keyword: trimmed, order: session.order, page: session.currentPage)
+                let items = try await bili.searchVideos(keyword: trimmed, order: session.order, page: page)
+                guard token == session.requestID, !Task.isCancelled else { return }
+                session.currentPage = page
                 if reset {
                     session.videoResults = items
                 } else {
                     session.videoResults.append(contentsOf: items)
                 }
             case .bangumi:
-                let items = try await bili.searchBangumi(keyword: trimmed, page: session.currentPage)
+                let items = try await bili.searchBangumi(keyword: trimmed, page: page)
+                guard token == session.requestID, !Task.isCancelled else { return }
+                session.currentPage = page
                 if reset {
                     session.bangumiResults = items
                 } else {
                     session.bangumiResults.append(contentsOf: items)
                 }
             case .user:
-                let items = try await bili.searchUsers(keyword: trimmed, page: session.currentPage)
+                let items = try await bili.searchUsers(keyword: trimmed, page: page)
+                guard token == session.requestID, !Task.isCancelled else { return }
+                session.currentPage = page
                 if reset {
                     session.userResults = items
                 } else {
@@ -499,9 +511,9 @@ struct BilibiliSearchView: View {
                 }
             }
         } catch {
+            guard token == session.requestID, !Task.isCancelled else { return }
             session.errorMessage = error.localizedDescription
         }
-        session.isSearching = false
     }
 }
 

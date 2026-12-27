@@ -117,11 +117,10 @@ public final class LocalStore: ObservableObject {
     public func toggleDiscoverWatchlist(_ item: DiscoverItem) -> Bool {
         var next = document
         if let idx = next.discoverWatchlist.firstIndex(where: { $0.id == item.id }) {
-            next.discoverWatchlist.remove(at: idx)
-            document = next
-            persist(immediate: true)
+            removeFromDiscoverWatchlist(id: next.discoverWatchlist[idx].id)
             return false
         } else {
+            next.deletedRecords?.watchlist.removeValue(forKey: item.id)
             next.discoverWatchlist.insert(DiscoverWatchlistItem(from: item), at: 0)
             document = next
             persist(immediate: true)
@@ -134,6 +133,9 @@ public final class LocalStore: ObservableObject {
         let before = next.discoverWatchlist.count
         next.discoverWatchlist.removeAll { $0.id == id }
         guard next.discoverWatchlist.count != before else { return }
+        var deleted = next.deletedRecords ?? DeletedRecordsSnapshot()
+        deleted.watchlist[id] = Date().timeIntervalSince1970 * 1000
+        next.deletedRecords = deleted
         document = next
         persist(immediate: true)
     }
@@ -192,9 +194,13 @@ public final class LocalStore: ObservableObject {
 
     /// Document snapshot prepared for external sync / backup (respects `syncConfigAcrossDevices`).
     public var documentForExternalSync: CinemaStoreDocument {
-        var copy = document
-        if let cfg = copy.cloudDriveConfig, !cfg.syncConfigAcrossDevices {
-            copy.cloudDriveConfig = cfg.strippingSecrets()
+        externalSnapshot(document)
+    }
+
+    func externalSnapshot(_ snapshot: CinemaStoreDocument) -> CinemaStoreDocument {
+        var copy = snapshot
+        if !cloudDriveConfig.syncConfigAcrossDevices || snapshot.cloudDriveConfig?.syncConfigAcrossDevices == false {
+            copy.cloudDriveConfig = nil
         }
         return copy
     }
@@ -554,6 +560,7 @@ public final class LocalStore: ObservableObject {
     public func removeHistory(id: String) {
         let nowMs = Date().timeIntervalSince1970 * 1000
         var next = document
+        PlaybackResumeStore.shared.removeHistory(showID: id)
         next.history.removeAll { $0.id == id }
         var deleted = next.deletedRecords ?? DeletedRecordsSnapshot()
         deleted.history[id] = nowMs
@@ -563,6 +570,7 @@ public final class LocalStore: ObservableObject {
     }
 
     public func clearHistory() {
+        PlaybackResumeStore.shared.removeHistory()
         let nowMs = Date().timeIntervalSince1970 * 1000
         var next = document
         var deleted = next.deletedRecords ?? DeletedRecordsSnapshot()
@@ -1101,7 +1109,11 @@ public final class LocalStore: ObservableObject {
     }
 
     public func replaceDocumentAfterSync(_ merged: CinemaStoreDocument) {
-        document = merged
+        var safe = merged
+        if !cloudDriveConfig.syncConfigAcrossDevices || merged.cloudDriveConfig == nil {
+            safe.cloudDriveConfig = document.cloudDriveConfig
+        }
+        document = safe
         persist(immediate: true)
     }
 

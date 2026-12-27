@@ -36,7 +36,6 @@ public actor MusicAnimatedArtworkGenerator {
     private let maxCachedFiles = 28
     private var isEncoding: Bool = false
     private var encodeWaiters: [CheckedContinuation<Void, Never>] = []
-    private var backgroundObserver: NSObjectProtocol?
     private nonisolated static let encoderQueue = DispatchQueue(
         label: "com.lgerkino.music.artwork-encoder",
         qos: .utility
@@ -49,25 +48,13 @@ public actor MusicAnimatedArtworkGenerator {
         self.cacheDirectory = dir
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
-        // Immediately cancel any in-flight H.264 hardware encoding when entering background
-        // so VideoToolbox / IOSurface allocations never trigger background crashes or Jetsam kills.
-        self.backgroundObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification,
-            object: nil,
-            queue: .main
-        ) { _ in
-            Task {
-                await MusicAnimatedArtworkGenerator.shared.cancelInFlightEncodings()
-            }
-        }
-
         // Discard old renders so the preview and video share the same composition.
         DispatchQueue.global(qos: .utility).async {
             let fileMgr = FileManager.default
             guard let files = try? fileMgr.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
             for file in files {
                 let name = file.lastPathComponent
-                if name.hasSuffix(".mp4") && !name.hasPrefix("v5-") {
+                if name.hasSuffix(".mp4") && !name.hasPrefix("v6-") {
                     try? fileMgr.removeItem(at: file)
                 }
             }
@@ -118,6 +105,7 @@ public actor MusicAnimatedArtworkGenerator {
                 canvasSize: size,
                 source: cgSource,
                 palette: palette,
+                isDark: isDark,
                 phase: 0,
                 isTall: aspect == .tall3x4
             )
@@ -131,8 +119,8 @@ public actor MusicAnimatedArtworkGenerator {
         aspect: MusicAnimatedArtworkAspect,
         isDark: Bool
     ) async -> URL? {
-        let safeKey = Self.sha256Hex("\(cacheKey)|\(aspect.rawValue)|rhythm-aurora|v5")
-        let targetURL = cacheDirectory.appendingPathComponent("v5-\(safeKey).mp4")
+        let safeKey = Self.sha256Hex("\(cacheKey)|\(aspect.rawValue)|rhythm-aurora|v6|\(isDark)")
+        let targetURL = cacheDirectory.appendingPathComponent("v6-\(safeKey).mp4")
 
         if fm.fileExists(atPath: targetURL.path),
            let attrs = try? fm.attributesOfItem(atPath: targetURL.path),
@@ -146,32 +134,35 @@ public actor MusicAnimatedArtworkGenerator {
             return await existing.value
         }
 
-        // Never start new hardware H.264 AVAssetWriter encoding while the app is in the background:
-        // VideoToolbox hardware encoder + bitmap buffer bursts in background audio mode can trigger
-        // iPadOS background Jetsam / GPU kills. Cached MP4s above are still served instantaneously.
-        let isBackground = await MainActor.run { UIApplication.shared.applicationState == .background }
-        guard !isBackground, !Task.isCancelled, let cgSource = Self.normalizedCGImage(from: source) else {
-            return nil
-        }
-
+        guard !Task.isCancelled, let cgSource = Self.normalizedCGImage(from: source) else { return nil }
         let dir = cacheDirectory
         let task = Task<URL?, Never>(priority: .utility) {
             guard await self.acquireEncoderSlot() else { return nil }
+            defer { self.releaseEncoderSlot() }
+            // Keep only one encoder alive during lock, within the system's execution allowance.
+            let lease = await MainActor.run {
+                UIApplication.shared.beginBackgroundTask(withName: "MusicArtwork") {
+                    Task { await MusicAnimatedArtworkGenerator.shared.cancelEncoding(safeKey) }
+                }
+            }
+            let canEncode = await MainActor.run {
+                lease != .invalid || UIApplication.shared.applicationState != .background
+            }
+            guard canEncode else { return nil }
             let encoded = await Self.encodeLoopingMP4Async(
+                isDark: isDark,
                 cgSource: cgSource,
                 aspect: aspect,
                 destinationURL: targetURL,
                 directory: dir
             )
-            await self.releaseEncoderSlot()
+            if lease != .invalid {
+                await MainActor.run { UIApplication.shared.endBackgroundTask(lease) }
+            }
             return encoded
         }
         inflight[safeKey] = task
-        let result = await withTaskCancellationHandler {
-            await task.value
-        } onCancel: {
-            task.cancel()
-        }
+        let result = await task.value
         inflight.removeValue(forKey: safeKey)
         if result != nil {
             pruneOldCacheFilesIfNeeded()
@@ -193,14 +184,16 @@ public actor MusicAnimatedArtworkGenerator {
         _ = await (tallURL, squareURL)
     }
 
+    private func cancelEncoding(_ key: String) {
+        inflight[key]?.cancel()
+    }
+
     public func cancelInFlightEncodings() {
         inflight.values.forEach { $0.cancel() }
-        inflight.removeAll()
     }
 
     public func clearCache() {
         inflight.values.forEach { $0.cancel() }
-        inflight.removeAll()
         try? fm.removeItem(at: cacheDirectory)
         try? fm.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
     }
@@ -241,6 +234,7 @@ public actor MusicAnimatedArtworkGenerator {
     }
 
     private nonisolated static func encodeLoopingMP4Async(
+        isDark: Bool,
         cgSource: CGImage,
         aspect: MusicAnimatedArtworkAspect,
         destinationURL: URL,
@@ -305,6 +299,7 @@ public actor MusicAnimatedArtworkGenerator {
             private var cancelled = false
             private var finished = false
             var frameIndex = 0
+            var completion: CheckedContinuation<Bool, Never>?
             func markCancelled() {
                 lock.lock()
                 cancelled = true
@@ -327,6 +322,14 @@ public actor MusicAnimatedArtworkGenerator {
 
         let fedAllFrames: Bool = await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                Self.encoderQueue.async {
+                    if state.isCancelled {
+                        _ = state.claimFinish()
+                        continuation.resume(returning: false)
+                    } else {
+                        state.completion = continuation
+                    }
+                }
                 input.requestMediaDataWhenReady(on: Self.encoderQueue) {
                     while input.isReadyForMoreMediaData {
                         if state.isCancelled || writer.status == .failed || writer.status == .cancelled {
@@ -360,10 +363,13 @@ public actor MusicAnimatedArtworkGenerator {
                                 &pixelBuffer
                             )
                         }
-                        guard let pb = pixelBuffer else { continue }
+                        guard let pb = pixelBuffer else {
+                            if state.claimFinish() { continuation.resume(returning: false) }
+                            return
+                        }
 
                         CVPixelBufferLockBaseAddress(pb, [])
-                        if let baseAddr = CVPixelBufferGetBaseAddress(pb),
+                        guard let baseAddr = CVPixelBufferGetBaseAddress(pb),
                            let cgCtx = CGContext(
                             data: baseAddr,
                             width: width,
@@ -372,7 +378,12 @@ public actor MusicAnimatedArtworkGenerator {
                             bytesPerRow: CVPixelBufferGetBytesPerRow(pb),
                             space: colorSpace,
                             bitmapInfo: bitmapInfo.rawValue
-                           ) {
+                           ) else {
+                            CVPixelBufferUnlockBaseAddress(pb, [])
+                            if state.claimFinish() { continuation.resume(returning: false) }
+                            return
+                        }
+                        do {
                             // Flip CoreGraphics coordinate space to UIKit top-left origin so drawing matches preview 1:1.
                             cgCtx.translateBy(x: 0, y: CGFloat(height))
                             cgCtx.scaleBy(x: 1, y: -1)
@@ -384,6 +395,7 @@ public actor MusicAnimatedArtworkGenerator {
                                 canvasSize: size,
                                 source: cgSource,
                                 palette: palette,
+                                isDark: isDark,
                                 phase: phase,
                                 isTall: isTall
                             )
@@ -391,7 +403,10 @@ public actor MusicAnimatedArtworkGenerator {
                         CVPixelBufferUnlockBaseAddress(pb, [])
 
                         let pts = CMTime(value: CMTimeValue(frameIdx), timescale: fps)
-                        _ = adaptor.append(pb, withPresentationTime: pts)
+                        if !adaptor.append(pb, withPresentationTime: pts) {
+                            if state.claimFinish() { continuation.resume(returning: false) }
+                            return
+                        }
                     }
                 }
             }
@@ -400,8 +415,8 @@ public actor MusicAnimatedArtworkGenerator {
             Self.encoderQueue.async {
                 if state.claimFinish() {
                     input.markAsFinished()
+                    state.completion?.resume(returning: false)
                 }
-                writer.cancelWriting()
             }
         }
 
@@ -439,6 +454,7 @@ public actor MusicAnimatedArtworkGenerator {
         canvasSize: CGSize,
         source: CGImage,
         palette: LockScreenPalette,
+        isDark: Bool,
         phase: Double,
         isTall: Bool
     ) {
@@ -455,8 +471,11 @@ public actor MusicAnimatedArtworkGenerator {
         let beatKick = lightPulse(phase: phase)
         let grooveWave = CGFloat(0.5 + 0.5 * sin(phase * 2.0))
 
-        // 1. Deep nocturnal obsidian base
-        ctx.setFillColor(red: 0.032, green: 0.030, blue: 0.042, alpha: 1.0)
+        if isDark {
+            ctx.setFillColor(red: 0.032, green: 0.030, blue: 0.042, alpha: 1.0)
+        } else {
+            ctx.setFillColor(red: 0.95, green: 0.92, blue: 0.86, alpha: 1.0)
+        }
         ctx.fill(rect)
 
         let p1 = palette.primary

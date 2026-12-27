@@ -355,6 +355,7 @@ struct WatchNowView: View {
     @State private var historyOwner: Int64?
     @State private var historyFailed = false
     @State private var biliRecentHistory: [BiliVideoCard] = []
+    @State private var showingWatchlist = false
     @State private var showingConfigCenter: Bool = false
     @StateObject private var embeddedBiliSearchSession = BilibiliSearchSession()
 
@@ -497,6 +498,12 @@ struct WatchNowView: View {
                     OfflineDownloadsView()
                 case .cloudFiles:
                     CloudFilesBrowserView()
+                }
+            }
+            .sheet(isPresented: $showingWatchlist) {
+                DiscoverWatchlistSheet(store: container.store) { item in
+                    showingWatchlist = false
+                    navPath.append(.discoverDetail(item))
                 }
             }
             .sheet(isPresented: $showingConfigCenter) {
@@ -843,10 +850,11 @@ struct WatchNowView: View {
 
     private func quickAccessStrip(hPad: CGFloat) -> some View {
         HStack(spacing: isRegularLayout ? 12 : 8) {
+            quickAccessChip(icon: "bookmark", title: "想看") { showingWatchlist = true }
             quickAccessChip(icon: "film.stack", title: "片源") { navPath.append(.cinema) }
             quickAccessChip(icon: "play.tv", title: "B 站") { navPath.append(.bilibili) }
             quickAccessChip(icon: "externaldrive", title: "网盘") { navPath.append(.cloudFiles) }
-            quickAccessChip(icon: "arrow.down.circle", title: "离线缓存") { navPath.append(.offlineDownloads) }
+            quickAccessChip(icon: "arrow.down.circle", title: "离线") { navPath.append(.offlineDownloads) }
         }
         .padding(.vertical, 7)
         .overlay(alignment: .top) { Rectangle().fill(cardStroke).frame(height: 0.5) }
@@ -1030,7 +1038,7 @@ struct WatchNowView: View {
 
         return VStack(alignment: .leading, spacing: 12) {
             shelfHeader(title: "我的想看", trailingText: "\(container.store.discoverWatchlist.count) 部") {
-                container.selectTab(.discover)
+                showingWatchlist = true
             }
             .padding(.horizontal, hPad)
 

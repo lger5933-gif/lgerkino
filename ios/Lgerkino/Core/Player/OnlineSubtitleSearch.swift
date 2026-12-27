@@ -94,6 +94,9 @@ public enum SubtitleQueryBuilder {
 
     /// Stable keys used to drop subtitles when the player switches to another episode / show.
     public static func keys(for request: PlaybackMediaRequest) -> (show: String, media: String) {
+        if let bili = request.bilibiliContext {
+            return ("bili:\(bili.aid)", "bili:\(bili.aid):\(bili.cid)")
+        }
         let q = query(from: request)
         let normalizedTitle = q.title.lowercased().replacingOccurrences(of: " ", with: "")
         let show = "\(request.isLive ? "live" : "vod")|\(normalizedTitle)|S\(q.season ?? 1)"

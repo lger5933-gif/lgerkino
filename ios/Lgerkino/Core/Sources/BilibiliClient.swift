@@ -1938,6 +1938,22 @@ public final class BilibiliClient: ObservableObject {
 
     // MARK: - Interactions (Like / Coin / Favorite / Triple Combo / Cloud Progress)
 
+    func checkedToggleState(aid: Int64, bvid: String, favorite: Bool) async throws -> BiliUserActionState {
+        guard isAuthenticated else { throw BilibiliError.loginRequired }
+        let path = favorite ? "x/v2/fav/video/favoured?aid=\(aid)" : "x/web-interface/archive/has/like?bvid=\(bvid)"
+        guard let url = URL(string: "https://api.bilibili.com/" + path) else { throw URLError(.badURL) }
+        let (data, _) = try await performGET(url: url, useCookie: true)
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              root["code"] as? Int == 0 else { throw URLError(.badServerResponse) }
+        var state = BiliUserActionState()
+        if favorite, let body = root["data"] as? [String: Any], let value = body["favoured"] as? Bool {
+            state.favorited = value
+        } else if !favorite, let value = root["data"] as? Int {
+            state.liked = value == 1
+        } else { throw URLError(.cannotParseResponse) }
+        return state
+    }
+
     public func fetchUserActionState(aid: Int64, bvid: String) async -> BiliUserActionState {
         guard isAuthenticated else { return BiliUserActionState() }
         var state = BiliUserActionState()

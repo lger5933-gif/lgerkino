@@ -382,7 +382,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
             prewarmAdjacentArtwork()
             return
         }
+        let starterGeneration = playGeneration
         if let top = try? await appleCatalog.fetchTopSongs(storefront: store.config.appleStorefront, limit: 20), !top.isEmpty {
+            guard !Task.isCancelled, queue.isEmpty, playGeneration == starterGeneration else { return }
             self.queue = top
             self.currentIndex = 0
             self.duration = top.first?.duration ?? 0
@@ -396,6 +398,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
             return
         }
         if let ncm = try? await netease.fetchOfficialChartTracks(limit: 20), !ncm.isEmpty {
+            guard !Task.isCancelled, queue.isEmpty, playGeneration == starterGeneration else { return }
             self.queue = ncm
             self.currentIndex = 0
             self.duration = ncm.first?.duration ?? 0
@@ -631,6 +634,11 @@ public final class MusicPlayerCoordinator: ObservableObject {
     }
 
     public func pause() {
+        resolveTask?.cancel()
+        resolveTask = nil
+        resolveTimeoutTask?.cancel()
+        resolveTimeoutTask = nil
+        isBuffering = false
         switchDebounceTask?.cancel()
         switchDebounceTask = nil
         cancelDuckFadeAndRestoreVolume()
@@ -651,7 +659,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
     /// Invoked when leaving Music Mode for Cinema or when a video begins playing.
     public func pauseForCinemaMode() {
-        guard isPlaying || player != nil else { return }
+        guard isPlaying || player != nil || resolveTask != nil || switchDebounceTask != nil else { return }
         pause()
     }
 
@@ -1293,6 +1301,11 @@ public final class MusicPlayerCoordinator: ObservableObject {
         }
         if queue.isEmpty {
             pause()
+            playGeneration &+= 1
+            cancelAllInFlightTrackTasks(stopPlayer: true)
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            currentTime = 0
+            duration = 0
             currentIndex = 0
             lyrics = .empty
         } else if removedCurrent {
@@ -2320,7 +2333,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
             let gen = playGeneration
             let targetID = track.id
             Task(priority: .utility) { [weak self] in
-                await MusicAnimatedArtworkGenerator.shared.prewarmAndWait(source: img, cacheKey: cacheKey, isDark: true)
+                await MusicAnimatedArtworkGenerator.shared.prewarmAndWait(source: img, cacheKey: cacheKey, isDark: self?.animatedArtworkThemeIsDark ?? true)
                 await MainActor.run {
                     guard let self, self.playGeneration == gen, self.currentTrack?.id == targetID else { return }
                     self.updateNowPlayingInfo()
@@ -2498,7 +2511,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
             let supportedKeys = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
             let themeIsDark = animatedArtworkThemeIsDark
             let urlTag = String((track.artworkURL ?? "").hashValue & 0x7FFF_FFFF, radix: 16)
-            let baseID = "lgerkino-anim-v4-\(track.id)-\(urlTag)-\(themeIsDark ? "dark" : "paper")"
+            let baseID = "lgerkino-anim-v6-\(track.id)-\(urlTag)-\(themeIsDark ? "dark" : "paper")"
             let cacheKey = "\(track.id)|\(track.artworkURL ?? "")"
 
             if supportedKeys.contains(MPNowPlayingInfoProperty1x1AnimatedArtwork) {
@@ -2572,7 +2585,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
         let rawURL = track.artworkURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let normalizedURL = Self.normalizedHTTPSURLString(rawURL)
-        let themeIsDark = true
+        let themeIsDark = animatedArtworkThemeIsDark
         let cacheKey = "\(track.id)|\(track.artworkURL ?? "")"
         let targetTrackID = track.id
 
@@ -2587,8 +2600,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
             updateNowPlayingInfo()
             if #available(iOS 26.0, *), !isAppInBackground {
                 artworkTask = Task(priority: .utility) { [weak self] in
-                    // Wait 2.0s for track skip stabilization before starting H.264 Lock Screen MP4 synthesis.
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    try? await Task.sleep(nanoseconds: 220_000_000)
                     guard !Task.isCancelled, let self else { return }
                     let stillSameAndForeground = await MainActor.run {
                         !self.isAppInBackground && self.playGeneration == gen && self.currentTrack?.id == targetTrackID
@@ -2631,9 +2643,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
             self.artworkRevision &+= 1
             self.updateNowPlayingInfo()
             if #available(iOS 26.0, *), !self.isAppInBackground {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                try? await Task.sleep(nanoseconds: 220_000_000)
                 guard !Task.isCancelled, !self.isAppInBackground, self.playGeneration == gen, self.currentTrack?.id == targetTrackID else { return }
-                await MusicAnimatedArtworkGenerator.shared.prewarmAndWait(source: loaded, cacheKey: cacheKey, isDark: true)
+                await MusicAnimatedArtworkGenerator.shared.prewarmAndWait(source: loaded, cacheKey: cacheKey, isDark: themeIsDark)
                 guard !Task.isCancelled, self.playGeneration == gen, self.currentTrack?.id == targetTrackID else { return }
                 self.updateNowPlayingInfo()
             }
@@ -2833,7 +2845,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
             position: currentTime,
             isFM: isPrivateFM
         )
-        if !queue.isEmpty {
+        if queue.isEmpty {
+            checkpointStore.clear()
+        } else {
             checkpointStore.saveSync(makeCurrentCheckpoint())
         }
     }

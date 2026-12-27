@@ -57,7 +57,7 @@ struct SitePickerSheet: View {
     }
 
     private var recentSites: [SiteConfig] {
-        let byId = Dictionary(uniqueKeysWithValues: allVisibleSites.map { ($0.id, $0) })
+        let byId = Dictionary(allVisibleSites.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return container.store.recentSiteIds.compactMap { byId[$0] }
     }
 

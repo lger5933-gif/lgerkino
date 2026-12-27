@@ -718,7 +718,7 @@ public final class DiscoverCatalogService: ObservableObject {
         tmdbToken: String = "",
         baseURL: String = "",
         imageBaseURL: String = ""
-    ) async -> [DiscoverItem] {
+    ) async -> (items: [DiscoverItem], nextPage: Int?) {
         let cleanToken = TMDBMetadataClient.sanitizeToken(tmdbToken)
         if !cleanToken.isEmpty {
             if let items = try? await TMDBMetadataClient.fetchDiscoverCatalog(
@@ -729,8 +729,8 @@ public final class DiscoverCatalogService: ObservableObject {
                 baseURL: baseURL.isEmpty ? nil : baseURL,
                 imageBaseURL: imageBaseURL.isEmpty ? nil : imageBaseURL,
                 session: session
-            ), !items.isEmpty {
-                return items
+            ) {
+                return (items, items.isEmpty || page >= 500 ? nil : page + 1)
             }
         }
         // Fallback without TMDB token: filter & sort locally cached / paginated Douban collections
@@ -748,12 +748,17 @@ public final class DiscoverCatalogService: ObservableObject {
         case .anime:
             targetShelf = .chineseDonghua
         }
-        var items = await fetchCatalogPage(shelf: targetShelf, page: page, tmdbToken: tmdbToken, baseURL: baseURL, imageBaseURL: imageBaseURL)
-        if items.isEmpty && page == 1 {
-            items = shelfItems[targetShelf] ?? []
-        }
         let scopedRegion = mediaType == .tv && ["华语", "美国", "韩国", "日本"].contains(filter.region ?? "")
-        return Self.filterLocal(items, by: filter, regionScoped: scopedRegion)
+        // A sparse local filter can skip entire pages. Bound each request and keep the raw cursor.
+        for cursor in page..<(page + 3) {
+            var items = await fetchCatalogPage(shelf: targetShelf, page: cursor, tmdbToken: tmdbToken, baseURL: baseURL, imageBaseURL: imageBaseURL)
+            guard !Task.isCancelled else { return ([], nil) }
+            if items.isEmpty && cursor == 1 { items = shelfItems[targetShelf] ?? [] }
+            guard !items.isEmpty else { return ([], nil) }
+            let matches = Self.filterLocal(items, by: filter, regionScoped: scopedRegion)
+            if !matches.isEmpty || cursor == page + 2 { return (matches, cursor + 1) }
+        }
+        return ([], nil)
     }
 
     nonisolated static func filterLocal(_ input: [DiscoverItem], by filter: DiscoverCatalogFilter,
