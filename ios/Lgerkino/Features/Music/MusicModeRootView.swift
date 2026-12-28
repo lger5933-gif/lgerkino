@@ -19,6 +19,24 @@ struct MusicModeRootView: View {
         case discover
     }
 
+    @State private var progress: CGFloat = 0
+    @State private var travel: CGFloat = 800
+    @State private var panelMounted = false
+
+    private func settlePlaylist(_ open: Bool) {
+        if open { panelMounted = true }
+        if !open { panelCovered = false }
+        let target: CGFloat = open ? 1 : 0
+        if progress == target {
+            panelMounted = open
+            panelCovered = open
+        }
+        withAnimation(.easeOut(duration: reduceMotion ? 0.14 : 0.28)) {
+            progress = target
+            activeSpace = open ? .playlist : .player
+        }
+    }
+
     @State private var panelCovered = false
     @State private var activeSpace: ActiveSpace = .player
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -49,9 +67,14 @@ struct MusicModeRootView: View {
                 palette: palette,
                 bottomDockClearance: dockClearance,
                 onOpenDrawer: { showingDrawer = true },
-                onOpenPlaylist: {
-                    withAnimation(KinoMotion.resolve(KinoTheme.Motion.reveal, reduceMotion: reduceMotion)) {
-                        activeSpace = .playlist
+                onOpenPlaylist: { settlePlaylist(true) },
+                onPlaylistDrag: { distance, predicted in
+                    guard activeSpace == .player else { return }
+                    if let predicted {
+                        settlePlaylist(MusicPanelGesture.commits(distance, predicted, travel))
+                    } else if !reduceMotion && (distance > 0 || panelMounted) {
+                        panelMounted = true
+                        progress = MusicPanelGesture.progress(distance, travel)
                     }
                 },
                 onOpenDiscover: {
@@ -80,23 +103,24 @@ struct MusicModeRootView: View {
                     )
             }
 
-            .accessibilityHidden(activeSpace != .player)
-            .allowsHitTesting(activeSpace == .player)
+            .accessibilityHidden(activeSpace != .player || progress > 0)
+            .allowsHitTesting(activeSpace == .player && !panelCovered)
 
             // Space 2: Swipe-Up Tactile Vinyl Playlist Space
-            if activeSpace == .playlist {
+            if panelMounted {
                 MusicLibraryView(
                     coordinator: coordinator,
                     palette: palette,
-                    onDismissToPlayer: {
-                        withAnimation(KinoMotion.resolve(KinoTheme.Motion.reveal, reduceMotion: reduceMotion)) {
-                            activeSpace = .player
-                        }
-                    }
+                    onDismissToPlayer: { settlePlaylist(false) }
                 )
                 .environment(\.colorScheme, palette.preferredColorScheme)
                 .padding(.bottom, dockClearance)
-                .transition(reduceMotion ? .opacity : .move(edge: .bottom))
+                .background(palette.canvas.ignoresSafeArea())
+                .offset(y: reduceMotion ? 0 : (1 - progress) * travel)
+                .opacity(reduceMotion ? Double(progress) : 1)
+                .allowsHitTesting(activeSpace == .playlist && panelCovered)
+                .accessibilityHidden(activeSpace != .playlist || !panelCovered)
+                .transition(.identity)
                 .zIndex(2)
             }
 
@@ -118,8 +142,14 @@ struct MusicModeRootView: View {
             }
         }
         .background {
-            CoverageObserver(progress: activeSpace == .player ? 0 : 1) {
-                if activeSpace != .player { panelCovered = true }
+            GeometryReader { geo in
+                let height = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
+                Color.clear.onAppear { travel = max(1, height) }
+                    .onChange(of: height) { travel = max(1, $0) }
+            }
+            CoverageObserver(progress: activeSpace == .discover ? 1 : progress) { endpoint in
+                if endpoint == 1 && (activeSpace == .discover || (activeSpace == .playlist && progress == 1)) { panelCovered = true }
+                if endpoint == 0 && progress == 0 { panelMounted = false }
             }
         }
         .onChange(of: activeSpace) { space in
@@ -188,14 +218,15 @@ struct MusicModeRootView: View {
 /// Only overrides parent color scheme when launched in standalone Music mode so embedded tab mode respects the app theme.
 private struct CoverageObserver: View, Animatable {
     var progress: CGFloat
-    let covered: () -> Void
+    let covered: (CGFloat) -> Void
 
     var animatableData: CGFloat {
         get { progress }
         set {
             progress = newValue
-            if newValue == 1 {
-                DispatchQueue.main.async(execute: covered)
+            if newValue == 1 || newValue == 0 {
+                let callback = covered
+                DispatchQueue.main.async { callback(newValue) }
             }
         }
     }
@@ -213,5 +244,24 @@ private struct StandaloneColorSchemeModifier: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+enum MusicPanelGesture {
+    enum Axis { case horizontal, vertical }
+
+    static func axis(_ x: CGFloat, _ y: CGFloat) -> Axis? {
+        if abs(x) > abs(y) * 1.1 { return .horizontal }
+        if abs(y) > abs(x) * 1.15 { return .vertical }
+        return nil
+    }
+
+    static func progress(_ distance: CGFloat, _ travel: CGFloat) -> CGFloat {
+        min(1, max(0, distance / max(1, travel)))
+    }
+
+    static func commits(_ distance: CGFloat, _ predicted: CGFloat, _ travel: CGFloat) -> Bool {
+        guard distance > 14, predicted >= distance - 12 else { return false }
+        return progress(distance, travel) >= 1.0 / 3 || progress(predicted, travel) >= 0.52
     }
 }

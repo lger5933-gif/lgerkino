@@ -15,6 +15,9 @@ struct MusicPlayerView: View {
     var bottomDockClearance: CGFloat = 0
     let onOpenDrawer: () -> Void
     let onOpenPlaylist: () -> Void
+    let onPlaylistDrag: (CGFloat, CGFloat?) -> Void
+    @GestureState private var trackingCover = false
+    @State private var coverAxis: MusicPanelGesture.Axis?
     let onOpenDiscover: () -> Void
 
     @Environment(\.scenePhase) private var scenePhase
@@ -45,6 +48,7 @@ struct MusicPlayerView: View {
         bottomDockClearance: CGFloat = 0,
         onOpenDrawer: @escaping () -> Void,
         onOpenPlaylist: @escaping () -> Void,
+        onPlaylistDrag: @escaping (CGFloat, CGFloat?) -> Void,
         onOpenDiscover: @escaping () -> Void
     ) {
         self.coordinator = coordinator
@@ -53,6 +57,7 @@ struct MusicPlayerView: View {
         self.bottomDockClearance = bottomDockClearance
         self.onOpenDrawer = onOpenDrawer
         self.onOpenPlaylist = onOpenPlaylist
+        self.onPlaylistDrag = onPlaylistDrag
         self.onOpenDiscover = onOpenDiscover
     }
 
@@ -822,9 +827,17 @@ struct MusicPlayerView: View {
 
         // Follow one bounded drag. The gesture resets even if the system cancels it.
         let coverSwipeGesture = DragGesture(minimumDistance: 14)
+            .updating($trackingCover) { _, active, _ in active = true }
+            .onChanged { value in
+                let delta = value.translation
+                if coverAxis == nil { coverAxis = MusicPanelGesture.axis(delta.width, delta.height) }
+                if coverAxis == .vertical {
+                    onPlaylistDrag(max(0, -delta.height), nil)
+                }
+            }
             .updating($dynamicSwipeOffset) { value, offset, _ in
                 let dx = value.translation.width
-                guard !reduceMotion, abs(dx) > abs(value.translation.height) * 1.1 else { return }
+                guard !reduceMotion, coverAxis == .horizontal else { return }
                 let limit = max(1, size.width * 0.35)
                 offset = dx / (1 + abs(dx) / limit)
             }
@@ -832,14 +845,15 @@ struct MusicPlayerView: View {
                 let dx = value.translation.width
                 let dy = value.translation.height
                 let predictedX = value.predictedEndTranslation.width
-                if abs(dx) > abs(dy) * 1.1 {
+                defer { coverAxis = nil }
+                if coverAxis == .horizontal {
                     guard abs(dx) > 54 || (dx * predictedX > 0 && abs(predictedX) > 150) else { return }
                     KinoHaptics.shared.selection()
                     if dx < 0 { coordinator.nextTrack(userInitiated: true) }
                     else { coordinator.previousTrack() }
-                } else if abs(dy) > abs(dx) * 1.15 && abs(dy) > 42 {
-                    KinoHaptics.shared.selection()
-                    if dy > 0 { onOpenDrawer() } else { onOpenPlaylist() }
+                } else if coverAxis == .vertical {
+                    onPlaylistDrag(-dy, -value.predictedEndTranslation.height)
+                    if dy > 42 { onOpenDrawer() }
                 }
             }
 
@@ -857,6 +871,12 @@ struct MusicPlayerView: View {
             onOpenDrawer()
         }
         .gesture(coverSwipeGesture)
+        .onChange(of: trackingCover) { tracking in
+            if !tracking && coverAxis != nil {
+                coverAxis = nil
+                onPlaylistDrag(0, 0)
+            }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("查看歌词")
         .accessibilityAddTraits(.isButton)
