@@ -51,6 +51,7 @@ struct BilibiliDetailView: View {
     @State private var isLoading = true
     @State private var isResolvingPlay = false
     @State private var errorMessage: String?
+    @State private var pendingWatchLater: Set<String> = []
     @State private var feedbackToast: String?
     @State private var showFullDescription = false
     @State private var showingAuthSheet = false
@@ -397,6 +398,10 @@ struct BilibiliDetailView: View {
                     }
                 } label: {
                     Image(systemName: "ellipsis")
+                        .opacity(pendingWatchLater.contains(detail.bvid) ? 0 : 1)
+                        .overlay {
+                            if pendingWatchLater.contains(detail.bvid) { ProgressView().controlSize(.small) }
+                        }
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(primaryInk)
                         .frame(width: 38, height: 38)
@@ -1531,7 +1536,8 @@ struct BilibiliDetailView: View {
             showingAuthSheet = true
             return
         }
-        guard !detail.bvid.isEmpty else { return }
+        guard !detail.bvid.isEmpty, pendingWatchLater.insert(detail.bvid).inserted else { return }
+        defer { pendingWatchLater.remove(detail.bvid) }
         do {
             try await bili.addToWatchLater(bvid: detail.bvid)
             KinoHaptics.shared.tap()

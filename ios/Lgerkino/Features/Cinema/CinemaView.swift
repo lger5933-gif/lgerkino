@@ -361,7 +361,7 @@ struct CinemaView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.72, highlighted: mountedCount == 0, liveBlur: false)
+                .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.72, highlighted: mountedCount == 0, liveBlur: true)
             }
             .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
             .accessibilityLabel("打开配置中心")
@@ -401,7 +401,7 @@ struct CinemaView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.72, highlighted: aggregatedActive, liveBlur: false)
+                .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.72, highlighted: aggregatedActive, liveBlur: true)
             }
             .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
         }

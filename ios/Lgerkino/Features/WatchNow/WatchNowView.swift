@@ -628,10 +628,7 @@ struct WatchNowView: View {
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(primaryInk)
                     .frame(width: 36, height: 36)
-                    .background(cardSurface, in: Circle())
-                    .overlay {
-                        Circle().strokeBorder(cardStroke, lineWidth: 0.6)
-                    }
+                    .kinoLiquidGlass(interactive: true, in: Circle())
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
@@ -789,7 +786,7 @@ struct WatchNowView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
         .contextMenu { historyActions(item) }
     }
 
@@ -863,7 +860,7 @@ struct WatchNowView: View {
             .multilineTextAlignment(.leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
         .padding(.horizontal, hPad)
         .padding(.vertical, 32)
     }

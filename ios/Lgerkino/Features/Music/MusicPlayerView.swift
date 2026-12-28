@@ -962,8 +962,6 @@ struct MusicPlayerView: View {
             }
         }
         .frame(width: layout.consoleWidth)
-        .contentShape(Rectangle())
-        .gesture(playerAreaNavigationGesture)
 
         return ZStack {
             if fullBleed { cover }
@@ -2012,7 +2010,7 @@ struct MusicLyricView: View {
                     }
                 }
                 .onChange(of: clock.seekRevision) { _ in
-                    isUserScrolling = false
+                    guard !isUserScrolling else { return }
                     resumeAutoScrollTask?.cancel()
                     let targetIdx = coordinator.lyrics.activeLineIndex(at: effectiveTime)
                     if let targetIdx, coordinator.lyrics.lines.indices.contains(targetIdx) {

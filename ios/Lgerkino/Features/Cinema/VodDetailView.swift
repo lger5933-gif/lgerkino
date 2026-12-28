@@ -1141,6 +1141,7 @@ struct VodDetailView: View {
             || CloudPanPlayToken.parse(episode.url) != nil
             || CloudShareLink.parse(urlString: episode.url) != nil
 
+        if download && resolvingDownload && isResolvingPlayURL && failedEpisode?.url == episode.url { return }
         cancelResolution()
         let token = resolutionID
         resolvingDownload = download

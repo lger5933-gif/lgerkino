@@ -515,7 +515,7 @@ struct LiveView: View {
                             .frame(minWidth: 44, minHeight: 44, alignment: .bottom)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                     Spacer(minLength: 0)
@@ -651,7 +651,7 @@ struct LiveView: View {
                         .font(.system(size: 14))
                         .foregroundStyle(LiveEditorialPalette.inkFaint)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
             }
 
             if showSubmitButton && !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -670,16 +670,12 @@ struct LiveView: View {
                             Capsule().strokeBorder(accentPalette.stroke, lineWidth: 0.5)
                         }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(LiveEditorialPalette.matSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(LiveEditorialPalette.hairlineStrong, lineWidth: 0.5)
-        }
+        .kinoLiquidGlass(in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     // MARK: - Mode 0: Cross-Platform Following (关注)
@@ -1124,7 +1120,7 @@ struct LiveView: View {
                 }
                 .fixedSize(horizontal: true, vertical: false)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
     }
 
     private var activeSearchStatusStrip: some View {
@@ -1145,7 +1141,7 @@ struct LiveView: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(accentPalette.bright)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
         }
     }
 
@@ -1190,7 +1186,7 @@ struct LiveView: View {
                             .padding(.vertical, 6)
                             .background(accentPalette.actionGradient, in: Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                 }
                 Button {
                     KinoHaptics.shared.tap()
@@ -1212,7 +1208,7 @@ struct LiveView: View {
                         .padding(.vertical, 6)
                         .background(LiveEditorialPalette.recessed, in: Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
             }
         }
         .padding(14)
@@ -1718,7 +1714,7 @@ struct LiveView: View {
                     Spacer(minLength: 4)
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
 
             Button {
                 KinoHaptics.shared.selection()
@@ -1733,7 +1729,7 @@ struct LiveView: View {
                     .foregroundStyle(isFav || selectedIPTVGroup == "__FAV__" ? accentPalette.bright : LiveEditorialPalette.inkFaint)
                     .frame(width: 32, height: 32)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
             .accessibilityLabel(isFav || selectedIPTVGroup == "__FAV__" ? "取消收藏频道" : "收藏频道")
         }
         .padding(.horizontal, 12)

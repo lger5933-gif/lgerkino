@@ -281,7 +281,7 @@ struct CloudFilesBrowserView: View {
                             in: Capsule(style: .continuous)
                         )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                 }
             }
             .padding(.horizontal, 16)
@@ -306,7 +306,7 @@ struct CloudFilesBrowserView: View {
                             .font(.system(size: 12.5, weight: idx == breadcrumbs.count - 1 ? .semibold : .medium))
                             .foregroundStyle(idx == breadcrumbs.count - 1 ? accentPalette.bright : KinoTheme.Palette.textSecondary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                 }
             }
             .padding(.horizontal, 16)

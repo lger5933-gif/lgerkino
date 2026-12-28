@@ -202,7 +202,7 @@ struct PlayerHUDView: View {
                                     .contentShape(Circle())
                                     .playerChromeGlass(in: Circle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                             .accessibilityLabel("解锁屏幕")
                             .padding(.leading, 16)
                             Spacer()
@@ -227,7 +227,7 @@ struct PlayerHUDView: View {
                                     .contentShape(Circle())
                                     .playerChromeGlass(in: Circle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                             .accessibilityLabel("锁定屏幕")
                             .padding(.leading, isLandscape ? 18 : 14)
 
@@ -345,7 +345,7 @@ struct PlayerHUDView: View {
                         .contentShape(Circle())
                         .playerChromeGlass(in: Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                 .accessibilityLabel("返回")
                 .fixedSize()
                 .zIndex(30)
@@ -622,7 +622,7 @@ struct PlayerHUDView: View {
                         .frame(height: 36)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
             }
 
             if let liveLabel = coordinator.currentRequest?.liveContext?.currentQualityLabel {
@@ -640,7 +640,7 @@ struct PlayerHUDView: View {
                         .frame(height: 36)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
             }
 
             if let biliCtx = coordinator.currentRequest?.bilibiliContext {
@@ -658,7 +658,7 @@ struct PlayerHUDView: View {
                         .frame(height: 36)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
             }
 
             if let eps = coordinator.currentRequest?.episodes, eps.count > 1 {
@@ -680,7 +680,7 @@ struct PlayerHUDView: View {
                     .frame(height: 36)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
             }
 
             if coordinator.hasNextEpisode {
@@ -696,7 +696,7 @@ struct PlayerHUDView: View {
                         .frame(width: compact ? 34 : 38, height: 36)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                 .accessibilityLabel("下一集")
             }
         }
@@ -735,7 +735,7 @@ struct PlayerHUDView: View {
                             in: Capsule(style: .continuous)
                         )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
             }
         }
         .padding(.horizontal, 8)
@@ -878,7 +878,7 @@ struct PlayerHUDView: View {
                         .padding(.vertical, 5)
                         .background(KinoTheme.Palette.surfaceElevated, in: Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
             }
 
             danmuLivePreviewCard
@@ -957,7 +957,7 @@ struct PlayerHUDView: View {
                                         .fill(selected ? AnyShapeStyle(KinoTheme.Palette.amberButtonGradient) : AnyShapeStyle(KinoTheme.Palette.surfaceElevated))
                                 }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                     }
                 }
 
@@ -976,7 +976,7 @@ struct PlayerHUDView: View {
                                     .padding(.vertical, 6)
                                     .kinoGlassCard(cornerRadius: 8, tintOpacity: 0.72, highlighted: selected)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                         }
                     }
                 }
@@ -1053,7 +1053,7 @@ struct PlayerHUDView: View {
                                             .font(.system(size: 11))
                                             .foregroundStyle(KinoTheme.Palette.textTertiary)
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                                 }
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 5)
@@ -1219,7 +1219,7 @@ struct PlayerHUDView: View {
                             .frame(width: 24, height: 24)
                             .background(KinoTheme.Palette.surfaceElevated, in: Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
 
                     Text(valueLabel)
                         .font(KinoTheme.Typography.telemetry)
@@ -1236,7 +1236,7 @@ struct PlayerHUDView: View {
                             .frame(width: 24, height: 24)
                             .background(KinoTheme.Palette.surfaceElevated, in: Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                 }
             }
             Slider(value: value, in: range, step: step)

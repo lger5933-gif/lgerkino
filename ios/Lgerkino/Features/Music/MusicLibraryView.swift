@@ -176,7 +176,7 @@ struct MusicLibraryView: View {
                         }
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
             }
 
             Spacer()
@@ -191,7 +191,7 @@ struct MusicLibraryView: View {
                     .foregroundStyle(palette.inkStroke)
                     .padding(6)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
 
             // Subtle return-to-player chevron
             Button {
@@ -203,7 +203,7 @@ struct MusicLibraryView: View {
                     .foregroundStyle(palette.textSecondary)
                     .padding(6)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
         }
     }
 
@@ -248,7 +248,7 @@ struct MusicLibraryView: View {
                 .padding(.top, 8)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
 
             // 2. Horizontal Flip-Through Physical Vinyl Crate ("我的唱片架")
             VStack(alignment: .leading, spacing: 14) {
@@ -350,7 +350,7 @@ struct MusicLibraryView: View {
                             .padding(.vertical, 6)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                     }
                 }
             }
@@ -427,7 +427,7 @@ struct MusicLibraryView: View {
                             .padding(.vertical, 10)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                         .overlay(alignment: .trailing) {
                             if segment == .downloads {
                                 Button { removingDownload = track } label: {
@@ -436,7 +436,7 @@ struct MusicLibraryView: View {
                                         .foregroundStyle(palette.textSecondary)
                                         .frame(width: 44, height: 44)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                                 .accessibilityLabel("删除下载")
                                 .padding(.trailing, 14)
                             }
@@ -689,7 +689,7 @@ struct MusicPlaylistDetailView: View {
                                         }
                                         .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
 
                                     if isUnifiedFavorites {
                                         Button {
@@ -703,7 +703,7 @@ struct MusicPlaylistDetailView: View {
                                                 .frame(width: 32, height: 32)
                                                 .contentShape(Rectangle())
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                                         .accessibilityLabel("移出红心歌单")
                                     }
                                 }

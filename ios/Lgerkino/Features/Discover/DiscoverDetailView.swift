@@ -555,7 +555,7 @@ struct DiscoverDetailView: View {
                 // Independent Watchlist toggle button with celebration burst
                 Button {
                     let added = container.store.toggleDiscoverWatchlist(item)
-                    if added {
+                    if added && !reduceMotion {
                         watchlistBurstCount &+= 1
                         KinoHaptics.shared.success()
                     } else {
@@ -573,7 +573,7 @@ struct DiscoverDetailView: View {
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
                     .foregroundStyle(isInWatchlist ? Color(hex: 0xFAF6EE) : primaryInk)
                     .padding(.horizontal, viewportWidth >= 350 ? 10 : 0)
-                    .frame(minWidth: 44, minHeight: 44)
+                    .frame(minWidth: viewportWidth >= 390 ? 92 : 44, minHeight: 44)
                     .background {
                         if isInWatchlist {
                             Capsule().fill(accentPalette.actionGradient)

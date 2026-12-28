@@ -25,6 +25,7 @@ struct LibraryView: View {
         ScrollView(showsIndicators: false) {
             LazyVStack(alignment: .leading, spacing: KinoTheme.Spacing.lg) {
                 header
+                LibrarySaveRetry(store: container.store)
                 quickLibraryCards
                 appearanceCard
 
@@ -516,5 +517,20 @@ struct LibraryView: View {
             .fill(KinoTheme.Palette.hairlineSubtle)
             .frame(height: 0.5)
             .padding(.horizontal, 16)
+    }
+}
+
+private struct LibrarySaveRetry: View {
+    @ObservedObject var store: LocalStore
+
+    var body: some View {
+        if store.saveFailed {
+            Button { store.persist(immediate: true) } label: {
+                Label("本地更改未保存，点此重试", systemImage: "arrow.clockwise")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .kinoGlassCard(cornerRadius: 14)
+            }
+            .buttonStyle(KinoPressButtonStyle())
+        }
     }
 }

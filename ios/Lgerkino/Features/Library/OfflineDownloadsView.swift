@@ -87,7 +87,9 @@ struct OfflineDownloadsView: View {
         .safeAreaInset(edge: .top) {
             if manager.indexSaveFailed {
                 Button("离线列表未保存，请检查剩余空间并轻点重试") { manager.persistIndex() }
-                    .font(.footnote).padding(10).background(.regularMaterial)
+                    .font(.footnote).padding(10).frame(minHeight: 44)
+                    .kinoLiquidGlass(interactive: true, in: RoundedRectangle(cornerRadius: 14))
+                    .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
             }
         }
         .navigationTitle("离线缓存")

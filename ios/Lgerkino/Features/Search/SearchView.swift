@@ -249,7 +249,7 @@ struct SearchView: View {
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                 .accessibilityLabel("停止当前搜索")
             }
             if !query.isEmpty && (!aggregator.isSearching || query != aggregator.activeQuery) {
@@ -268,7 +268,7 @@ struct SearchView: View {
                         .contentShape(Rectangle())
                         .accessibilityLabel("清空搜索")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
 
                 Button {
                     submitQuery()
@@ -287,11 +287,12 @@ struct SearchView: View {
         }
         .padding(.horizontal, 14)
         .frame(minHeight: 52)
-        .background(EditorialPalette.cardSurface(for: glassTheme), in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+        .kinoLiquidGlass(in: RoundedRectangle(cornerRadius: 17, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 17, style: .continuous)
-                .strokeBorder(isSearchFocused ? tint : EditorialPalette.hairline(for: glassTheme),
-                              lineWidth: isSearchFocused ? 1.4 : 0.7)
+            if isSearchFocused {
+                RoundedRectangle(cornerRadius: 17).strokeBorder(tint, lineWidth: 1.4)
+                    .allowsHitTesting(false)
+            }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isSearchFocused)
     }
@@ -377,7 +378,7 @@ struct SearchView: View {
                         .frame(minHeight: 36)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
             }
         }
         .frame(minHeight: 36)
@@ -630,7 +631,7 @@ struct SearchView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
 
                 Button {
                     KinoHaptics.shared.selection()
@@ -642,7 +643,7 @@ struct SearchView: View {
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                 .accessibilityLabel(isFollowed ? "取消关注" : "关注主播")
             }
         }
@@ -777,7 +778,7 @@ struct SearchView: View {
                                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
 
                             Button {
                                 KinoHaptics.shared.soft()
@@ -791,7 +792,7 @@ struct SearchView: View {
                                     .frame(width: 44, height: 44)
                                     .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                             .accessibilityLabel("移除搜索记录 \(term)")
                         }
                         .padding(.leading, 11)
@@ -1090,7 +1091,7 @@ private struct SearchSourceExclusionSheet: View {
                                         .font(.system(size: 14))
                                         .foregroundStyle(KinoTheme.Palette.textTertiary)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                             }
                         }
                         .padding(.horizontal, 12)
@@ -1118,7 +1119,7 @@ private struct SearchSourceExclusionSheet: View {
                                             .padding(.vertical, 4.5)
                                             .background(KinoTheme.Palette.amberGlow, in: Capsule(style: .continuous))
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                                 }
 
                                 VStack(spacing: 0) {
@@ -1149,7 +1150,7 @@ private struct SearchSourceExclusionSheet: View {
                                             .padding(.vertical, 11)
                                             .contentShape(Rectangle())
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
 
                                         if idx < items.count - 1 {
                                             Rectangle()
@@ -1214,7 +1215,6 @@ struct SearchScopeBar: View {
     let select: (GlobalSearchScope) -> Void
 
     var body: some View {
-        let ink = EditorialPalette.primaryInk(for: glassTheme)
         let mutedInk = EditorialPalette.secondaryInk(for: glassTheme)
         let tint = EditorialPalette.accent(for: glassTheme, palette: accentPalette)
         // Equal columns keep tap targets still as results stream in.
@@ -1250,14 +1250,14 @@ struct SearchScopeBar: View {
                     }
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                 .accessibilityLabel(item.rawValue)
                 .accessibilityValue(showsCounts ? "\(hits) 条结果" : "")
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
         .padding(4)
-        .background(ink.opacity(0.055), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .kinoLiquidGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .animation(reduceMotion ? nil : KinoTheme.Motion.control, value: scope)
     }
 }

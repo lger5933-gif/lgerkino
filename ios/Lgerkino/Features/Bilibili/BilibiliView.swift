@@ -518,7 +518,7 @@ struct BilibiliView: View {
                                 .padding(.vertical, 7)
                                 .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.72, highlighted: selected)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                         }
                     }
                 }
@@ -593,7 +593,7 @@ struct BilibiliView: View {
                             }
                             .frame(width: 58)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
 
                         ForEach(dynamicPortalUPs) { up in
                             let isSelected = selectedDynamicUPMid == up.mid
@@ -645,7 +645,7 @@ struct BilibiliView: View {
                                 }
                                 .frame(width: 58)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                         }
                     }
                     .padding(.vertical, 2)
@@ -669,7 +669,7 @@ struct BilibiliView: View {
                             .padding(.vertical, 6)
                             .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.65, highlighted: selected)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                 }
 
                 Spacer(minLength: 4)
@@ -688,7 +688,7 @@ struct BilibiliView: View {
                         }
                         .foregroundStyle(KinoTheme.Palette.amberBright)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                 }
             }
 
@@ -757,7 +757,7 @@ struct BilibiliView: View {
                         }
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
 
                 Spacer()
 
@@ -770,7 +770,7 @@ struct BilibiliView: View {
                             .foregroundStyle(KinoTheme.Palette.textSecondary)
                             .frame(width: 30, height: 30)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                     .accessibilityLabel("加入稍后再看")
                 }
             }
@@ -807,7 +807,7 @@ struct BilibiliView: View {
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(KinoTheme.Palette.amberBright)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                     }
                     if let origText = item.origText, !origText.isEmpty {
                         Text(origText)
@@ -852,7 +852,7 @@ struct BilibiliView: View {
                     .foregroundStyle(KinoTheme.Palette.textSecondary)
                     .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
 
                 Button {
                     Task { await handleToggleDynamicLike(item) }
@@ -866,7 +866,7 @@ struct BilibiliView: View {
                     .foregroundStyle(item.isLiked ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary)
                     .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
             }
             .padding(.top, 2)
         }
