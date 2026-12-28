@@ -48,15 +48,20 @@ public actor MusicAnimatedArtworkGenerator {
         self.cacheDirectory = dir
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
-        // Discard old renders so the preview and video share the same composition.
+        // Only remove files from before this encoder session. The first write may
+        // start before the asynchronous migration has enumerated the directory.
+        let sessionStart = Date()
         DispatchQueue.global(qos: .utility).async {
             let fileMgr = FileManager.default
             guard let files = try? fileMgr.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
             for file in files {
                 let name = file.lastPathComponent
-                if name.hasSuffix(".mp4") && !name.hasPrefix("v6-") {
-                    try? fileMgr.removeItem(at: file)
+                guard name.hasSuffix(".mp4"), !name.hasPrefix("v6-") else { continue }
+                if name.hasPrefix(".tmp-") || name.hasPrefix("tmp-") {
+                    guard let created = try? file.resourceValues(forKeys: [.creationDateKey]).creationDate,
+                          created < sessionStart.addingTimeInterval(-3600) else { continue }
                 }
+                try? fileMgr.removeItem(at: file)
             }
         }
     }
@@ -244,7 +249,7 @@ public actor MusicAnimatedArtworkGenerator {
         let fm = FileManager.default
         try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
 
-        let tempURL = directory.appendingPathComponent("tmp-\(UUID().uuidString).mp4")
+        let tempURL = directory.appendingPathComponent(".tmp-\(UUID().uuidString).mp4")
         try? fm.removeItem(at: tempURL)
 
         let size = aspect.pixelSize
@@ -438,6 +443,7 @@ public actor MusicAnimatedArtworkGenerator {
             try fm.moveItem(at: tempURL, to: destinationURL)
             return destinationURL
         } catch {
+            NSLog("Artwork movie commit failed: %@", error.localizedDescription)
             try? fm.removeItem(at: tempURL)
             return nil
         }
