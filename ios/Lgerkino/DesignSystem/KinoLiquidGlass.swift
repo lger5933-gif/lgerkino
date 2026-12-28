@@ -53,12 +53,18 @@ private struct KinoLiquidSurface<S: InsettableShape>: ViewModifier {
                 KinoGlassBuilder.makeGlass(tint: tint, interactive: interactive, clear: clear),
                 in: shape
             )
+            .overlay {
+                shape.strokeBorder(KinoTheme.Palette.glassRim(for: resolved), lineWidth: 0.75)
+                    .allowsHitTesting(false)
+            }
         } else {
             content.background {
                 ZStack {
                     shape.fill(.ultraThinMaterial)
                     shape.fill((tint ?? role.base(resolved)).opacity(clear ? 0.14 : 0.36))
-                    shape.strokeBorder(KinoTheme.Palette.glassRim(for: resolved), lineWidth: 0.5)
+                    shape.fill(LinearGradient(colors: [.white.opacity(0.19), .clear, .black.opacity(0.045)],
+                                              startPoint: .topLeading, endPoint: .bottomTrailing))
+                    shape.strokeBorder(KinoTheme.Palette.glassRim(for: resolved), lineWidth: 1)
                 }
             }
         }

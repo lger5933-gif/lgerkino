@@ -409,10 +409,11 @@ public enum KinoTheme {
         /// Top-lit specular glass rim gradient (directional light reflection)
         public static let glassRimGradient = LinearGradient(
             colors: [
-                Color.white.opacity(0.24),
-                Color.white.opacity(0.07),
-                Color.white.opacity(0.03),
-                Color.white.opacity(0.11)
+                Color.white.opacity(0.56),
+                Color.white.opacity(0.13),
+                Color.white.opacity(0.025),
+                Color.black.opacity(0.16),
+                Color.white.opacity(0.28)
             ],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
@@ -421,10 +422,11 @@ public enum KinoTheme {
         /// Translucent crystal glass rim gradient
         public static let crystalRimGradient = LinearGradient(
             colors: [
-                Color.white.opacity(0.42),
-                Color.white.opacity(0.14),
-                Color.white.opacity(0.06),
-                Color.white.opacity(0.22)
+                Color.white.opacity(0.78),
+                Color.white.opacity(0.21),
+                Color.white.opacity(0.05),
+                Color.black.opacity(0.09),
+                Color.white.opacity(0.46)
             ],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
@@ -433,10 +435,11 @@ public enum KinoTheme {
         /// Warm paper card rim: delicate ivory top highlight (65%), outer warm charcoal (8%) hairline.
         public static let pearlRimGradient = LinearGradient(
             colors: [
-                Color.white.opacity(0.65),
-                Color(hex: 0xFBF9F4, opacity: 0.40),
-                Color(hex: 0x1F1C19, opacity: 0.06),
-                Color(hex: 0x1F1C19, opacity: 0.08)
+                Color.white.opacity(0.98),
+                Color.white.opacity(0.58),
+                Color(hex: 0x1F1C19, opacity: 0.05),
+                Color(hex: 0x1F1C19, opacity: 0.16),
+                Color.white.opacity(0.82)
             ],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
@@ -684,8 +687,8 @@ public enum KinoTheme {
         public static let tap = Animation.spring(response: 0.16, dampingFraction: 0.80)
         /// 2. Switches, pills, HUD, drawers (0.24 / 0.86)
         public static let control = Animation.spring(response: 0.24, dampingFraction: 0.86)
-        /// 3. Channel capsule sliders, Dock indicator, segment glides (0.32 / 0.84)
-        public static let glide = Animation.spring(response: 0.32, dampingFraction: 0.84)
+        /// 3. Channel capsule sliders, Dock indicator, segment glides (0.25 / 0.88)
+        public static let glide = Animation.spring(response: 0.25, dampingFraction: 0.88)
         /// 4. Cards, section entrances, sheet content (0.42 / 0.90)
         public static let reveal = Animation.spring(response: 0.42, dampingFraction: 0.90)
         /// 5. Shared element transitions, Hero carousel, cover zoom (0.55 / 0.88)
@@ -703,7 +706,7 @@ public enum KinoTheme {
         public static let press = tap
         public static let pageTransition = reveal
         public static let sectionReveal = reveal
-        public static let cinemaFade = Animation.easeOut(duration: 0.28)
+        public static let cinemaFade = Animation.easeOut(duration: 0.17)
     }
 }
 
@@ -736,7 +739,7 @@ public struct KinoPageEntranceModifier: ViewModifier {
         content
             .opacity(revealed || reduceMotion ? 1 : 0)
             .offset(y: (revealed || reduceMotion) ? 0 : offsetY)
-            .animation(KinoMotion.resolve(KinoTheme.Motion.reveal, reduceMotion: reduceMotion), value: revealed)
+            .animation(KinoMotion.resolve(Animation.easeOut(duration: 0.14), reduceMotion: reduceMotion), value: revealed)
             .onAppear {
                 if isTabActive && !revealed {
                     revealed = true
@@ -1085,9 +1088,7 @@ public struct KinoViewportWidthReader: ViewModifier {
                         updateWidth(resolvedWidth(for: newWidth))
                     }
                     .onChange(of: overrideViewportWidth) { value in
-                        if let value {
-                            updateWidth(value)
-                        }
+                        updateWidth(value ?? geo.size.width)
                     }
                     .onChange(of: isTabActive) { active in
                         guard active else { return }
@@ -1102,7 +1103,7 @@ public struct KinoViewportWidthReader: ViewModifier {
     }
 
     private func updateWidth(_ value: CGFloat) {
-        guard isTabActive, value.isFinite, value >= 0 else { return }
+        guard isTabActive, value.isFinite, value > 0 else { return }
         if abs(width - value) > 1 {
             width = value
         }

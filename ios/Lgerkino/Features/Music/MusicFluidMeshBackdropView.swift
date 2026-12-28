@@ -646,6 +646,55 @@ struct MusicCoverLayout {
     }
 }
 
+private struct EmulsionLight: ViewModifier {
+    let rhythm: MusicRhythmSnapshot
+    let gain: Double
+    let x: Double
+    let y: Double
+
+    func body(content: Content) -> some View {
+        if #available(iOS 17.0, *) {
+            content.layerEffect(
+                ShaderLibrary.kinoEmulsion(
+                    .boundingRect,
+                    .float4(Float(rhythm.swayPhase), Float(gain), Float(x), Float(y)),
+                    .float4(rhythm.bass, rhythm.mid, rhythm.high, rhythm.beatPulse)
+                ), maxSampleOffset: CGSize(width: 8, height: 8), isEnabled: gain > 0
+            )
+        } else {
+            content.overlay {
+                LinearGradient(colors: [.clear, .white.opacity((0.1 + Double(rhythm.mid) * 0.18) * gain), .clear],
+                               startPoint: UnitPoint(x: sin(rhythm.swayPhase * 0.55) * 0.7, y: 0),
+                               endPoint: .bottomTrailing)
+            }
+        }
+    }
+}
+
+private struct OrbitHighlights: View {
+    let time: Double
+    let gain: Double
+    let treble: Double
+    let tint: Color
+
+    var body: some View {
+        Canvas { context, size in
+            for index in 0..<34 {
+                let seed = Double(index) * 2.39996
+                let angle = seed + time * (0.06 + Double(index % 5) * 0.014)
+                let orbit = 0.38 + 0.1 * sin(seed * 3 + time * 0.29)
+                let x = size.width * (0.5 + cos(angle) * orbit)
+                let y = size.height * (0.5 + sin(angle) * orbit)
+                let glint = pow(max(0.0, cos(time * 1.4 + seed)), 6.0)
+                let radius = 0.65 + glint * (0.9 + treble * 1.4)
+                let dot = CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)
+                context.opacity = min(0.9, gain * (0.09 + glint * (0.44 + treble)))
+                context.fill(Path(ellipseIn: dot), with: .color(index.isMultiple(of: 3) ? tint : .white))
+            }
+        }
+    }
+}
+
 struct FluidCinemaCoverStageView: View {
     let artworkImage: UIImage?
     let artworkURL: String
@@ -664,129 +713,93 @@ struct FluidCinemaCoverStageView: View {
     #endif
 
     private var effectiveMotionScale: Double {
-        isPlaying && !reduceMotion ? motionIntensity.multiplier : 0
+        isPlaying && !reduceMotion && scenePhase == .active ? motionIntensity.multiplier : 0
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: effectiveMotionScale == 0)) { _ in
-            let rhythm = effectiveMotionScale > 0 ? MusicRhythmEngine.shared.sample(isPlaying: true) : .idle
-            if fullBleed {
-                tallPortraitFullBleedArtwork(rhythm: rhythm)
-            } else {
-                GeometryReader { proxy in
-                    floatingArtwork(in: proxy.size, rhythm: rhythm)
-                }
+        GeometryReader { proxy in
+            let slot = proxy.size
+            let size = fullBleed ? slot : MusicCoverLayout.sleeve(in: slot, artwork: artworkImage?.size)
+            TimelineView(.animation(minimumInterval: 1.0 / 60, paused: effectiveMotionScale == 0)) { _ in
+                let rhythm = effectiveMotionScale > 0 ? MusicRhythmEngine.shared.sample(isPlaying: true) : .idle
+                exposure(size: size, slot: slot, rhythm: rhythm)
             }
         }
-        #if canImport(UIKit)
-        .task(id: "\(artworkURL)-\(artworkImage != nil)-\(scenePhase == .active)") {
+        .ignoresSafeArea(edges: fullBleed ? .all : [])
+        .allowsHitTesting(false)
+        .task(id: "\(artworkURL)-\(artworkImage != nil)-\(scenePhase == .active)-\(fullBleed)") {
             guard scenePhase == .active, fullBleed, let img = artworkImage, !artworkURL.isEmpty else { return }
             if blurCacheKey == artworkURL, blurPair != nil { return }
-            if let cached = FluidArtworkBlurCache.shared.cachedPair(for: artworkURL) {
-                blurPair = cached
-                blurCacheKey = artworkURL
-                return
-            }
             if let prepared = await FluidArtworkBlurCache.shared.preparePair(for: artworkURL, source: img),
                !Task.isCancelled {
                 blurPair = prepared
                 blurCacheKey = artworkURL
             }
         }
-        #endif
     }
 
-    private func tallPortraitFullBleedArtwork(rhythm: MusicRhythmSnapshot) -> some View {
-        let m = CGFloat(effectiveMotionScale)
-        let beat = CGFloat(rhythm.beatPulse) * m
-        return GeometryReader { geo in
-            let size = geo.size
-            let dx = CGFloat(sin(rhythm.swayPhase * 0.22) + gyro.tiltX) * m * size.width * 0.012
-            let dy = CGFloat(cos(rhythm.swayPhase * 0.18) + gyro.tiltY) * m * size.height * 0.007
-            ZStack(alignment: .top) {
-                if let artworkImage {
-                    portraitLayer(artworkImage, size: size)
-                    if blurCacheKey == artworkURL, let pair = blurPair {
-                        portraitLayer(pair.light, size: size)
-                            .mask(LinearGradient(stops: [
-                                .init(color: .clear, location: 0.46),
-                                .init(color: .black, location: 0.74)
-                            ], startPoint: .top, endPoint: .bottom))
-                        portraitLayer(pair.heavy, size: size)
-                            .mask(LinearGradient(stops: [
-                                .init(color: .clear, location: 0.60),
-                                .init(color: .black, location: 0.89)
-                            ], startPoint: .top, endPoint: .bottom))
+    private func exposure(size: CGSize, slot: CGSize, rhythm: MusicRhythmSnapshot) -> some View {
+        let t = rhythm.swayPhase
+        let gain = effectiveMotionScale
+        let pulse = Double(rhythm.beatPulse) * gain
+        let dx = (sin(t * 0.39) + gyro.tiltX) * gain
+        let dy = (cos(t * 0.48) + gyro.tiltY) * gain
+        let shape = RoundedRectangle(cornerRadius: fullBleed ? 0 : min(size.width, size.height) * 0.045,
+                                     style: .continuous)
+        let tint = fluidColors.c1
+        let light = Color(red: tint.r, green: tint.g, blue: tint.b)
+        return ZStack {
+            if !fullBleed {
+                shape.fill(light.opacity(0.48))
+                    .frame(width: size.width, height: size.height)
+                    .shadow(color: light.opacity(0.68), radius: 32, y: 14)
+                    .scaleEffect(1 + pulse * 0.045)
+            }
+            film(size: size)
+                .modifier(EmulsionLight(rhythm: rhythm, gain: gain, x: dx, y: dy))
+                .overlay {
+                    if gain > 0 {
+                        OrbitHighlights(time: t, gain: gain, treble: Double(rhythm.high), tint: light)
                     }
                 }
-            }
-            .scaleEffect(1 + 0.052 * m + beat * 0.006)
-            .offset(x: dx + dragOffsetX * 0.35, y: dy)
-            .overlay {
-                let tint = fluidColors.c3
-                LinearGradient(stops: [
-                    .init(color: .black.opacity(0.28), location: 0),
-                    .init(color: .clear, location: 0.18),
-                    .init(color: .clear, location: 0.44),
-                    .init(color: Color(red: tint.r, green: tint.g, blue: tint.b).opacity(0.68), location: 1)
-                ], startPoint: .top, endPoint: .bottom)
-            }
-            .clipped()
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
-    }
-
-    private func portraitLayer(_ image: UIImage, size: CGSize) -> some View {
-        Image(uiImage: image)
-            .resizable()
-            .scaledToFill()
-            .frame(width: size.width, height: size.height, alignment: .top)
-            .clipped()
-    }
-
-    private func floatingArtwork(in slot: CGSize, rhythm: MusicRhythmSnapshot) -> some View {
-        let size = MusicCoverLayout.sleeve(in: slot, artwork: artworkImage?.size)
-        let side = max(size.width, size.height)
-        let shape = RoundedRectangle(cornerRadius: min(22, side * 0.065), style: .continuous)
-        let m = CGFloat(effectiveMotionScale)
-        let pulse = CGFloat(rhythm.beatPulse) * m
-        let lift = CGFloat(sin(rhythm.swayPhase * 0.28)) * m
-        let x = CGFloat(gyro.tiltX) * m
-        let y = CGFloat(gyro.tiltY) * m
-        let tint = fluidColors.c0
-        let glow = Color(red: tint.r, green: tint.g, blue: tint.b)
-        return ZStack {
-            RadialGradient(colors: [glow.opacity(0.72), glow.opacity(0.28), .clear],
-                           center: .center, startRadius: side * 0.23, endRadius: max(1, side * 0.71))
-                .frame(width: side * 1.44, height: side * 1.44)
-                .scaleEffect(1 + pulse * 0.045)
-                .offset(x: (lift - x) * side * 0.045, y: side * 0.05)
-
-            Group {
-                if let artworkImage {
-                    Image(uiImage: artworkImage).resizable().scaledToFit()
-                } else {
-                    emptyCoverPlaceholder
+                .clipShape(shape)
+                .overlay {
+                    if !fullBleed {
+                        shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.72), .clear, light, .white.opacity(0.4)],
+                                                          startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
+                    }
                 }
-            }
-            .frame(width: size.width, height: size.height)
-            .clipShape(shape)
-            .overlay {
-                shape.strokeBorder(
-                    LinearGradient(colors: [.white.opacity(0.46), .white.opacity(0.05), .white.opacity(0.22)],
-                                   startPoint: UnitPoint(x: 0.18 + x * 0.15, y: 0), endPoint: .bottomTrailing),
-                    lineWidth: 0.85
-                )
-            }
-            .shadow(color: .black.opacity(0.34), radius: side * 0.065, y: side * 0.045)
-            .rotation3DEffect(.degrees(Double(x * 2.4)), axis: (x: 0, y: 1, z: 0), perspective: 0.45)
-            .rotation3DEffect(.degrees(Double(-y * 2)), axis: (x: 1, y: 0, z: 0), perspective: 0.45)
-            .scaleEffect(1 + pulse * 0.006)
-            .offset(x: dragOffsetX + x * 3, y: lift * 2.4 - y * 3)
         }
+        .frame(width: size.width, height: size.height)
+        .scaleEffect(1 + (fullBleed ? 0.045 : 0.0) * gain + pulse * 0.018)
+        .rotation3DEffect(.degrees(fullBleed ? 0 : dx * 2.1), axis: (x: 0.3, y: 1, z: 0), perspective: 0.35)
+        .offset(x: dragOffsetX * (fullBleed ? 0.25 : 1) + dx * 3, y: dy * 3.5)
         .frame(width: slot.width, height: slot.height)
-        .allowsHitTesting(false)
+    }
+
+    private func film(size: CGSize) -> some View {
+        ZStack {
+            if let artworkImage {
+                plate(artworkImage, size)
+                if fullBleed, blurCacheKey == artworkURL, let pair = blurPair {
+                    plate(pair.light, size).mask(falloff(0.42, 0.68))
+                    plate(pair.heavy, size).mask(falloff(0.58, 0.86))
+                }
+            } else {
+                emptyCoverPlaceholder
+            }
+        }
+        .frame(width: size.width, height: size.height)
+    }
+
+    private func plate(_ image: UIImage, _ size: CGSize) -> some View {
+        Image(uiImage: image).resizable().scaledToFill()
+            .frame(width: size.width, height: size.height, alignment: .top).clipped()
+    }
+
+    private func falloff(_ start: CGFloat, _ end: CGFloat) -> LinearGradient {
+        LinearGradient(stops: [.init(color: .clear, location: start), .init(color: .black, location: end)],
+                       startPoint: .top, endPoint: .bottom)
     }
 
     private var emptyCoverPlaceholder: some View {

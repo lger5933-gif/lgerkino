@@ -288,7 +288,7 @@ public struct KinoGlassModifier: ViewModifier {
     public func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let isTranslucent = glassTheme == .translucent
-        let smokedOpacity = min(0.84, max(0.54, tintOpacity))
+        let smokedOpacity = min(0.74, max(0.42, tintOpacity * 0.82))
 
         content
             .background {
@@ -301,13 +301,13 @@ public struct KinoGlassModifier: ViewModifier {
 
                     // Single unified multi-stop vertical gradient per theme (cuts per-card compositing passes by ~60%).
                     if glassTheme == .daylight {
-                        let baseOpacity = highlighted ? 0.97 : (liveBlur ? 0.72 : 0.94)
+                        let baseOpacity = liveBlur ? 0.32 : (highlighted ? 0.84 : 0.68)
                         shape.fill(
                             LinearGradient(
                                 stops: [
                                     .init(color: (highlighted ? Color(hex: 0xF8F0E8) : Color(hex: 0xFBF9F4)).opacity(baseOpacity), location: 0.0),
                                     .init(color: (highlighted ? Color(hex: 0xF5EBE1) : Color(hex: 0xFBF9F4)).opacity(baseOpacity), location: 0.55),
-                                    .init(color: (highlighted ? Color(hex: 0xEFE3D7) : Color(hex: 0xF5F1E8)).opacity(baseOpacity), location: 1.0)
+                                    .init(color: (highlighted ? Color(hex: 0xEFE3D7) : Color(hex: 0xF5F1E8)).opacity(baseOpacity * 0.68), location: 1.0)
                                 ],
                                 startPoint: .top,
                                 endPoint: .bottom
@@ -329,7 +329,7 @@ public struct KinoGlassModifier: ViewModifier {
                             )
                         )
                     } else {
-                        let effectiveOpacity = liveBlur ? min(0.64, max(0.32, tintOpacity * 0.62)) : smokedOpacity
+                        let effectiveOpacity = liveBlur ? min(0.46, max(0.22, tintOpacity * 0.44)) : smokedOpacity
                         shape.fill(
                             LinearGradient(
                                 stops: highlighted
@@ -365,7 +365,7 @@ public struct KinoGlassModifier: ViewModifier {
                             )
                         )
                         : AnyShapeStyle(KinoTheme.Palette.glassRim(for: glassTheme).opacity(glassTheme == .daylight ? 0.90 : 0.72)),
-                    lineWidth: highlighted ? 0.75 : (glassTheme == .daylight ? 0.5 : (isTranslucent ? 0.55 : 0.45))
+                    lineWidth: highlighted ? 1 : 0.8
                 )
             }
             .clipShape(shape)
@@ -998,55 +998,15 @@ public struct KinoSectionHeader: View {
 
 public struct KinoBrandMark: View {
     public var size: CGFloat = 30
-    @State private var emberPulse = false
-
-    public init(size: CGFloat = 30) {
-        self.size = size
-    }
+    public init(size: CGFloat = 30) { self.size = size }
 
     public var body: some View {
-        ZStack {
-            Circle()
-                .fill(
-                    LinearGradient(
-                        colors: [Color(hex: 0x1A1E29), Color(hex: 0x0A0B0F)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-
-            Circle()
-                .strokeBorder(KinoTheme.Palette.glassRimGradient, lineWidth: max(0.75, size * 0.03))
-
-            Circle()
-                .inset(by: size * 0.17)
-                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.6)
-
-            HStack(spacing: 0) {
-                Capsule(style: .continuous)
-                    .fill(Color(hex: 0xB6834D))
-                    .frame(width: size * 0.20, height: size * 0.13)
-                Rectangle()
-                    .fill(Color(hex: 0xE6E7EC))
-                    .frame(width: size * 0.24, height: size * 0.13)
-                ZStack {
-                    // Pure opacity + scale halo (zero offscreen shadow-radius thrash)
-                    Circle()
-                        .fill(KinoTheme.Palette.amber.opacity(0.45))
-                        .frame(width: size * 0.28, height: size * 0.28)
-                        .scaleEffect(emberPulse ? 1.35 : 0.85)
-                        .opacity(emberPulse ? 0.65 : 0.20)
-                    Circle()
-                        .fill(KinoTheme.Palette.amberBright)
-                        .frame(width: size * 0.15, height: size * 0.15)
-                }
-            }
-            .rotationEffect(.degrees(-32))
-        }
-        .frame(width: size, height: size)
-        .onAppear {
-            emberPulse = false
-        }
+        Image("KinoMark")
+            .resizable()
+            .scaledToFit()
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: size * 0.225, style: .continuous))
+            .accessibilityHidden(true)
     }
 }
 

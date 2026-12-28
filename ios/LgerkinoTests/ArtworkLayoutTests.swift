@@ -5,6 +5,24 @@ import XCTest
 @testable import Lgerkino
 
 final class ArtworkLayoutTests: XCTestCase {
+    @MainActor
+    func testCinemaRestorationMetricsAndMark() throws {
+        let mark = try XCTUnwrap(UIImage(named: "KinoMark"))
+        XCTAssertEqual(mark.size.width, mark.size.height)
+        for width: CGFloat in [1194, 1366] {
+            let available = width - KinoLayoutMetrics.sidebarWidth(windowWidth: width, compact: false)
+            let layout = DiscoverLayoutProfile.resolve(width: available, height: 820, isRegular: true)
+            XCTAssertEqual(layout.maxContentWidth, available, accuracy: 1)
+            XCTAssertGreaterThan(layout.maxContentWidth, 800)
+        }
+    }
+
+    func testEmulsionShaderIsBundled() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("No Metal device") }
+        let library = try XCTUnwrap(device.makeDefaultLibrary())
+        XCTAssertTrue(library.functionNames.contains("kinoEmulsion"))
+    }
+
     func testPanelTravelAndInterruptedCompletion() {
         XCTAssertEqual(MusicPanelGesture.progress(-1, 600), 0)
         XCTAssertEqual(MusicPanelGesture.progress(300, 600), 0.5)

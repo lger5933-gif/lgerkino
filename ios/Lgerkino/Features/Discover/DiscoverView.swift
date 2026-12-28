@@ -9,6 +9,18 @@ import SwiftUI
 ///   as a micro-dot caption (`● 即将播出 · 6.8`) so poster logos are never occluded.
 /// - Film-counter / reel-arc pull-to-refresh feedback with rigid lock haptic on threshold crossing.
 struct DiscoverView: View {
+    var popToRootTrigger: Int = 0
+
+    var body: some View {
+        // Read the post-sidebar proposal on the first frame, including mode restoration.
+        GeometryReader { viewport in
+            DiscoverContent(popToRootTrigger: popToRootTrigger, viewportSize: viewport.size)
+                .frame(width: viewport.size.width, height: viewport.size.height)
+        }
+    }
+}
+
+private struct DiscoverContent: View {
     @Environment(\.kinoGlassTheme) private var rawGlassTheme
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var container: AppContainer
@@ -31,7 +43,7 @@ struct DiscoverView: View {
     }
 
     @State private var navPath: [Route] = []
-    @State private var viewportSize: CGSize = CGSize(width: 393, height: 852)
+    let viewportSize: CGSize
     @State private var selectedHeroIndex: Int = 0
     @State private var heroVisible = true
     @State private var heroAmbientPaint: KinoCoverPaint?
@@ -274,7 +286,6 @@ struct DiscoverView: View {
             }
             .toolbar(.hidden, for: .navigationBar)
             .kinoPageEntrance(offsetY: 8)
-            .readViewportSize($viewportSize)
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .detail(let item):
@@ -519,14 +530,7 @@ struct DiscoverView: View {
             }
         }
         .padding(3)
-        .background(
-            cardSurface.opacity(glassTheme == .daylight ? 0.90 : 0.72),
-            in: Capsule(style: .continuous)
-        )
-        .overlay {
-            Capsule(style: .continuous)
-                .strokeBorder(cardStroke, lineWidth: 0.6)
-        }
+        .kinoLiquidGlass(in: Capsule(style: .continuous))
         .frame(maxWidth: isRegularLayout ? 460 : .infinity)
         .padding(.horizontal, hPad)
         .padding(.bottom, profile.tier == .phoneLandscape ? 0 : 12)

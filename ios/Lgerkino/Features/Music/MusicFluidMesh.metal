@@ -134,3 +134,32 @@ fragment float4 fluid_mesh_fragment(KinoFluidVertexOut in [[stage_in]], constant
 
     return float4(clamp(meshColor, 0.0, 0.68), 1.0);
 }
+
+#include <SwiftUI/SwiftUI_Metal.h>
+
+// A travelling envelope bends the outer emulsion while the central subject stays sharp.
+// All distances are in points. The maximum displacement stays within the 8pt sample apron.
+[[ stitchable ]] half4 kinoEmulsion(float2 position, SwiftUI::Layer layer, float4 bounds,
+                                     float4 motion, float4 spectrum) {
+    float2 size = max(bounds.zw, float2(1.0));
+    float2 uv = (position - bounds.xy) / size;
+    float2 p = uv - 0.5;
+    float time = motion.x;
+    float gain = motion.y;
+    float2 origin = motion.zw * 0.07;
+    float r = length(p - origin);
+    float edge = smoothstep(0.13, 0.54, r);
+    float wave = sin(23.0*r - time*2.1 + 1.15*sin(6.0*p.y + time*0.55));
+    float fold = sin(p.x*7.0 + time*0.72 + 1.6*cos(p.y*4.0 - time*0.53));
+    float2 drift = float2(wave, fold) * edge * gain * (0.95 + 2.7*spectrum.x);
+    float2 samplePos = clamp(position + drift, bounds.xy + 0.5, bounds.xy + size - 0.5);
+    half4 pixel = layer.sample(samplePos);
+    float ribbon = p.y + 0.29*fold + 0.13*wave + 0.27*cos(time*0.44);
+    float veil = exp(-ribbon*ribbon*88.0) * (0.24 + edge*0.76);
+    float crest = pow(saturate(0.5 + 0.5*wave), 12.0) * edge;
+    float3 tint = mix(float3(0.48,0.84,1.0), float3(1.0,0.74,0.44), 0.5 + 0.5*fold);
+    float light = veil*(0.12 + spectrum.y*0.24) + crest*(0.05 + spectrum.w*0.21);
+    float3 rgb = float3(pixel.rgb);
+    rgb += (float(pixel.a) - rgb) * tint * light * gain;
+    return half4(half3(rgb), pixel.a);
+}

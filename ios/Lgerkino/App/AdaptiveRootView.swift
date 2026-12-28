@@ -157,12 +157,12 @@ struct AdaptiveRootView: View {
                     let isActive = container.selectedTab == tab
                     tabRootView(for: tab, popCounter: popToRootCounters[tab, default: 0])
                         .environment(\.kinoIsTabActive, isActive)
-                        .environment(\.kinoOverrideViewportWidth, isActive ? contentWidth : nil)
+                        .environment(\.kinoOverrideViewportWidth, contentWidth)
                         .opacity(isActive ? 1 : 0)
                         .allowsHitTesting(isActive)
                         .accessibilityHidden(!isActive)
                         .zIndex(isActive ? 1 : 0)
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isActive)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.115), value: isActive)
                 }
             }
         }
@@ -209,7 +209,7 @@ struct AdaptiveRootView: View {
             ? 58 + dockBottomPadding + 16 + (hasAccessory ? 52 : 0)
             : 0
         return ZStack(alignment: .bottom) {
-            persistentTabStage()
+            persistentTabStage(contentWidth: windowWidth)
                 .environment(\.kinoBottomChromeInset, chromeInset)
                 .zIndex(0)
 
@@ -446,11 +446,11 @@ struct AdaptiveRootView: View {
         }
         .background {
             ZStack {
-                Rectangle().fill(.ultraThinMaterial)
+                Color.clear.kinoLiquidGlass(in: Rectangle())
                 Rectangle().fill(
                     glassTheme == .daylight
-                        ? Color(hex: 0xF5F1E8).opacity(0.76)
-                        : (isTranslucent ? Color.white.opacity(0.06) : Color(hex: 0x0F0E0D).opacity(0.66))
+                        ? Color(hex: 0xF5F1E8).opacity(0.26)
+                        : (isTranslucent ? Color.white.opacity(0.06) : Color(hex: 0x0F0E0D).opacity(0.32))
                 )
                 LinearGradient(
                     colors: [
@@ -1034,10 +1034,8 @@ private struct LiquidGlassDockChromeModifier: ViewModifier {
                 .glassEffect(baseGlass, in: capsule)
                 .overlay {
                     capsule.strokeBorder(
-                        glassTheme == .daylight
-                            ? Color(hex: 0x1F1C19).opacity(0.08)
-                            : Color(hex: 0xF4F0E8).opacity(0.14),
-                        lineWidth: 0.5
+                        KinoTheme.Palette.glassRim(for: glassTheme),
+                        lineWidth: isScrubbing ? 1.2 : 0.85
                     )
                 }
         } else {
