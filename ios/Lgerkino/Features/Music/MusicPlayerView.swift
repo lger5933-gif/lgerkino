@@ -81,7 +81,7 @@ struct MusicPlayerView: View {
                         colors: fluidMeshColors,
                         motionEnabled: artworkMotion && !showingLyrics,
                         isPlaying: motionActive,
-                        isSceneActive: scenePhase == .active,
+                        isSceneActive: scenePhase == .active && artworkMotion && !showingLyrics,
                         gyro: gyroObserver
                     )
                     .transition(.opacity)
@@ -1975,6 +1975,7 @@ struct MusicLyricView: View {
                 .onAppear {
                     if let idx = activeIdx, coordinator.lyrics.lines.indices.contains(idx) {
                         DispatchQueue.main.async {
+                            guard !isUserScrolling else { return }
                             proxy.scrollTo(idx, anchor: .center)
                         }
                     }
@@ -1984,6 +1985,7 @@ struct MusicLyricView: View {
                           let idx = coordinator.lyrics.activeLineIndex(at: effectiveTime),
                           coordinator.lyrics.lines.indices.contains(idx) else { return }
                     DispatchQueue.main.async {
+                        guard !isUserScrolling else { return }
                         withAnimation(reduceMotion ? nil : Self.lyricSpring) {
                             proxy.scrollTo(idx, anchor: .center)
                         }

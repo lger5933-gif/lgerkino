@@ -19,6 +19,7 @@ struct MusicModeRootView: View {
         case discover
     }
 
+    @State private var panelCovered = false
     @State private var activeSpace: ActiveSpace = .player
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private enum DrawerDestination { case settings, share }
@@ -60,7 +61,7 @@ struct MusicModeRootView: View {
                 }
             )
             .modifier(KinoArtworkMotionPolicy(
-                visible: activeSpace == .player && !showingDrawer && !showingSettings && !showingShareCard
+                visible: !panelCovered && !showingDrawer && !showingSettings && !showingShareCard
             ))
             .overlay(alignment: .trailing) {
                 Color.clear
@@ -93,6 +94,7 @@ struct MusicModeRootView: View {
                         }
                     }
                 )
+                .environment(\.colorScheme, palette.preferredColorScheme)
                 .padding(.bottom, dockClearance)
                 .transition(reduceMotion ? .opacity : .move(edge: .bottom))
                 .zIndex(2)
@@ -109,15 +111,24 @@ struct MusicModeRootView: View {
                         }
                     }
                 )
+                .environment(\.colorScheme, palette.preferredColorScheme)
                 .padding(.bottom, dockClearance)
                 .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                 .zIndex(3)
             }
         }
+        .background {
+            CoverageObserver(progress: activeSpace == .player ? 0 : 1) {
+                if activeSpace != .player { panelCovered = true }
+            }
+        }
+        .onChange(of: activeSpace) { space in
+            if space == .player || reduceMotion { panelCovered = space != .player }
+        }
         .modifier(
             StandaloneColorSchemeModifier(
                 isStandalone: !isEmbeddedInTabShell,
-                scheme: (activeSpace == .player && store.config.isFullScreenDynamicCoverEnabled)
+                scheme: store.config.isFullScreenDynamicCoverEnabled
                     ? .dark
                     : palette.preferredColorScheme
             )
@@ -175,6 +186,23 @@ struct MusicModeRootView: View {
 }
 
 /// Only overrides parent color scheme when launched in standalone Music mode so embedded tab mode respects the app theme.
+private struct CoverageObserver: View, Animatable {
+    var progress: CGFloat
+    let covered: () -> Void
+
+    var animatableData: CGFloat {
+        get { progress }
+        set {
+            progress = newValue
+            if newValue == 1 {
+                DispatchQueue.main.async(execute: covered)
+            }
+        }
+    }
+
+    var body: some View { Color.clear.allowsHitTesting(false) }
+}
+
 private struct StandaloneColorSchemeModifier: ViewModifier {
     let isStandalone: Bool
     let scheme: ColorScheme

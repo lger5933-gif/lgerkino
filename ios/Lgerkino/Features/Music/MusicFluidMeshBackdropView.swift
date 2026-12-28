@@ -151,11 +151,11 @@ struct MusicFluidMeshBackdropView: View {
         #if canImport(Metal) && canImport(MetalKit) && canImport(UIKit)
         // AVPlayer can alternate waiting/playing several times during one skip.
         // Change the renderer cadence, never the backing view, on these edges.
-        if motionEnabled && Self.hasMetal {
+        if Self.hasMetal {
             MetalFluidMeshRepresentable(
                 colors: colors,
                 isPlaying: isPlaying,
-                isSceneActive: isSceneActive,
+                isSceneActive: isSceneActive && motionEnabled,
                 tiltX: Float(gyro.tiltX),
                 tiltY: Float(gyro.tiltY)
             )
