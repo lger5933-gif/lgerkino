@@ -742,7 +742,7 @@ public struct KinoGlassButton: View {
                     .font(.subheadline.weight(.semibold))
                     .multilineTextAlignment(.center)
             }
-            .foregroundStyle(KinoTheme.Palette.textPrimary)
+            .foregroundStyle(KinoGlassRole.card.foreground(glassTheme))
             .padding(.horizontal, 16)
             .padding(.vertical, 7)
             .frame(minHeight: 44)

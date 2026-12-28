@@ -562,8 +562,8 @@ private struct FloatingGlassDock: View {
 
         KinoGlassGroup(spacing: 8) {
             HStack(spacing: isWideIsland ? 6 : 2) {
-                ForEach(Array(tabs.enumerated()), id: \.offset) { idx, tab in
-                    let isOn = idx == highlighted
+                ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
+                    let isOn = KinoLayoutMetrics.highlightedTab(tabs, selected: selectedTab, preview: scrubIndex) == tab
                     Button {
                         onSelect(tab)
                     } label: {
@@ -595,7 +595,7 @@ private struct FloatingGlassDock: View {
                         }
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                     .accessibilityAddTraits(idx == selectedIndex ? .isSelected : [])
                 }
             }

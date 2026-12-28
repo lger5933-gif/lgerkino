@@ -7,6 +7,13 @@ import XCTest
 @testable import Lgerkino
 
 final class Phase10LiquidGlassAndPainterTests: XCTestCase {
+    func testTransparencyPreferencePrecedesNativeGlass() {
+        XCTAssertEqual(KinoGlassRole.materialPath(solid: true, native: true), .solid)
+        XCTAssertEqual(KinoGlassRole.materialPath(solid: true, native: false), .solid)
+        XCTAssertEqual(KinoGlassRole.materialPath(solid: false, native: true), .native)
+        XCTAssertEqual(KinoGlassRole.materialPath(solid: false, native: false), .legacy)
+    }
+
 
     // MARK: - KinoCoverPainter Color Binning & Luminance Threshold
 

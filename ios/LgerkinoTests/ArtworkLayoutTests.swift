@@ -5,6 +5,15 @@ import XCTest
 @testable import Lgerkino
 
 final class ArtworkLayoutTests: XCTestCase {
+    func testPanelTravelAndInterruptedCompletion() {
+        XCTAssertEqual(MusicPanelGesture.progress(-1, 600), 0)
+        XCTAssertEqual(MusicPanelGesture.progress(300, 600), 0.5)
+        XCTAssertEqual(MusicPanelGesture.progress(800, 600), 1)
+        XCTAssertFalse(MusicPanelGesture.acceptsEndpoint(1, target: 0))
+        XCTAssertFalse(MusicPanelGesture.acceptsEndpoint(0, target: 0.3))
+        XCTAssertTrue(MusicPanelGesture.acceptsEndpoint(1, target: 1))
+    }
+
     @MainActor
     func testLyricSlotKeepsHeightThroughTrackChanges() {
         let clock = MusicPlaybackClock()
@@ -35,9 +44,9 @@ final class ArtworkLayoutTests: XCTestCase {
         XCTAssertNotNil(library.makeFunction(name: "fluid_mesh_vertex"))
         XCTAssertNotNil(library.makeFunction(name: "fluid_mesh_fragment"))
         let gyro = FluidCoverGyroObserver()
-        func backdrop(_ playing: Bool) -> MusicFluidMeshBackdropView {
+        func backdrop(_ playing: Bool, active: Bool = true) -> MusicFluidMeshBackdropView {
             MusicFluidMeshBackdropView(colors: .obsidianCinemaFallback,
-                                       motionEnabled: true, isPlaying: playing, gyro: gyro)
+                                       motionEnabled: true, isPlaying: playing, isSceneActive: active, gyro: gyro)
         }
         func metalView(_ view: UIView) -> MTKView? {
             if let metal = view as? MTKView { return metal }
@@ -61,6 +70,14 @@ final class ArtworkLayoutTests: XCTestCase {
             try await Task.sleep(nanoseconds: 40_000_000)
         }
         let original = try XCTUnwrap(metalView(host.view))
+        host.rootView = backdrop(true, active: false)
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertTrue(metalView(host.view) === original)
+        XCTAssertTrue(original.isPaused)
+        host.rootView = backdrop(true)
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertTrue(metalView(host.view) === original)
+        XCTAssertFalse(original.isPaused)
         for playing in [false, true, false, true] {
             host.rootView = backdrop(playing)
             try await Task.sleep(nanoseconds: 120_000_000)
@@ -249,7 +266,7 @@ final class ArtworkLayoutTests: XCTestCase {
             let coordinator = MusicPlayerCoordinator(keychain: KeychainStore(service: "layout-\(UUID().uuidString)"),
                                                      store: store, checkpointStore: checkpoints)
             return MusicPlayerView(coordinator: coordinator, palette: MusicCanvasPalette(isDark: true),
-                                   onOpenDrawer: {}, onOpenPlaylist: {}, onOpenDiscover: {})
+                                   onOpenDrawer: {}, onOpenPlaylist: {}, onPlaylistDrag: { _, _ in }, onOpenDiscover: {})
         }
         let player = makePlayer(for: url, id: "fixture")
         try await capture(player, width: 320, height: 548, name: "compact")

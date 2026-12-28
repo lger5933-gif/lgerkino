@@ -300,6 +300,13 @@ public extension View {
 enum KinoGlassRole {
     case navigation, card, panel, accent
 
+    enum MaterialPath { case solid, native, legacy }
+
+    static func materialPath(solid: Bool, native: Bool) -> MaterialPath {
+        if solid { return .solid }
+        return native ? .native : .legacy
+    }
+
     func base(_ theme: KinoGlassTheme) -> Color {
         if self == .accent { return KinoTheme.Palette.amber }
         let light = theme.isLightGlass
@@ -753,6 +760,11 @@ public extension View {
 
 /// Pure width-aware layout calculator supporting iPhone, iPad Slide Over, iPad 1/2 Split View, and full-screen iPadOS.
 public enum KinoLayoutMetrics {
+    static func highlightedTab(_ tabs: [AppTab], selected: AppTab, preview: Int?) -> AppTab? {
+        if let preview, tabs.indices.contains(preview) { return tabs[preview] }
+        return tabs.contains(selected) ? selected : nil
+    }
+
     static func dockIndex(x: CGFloat, width: CGFloat, count: Int) -> Int? {
         guard count > 0, width > 12, width.isFinite, x.isFinite else { return nil }
         let fraction = min(1, max(0, (x - 6) / (width - 12)))

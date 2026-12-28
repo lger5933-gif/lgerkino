@@ -151,11 +151,11 @@ struct MusicFluidMeshBackdropView: View {
         #if canImport(Metal) && canImport(MetalKit) && canImport(UIKit)
         // AVPlayer can alternate waiting/playing several times during one skip.
         // Change the renderer cadence, never the backing view, on these edges.
-        if Self.hasMetal {
+        if motionEnabled && Self.hasMetal {
             MetalFluidMeshRepresentable(
                 colors: colors,
                 isPlaying: isPlaying,
-                isSceneActive: isSceneActive && motionEnabled,
+                isSceneActive: isSceneActive,
                 tiltX: Float(gyro.tiltX),
                 tiltY: Float(gyro.tiltY)
             )
@@ -174,7 +174,7 @@ struct MusicFluidMeshBackdropView: View {
     #endif
 
     private var fallbackGradient: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !(isPlaying && isSceneActive))) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !(motionEnabled && isPlaying && isSceneActive))) { timeline in
             let t = isPlaying ? timeline.date.timeIntervalSinceReferenceDate : 0
             let snap = isPlaying ? MusicRhythmEngine.shared.sample(isPlaying: true) : .idle
             let beat = Double(snap.beatPulse)
@@ -856,7 +856,7 @@ struct LuminousVibrancyProgressBar: View {
                         .onChanged { val in
                             let ratio = min(max(Double(val.location.x / width), 0), 1)
                             if !isDragging { dragGeneration = clock.playbackGeneration }
-                            guard dragGeneration == clock.playbackGeneration else { return }
+                            guard MusicPlaybackClock.acceptsPreview(dragGeneration, current: clock.playbackGeneration) else { return }
                             if !isDragging {
                                 isDragging = true
                                 lastDetentBucket = Int((ratio * 20).rounded())
@@ -873,7 +873,7 @@ struct LuminousVibrancyProgressBar: View {
                             }
                         }
                         .onEnded { val in
-                            guard isDragging, dragGeneration == clock.playbackGeneration else {
+                            guard isDragging, MusicPlaybackClock.acceptsPreview(dragGeneration, current: clock.playbackGeneration) else {
                                 isDragging = false
                                 return
                             }

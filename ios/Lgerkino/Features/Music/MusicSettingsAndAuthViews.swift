@@ -9,6 +9,8 @@ import UIKit
 // MARK: - Music Settings Sheet
 
 struct MusicSettingsSheet: View {
+    @Environment(\.accessibilityReduceTransparency) private var useSolidPanel
+    @Environment(\.kinoGlassTheme) private var panelTheme
     @EnvironmentObject private var container: AppContainer
     @ObservedObject var coordinator: MusicPlayerCoordinator
     @ObservedObject private var store: MusicStore
@@ -172,7 +174,14 @@ struct MusicSettingsSheet: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(palette.canvas.ignoresSafeArea())
+            .background {
+                if useSolidPanel {
+                    KinoGlassRole.panel.base(panelTheme.resolved(for: palette.preferredColorScheme)).ignoresSafeArea()
+                } else {
+                    palette.canvas.ignoresSafeArea()
+                }
+            }
+            .environment(\.colorScheme, palette.preferredColorScheme)
             .navigationTitle("音乐设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

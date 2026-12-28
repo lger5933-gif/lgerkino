@@ -35,12 +35,19 @@ private struct KinoLiquidSurface<S: InsettableShape>: ViewModifier {
     let clear: Bool
     let shape: S
 
+    private var supportsNativeGlass: Bool {
+        if #available(iOS 26.0, *) { return true }
+        return false
+    }
+
     func body(content: Content) -> some View {
         let role: KinoGlassRole = interactive ? .card : .navigation
         let resolved = theme.resolved(for: scheme)
-        if solid {
-            content.background(role.base(resolved), in: shape)
-                .overlay(shape.fill(tint?.opacity(0.16) ?? Color.clear).allowsHitTesting(false))
+        if KinoGlassRole.materialPath(solid: solid, native: supportsNativeGlass) == .solid {
+            content.background {
+                shape.fill(role.base(resolved))
+                if let tint { shape.fill(tint.opacity(0.16)) }
+            }
         } else if #available(iOS 26.0, *) {
             content.glassEffect(
                 KinoGlassBuilder.makeGlass(tint: tint, interactive: interactive, clear: clear),

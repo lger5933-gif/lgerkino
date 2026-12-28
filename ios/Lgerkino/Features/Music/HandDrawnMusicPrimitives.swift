@@ -1716,7 +1716,7 @@ struct VernierProgressBarView: View {
                             let ratio = min(max(value.location.x / width, 0), 1)
                             let barIdx = min(Self.barCount - 1, max(0, Int((ratio * Double(Self.barCount)).rounded(.down))))
                             if !isDragging { dragGeneration = clock.playbackGeneration }
-                            guard dragGeneration == clock.playbackGeneration else { return }
+                            guard MusicPlaybackClock.acceptsPreview(dragGeneration, current: clock.playbackGeneration) else { return }
                             if !isDragging {
                                 KinoHaptics.shared.selection()
                                 lastHapticBarIndex = barIdx
@@ -1731,7 +1731,7 @@ struct VernierProgressBarView: View {
                             clock.scrubbingTime = clock.duration > 0 ? clock.duration * dragProgress : nil
                         }
                         .onEnded { value in
-                            guard isDragging, dragGeneration == clock.playbackGeneration else {
+                            guard isDragging, MusicPlaybackClock.acceptsPreview(dragGeneration, current: clock.playbackGeneration) else {
                                 isDragging = false
                                 return
                             }

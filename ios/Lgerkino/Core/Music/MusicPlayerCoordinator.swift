@@ -11,6 +11,10 @@ import UIKit
 @MainActor
 public final class MusicPlaybackClock: ObservableObject {
     @Published fileprivate(set) var playbackGeneration: UInt64 = 0
+
+    nonisolated static func acceptsPreview(_ captured: UInt64?, current: UInt64) -> Bool {
+        captured == current
+    }
     @Published public var currentTime: TimeInterval = 0
     @Published public var duration: TimeInterval = 0
     /// Non-nil while the user is actively dragging the progress scrubber so lyrics preview in real time.

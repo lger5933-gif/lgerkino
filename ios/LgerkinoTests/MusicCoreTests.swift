@@ -5,6 +5,23 @@ import UIKit
 @testable import Lgerkino
 
 final class MusicCoreTests: XCTestCase {
+    func testCoverIntentAndReverseRelease() {
+        XCTAssertNil(MusicPanelGesture.axis(40, -40))
+        XCTAssertEqual(MusicPanelGesture.axis(-90, 15), .horizontal)
+        XCTAssertEqual(MusicPanelGesture.axis(17, -90), .vertical)
+        XCTAssertFalse(MusicPanelGesture.commits(0, 0, 600))
+        XCTAssertFalse(MusicPanelGesture.commits(199, 200, 600))
+        XCTAssertTrue(MusicPanelGesture.commits(200, 200, 600))
+        XCTAssertTrue(MusicPanelGesture.commits(60, 410, 600))
+        XCTAssertFalse(MusicPanelGesture.commits(310, 195, 600))
+    }
+
+    func testScrubMustBelongToCurrentPlayback() {
+        XCTAssertFalse(MusicPlaybackClock.acceptsPreview(nil, current: 0))
+        XCTAssertFalse(MusicPlaybackClock.acceptsPreview(32, current: 33))
+        XCTAssertTrue(MusicPlaybackClock.acceptsPreview(33, current: 33))
+    }
+
     func testMergedSearchPrefersPlainNeteaseRecording() {
         let live = MusicTrack(sourceKind: .netease, sourceID: "1", title: "太聪明 (Live)", artists: ["陈绮贞"])
         let studio = MusicTrack(sourceKind: .netease, sourceID: "2", title: "太聪明", artists: ["陈绮贞"])

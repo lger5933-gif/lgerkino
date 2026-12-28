@@ -19,12 +19,21 @@ struct MusicModeRootView: View {
         case discover
     }
 
+    @Environment(\.scenePhase) private var scenePhase
     @State private var progress: CGFloat = 0
     @State private var travel: CGFloat = 800
     @State private var panelMounted = false
 
+    @State private var pendingOpen = false
+
     private func settlePlaylist(_ open: Bool) {
-        if open { panelMounted = true }
+        // Mount at the hidden endpoint before a button-triggered animation.
+        if open && !panelMounted {
+            pendingOpen = true
+            panelMounted = true
+            return
+        }
+        pendingOpen = false
         if !open { panelCovered = false }
         let target: CGFloat = open ? 1 : 0
         if progress == target {
@@ -89,6 +98,7 @@ struct MusicModeRootView: View {
             .overlay(alignment: .trailing) {
                 Color.clear
                     .frame(width: 34)
+                    .allowsHitTesting(progress == 0 && !panelMounted)
                     .contentShape(Rectangle())
                     .gesture(
                         DragGesture(minimumDistance: 16)
@@ -116,11 +126,16 @@ struct MusicModeRootView: View {
                 .environment(\.colorScheme, palette.preferredColorScheme)
                 .padding(.bottom, dockClearance)
                 .background(palette.canvas.ignoresSafeArea())
+                .modifier(KinoArtworkMotionPolicy(visible: panelCovered && activeSpace == .playlist))
                 .offset(y: reduceMotion ? 0 : (1 - progress) * travel)
                 .opacity(reduceMotion ? Double(progress) : 1)
                 .allowsHitTesting(activeSpace == .playlist && panelCovered)
                 .accessibilityHidden(activeSpace != .playlist || !panelCovered)
                 .transition(.identity)
+                .onAppear {
+                    guard pendingOpen && activeSpace == .player else { return }
+                    settlePlaylist(true)
+                }
                 .zIndex(2)
             }
 
@@ -148,12 +163,35 @@ struct MusicModeRootView: View {
                     .onChange(of: height) { travel = max(1, $0) }
             }
             CoverageObserver(progress: activeSpace == .discover ? 1 : progress) { endpoint in
-                if endpoint == 1 && (activeSpace == .discover || (activeSpace == .playlist && progress == 1)) { panelCovered = true }
-                if endpoint == 0 && progress == 0 { panelMounted = false }
+                let target: CGFloat = activeSpace == .discover ? 1 : progress
+                guard MusicPanelGesture.acceptsEndpoint(endpoint, target: target) else { return }
+                if endpoint == 1 && activeSpace != .player { panelCovered = true }
+                if endpoint == 0 && !pendingOpen { panelMounted = false }
             }
         }
+        .onChange(of: reduceMotion) { _ in
+            if activeSpace == .player && panelMounted { settlePlaylist(false) }
+        }
         .onChange(of: activeSpace) { space in
-            if space == .player || reduceMotion { panelCovered = space != .player }
+            if space == .player { panelCovered = false }
+            if space == .discover && reduceMotion { panelCovered = true }
+        }
+        // A disabled animation transaction can skip interpolated endpoint callbacks.
+        .task(id: activeSpace) {
+            let target = activeSpace
+            do {
+                try await Task.sleep(nanoseconds: 450_000_000)
+            } catch { return }
+            guard !Task.isCancelled, target == activeSpace else { return }
+            if target != .player { panelCovered = true }
+            if target == .player && progress == 0 && !pendingOpen { panelMounted = false }
+        }
+        .onChange(of: scenePhase) { phase in
+            guard phase != .active else { return }
+            pendingOpen = false
+            panelMounted = activeSpace == .playlist
+            progress = panelMounted ? 1 : 0
+            panelCovered = activeSpace != .player
         }
         .modifier(
             StandaloneColorSchemeModifier(
@@ -201,7 +239,7 @@ struct MusicModeRootView: View {
                 coordinator: coordinator,
                 palette: palette,
                 onPlayLocalOrCloudTrack: {
-                    activeSpace = .player
+                    settlePlaylist(false)
                 }
             )
             .environmentObject(container)
@@ -215,7 +253,6 @@ struct MusicModeRootView: View {
     }
 }
 
-/// Only overrides parent color scheme when launched in standalone Music mode so embedded tab mode respects the app theme.
 private struct CoverageObserver: View, Animatable {
     var progress: CGFloat
     let covered: (CGFloat) -> Void
@@ -248,7 +285,11 @@ private struct StandaloneColorSchemeModifier: ViewModifier {
 }
 
 enum MusicPanelGesture {
-    enum Axis { case horizontal, vertical }
+    enum Axis: Equatable { case horizontal, vertical }
+
+    static func acceptsEndpoint(_ endpoint: CGFloat, target: CGFloat) -> Bool {
+        (target == 0 || target == 1) && endpoint == target
+    }
 
     static func axis(_ x: CGFloat, _ y: CGFloat) -> Axis? {
         if abs(x) > abs(y) * 1.1 { return .horizontal }

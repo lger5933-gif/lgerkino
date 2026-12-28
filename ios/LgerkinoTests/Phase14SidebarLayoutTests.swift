@@ -2,6 +2,14 @@ import XCTest
 @testable import Lgerkino
 
 final class Phase14SidebarLayoutTests: XCTestCase {
+    func testPreviewAndStableSelectionAfterReorder() {
+        let tabs: [AppTab] = [.library, .search, .cinema]
+        XCTAssertEqual(KinoLayoutMetrics.highlightedTab(tabs, selected: .cinema, preview: 1), .search)
+        XCTAssertEqual(KinoLayoutMetrics.highlightedTab(tabs, selected: .cinema, preview: 5), .cinema)
+        XCTAssertEqual(KinoLayoutMetrics.highlightedTab(tabs.reversed().map { $0 }, selected: .cinema, preview: nil), .cinema)
+        XCTAssertNil(KinoLayoutMetrics.highlightedTab([], selected: .cinema, preview: nil))
+    }
+
     func testSidebarUsesDiscreteFinalWidths() {
         XCTAssertEqual(KinoLayoutMetrics.sidebarWidth(windowWidth: 1024, compact: false), 196)
         XCTAssertEqual(KinoLayoutMetrics.sidebarWidth(windowWidth: 1194, compact: false), 214)

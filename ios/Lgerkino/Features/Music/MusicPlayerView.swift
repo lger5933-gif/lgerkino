@@ -17,6 +17,7 @@ struct MusicPlayerView: View {
     let onOpenPlaylist: () -> Void
     let onPlaylistDrag: (CGFloat, CGFloat?) -> Void
     @GestureState private var trackingCover = false
+    @State private var beganUpward = false
     @State private var coverAxis: MusicPanelGesture.Axis?
     let onOpenDiscover: () -> Void
 
@@ -26,6 +27,7 @@ struct MusicPlayerView: View {
     @State private var showingLyrics: Bool = false
     @State private var ambientWashTint: MusicAmbientWashTint = .warmParchmentFallback
     @State private var fluidMeshColors: FluidMeshColorQuad = .obsidianCinemaFallback
+    @Environment(\.kinoArtworkCapability) private var artworkCapability
     @Environment(\.kinoArtworkMotion) private var artworkMotion
     // Only the two drawing surfaces subscribe to device motion.
     @State private var gyroObserver = FluidCoverGyroObserver()
@@ -84,7 +86,7 @@ struct MusicPlayerView: View {
                 if isFullScreenDynamicMode {
                     MusicFluidMeshBackdropView(
                         colors: fluidMeshColors,
-                        motionEnabled: artworkMotion && !showingLyrics,
+                        motionEnabled: artworkCapability,
                         isPlaying: motionActive,
                         isSceneActive: scenePhase == .active && artworkMotion && !showingLyrics,
                         gyro: gyroObserver
@@ -830,8 +832,11 @@ struct MusicPlayerView: View {
             .updating($trackingCover) { _, active, _ in active = true }
             .onChanged { value in
                 let delta = value.translation
-                if coverAxis == nil { coverAxis = MusicPanelGesture.axis(delta.width, delta.height) }
-                if coverAxis == .vertical {
+                if coverAxis == nil {
+                    coverAxis = MusicPanelGesture.axis(delta.width, delta.height)
+                    beganUpward = delta.height < 0
+                }
+                if coverAxis == .vertical && beganUpward {
                     onPlaylistDrag(max(0, -delta.height), nil)
                 }
             }
@@ -847,13 +852,16 @@ struct MusicPlayerView: View {
                 let predictedX = value.predictedEndTranslation.width
                 defer { coverAxis = nil }
                 if coverAxis == .horizontal {
-                    guard abs(dx) > 54 || (dx * predictedX > 0 && abs(predictedX) > 150) else { return }
+                    guard abs(dx) > abs(dy), abs(dx) > 54 || (dx * predictedX > 0 && abs(predictedX) > 150) else { return }
                     KinoHaptics.shared.selection()
                     if dx < 0 { coordinator.nextTrack(userInitiated: true) }
                     else { coordinator.previousTrack() }
                 } else if coverAxis == .vertical {
-                    onPlaylistDrag(-dy, -value.predictedEndTranslation.height)
-                    if dy > 42 { onOpenDrawer() }
+                    if beganUpward {
+                        onPlaylistDrag(-dy, -value.predictedEndTranslation.height)
+                    } else if dy > 42 {
+                        onOpenDrawer()
+                    }
                 }
             }
 
@@ -873,8 +881,8 @@ struct MusicPlayerView: View {
         .gesture(coverSwipeGesture)
         .onChange(of: trackingCover) { tracking in
             if !tracking && coverAxis != nil {
+                if coverAxis == .vertical && beganUpward { onPlaylistDrag(0, 0) }
                 coverAxis = nil
-                onPlaylistDrag(0, 0)
             }
         }
         .accessibilityElement(children: .ignore)
@@ -1671,6 +1679,7 @@ struct MusicLyricView: View {
 
     @State private var showTranslation: Bool = true
     @State private var showingSyncSheet: Bool = false
+    @GestureState private var trackingLyrics = false
     @State private var isUserScrolling: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -1972,24 +1981,27 @@ struct MusicLyricView: View {
                 )
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 6)
-                        .onChanged { val in
-                            if abs(val.translation.height) > abs(val.translation.width) {
-                                isUserScrolling = true
-                                resumeAutoScrollTask?.cancel()
-                            }
-                        }
-                        .onEnded { _ in
-                            resumeAutoScrollTask?.cancel()
-                            resumeAutoScrollTask = Task {
-                                try? await Task.sleep(nanoseconds: 3_000_000_000)
-                                if !Task.isCancelled {
-                                    await MainActor.run {
-                                        isUserScrolling = false
-                                    }
-                                }
-                            }
+                        .updating($trackingLyrics) { value, tracking, _ in
+                            if abs(value.translation.height) > abs(value.translation.width) { tracking = true }
                         }
                 )
+                .onChange(of: trackingLyrics) { tracking in
+                    resumeAutoScrollTask?.cancel()
+                    if tracking {
+                        isUserScrolling = true
+                    } else {
+                        resumeAutoScrollTask = Task { @MainActor in
+                            do { try await Task.sleep(nanoseconds: 3_000_000_000) }
+                            catch { return }
+                            guard !Task.isCancelled, !trackingLyrics else { return }
+                            isUserScrolling = false
+                        }
+                    }
+                }
+                .onChange(of: clock.playbackGeneration) { _ in
+                    resumeAutoScrollTask?.cancel()
+                    isUserScrolling = trackingLyrics
+                }
                 .onAppear {
                     if let idx = activeIdx, coordinator.lyrics.lines.indices.contains(idx) {
                         DispatchQueue.main.async {

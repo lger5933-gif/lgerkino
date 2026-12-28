@@ -391,11 +391,20 @@ public struct KinoMarqueeText: View {
 }
 
 /// Apply once per artwork surface. Battery and thermal changes can arrive mid-playback.
+private struct KinoArtworkCapabilityKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 private struct KinoArtworkMotionKey: EnvironmentKey {
     static let defaultValue = false
 }
 
 extension EnvironmentValues {
+    var kinoArtworkCapability: Bool {
+        get { self[KinoArtworkCapabilityKey.self] }
+        set { self[KinoArtworkCapabilityKey.self] = newValue }
+    }
+
     var kinoArtworkMotion: Bool {
         get { self[KinoArtworkMotionKey.self] }
         set { self[KinoArtworkMotionKey.self] = newValue }
@@ -416,8 +425,10 @@ struct KinoArtworkMotionPolicy: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        let enabled = visible && tabActive && scene == .active && !reduceMotion && !voiceOver && !constrained
+        let eligible = !reduceMotion && !voiceOver && !constrained
+        let enabled = visible && tabActive && scene == .active && eligible
         content
+            .environment(\.kinoArtworkCapability, eligible)
             .environment(\.kinoArtworkMotion, enabled)
             .onAppear { constrained = Self.isConstrained }
             .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
