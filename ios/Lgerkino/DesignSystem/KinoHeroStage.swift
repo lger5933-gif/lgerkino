@@ -373,12 +373,13 @@ extension View {
     @ViewBuilder
     func kinoTrackScrollOffset(
         coordinateSpace: String,
+        pullOnly: Bool = false,
         onChange: @escaping (CGFloat) -> Void
     ) -> some View {
         if #available(iOS 18.0, *) {
             self.onScrollGeometryChange(for: CGFloat.self) { geo in
                 let raw = -(geo.contentOffset.y + geo.contentInsets.top)
-                return (raw * 2).rounded() / 2
+                return ((pullOnly ? max(0, raw) : raw) * 2).rounded() / 2
             } action: { _, newMinY in
                 onChange(newMinY)
             }
@@ -391,15 +392,16 @@ extension View {
 
     /// Attaches the iOS 16-17 `GeometryReader` probe ONLY when `onScrollGeometryChange` is unavailable.
     @ViewBuilder
-    func kinoLegacyScrollOffsetProbe(coordinateSpace: String) -> some View {
+    func kinoLegacyScrollOffsetProbe(coordinateSpace: String, pullOnly: Bool = false) -> some View {
         if #available(iOS 18.0, *) {
             self
         } else {
             self.background(
                 GeometryReader { geo in
+                    let offset = geo.frame(in: .named(coordinateSpace)).minY
                     Color.clear.preference(
                         key: KinoHeroScrollOffsetKey.self,
-                        value: geo.frame(in: .named(coordinateSpace)).minY
+                        value: pullOnly ? max(0, offset) : offset
                     )
                 }
             )

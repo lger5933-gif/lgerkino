@@ -244,7 +244,7 @@ struct MusicDiscoverView: View {
 
     private var modularFeedView: some View {
         ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 28) {
+            LazyVStack(alignment: .leading, spacing: 28) {
                 let visibleSections = coordinator.store.config.discoverSections.filter(\.isVisible)
                 if !visibleSections.contains(where: { $0.kind == .neteaseDaily }) { playlistShelf }
                 ForEach(visibleSections) { section in
@@ -317,7 +317,7 @@ struct MusicDiscoverView: View {
             case .horizontalShelf, .largeCard:
                 let cardSize: CGFloat = style == .largeCard ? 154 : 114
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 18) {
+                    LazyHStack(alignment: .top, spacing: 18) {
                         ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
                             Button {
                                 coordinator.play(tracks: tracks, startingAt: idx)
@@ -407,7 +407,7 @@ struct MusicDiscoverView: View {
             .padding(.horizontal, 24)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 18) {
+                LazyHStack(alignment: .top, spacing: 18) {
                     ForEach(albums.prefix(15)) { album in
                         Button {
                             openAlbumAndPlay(album)

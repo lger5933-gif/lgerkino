@@ -383,7 +383,11 @@ struct WatchNowView: View {
     var body: some View {
         NavigationStack(path: $navPath) {
             let history = container.store.history
-            let unfinished = history.filter { !PlaybackSelection.finished($0.position, $0.duration) }
+            // LocalStore already orders newest first. Older entries cannot
+            // survive the merged shelf's 24-item limit.
+            let unfinished = Array(history.lazy.filter {
+                !PlaybackSelection.finished($0.position, $0.duration)
+            }.prefix(24))
             let entries = upNextEntries(history: unfinished)
             let cinemaEntries = entries.filter { !$0.isUGC }
             let ugcEntries = entries.filter { $0.isUGC }
@@ -404,7 +408,7 @@ struct WatchNowView: View {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             Color.clear
                                 .frame(height: 0)
-                                .kinoLegacyScrollOffsetProbe(coordinateSpace: "watchNowScroll")
+                                .kinoLegacyScrollOffsetProbe(coordinateSpace: "watchNowScroll", pullOnly: true)
 
                             if let lead = cinemaEntries.first {
                                 resumeSection(lead, others: Array(cinemaEntries.dropFirst()), hPad: hPad)
@@ -453,7 +457,7 @@ struct WatchNowView: View {
                         EditorialFilmReelPullIndicator(tracker: pullTracker, theme: glassTheme)
                             .padding(.top, 6)
                     }
-                    .kinoTrackScrollOffset(coordinateSpace: "watchNowScroll") { minY in
+                    .kinoTrackScrollOffset(coordinateSpace: "watchNowScroll", pullOnly: true) { minY in
                         pullTracker.update(pullOffset: minY)
                     }
                     .refreshable {

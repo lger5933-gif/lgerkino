@@ -174,6 +174,7 @@ struct MusicPlayerView: View {
     private func syncCachedAmbientWash() {
         let key = normalizedCurrentArtworkURL
         guard !key.isEmpty else {
+            if isFullScreenDynamicMode && dynamicArtworkImage != nil { return }
             withAnimation(.easeInOut(duration: 0.55)) {
                 ambientWashTint = .warmParchmentFallback
                 fluidMeshColors = .obsidianCinemaFallback
@@ -816,17 +817,19 @@ struct MusicPlayerView: View {
         let playSize: CGFloat = short || compact ? 52 : (isPadPortrait ? 66 : 62)
         let gap: CGFloat = short ? 5 : (compact ? 8 : 14)
         let key = normalizedCurrentArtworkURL
-        let cached = dynamicArtworkURL == key ? dynamicArtworkImage : nil
-        let image = cached ?? coordinator.currentArtworkImage
-            ?? MusicArtworkImageLoader.memoryCached(for: key, rawURL: coordinator.currentTrack?.artworkURL, maxPixelSize: 1024)
+        // Keep the displayed image, its aspect ratio and its blur cache key together.
+        // A new request alone must never recreate the visible cover.
+        let image = dynamicArtworkImage
         let fullBleed = layout.fullBleed(for: image?.size)
-        let cover = FluidCinemaCoverStageView(
-            artworkImage: image, artworkURL: key, fluidColors: fluidMeshColors,
-            isPlaying: motionActive, gyro: gyroObserver, fullBleed: fullBleed,
-            dragOffsetX: dynamicSwipeOffset, motionIntensity: dynamicMotionIntensity
-        )
-        .id(image == nil ? "" : key)
-        .transition(.opacity)
+        let cover = ZStack {
+            FluidCinemaCoverStageView(
+                artworkImage: image, artworkURL: dynamicArtworkURL, fluidColors: fluidMeshColors,
+                isPlaying: motionActive, gyro: gyroObserver, fullBleed: fullBleed,
+                dragOffsetX: dynamicSwipeOffset, motionIntensity: dynamicMotionIntensity
+            )
+            .id(dynamicArtworkURL)
+            .transition(.opacity)
+        }
         .accessibilityHidden(true)
 
         // Follow one bounded drag. The gesture resets even if the system cancels it.
@@ -987,8 +990,19 @@ struct MusicPlayerView: View {
                 }
             }
         }
-        .animation(.easeInOut(duration: reduceMotion ? 0.12 : 0.38), value: key)
         .preferredColorScheme(.dark)
+        .task(id: key) {
+            // Bound how long an old cover can remain on slow or artwork-less tracks.
+            guard dynamicArtworkURL != key, dynamicArtworkImage != nil else { return }
+            do { try await Task.sleep(nanoseconds: 1_500_000_000) }
+            catch { return }
+            guard !Task.isCancelled, normalizedCurrentArtworkURL == key, dynamicArtworkURL != key else { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                dynamicArtworkImage = nil
+                dynamicArtworkURL = ""
+            }
+            handleExtractedPalette(.fallback)
+        }
         .task(id: "\(key)|\(coordinator.artworkRevision)") {
             await resolveArtwork(key)
         }
@@ -998,17 +1012,10 @@ struct MusicPlayerView: View {
     private func resolveArtwork(_ key: String) async {
         guard !Task.isCancelled, normalizedCurrentArtworkURL == key else { return }
         let raw = coordinator.currentTrack?.artworkURL
-        guard !key.isEmpty else {
-            dynamicArtworkImage = nil
-            dynamicArtworkURL = ""
-            handleExtractedPalette(.fallback)
-            return
-        }
+        guard !key.isEmpty else { return }
         var image = MusicArtworkImageLoader.memoryCached(for: key, rawURL: raw, maxPixelSize: 1024)
             ?? coordinator.currentArtworkImage ?? (dynamicArtworkURL == key ? dynamicArtworkImage : nil)
         if image == nil {
-            dynamicArtworkImage = nil
-            dynamicArtworkURL = ""
             for attempt in 0..<3 {
                 if attempt > 0 {
                     do { try await Task.sleep(nanoseconds: 1_100_000_000) }
@@ -1221,16 +1228,14 @@ private struct FloatingLyricWhisperView: View {
                     }
                     lyricRows([currentActive ?? indices[0]], active: currentActive)
                 }
-                .frame(maxWidth: .infinity, minHeight: stageHeight, maxHeight: stageHeight, alignment: .center)
-                .clipped()
+
             } else {
-                // Compact atmospheric status strip instead of a 120pt blank dead zone when lyrics are absent/loading.
                 HStack(spacing: 8) {
                     if isBuffering {
                         ProgressView()
                             .scaleEffect(0.72)
                             .tint(palette.vermilion)
-                        Text("正在匹配高清音源与歌词…")
+                        Text("正在加载歌词…")
                             .font(typography.font(for: .subtitle, size: 12.5))
                             .foregroundStyle(palette.subtitleInk)
                             .lineLimit(1)
@@ -1258,6 +1263,9 @@ private struct FloatingLyricWhisperView: View {
                 .frame(maxWidth: .infinity, minHeight: 32, maxHeight: 36, alignment: frameAlignment)
             }
         }
+        .frame(maxWidth: .infinity)
+        .frame(height: stageHeight)
+        .clipped()
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: currentActive)

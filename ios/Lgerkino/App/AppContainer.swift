@@ -418,20 +418,8 @@ public final class AppContainer: ObservableObject {
             }
             .store(in: &cancellables)
 
-        // Quietly warm Discover catalog in background shortly after launch so tapping Discover opens instantaneously
-        Task(priority: .utility) { [weak self] in
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
-            guard let self else { return }
-            await self.discoverService.loadAll(
-                tmdbToken: self.tmdbToken,
-                forceRefresh: false,
-                omdbApiKey: self.omdbApiKey,
-                mdblistApiKey: self.mdblistApiKey,
-                baseURL: self.tmdbCustomBaseURL,
-                imageBaseURL: self.tmdbCustomImageBaseURL
-            )
-        }
-
+        // DiscoverView loads its catalog on demand. Avoid competing with the
+        // first scroll on other tabs for network, decoding and main-actor time.
         // Optional background iCloud sync on launch (deferred so first-frame scrolling stays 120Hz smooth).
         if resolvedStore.iCloudSyncConfig.autoSyncOnLaunch {
             let canAutoSync = self.iCloudSyncService.activeMode == .nativeCloudKit
