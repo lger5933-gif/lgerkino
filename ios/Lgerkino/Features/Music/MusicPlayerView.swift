@@ -144,6 +144,12 @@ struct MusicPlayerView: View {
             .onChange(of: motionActive) { _ in
                 syncGyroLifecycle()
             }
+            .onChange(of: isFullScreenDynamicMode) { enabled in
+                if !enabled {
+                    dynamicArtworkImage = nil
+                    dynamicArtworkURL = ""
+                }
+            }
             .onChange(of: normalizedCurrentArtworkURL) { _ in
                 syncCachedAmbientWash()
             }
@@ -1218,7 +1224,7 @@ private struct FloatingLyricWhisperView: View {
         let hasLyrics = !indices.isEmpty
         let hintInk = palette.isDark ? Color(hex: 0xE6DFD5).opacity(0.80) : palette.lyricIntroInk
 
-        Group {
+        ZStack {
             if hasLyrics {
                 // Keep whole lines when an active lyric wraps or has a translation.
                 ViewThatFits(in: .vertical) {
@@ -1228,7 +1234,6 @@ private struct FloatingLyricWhisperView: View {
                     }
                     lyricRows([currentActive ?? indices[0]], active: currentActive)
                 }
-
             } else {
                 HStack(spacing: 8) {
                     if isBuffering {
