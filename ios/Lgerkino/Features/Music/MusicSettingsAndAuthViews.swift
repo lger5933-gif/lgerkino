@@ -171,6 +171,8 @@ struct MusicSettingsSheet: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(palette.canvas.ignoresSafeArea())
             .navigationTitle("音乐设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -274,6 +274,7 @@ public final class KinoAmbientLight: ObservableObject {
 /// - Default `liveBlur: false` renders a crisp, zero-offscreen-blur specular optical surface locked at 120fps inside ScrollViews & Lists.
 /// - Pass `liveBlur: true` ONLY on stationary chrome overlays (floating Dock, TopBar, Modal Sheets, Player Controls) where real backdrop blur shines.
 public struct KinoGlassModifier: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var solid
     @Environment(\.kinoGlassTheme) private var rawGlassTheme
     @Environment(\.colorScheme) private var kinoGlassScheme
     private var glassTheme: KinoGlassTheme { rawGlassTheme.resolved(for: kinoGlassScheme) }
@@ -292,7 +293,9 @@ public struct KinoGlassModifier: ViewModifier {
         content
             .background {
                 ZStack {
-                    if liveBlur {
+                    if solid {
+                        shape.fill(KinoGlassRole.card.base(glassTheme))
+                    } else if liveBlur {
                         shape.fill(material)
                     }
 
@@ -728,7 +731,6 @@ public struct KinoGlassButton: View {
     }
 
     public var body: some View {
-        let isTranslucent = glassTheme.isLightGlass
         Button(action: action) {
             HStack(spacing: 7) {
                 if let icon {
@@ -743,18 +745,7 @@ public struct KinoGlassButton: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 7)
             .frame(minHeight: 44)
-            .background {
-                Capsule(style: .continuous)
-                    .fill(
-                        isTranslucent
-                            ? KinoTheme.Palette.frost(0.14)
-                            : Color(hex: 0x1A1816).opacity(0.86)
-                    )
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .strokeBorder(KinoTheme.Palette.glassRim(for: glassTheme), lineWidth: glassTheme == .daylight ? 0.5 : (isTranslucent ? 0.70 : 0.55))
-                    }
-            }
+            .kinoLiquidGlass(interactive: true, in: Capsule())
         }
         .buttonStyle(KinoPressButtonStyle())
     }

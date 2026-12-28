@@ -26,6 +26,38 @@ public struct KinoGlassGroup<Content: View>: View {
     }
 }
 
+private struct KinoLiquidSurface<S: InsettableShape>: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var solid
+    @Environment(\.kinoGlassTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+    let tint: Color?
+    let interactive: Bool
+    let clear: Bool
+    let shape: S
+
+    func body(content: Content) -> some View {
+        let role: KinoGlassRole = interactive ? .card : .navigation
+        let resolved = theme.resolved(for: scheme)
+        if solid {
+            content.background(role.base(resolved), in: shape)
+                .overlay(shape.fill(tint?.opacity(0.16) ?? Color.clear).allowsHitTesting(false))
+        } else if #available(iOS 26.0, *) {
+            content.glassEffect(
+                KinoGlassBuilder.makeGlass(tint: tint, interactive: interactive, clear: clear),
+                in: shape
+            )
+        } else {
+            content.background {
+                ZStack {
+                    shape.fill(.ultraThinMaterial)
+                    shape.fill((tint ?? role.base(resolved)).opacity(clear ? 0.14 : 0.36))
+                    shape.strokeBorder(KinoTheme.Palette.glassRim(for: resolved), lineWidth: 0.5)
+                }
+            }
+        }
+    }
+}
+
 public extension View {
     /// Applies native iOS 26 `.glassEffect` when available, falling back to crystal-clear frosted glass on iOS 16-18.
     @ViewBuilder
@@ -35,57 +67,9 @@ public extension View {
         clear: Bool = false,
         in shape: S
     ) -> some View {
-        if #available(iOS 26.0, *) {
-            self.glassEffect(
-                KinoGlassBuilder.makeGlass(tint: tint, interactive: interactive, clear: clear),
-                in: shape
-            )
-        } else {
-            self.background {
-                ZStack {
-                    shape.fill(.ultraThinMaterial)
-                    if let tint {
-                        shape.fill(tint.opacity(clear ? 0.12 : 0.20))
-                    } else if !clear {
-                        shape.fill(
-                            KinoDynamicColor.make(
-                                dark: 0x1A1816,
-                                darkOpacity: 0.28,
-                                light: 0xFBF9F4,
-                                lightOpacity: 0.42
-                            )
-                        )
-                    }
-                    // Double micro-border: inner top edge highlight (0.5pt white @ 65%)
-                    shape.inset(by: 0.5).strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(clear ? 0.55 : 0.65),
-                                Color.white.opacity(0.08),
-                                Color.clear
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.5
-                    )
-                    // Outer micro-border: 0.5pt warm charcoal @ 8% on light / subtle light on dark
-                    shape.strokeBorder(
-                        KinoDynamicColor.make(
-                            dark: 0xF4F0E8,
-                            darkOpacity: 0.14,
-                            light: 0x1F1C19,
-                            lightOpacity: 0.08
-                        ),
-                        lineWidth: 0.5
-                    )
-                }
-            }
-            .clipShape(shape)
-        }
+        modifier(KinoLiquidSurface(tint: tint, interactive: interactive, clear: clear, shape: shape))
     }
 
-    /// Associates a Liquid Glass element with a morphing namespace ID on iOS 26+ (no-op on iOS 16-18).
     @ViewBuilder
     func kinoGlassEffectID<ID: Hashable & Sendable>(_ id: ID, in namespace: Namespace.ID) -> some View {
         if #available(iOS 26.0, *) {

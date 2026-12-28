@@ -297,6 +297,21 @@ public extension View {
 
 // MARK: - Lgerkino Design Tokens
 
+enum KinoGlassRole {
+    case navigation, card, panel, accent
+
+    func base(_ theme: KinoGlassTheme) -> Color {
+        if self == .accent { return KinoTheme.Palette.amber }
+        let light = theme.isLightGlass
+        return Color(hex: light ? 0xFBF9F4 : 0x1A1816)
+    }
+
+    func foreground(_ theme: KinoGlassTheme) -> Color {
+        if self == .accent { return Color(hex: 0x1A1816) }
+        return Color(hex: theme.isLightGlass ? 0x201E1C : 0xFAF8F4)
+    }
+}
+
 public enum KinoTheme {
     // MARK: Palette
     public enum Palette {
