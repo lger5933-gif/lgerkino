@@ -27,7 +27,7 @@ final class ArtworkLayoutTests: XCTestCase {
     }
 
     @MainActor
-    func testBufferingDoesNotReplaceMetalBackdrop() throws {
+    func testBufferingDoesNotReplaceMetalBackdrop() async throws {
         guard let device = MTLCreateSystemDefaultDevice() else {
             throw XCTSkip("No Metal device on this simulator")
         }
@@ -47,15 +47,27 @@ final class ArtworkLayoutTests: XCTestCase {
             return nil
         }
         let host = UIHostingController(rootView: backdrop(true))
-        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        host.view.setNeedsLayout()
-        host.view.layoutIfNeeded()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        window.layoutIfNeeded()
+        for _ in 0..<50 {
+            if metalView(host.view)?.window === window { break }
+            try await Task.sleep(nanoseconds: 40_000_000)
+        }
         let original = try XCTUnwrap(metalView(host.view))
         for playing in [false, true, false, true] {
             host.rootView = backdrop(playing)
+            try await Task.sleep(nanoseconds: 120_000_000)
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
             XCTAssertTrue(metalView(host.view) === original)
+            XCTAssertTrue(original.window === window)
         }
     }
 
