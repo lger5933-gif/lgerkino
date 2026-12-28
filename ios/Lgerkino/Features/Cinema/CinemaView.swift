@@ -473,6 +473,7 @@ struct CinemaView: View {
         }
     }
 
+    @ViewBuilder
     private func premiereHeroSlide(route: VodDetailRoute, height: CGFloat, isRegularWide: Bool) -> some View {
         let item = route.item
         let isConfigEntry = !isAggregatedActive
