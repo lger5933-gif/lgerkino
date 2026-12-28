@@ -61,6 +61,7 @@ struct VodDetailView: View {
     @State private var showingMemorySheet: Bool = false
     @State private var showingConfigCenter: Bool = false
     @State private var catPawWebsiteURL: IdentifiedURL?
+    @Environment(\.accessibilityReduceMotion) private var reduceFavoriteMotion
     @State private var favoritePop: Bool = false
     @State private var tmdbTask: Task<Void, Never>?
     @State private var discoverTask: Task<Void, Never>?
@@ -434,7 +435,7 @@ struct VodDetailView: View {
                     KinoHaptics.shared.tap()
                     let target = detail?.asVodItem ?? currentItem
                     let nowFav = container.store.toggleFavorite(from: target)
-                    if nowFav {
+                    if nowFav && !reduceFavoriteMotion {
                         withAnimation(KinoTheme.Motion.bouncy) { favoritePop = true }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
                             withAnimation(KinoTheme.Motion.snappy) { favoritePop = false }
@@ -445,7 +446,7 @@ struct VodDetailView: View {
                         Image(systemName: isFavorited ? "star.fill" : "star")
                             .font(.system(size: 15.5, weight: .semibold))
                             .foregroundStyle(isFavorited ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textPrimary)
-                            .scaleEffect(favoritePop ? 1.32 : 1.0)
+                            .scaleEffect(favoritePop && isFavorited ? 1.16 : 1.0)
                         Text(isFavorited ? "已藏" : "收藏")
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(isFavorited ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary)

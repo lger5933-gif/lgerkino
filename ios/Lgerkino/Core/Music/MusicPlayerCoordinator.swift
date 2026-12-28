@@ -10,6 +10,7 @@ import UIKit
 
 @MainActor
 public final class MusicPlaybackClock: ObservableObject {
+    @Published fileprivate(set) var playbackGeneration: UInt64 = 0
     @Published public var currentTime: TimeInterval = 0
     @Published public var duration: TimeInterval = 0
     /// Non-nil while the user is actively dragging the progress scrubber so lyrics preview in real time.
@@ -104,7 +105,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private var radioRevision = 0
     private var radioDislikes = Set<String>()
     private var fmPrefetchTask: Task<Void, Never>?
-    internal private(set) var playGeneration: UInt64 = 0
+    internal private(set) var playGeneration: UInt64 = 0 {
+        didSet { clock.playbackGeneration = playGeneration }
+    }
     internal var trackSwitchDebounceNanoseconds: UInt64 = 200_000_000
     private var switchDebounceTask: Task<Void, Never>?
 

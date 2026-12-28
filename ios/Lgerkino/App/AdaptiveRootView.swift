@@ -524,7 +524,7 @@ struct AdaptiveRootView: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
         .animation(reduceMotion ? nil : KinoTheme.Motion.glide, value: isSelected)
         .accessibilityLabel(tab.title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -666,7 +666,7 @@ private struct FloatingGlassDock: View {
             .onEnded { value in
                 let start = KinoLayoutMetrics.dockIndex(x: value.startLocation.x, width: dockWidth, count: tabs.count)
                 if let end = KinoLayoutMetrics.dockIndex(x: value.location.x, width: dockWidth, count: tabs.count),
-                   end != start, tabs[end] != selectedTab {
+                   tabs.indices.contains(end), end != start, tabs[end] != selectedTab {
                     onSelect(tabs[end])
                 }
             }

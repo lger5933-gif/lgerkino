@@ -1644,6 +1644,8 @@ struct VernierProgressBarView: View {
 
     @State private var isDragging: Bool = false
     @State private var dragProgress: Double = 0
+    @State private var dragGeneration: UInt64?
+    @GestureState private var touching = false
     @State private var lastHapticBarIndex: Int = -1
 
     private static let barCount: Int = 42
@@ -1709,9 +1711,12 @@ struct VernierProgressBarView: View {
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
+                        .updating($touching) { _, active, _ in active = true }
                         .onChanged { value in
                             let ratio = min(max(value.location.x / width, 0), 1)
                             let barIdx = min(Self.barCount - 1, max(0, Int((ratio * Double(Self.barCount)).rounded(.down))))
+                            if !isDragging { dragGeneration = clock.playbackGeneration }
+                            guard dragGeneration == clock.playbackGeneration else { return }
                             if !isDragging {
                                 KinoHaptics.shared.selection()
                                 lastHapticBarIndex = barIdx
@@ -1726,6 +1731,10 @@ struct VernierProgressBarView: View {
                             clock.scrubbingTime = clock.duration > 0 ? clock.duration * dragProgress : nil
                         }
                         .onEnded { value in
+                            guard isDragging, dragGeneration == clock.playbackGeneration else {
+                                isDragging = false
+                                return
+                            }
                             let ratio = min(max(value.location.x / width, 0), 1)
                             withAnimation(.spring(response: 0.34, dampingFraction: 0.80)) {
                                 isDragging = false
@@ -1752,6 +1761,12 @@ struct VernierProgressBarView: View {
             .frame(height: 14)
         }
         .animation(.spring(response: 0.32, dampingFraction: 0.78), value: isDragging)
+        .onChange(of: touching) { active in
+            if !active && isDragging {
+                isDragging = false
+                clock.scrubbingTime = nil
+            }
+        }
         .onDisappear {
             if isDragging {
                 isDragging = false

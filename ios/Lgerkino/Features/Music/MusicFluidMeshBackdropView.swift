@@ -809,6 +809,7 @@ struct LuminousVibrancyProgressBar: View {
     @State private var isDragging: Bool = false
     @State private var dragProgress: Double = 0
     @GestureState private var touching = false
+    @State private var dragGeneration: UInt64?
     @State private var lastDetentBucket: Int = -1
 
     private var displayedProgress: Double {
@@ -854,6 +855,8 @@ struct LuminousVibrancyProgressBar: View {
                         .updating($touching) { _, active, _ in active = true }
                         .onChanged { val in
                             let ratio = min(max(Double(val.location.x / width), 0), 1)
+                            if !isDragging { dragGeneration = clock.playbackGeneration }
+                            guard dragGeneration == clock.playbackGeneration else { return }
                             if !isDragging {
                                 isDragging = true
                                 lastDetentBucket = Int((ratio * 20).rounded())
@@ -870,6 +873,10 @@ struct LuminousVibrancyProgressBar: View {
                             }
                         }
                         .onEnded { val in
+                            guard isDragging, dragGeneration == clock.playbackGeneration else {
+                                isDragging = false
+                                return
+                            }
                             let ratio = min(max(Double(val.location.x / width), 0), 1)
                             isDragging = false
                             clock.scrubbingTime = nil

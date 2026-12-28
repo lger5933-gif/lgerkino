@@ -420,7 +420,8 @@ public struct KinoPressButtonStyle: ButtonStyle {
             .scaleEffect(pressed ? scale : 1.0)
             .opacity(configuration.isPressed ? 0.88 : 1.0)
             .offset(y: pressed ? 1.0 : 0.0)
-            .animation(KinoMotion.resolve(configuration.isPressed ? .easeOut(duration: 0.09) : KinoTheme.Motion.tap, reduceMotion: reduceMotion), value: configuration.isPressed)
+            .animation(KinoMotion.resolve(configuration.isPressed ? .easeOut(duration: 0.10) : .easeOut(duration: 0.20), reduceMotion: reduceMotion), value: configuration.isPressed)
+            .brightness(configuration.isPressed ? 0.055 : 0)
             .onChange(of: configuration.isPressed) { pressed in
                 if pressed && triggerHaptic {
                     MainActor.assumeIsolated {
