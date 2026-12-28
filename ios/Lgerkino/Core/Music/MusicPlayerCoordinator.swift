@@ -360,10 +360,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
     /// Loads initial Apple Music / NetEase starter queue on first entry if queue is empty so the player is immediately alive.
     public func ensureStarterQueueIfEmpty() async {
-        // Silently warm Music Discover feed in background so swiping left into Discover is 0ms instant
-        Task { [weak self] in
-            await self?.loadDiscoverFeedIfNeeded(force: false)
-        }
+        // MusicDiscoverView loads its feed on entry. Keep those parallel
+        // requests and published section updates off the initial player path.
         guard queue.isEmpty else {
             syncUpcomingIndices()
             prewarmAdjacentArtwork()

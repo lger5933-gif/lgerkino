@@ -27,7 +27,7 @@ struct MusicPlayerView: View {
     // Only the two drawing surfaces subscribe to device motion.
     @State private var gyroObserver = FluidCoverGyroObserver()
     private var motionActive: Bool {
-        isFullScreenDynamicMode && artworkMotion && coordinator.isPlaying && !showingLyrics
+        isFullScreenDynamicMode && artworkMotion && !showingLyrics && (coordinator.isPlaying || coordinator.isBuffering)
     }
     @GestureState(resetTransaction: Transaction(animation: KinoTheme.Motion.glide)) private var dynamicSwipeOffset: CGFloat = 0
     #if canImport(UIKit)
@@ -79,6 +79,7 @@ struct MusicPlayerView: View {
                 if isFullScreenDynamicMode {
                     MusicFluidMeshBackdropView(
                         colors: fluidMeshColors,
+                        motionEnabled: artworkMotion && !showingLyrics,
                         isPlaying: motionActive,
                         isSceneActive: scenePhase == .active,
                         gyro: gyroObserver
@@ -286,13 +287,6 @@ struct MusicPlayerView: View {
         .allowsHitTesting(false)
     }
 
-    private var compactSourceBadge: String {
-        let q = coordinator.activeQualityLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-        let s = coordinator.activeSourceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !q.isEmpty && !s.isEmpty { return "\(q) · \(s)" }
-        return !q.isEmpty ? q : s
-    }
-
     // MARK: - iPhone Portrait Listening Room Stage
 
     private func iPhoneGalleryStage(size: CGSize) -> some View {
@@ -313,7 +307,6 @@ struct MusicPlayerView: View {
                 prevTrack: coordinator.previousPreviewTrack,
                 currentTrack: coordinator.currentTrack,
                 nextTrack: coordinator.nextPreviewTrack,
-                isPlaying: coordinator.isPlaying,
                 sleeveSide: sleeveSide,
                 containerWidth: size.width,
                 palette: palette,
@@ -375,9 +368,7 @@ struct MusicPlayerView: View {
                     maxLinesCount: 3,
                     stageHeight: lyricStageHeight,
                     activeFontSize: 15.0,
-                    secondaryFontSize: 14.0,
-                    isBuffering: coordinator.isBuffering,
-                    sourceBadge: compactSourceBadge
+                    secondaryFontSize: 14.0
                 ) {
                     KinoHaptics.shared.selection()
                     showingLyrics = true
@@ -440,7 +431,6 @@ struct MusicPlayerView: View {
                 prevTrack: coordinator.previousPreviewTrack,
                 currentTrack: coordinator.currentTrack,
                 nextTrack: coordinator.nextPreviewTrack,
-                isPlaying: coordinator.isPlaying,
                 sleeveSide: sleeveSide,
                 containerWidth: size.width,
                 palette: palette,
@@ -502,9 +492,7 @@ struct MusicPlayerView: View {
                     maxLinesCount: 4,
                     stageHeight: lyricStageHeight,
                     activeFontSize: 16.0,
-                    secondaryFontSize: 15.0,
-                    isBuffering: coordinator.isBuffering,
-                    sourceBadge: compactSourceBadge
+                    secondaryFontSize: 15.0
                 ) {
                     KinoHaptics.shared.selection()
                     showingLyrics = true
@@ -567,7 +555,6 @@ struct MusicPlayerView: View {
                     prevTrack: coordinator.previousPreviewTrack,
                     currentTrack: coordinator.currentTrack,
                     nextTrack: coordinator.nextPreviewTrack,
-                    isPlaying: coordinator.isPlaying,
                     sleeveSide: sleeveSide,
                     containerWidth: leftWidth,
                     palette: palette,
@@ -640,9 +627,7 @@ struct MusicPlayerView: View {
                         maxLinesCount: 5,
                         stageHeight: lyricStageHeight,
                         activeFontSize: 16.0,
-                        secondaryFontSize: 15.0,
-                        isBuffering: coordinator.isBuffering,
-                        sourceBadge: compactSourceBadge
+                        secondaryFontSize: 15.0
                     ) {
                         KinoHaptics.shared.selection()
                         showingLyrics = true
@@ -702,7 +687,6 @@ struct MusicPlayerView: View {
                 prevTrack: coordinator.previousPreviewTrack,
                 currentTrack: coordinator.currentTrack,
                 nextTrack: coordinator.nextPreviewTrack,
-                isPlaying: coordinator.isPlaying,
                 sleeveSide: sleeveSide,
                 containerWidth: leftWidth,
                 palette: palette,
@@ -763,9 +747,7 @@ struct MusicPlayerView: View {
                     maxLinesCount: 2,
                     stageHeight: lyricStageHeight,
                     activeFontSize: 14.5,
-                    secondaryFontSize: 13.5,
-                    isBuffering: coordinator.isBuffering,
-                    sourceBadge: compactSourceBadge
+                    secondaryFontSize: 13.5
                 ) {
                     KinoHaptics.shared.selection()
                     showingLyrics = true
@@ -925,9 +907,7 @@ struct MusicPlayerView: View {
                 maxLinesCount: lyricLines,
                 stageHeight: lyricHeight,
                 activeFontSize: spacious ? 22 : (isPadPortrait ? 19 : 16),
-                secondaryFontSize: spacious ? 17 : (isPadPortrait ? 16 : 14),
-                isBuffering: coordinator.isBuffering,
-                sourceBadge: compactSourceBadge
+                secondaryFontSize: spacious ? 17 : (isPadPortrait ? 16 : 14)
             ) {
                 KinoHaptics.shared.selection()
                 showingLyrics = true
@@ -1183,7 +1163,7 @@ private struct MusicSignalChainSheet: View {
 
 // MARK: - Isolated Multi-Line Editorial Lyric Preview Stage (Upright Roman Mixed Formatter)
 
-private struct FloatingLyricWhisperView: View {
+struct FloatingLyricWhisperView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let lyrics: MusicLyricDocument
     let lyricOffset: TimeInterval
@@ -1195,8 +1175,6 @@ private struct FloatingLyricWhisperView: View {
     var stageHeight: CGFloat = 88
     var activeFontSize: CGFloat = 15.0
     var secondaryFontSize: CGFloat = 14.0
-    var isBuffering: Bool = false
-    var sourceBadge: String = ""
     let onTap: () -> Void
 
     private var activeIndex: Int? {
@@ -1220,61 +1198,29 @@ private struct FloatingLyricWhisperView: View {
     var body: some View {
         let indices = visibleIndices
         let currentActive = activeIndex
-        let frameAlignment: Alignment = (alignment == .center) ? .center : .leading
-        let hasLyrics = !indices.isEmpty
-        let hintInk = palette.isDark ? Color(hex: 0xE6DFD5).opacity(0.80) : palette.lyricIntroInk
-
-        ZStack {
-            if hasLyrics {
-                // Keep whole lines when an active lyric wraps or has a translation.
-                ViewThatFits(in: .vertical) {
-                    lyricRows(indices, active: currentActive)
-                    if indices.count > 2 {
-                        lyricRows(nearestLines(indices, active: currentActive), active: currentActive)
+        // The transport already reports buffering. Only lyrics belong in this
+        // slot, and a track change must remove the previous text immediately.
+        Color.clear
+            .frame(maxWidth: .infinity)
+            .frame(height: stageHeight)
+            .overlay(alignment: alignment == .center ? .top : .topLeading) {
+                if !indices.isEmpty {
+                    ViewThatFits(in: .vertical) {
+                        lyricRows(indices, active: currentActive)
+                        if indices.count > 2 {
+                            lyricRows(nearestLines(indices, active: currentActive), active: currentActive)
+                        }
+                        lyricRows([currentActive ?? indices[0]], active: currentActive)
                     }
-                    lyricRows([currentActive ?? indices[0]], active: currentActive)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: currentActive)
+                    .transition(.identity)
                 }
-            } else {
-                HStack(spacing: 8) {
-                    if isBuffering {
-                        ProgressView()
-                            .scaleEffect(0.72)
-                            .tint(palette.vermilion)
-                        Text("正在加载歌词…")
-                            .font(typography.font(for: .subtitle, size: 12.5))
-                            .foregroundStyle(palette.subtitleInk)
-                            .lineLimit(1)
-                    } else {
-                        Image(systemName: "text.quote")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(hintInk)
-                        Text("轻点封面查看歌词")
-                            .font(typography.font(for: .subtitle, size: 13))
-                            .foregroundStyle(hintInk)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 6)
-                    if !sourceBadge.isEmpty {
-                        Text(sourceBadge)
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(palette.subtitleInk)
-                            .lineLimit(1)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(palette.surface.opacity(palette.isDark ? 0.55 : 0.72), in: Capsule())
-                            .overlay(Capsule().stroke(palette.hairline, lineWidth: 0.5))
-                    }
-                }
-                .frame(maxWidth: .infinity, minHeight: 32, maxHeight: 36, alignment: frameAlignment)
             }
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: stageHeight)
-        .clipped()
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onTap)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: currentActive)
-        .animation(.easeInOut(duration: 0.24), value: hasLyrics)
+            .clipped()
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onTap)
+            .accessibilityLabel(indices.isEmpty ? "查看歌词" : indices.map { lyrics.lines[$0].text }.joined(separator: " "))
+            .accessibilityAddTraits(.isButton)
     }
 
     private func nearestLines(_ indices: [Int], active: Int?) -> [Int] {
@@ -1318,7 +1264,7 @@ private struct FloatingLyricWhisperView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: frameAlignment)
-                .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 4)))
+                .transition(.identity)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -1346,10 +1292,8 @@ private struct FloatingLyricWhisperView: View {
 // MARK: - Gallery Full-Bleed Album Cover Card (No Half-Vinyl Collage · Cover-Tinted Aura)
 
 private struct GalleryAlbumCoverCard: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let artworkURL: String?
     let side: CGFloat
-    let isPlaying: Bool
     let isFocused: Bool
     let palette: MusicCanvasPalette
     var onTintExtracted: ((MusicExtractedPalette) -> Void)? = nil
@@ -1365,7 +1309,6 @@ private struct GalleryAlbumCoverCard: View {
         let isHeroScale = side >= 180
         let cornerRadius: CGFloat = isHeroScale ? 16 : 10
         let auraColor = Color(red: meshColors.c0.r, green: meshColors.c0.g, blue: meshColors.c0.b)
-        let activeScale: CGFloat = isFocused && !reduceMotion ? (isPlaying ? 1.0 : 0.965) : 1.0
 
         ZStack {
             if isFocused && isHeroScale {
@@ -1384,7 +1327,6 @@ private struct GalleryAlbumCoverCard: View {
                     )
                     .frame(width: side * 1.18, height: side * 1.18)
                     .blur(radius: 26)
-                    .opacity(isPlaying ? 1.0 : 0.65)
                     .allowsHitTesting(false)
             }
 
@@ -1424,10 +1366,9 @@ private struct GalleryAlbumCoverCard: View {
                 y: isHeroScale ? 16 : 7
             )
         }
-        .scaleEffect(activeScale)
-        .animation(reduceMotion ? nil : KinoTheme.Motion.reveal, value: isPlaying)
         .animation(.easeInOut(duration: 0.55), value: ambientWashTint)
         .onAppear {
+            guard isFocused else { return }
             if let cached = MusicVinylTintExtractor.shared.cachedPalette(for: normalizedArtworkURL) {
                 ambientWashTint = cached.ambientWash
                 meshColors = cached.fluidMesh
@@ -1435,6 +1376,7 @@ private struct GalleryAlbumCoverCard: View {
             }
         }
         .task(id: normalizedArtworkURL) {
+            guard isFocused else { return }
             let key = normalizedArtworkURL
             guard !key.isEmpty else {
                 withAnimation(.easeInOut(duration: 0.50)) {
@@ -1484,7 +1426,6 @@ private struct VinylAlbumCarousel: View {
     let prevTrack: MusicTrack?
     let currentTrack: MusicTrack?
     let nextTrack: MusicTrack?
-    let isPlaying: Bool
     let sleeveSide: CGFloat
     let containerWidth: CGFloat
     let palette: MusicCanvasPalette
@@ -1539,7 +1480,6 @@ private struct VinylAlbumCarousel: View {
                 GalleryAlbumCoverCard(
                     artworkURL: prev.artworkURL,
                     side: sleeveSide,
-                    isPlaying: false,
                     isFocused: false,
                     palette: palette
                 )
@@ -1563,7 +1503,6 @@ private struct VinylAlbumCarousel: View {
                 GalleryAlbumCoverCard(
                     artworkURL: next.artworkURL,
                     side: sleeveSide,
-                    isPlaying: false,
                     isFocused: false,
                     palette: palette
                 )
@@ -1586,7 +1525,6 @@ private struct VinylAlbumCarousel: View {
             GalleryAlbumCoverCard(
                 artworkURL: currentTrack?.artworkURL,
                 side: sleeveSide,
-                isPlaying: isPlaying && !isCommitting,
                 isFocused: true,
                 palette: palette,
                 onTintExtracted: onTintExtracted
@@ -1869,7 +1807,6 @@ struct MusicLyricView: View {
                     GalleryAlbumCoverCard(
                         artworkURL: coordinator.currentTrack?.artworkURL,
                         side: sleeveSide,
-                        isPlaying: coordinator.isPlaying,
                         isFocused: true,
                         palette: palette
                     )

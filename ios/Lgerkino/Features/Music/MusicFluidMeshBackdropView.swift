@@ -142,13 +142,16 @@ public enum MusicFluidMeshRenderPolicy {
 /// swirls, aurora ribbons, orbiting caustic orbs, and expanding beat shockwaves across iPhone & iPad.
 struct MusicFluidMeshBackdropView: View {
     let colors: FluidMeshColorQuad
+    let motionEnabled: Bool
     let isPlaying: Bool
     var isSceneActive: Bool = true
     @ObservedObject var gyro: FluidCoverGyroObserver
 
     var body: some View {
         #if canImport(Metal) && canImport(MetalKit) && canImport(UIKit)
-        if isPlaying && isSceneActive && MTLCreateSystemDefaultDevice() != nil {
+        // AVPlayer can alternate waiting/playing several times during one skip.
+        // Change the renderer cadence, never the backing view, on these edges.
+        if motionEnabled && Self.hasMetal {
             MetalFluidMeshRepresentable(
                 colors: colors,
                 isPlaying: isPlaying,
@@ -165,6 +168,10 @@ struct MusicFluidMeshBackdropView: View {
         fallbackGradient
         #endif
     }
+
+    #if canImport(Metal) && canImport(MetalKit) && canImport(UIKit)
+    private static let hasMetal = MTLCreateSystemDefaultDevice() != nil
+    #endif
 
     private var fallbackGradient: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !(isPlaying && isSceneActive))) { timeline in
@@ -220,147 +227,6 @@ private struct FluidMeshUniforms {
     var c3: SIMD4<Float>
 }
 
-private enum FluidMeshShaderSource {
-    static let msl = """
-    #include <metal_stdlib>
-    using namespace metal;
-
-    struct Uniforms {
-        float time;
-        float aspect;
-        float2 tilt;
-        float4 audio; // bass, mid, high, beatPulse
-        float4 c0;
-        float4 c1;
-        float4 c2;
-        float4 c3;
-    };
-
-    struct VertexOut {
-        float4 position [[position]];
-        float2 uv;
-    };
-
-    vertex VertexOut fluid_mesh_vertex(uint vid [[vertex_id]]) {
-        float2 positions[3] = {
-            float2(-1.0, -1.0),
-            float2( 3.0, -1.0),
-            float2(-1.0,  3.0)
-        };
-        VertexOut out;
-        out.position = float4(positions[vid], 0.0, 1.0);
-        out.uv = positions[vid] * 0.5 + 0.5;
-        out.uv.y = 1.0 - out.uv.y;
-        return out;
-    }
-
-    static inline float smoothBasis(float x) {
-        x = clamp(x, 0.0, 1.0);
-        return x * x * (3.0 - 2.0 * x);
-    }
-
-    // Refine extracted pigments into deep, rich velvet-silk tones with a strict luminance ceiling
-    // so the ambient canvas never washes out lyrics or causes glare.
-    static inline float3 deepVelvetColor(float3 c, float boost) {
-        float luma = dot(c, float3(0.299, 0.587, 0.114));
-        float3 sat = mix(float3(luma), c, 1.24);
-        float3 lifted = max(sat * boost, float3(0.024, 0.022, 0.032));
-        float newLuma = dot(lifted, float3(0.299, 0.587, 0.114));
-        float maxLuma = 0.34;
-        if (newLuma > maxLuma) {
-            lifted *= (maxLuma / newLuma);
-        }
-        return clamp(lifted, 0.0, 0.58);
-    }
-
-    fragment float4 fluid_mesh_fragment(VertexOut in [[stage_in]], constant Uniforms &u [[buffer(0)]]) {
-        float2 uv = in.uv;
-        float t = u.time * 0.58;
-        float bass = u.audio.x;
-        float mid  = u.audio.y;
-        float high = u.audio.z;
-        float beat = u.audio.w;
-
-        // Calm gyro parallax + slow, silky liquid domain warp
-        float2 p = uv + u.tilt * 0.042;
-        float warpAmp = 0.11 + bass * 0.055 + beat * 0.030;
-        float2 warp1 = float2(
-            sin(p.y * 2.6 + t * 0.82) * warpAmp + cos(p.x * 2.1 - t * 0.64) * (warpAmp * 0.55),
-            cos(p.x * 2.5 - t * 0.72) * warpAmp + sin(p.y * 2.3 + t * 0.60) * (warpAmp * 0.52)
-        );
-        float2 q = p + warp1;
-        float2 warp2 = float2(
-            sin(q.y * 4.0 - t * 0.95 + mid * 0.9) * (0.042 + mid * 0.024),
-            cos(q.x * 3.8 + t * 0.85 + high * 0.8) * (0.042 + high * 0.024)
-        );
-        float2 wp = clamp(q + warp2, 0.0, 1.0);
-
-        float3 anchor = float3(0.028, 0.027, 0.036);
-        float3 col0 = deepVelvetColor(u.c0.rgb, 1.05 + beat * 0.12);
-        float3 col1 = deepVelvetColor(u.c1.rgb, 1.00 + mid * 0.10);
-        float3 col2 = deepVelvetColor(u.c2.rgb, 1.08 + high * 0.10);
-        float3 col3 = deepVelvetColor(u.c3.rgb, 0.82 + bass * 0.08);
-
-        // Smooth 3x3 velvet control lattice
-        float3 g00 = mix(col0, col1, 0.35 + 0.25 * sin(t * 0.62));
-        float3 g10 = mix(col1, col2, 0.38 + 0.25 * cos(t * 0.54));
-        float3 g20 = mix(col2, anchor, 0.36 + 0.20 * sin(t * 0.58 + 1.2));
-
-        float3 g01 = mix(col2, col1, 0.40 + 0.22 * cos(t * 0.52 + 0.7));
-        float3 g11 = mix(col0, col2, 0.48 + 0.24 * sin(t * 0.48 + 1.9)) * (1.04 + beat * 0.08);
-        float3 g21 = mix(col1, col3, 0.44 + 0.20 * cos(t * 0.58 + 1.5));
-
-        float3 g02 = mix(col3, anchor, 0.52);
-        float3 g12 = mix(col3, anchor, 0.64);
-        float3 g22 = anchor;
-
-        float u0 = (1.0 - wp.x) * (1.0 - wp.x);
-        float u1 = 2.0 * wp.x * (1.0 - wp.x);
-        float u2 = wp.x * wp.x;
-
-        float v0 = (1.0 - wp.y) * (1.0 - wp.y);
-        float v1 = 2.0 * wp.y * (1.0 - wp.y);
-        float v2 = wp.y * wp.y;
-
-        float3 row0 = g00 * u0 + g10 * u1 + g20 * u2;
-        float3 row1 = g01 * u0 + g11 * u1 + g21 * u2;
-        float3 row2 = g02 * u0 + g12 * u1 + g22 * u2;
-        float3 meshColor = row0 * v0 + row1 * v1 + row2 * v2;
-
-        // Aspect-normalized coordinates for soft atmospheric pools (no harsh rings or glare)
-        float2 aspectScale = u.aspect >= 1.0 ? float2(1.0, u.aspect) : float2(1.0 / max(0.35, u.aspect), 1.0);
-
-        float2 poolA = float2(0.28 + 0.20 * sin(t * 0.65), 0.26 + 0.14 * cos(t * 0.55));
-        float2 poolB = float2(0.72 + 0.18 * cos(t * 0.58), 0.36 + 0.16 * sin(t * 0.62));
-        float dA = length((uv - poolA) * aspectScale);
-        float dB = length((uv - poolB) * aspectScale);
-
-        meshColor += col0 * exp(-dA * dA * 2.8) * (0.20 + bass * 0.10);
-        meshColor += col1 * exp(-dB * dB * 3.0) * (0.16 + mid * 0.08);
-
-        // Deep legibility floor for lyrics & transport controls (portrait bottom / landscape right)
-        if (u.aspect >= 1.0) {
-            float bottomScrim = smoothBasis((uv.y - 0.42) / 0.48);
-            meshColor = mix(meshColor, anchor * 0.92 + col3 * 0.10, bottomScrim * 0.78);
-        } else {
-            float rightScrim = smoothBasis((uv.x - 0.42) / 0.45);
-            meshColor = mix(meshColor, anchor * 0.92 + col3 * 0.10, rightScrim * 0.74);
-        }
-
-        // Soft cinema vignette
-        float2 centered = (uv - 0.5) * float2(1.10, 1.0);
-        float vig = 1.0 - dot(centered, centered) * 0.46;
-        meshColor *= clamp(vig, 0.54, 1.02);
-
-        // Micro triangular dither to eliminate 8-bit OLED banding
-        float dither = fract(sin(dot(in.position.xy, float2(12.9898, 78.233))) * 43758.5453) - 0.5;
-        meshColor += dither / 255.0;
-
-        return float4(clamp(meshColor, 0.0, 0.68), 1.0);
-    }
-    """
-}
-
 private struct MetalFluidMeshRepresentable: UIViewRepresentable {
     let colors: FluidMeshColorQuad
     let isPlaying: Bool
@@ -397,6 +263,9 @@ private struct MetalFluidMeshRepresentable: UIViewRepresentable {
 
     func updateUIView(_ uiView: MTKView, context: Context) {
         let coord = context.coordinator
+        if coord.targetColors != colors && !isPlaying {
+            coord.pauseDecelRemaining = 1.2
+        }
         coord.targetColors = colors
         coord.targetTilt = SIMD2<Float>(tiltX, tiltY)
         coord.isPlaying = isPlaying
@@ -570,7 +439,7 @@ private struct MetalFluidMeshRepresentable: UIViewRepresentable {
             guard let device else { return }
             self.commandQueue = device.makeCommandQueue()
             do {
-                let library = try device.makeLibrary(source: FluidMeshShaderSource.msl, options: nil)
+                guard let library = device.makeDefaultLibrary() else { return }
                 let descriptor = MTLRenderPipelineDescriptor()
                 descriptor.vertexFunction = library.makeFunction(name: "fluid_mesh_vertex")
                 descriptor.fragmentFunction = library.makeFunction(name: "fluid_mesh_fragment")
@@ -656,6 +525,10 @@ private struct MetalFluidMeshRepresentable: UIViewRepresentable {
             encoder.endEncoding()
             commandBuffer.present(drawable)
             commandBuffer.commit()
+            // Retain the last drawable without running a paused player indefinitely.
+            if !isPlaying && pauseDecelRemaining == 0 {
+                MainActor.assumeIsolated { view.isPaused = true }
+            }
         }
     }
 }

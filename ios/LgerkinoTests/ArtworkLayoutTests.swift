@@ -1,9 +1,64 @@
+import MetalKit
 import SwiftUI
 import UIKit
 import XCTest
 @testable import Lgerkino
 
 final class ArtworkLayoutTests: XCTestCase {
+    @MainActor
+    func testLyricSlotKeepsHeightThroughTrackChanges() {
+        let clock = MusicPlaybackClock()
+        let lyrics = MusicLyricDocument(lines: [
+            MusicLyricLine(startTime: 0, text: "First line", translation: "第一行"),
+            MusicLyricLine(startTime: 3, text: "Second line"),
+            MusicLyricLine(startTime: 6, text: "Third line")
+        ], hasWordTiming: false, hasTranslation: true)
+        for height: CGFloat in [56, 80, 140] {
+            for doc in [MusicLyricDocument.empty, lyrics, .empty] {
+                let slot = FloatingLyricWhisperView(
+                    lyrics: doc, lyricOffset: 0, clock: clock,
+                    palette: MusicCanvasPalette(isDark: true), stageHeight: height, onTap: {}
+                )
+                let host = UIHostingController(rootView: slot)
+                let size = host.sizeThatFits(in: CGSize(width: 320, height: 480))
+                XCTAssertEqual(size.height, height, accuracy: 0.5)
+            }
+        }
+    }
+
+    @MainActor
+    func testBufferingDoesNotReplaceMetalBackdrop() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            throw XCTSkip("No Metal device on this simulator")
+        }
+        let library = try XCTUnwrap(device.makeDefaultLibrary())
+        XCTAssertNotNil(library.makeFunction(name: "fluid_mesh_vertex"))
+        XCTAssertNotNil(library.makeFunction(name: "fluid_mesh_fragment"))
+        let gyro = FluidCoverGyroObserver()
+        func backdrop(_ playing: Bool) -> MusicFluidMeshBackdropView {
+            MusicFluidMeshBackdropView(colors: .obsidianCinemaFallback,
+                                       motionEnabled: true, isPlaying: playing, gyro: gyro)
+        }
+        func metalView(_ view: UIView) -> MTKView? {
+            if let metal = view as? MTKView { return metal }
+            for child in view.subviews {
+                if let metal = metalView(child) { return metal }
+            }
+            return nil
+        }
+        let host = UIHostingController(rootView: backdrop(true))
+        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        let original = try XCTUnwrap(metalView(host.view))
+        for playing in [false, true, false, true] {
+            host.rootView = backdrop(playing)
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            XCTAssertTrue(metalView(host.view) === original)
+        }
+    }
+
     func testDockDragClampsToVisibleSlots() {
         for width: CGFloat in [288, 343, 361, 420] {
             for count in 4...5 {
