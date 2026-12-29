@@ -1422,12 +1422,14 @@ struct CinemaView: View {
             forceRefresh: forceRefresh
         ) { partial in
             guard token == homeRequest, isAggregatedActive, key == reloadTaskID else { return }
+            // A single fast source must not collapse a populated grid while refreshing.
+            guard aggregatedItems.isEmpty || (!isRefreshingSWR && aggregatedItems != partial) else { return }
             aggregatedItems = partial
             isLoading = false
         }
         guard token == homeRequest, isAggregatedActive, key == reloadTaskID else { return }
         if !merged.isEmpty {
-            aggregatedItems = merged
+            if merged != aggregatedItems { aggregatedItems = merged }
         } else if !aggregatedItems.isEmpty {
             refreshNotice = "刷新失败，已保留上次片单。轻点重试"
         } else if !sites.isEmpty {

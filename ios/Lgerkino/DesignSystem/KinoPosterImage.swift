@@ -13,29 +13,42 @@ import UIKit
 /// - Background `ImageIO` downsampling pre-decodes images directly to target pixel bounds (`kCGImageSourceShouldCacheImmediately`),
 ///   cutting poster RAM usage & GPU upload time by ~85% for locked 120fps scrolling.
 /// Lightweight async concurrency limiter so fast scrolling never stampedes dozens of simultaneous ImageIO decodes.
-private actor KinoImageDecodeGate {
+actor KinoImageDecodeGate {
     private let maxConcurrent: Int
     private var active: Int = 0
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
 
     init(maxConcurrent: Int = 4) {
         self.maxConcurrent = max(1, maxConcurrent)
     }
 
-    func acquire() async {
+    // Speculative work yields instead of forming a queue in front of visible cells.
+    func acquire(speculative: Bool = false) async -> Bool {
+        guard !Task.isCancelled else { return false }
         if active < maxConcurrent {
             active += 1
-            return
+            return true
         }
-        await withCheckedContinuation { continuation in
-            waiters.append(continuation)
+        guard !speculative || waiters.count < maxConcurrent else { return false }
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                waiters.append((id, continuation))
+            }
+        } onCancel: {
+            Task { await self.withdraw(id) }
         }
+    }
+
+    private func withdraw(_ id: UUID) {
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+        waiters.remove(at: index).continuation.resume(returning: false)
     }
 
     func release() {
         if !waiters.isEmpty {
             let next = waiters.removeFirst()
-            next.resume()
+            next.continuation.resume(returning: true)
         } else {
             active = max(0, active - 1)
         }
@@ -49,6 +62,7 @@ public final class KinoImageCache: @unchecked Sendable {
     private struct InflightEntry {
         let token: UInt64
         let task: Task<UIImage?, Never>
+        let speculative: Bool
         var waiters: Int
     }
 
@@ -232,17 +246,17 @@ public final class KinoImageCache: @unchecked Sendable {
 
         let taskKey = memoryKey(for: trimmed, maxPixelSize: bucketSize)
         let isMusicHost = Self.isMusicArtworkHost(URL(string: trimmed)?.host?.lowercased() ?? "")
-        let (task, token): (Task<UIImage?, Never>, UInt64) = {
+        let (task, token, joinedPrefetch): (Task<UIImage?, Never>, UInt64, Bool) = {
             inflightLock.lock()
             defer { inflightLock.unlock() }
             if var existing = inflightTasks[taskKey], !existing.task.isCancelled {
                 existing.waiters += 1
                 inflightTasks[taskKey] = existing
-                return (existing.task, existing.token)
+                return (existing.task, existing.token, existing.speculative && !isPrefetch)
             }
             let assignedToken = nextInflightToken
             nextInflightToken &+= 1
-            let created = Task.detached(priority: isMusicHost ? .userInitiated : .utility) { [weak self] () -> UIImage? in
+            let created = Task.detached(priority: isPrefetch ? .utility : .userInitiated) { [weak self] () -> UIImage? in
                 guard let self else { return nil }
                 defer {
                     self.inflightLock.lock()
@@ -258,7 +272,7 @@ public final class KinoImageCache: @unchecked Sendable {
 
                 // 1. Off-main-thread disk hit -> bounded ImageIO downsample directly from disk URL
                 if FileManager.default.fileExists(atPath: fileURL.path) {
-                    await self.decodeGate.acquire()
+                    guard await self.decodeGate.acquire() else { return nil }
                     let decoded: UIImage? = Task.isCancelled
                         ? nil
                         : Self.downsampleImage(at: fileURL, maxPixelSize: bucketSize)
@@ -285,7 +299,7 @@ public final class KinoImageCache: @unchecked Sendable {
                 } else {
                     activeGate = self.foregroundNetworkGate
                 }
-                await activeGate.acquire()
+                guard await activeGate.acquire(speculative: isPrefetch) else { return nil }
                 outer: for (candidateIdx, url) in candidates.enumerated() {
                     if Task.isCancelled { break outer }
                     let host = url.host?.lowercased() ?? ""
@@ -297,7 +311,7 @@ public final class KinoImageCache: @unchecked Sendable {
 
                     for attempt in 0..<maxAttempts {
                         if Task.isCancelled { break outer }
-                        let timeout: TimeInterval = isMusicCDN ? (attempt == 0 ? 8 : 11) : (isBangumi ? 10 : 12)
+                        let timeout: TimeInterval = isPrefetch ? 4 : (attempt == 0 ? 6 : (isMusicCDN || isBangumi ? 10 : 12))
                         var request = URLRequest(url: url, timeoutInterval: timeout)
                         if attempt > 0 { request.cachePolicy = .reloadIgnoringLocalCacheData }
                         if isMusicCDN {
@@ -332,7 +346,7 @@ public final class KinoImageCache: @unchecked Sendable {
                            !candidate.isEmpty {
                             let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
                             if !contentType.contains("text/html"), !Task.isCancelled {
-                                await self.decodeGate.acquire()
+                                guard await self.decodeGate.acquire() else { break outer }
                                 decoded = Self.downsampleImage(data: candidate, maxPixelSize: bucketSize)
                                     ?? UIImage(data: candidate)?.preparingForDisplay()
                                 await self.decodeGate.release()
@@ -355,15 +369,15 @@ public final class KinoImageCache: @unchecked Sendable {
                 self.storeInMemory(decoded, key: taskKey)
                 return decoded
             }
-            inflightTasks[taskKey] = InflightEntry(token: assignedToken, task: created, waiters: 1)
-            return (created, assignedToken)
+            inflightTasks[taskKey] = InflightEntry(token: assignedToken, task: created, speculative: isPrefetch, waiters: 1)
+            return (created, assignedToken, false)
         }()
 
         // If every cell waiting on a cinema poster scrolls off-screen, cancel the detached task so
         // fast-fling scrolling never starves newly visible posters. For music covers, let an active
         // download finish populating cache when toggling between Motion Mode and Normal Mode!
         let releaseOnce = AtomicReleaseOnce()
-        return await withTaskCancellationHandler {
+        let image = await withTaskCancellationHandler {
             let result = await task.value
             if releaseOnce.claim() {
                 releaseWaiter(for: taskKey, token: token, cancelIfZero: false)
@@ -374,6 +388,10 @@ public final class KinoImageCache: @unchecked Sendable {
                 releaseWaiter(for: taskKey, token: token, cancelIfZero: !isMusicHost)
             }
         }
+        if image == nil, joinedPrefetch, !Task.isCancelled {
+            return await loadImage(from: trimmed, maxPixelSize: bucketSize)
+        }
+        return image
     }
 
     private func releaseWaiter(for taskKey: String, token: UInt64, cancelIfZero: Bool) {

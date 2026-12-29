@@ -35,6 +35,7 @@ public final class DiscoverCatalogService: ObservableObject {
     private var loadGeneration: Int = 0
     private var activeTokenFingerprint: String = ""
     private var lastCompletedLoadAt: Date?
+    private var snapshotTask: Task<Void, Never>?
     private var activeLoadTask: Task<Void, Never>?
     private var activeLoadKey: String = ""
     private var heroEnrichTask: Task<Void, Never>?
@@ -67,7 +68,6 @@ public final class DiscoverCatalogService: ObservableObject {
         }
         try? FileManager.default.createDirectory(at: self.cacheDirectory, withIntermediateDirectories: true)
 
-        // Instant synchronous single-file snapshot hydration (< 5ms) so Discover opens with zero loading delay
         hydrateFastSnapshotOnInit()
     }
 
@@ -75,7 +75,7 @@ public final class DiscoverCatalogService: ObservableObject {
         let snapURL = cacheDirectory.appendingPathComponent("discover_snapshot_v2.json")
         let skipWindow = freshSkipWindow
         // Decode snapshot off-main-thread so cold launch never stalls the UI thread on large JSON
-        Task.detached(priority: .userInitiated) { [weak self] in
+        snapshotTask = Task.detached(priority: .userInitiated) { [weak self] in
             guard let data = try? Data(contentsOf: snapURL),
                   let snap = try? JSONDecoder().decode(FastSnapshotEnvelope.self, from: data) else {
                 return
@@ -95,7 +95,8 @@ public final class DiscoverCatalogService: ObservableObject {
                 mapped[.todaySeries] = hotSeries
             }
             await MainActor.run { [weak self] in
-                guard let self, self.shelfItems.isEmpty else { return }
+                guard let self, self.shelfItems.isEmpty,
+                      self.activeTokenFingerprint.isEmpty || self.activeTokenFingerprint == snap.tokenFingerprint else { return }
                 if let week = snap.bangumiWeek {
                     self.bangumiWeek = week
                 }
@@ -138,12 +139,7 @@ public final class DiscoverCatalogService: ObservableObject {
             let url = item.backdropURL?.isEmpty == false ? item.backdropURL : item.posterURL
             return (url?.isEmpty == false) ? url : nil
         }
-        guard !urls.isEmpty else { return }
-        Task.detached(priority: .utility) {
-            for u in urls {
-                _ = await KinoImageCache.shared.loadImage(from: u, maxPixelSize: 640)
-            }
-        }
+        KinoImageCache.shared.prefetch(urls: urls, maxPixelSize: 640)
         #endif
     }
 
@@ -171,23 +167,11 @@ public final class DiscoverCatalogService: ObservableObject {
             return
         }
 
-        var hydratedFresh = false
-        if !force {
-            hydratedFresh = await hydrateFromDiskCacheIfEmpty(tokenFingerprint: tokenFingerprint, hasTMDB: !cleanToken.isEmpty)
-            if let lastCompletedLoadAt,
-               Date().timeIntervalSince(lastCompletedLoadAt) < freshSkipWindow,
-               !shelfItems.isEmpty,
-               (!cleanToken.isEmpty ? shelfItems[.tmdbTrending] != nil : true) {
-                return
-            }
-            if hydratedFresh && !shelfItems.isEmpty {
-                lastCompletedLoadAt = Date()
-                return
-            }
-        }
+        if !force, hasFreshCatalog(hasTMDB: !cleanToken.isEmpty) { return }
 
         // Run network work in an unstructured Task owned by DiscoverCatalogService so SwiftUI
         // view re-renders / mode transitions never cancel the load with URLError -999.
+        if force { lastCompletedLoadAt = nil }
         activeLoadTask?.cancel()
         heroEnrichTask?.cancel()
         loadGeneration &+= 1
@@ -209,6 +193,20 @@ public final class DiscoverCatalogService: ObservableObject {
                 }
             }
 
+            // Register the owner before the first suspension. Re-entrancy during disk reads
+            // must join this task instead of starting another refresh and cancelling the first.
+            if !force {
+                await self.snapshotTask?.value
+                guard !Task.isCancelled, self.loadGeneration == generation else { return }
+                if self.hasFreshCatalog(hasTMDB: !cleanToken.isEmpty) { return }
+                let fresh = await self.hydrateFromDiskCacheIfEmpty(tokenFingerprint: tokenFingerprint, hasTMDB: !cleanToken.isEmpty)
+                guard !Task.isCancelled, self.loadGeneration == generation else { return }
+                if fresh && !self.shelfItems.isEmpty {
+                    self.lastCompletedLoadAt = Date()
+                    return
+                }
+            }
+
             // Wave 1: Progressive streaming commits (as each shelf arrives, commit immediately instead of stalling on the slowest endpoint!)
             await self.streamWave1(
                 generation: generation,
@@ -225,6 +223,7 @@ public final class DiscoverCatalogService: ObservableObject {
 
             // Wave 2: Extended Douban & TMDB streaming/chart shelves (bounded concurrency, batched commit)
             let wave2Shelves = await self.fetchWave2(
+                generation: generation,
                 session: urlSession,
                 cleanToken: cleanToken,
                 tokenFingerprint: tokenFingerprint,
@@ -313,6 +312,12 @@ public final class DiscoverCatalogService: ObservableObject {
         await task.value
     }
 
+    private func hasFreshCatalog(hasTMDB: Bool) -> Bool {
+        guard let lastCompletedLoadAt, !shelfItems.isEmpty else { return false }
+        return Date().timeIntervalSince(lastCompletedLoadAt) < freshSkipWindow
+            && (!hasTMDB || shelfItems[.tmdbTrending] != nil)
+    }
+
     private func applyBatch(week: BangumiCalendarWeek?, shelves: [DiscoverShelfKind: [DiscoverItem]]) {
         var didChange = false
         if let week {
@@ -321,16 +326,17 @@ public final class DiscoverCatalogService: ObservableObject {
         }
         if !shelves.isEmpty {
             var next = self.shelfItems
-            for (shelf, items) in shelves where !items.isEmpty {
+            for (shelf, items) in shelves where !items.isEmpty && next[shelf] != items {
                 next[shelf] = items
                 didChange = true
             }
             if (next[.todaySeries] ?? []).isEmpty, let hotSeries = next[.doubanHotSeries] {
                 next[.todaySeries] = hotSeries
             }
-            self.shelfItems = next
+            if didChange { self.shelfItems = next }
         }
-        if didChange {
+        let heroSources: [DiscoverShelfKind] = [.tmdbTrending, .tmdbNowPlaying, .doubanHotMovies, .doubanHotSeries, .todayAnime]
+        if didChange && heroSources.contains(where: { shelves[$0] != nil }) {
             self.rebuildHeroItems()
         }
     }
@@ -344,6 +350,7 @@ public final class DiscoverCatalogService: ObservableObject {
         imageBaseURL: String?
     ) async {
         enum Wave1Outcome: Sendable {
+            case flush
             case bangumi(BangumiCalendarWeek)
             case shelf(DiscoverShelfKind, [DiscoverItem])
         }
@@ -395,14 +402,18 @@ public final class DiscoverCatalogService: ObservableObject {
                 }
             }
 
-            // Coalesce Wave 1 commits in 100ms windows (1–2 full-tree layouts instead of 8!)
+            // Paint the first available shelf immediately and batch subsequent results.
             var pendingWeek: BangumiCalendarWeek?
             var pendingShelves: [DiscoverShelfKind: [DiscoverItem]] = [:]
-            var lastCommitAt = Date.distantPast
+            var flushScheduled = false
 
-            for await outcome in group {
-                guard self.loadGeneration == generation else { break }
+            while let outcome = await group.next() {
+                guard !Task.isCancelled, self.loadGeneration == generation else { group.cancelAll(); break }
+                var outcomeIsFlush = false
                 switch outcome {
+                case .flush:
+                    outcomeIsFlush = true
+                    flushScheduled = false
                 case .bangumi(let week):
                     pendingWeek = week
                     if let today = week.today(now: Date()) {
@@ -413,13 +424,18 @@ public final class DiscoverCatalogService: ObservableObject {
                 case nil:
                     continue
                 }
-                let now = Date()
-                if self.shelfItems.isEmpty || now.timeIntervalSince(lastCommitAt) >= 0.10 {
+                // A timer flushes the second fast response even when the next site stalls.
+                if self.shelfItems.isEmpty || outcomeIsFlush {
                     self.applyBatch(week: pendingWeek, shelves: pendingShelves)
-                    self.isLoading = false
+                    if self.isLoading { self.isLoading = false }
                     pendingWeek = nil
                     pendingShelves.removeAll(keepingCapacity: true)
-                    lastCommitAt = now
+                } else if !flushScheduled {
+                    flushScheduled = true
+                    group.addTask {
+                        try? await Task.sleep(nanoseconds: 80_000_000)
+                        return .flush
+                    }
                 }
             }
             if self.loadGeneration == generation && (pendingWeek != nil || !pendingShelves.isEmpty) {
@@ -430,6 +446,7 @@ public final class DiscoverCatalogService: ObservableObject {
     }
 
     private nonisolated func fetchWave2(
+        generation: Int,
         session urlSession: URLSession,
         cleanToken: String,
         tokenFingerprint: String,
@@ -531,6 +548,7 @@ public final class DiscoverCatalogService: ObservableObject {
         // Bounded concurrency (4 at a time) so extended feeds never starve image downloads or saturate CPU
         let maxConcurrent = 4
         var result: [DiscoverShelfKind: [DiscoverItem]] = [:]
+        var publishedAt = Date()
         await withTaskGroup(of: (DiscoverShelfKind, [DiscoverItem])?.self) { group in
             var nextIndex = 0
             while nextIndex < min(maxConcurrent, jobs.count) {
@@ -539,8 +557,18 @@ public final class DiscoverCatalogService: ObservableObject {
                 group.addTask { await job() }
             }
             for await pair in group {
+                guard !Task.isCancelled else { group.cancelAll(); break }
                 if let (shelf, items) = pair {
                     result[shelf] = items
+                    if result.count >= 4 || Date().timeIntervalSince(publishedAt) >= 0.25 {
+                        let batch = result
+                        result.removeAll(keepingCapacity: true)
+                        publishedAt = Date()
+                        await MainActor.run {
+                            guard self.loadGeneration == generation else { return }
+                            self.applyBatch(week: nil, shelves: batch)
+                        }
+                    }
                 }
                 if nextIndex < jobs.count {
                     let job = jobs[nextIndex]
@@ -1585,6 +1613,7 @@ public final class DiscoverCatalogService: ObservableObject {
             return (loadedWeek, loadedShelves, freshCount >= minExpectedFresh && hasRequiredTMDB)
         }.value
 
+        guard !Task.isCancelled, tokenFingerprint == activeTokenFingerprint else { return false }
         if let week = hydrated.week, bangumiWeek == nil {
             bangumiWeek = week
         }

@@ -63,12 +63,41 @@ struct MusicPlayerView: View {
         self.onOpenDiscover = onOpenDiscover
     }
 
+    private var coverTint: Color {
+        let rgb = fluidMeshColors.c1
+        return Color(red: rgb.r, green: rgb.g, blue: rgb.b)
+    }
+
+    private func artworkActions(_ ink: MusicCanvasPalette) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                KinoHaptics.shared.selection()
+                store.toggleFullScreenDynamicCover()
+            } label: {
+                Image(systemName: isFullScreenDynamicMode ? "record.circle" : "sparkles.rectangle.stack")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(ink.iconPrimary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(KinoPressButtonStyle(scale: 0.91))
+            .accessibilityLabel(isFullScreenDynamicMode ? "切换到唱片封面" : "开启动态封面")
+            HandDrawnHeartButton(
+                isLiked: coordinator.currentTrack.map { store.isFavorite($0) } ?? false, palette: ink
+            ) { coordinator.toggleLikeCurrentTrack() }
+            .frame(width: 44, height: 44)
+        }
+        .kinoLiquidGlass(tint: isFullScreenDynamicMode ? coverTint.opacity(0.18) : nil, in: Capsule())
+    }
+
     private var ambientWashColor: Color {
         ambientWashTint.ambientWashColor(isDark: palette.isDark)
     }
 
     private var normalizedCurrentArtworkURL: String {
-        MusicArtworkURLNormalizer.upgradeToHD(coordinator.currentTrack?.artworkURL) ?? ""
+        guard let track = coordinator.currentTrack else { return "" }
+        if let url = MusicArtworkURLNormalizer.upgradeToHD(track.artworkURL), !url.isEmpty { return url }
+        return "embedded:\(track.id)"
     }
 
     private var isFullScreenDynamicMode: Bool {
@@ -143,7 +172,7 @@ struct MusicPlayerView: View {
             .onAppear {
                 typography.ensureSystemCJKFontsAvailable()
                 syncCachedAmbientWash()
-                coordinator.syncLockScreenTheme(isDark: palette.isDark)
+                coordinator.syncLockScreenTheme(isDark: isFullScreenDynamicMode || palette.isDark)
                 syncGyroLifecycle()
             }
             .onDisappear {
@@ -153,6 +182,7 @@ struct MusicPlayerView: View {
                 syncGyroLifecycle()
             }
             .onChange(of: isFullScreenDynamicMode) { enabled in
+                coordinator.syncLockScreenTheme(isDark: enabled || palette.isDark)
                 if !enabled {
                     dynamicArtworkImage = nil
                     dynamicArtworkURL = ""
@@ -162,7 +192,7 @@ struct MusicPlayerView: View {
                 syncCachedAmbientWash()
             }
             .onChange(of: palette.isDark) { _ in
-                coordinator.syncLockScreenTheme(isDark: palette.isDark)
+                coordinator.syncLockScreenTheme(isDark: isFullScreenDynamicMode || palette.isDark)
             }
             .fullScreenCover(isPresented: $showingLyrics) {
                 let activePalette = isFullScreenDynamicMode ? MusicCanvasPalette(isDark: true) : palette
@@ -357,12 +387,7 @@ struct MusicPlayerView: View {
                             .lineLimit(1)
                     }
                     Spacer(minLength: 8)
-                    HandDrawnHeartButton(
-                        isLiked: coordinator.currentTrack.map { store.isFavorite($0) } ?? false,
-                        palette: palette
-                    ) {
-                        coordinator.toggleLikeCurrentTrack()
-                    }
+                    artworkActions(palette)
                 }
                 .padding(.horizontal, horizontalPad)
 
@@ -392,7 +417,7 @@ struct MusicPlayerView: View {
                 .padding(.horizontal, horizontalPad)
                 .padding(.top, 10)
 
-                MusicGoldenTransportBar(
+                MusicGlassTransport(
                     playbackMode: coordinator.playbackMode,
                     isPlaying: coordinator.isPlaying,
                     isBuffering: coordinator.isBuffering,
@@ -482,12 +507,7 @@ struct MusicPlayerView: View {
                             .lineLimit(1)
                     }
                     Spacer(minLength: 12)
-                    HandDrawnHeartButton(
-                        isLiked: coordinator.currentTrack.map { store.isFavorite($0) } ?? false,
-                        palette: palette
-                    ) {
-                        coordinator.toggleLikeCurrentTrack()
-                    }
+                    artworkActions(palette)
                 }
 
                 FloatingLyricWhisperView(
@@ -514,7 +534,7 @@ struct MusicPlayerView: View {
                 )
                 .padding(.top, 12)
 
-                MusicGoldenTransportBar(
+                MusicGlassTransport(
                     playbackMode: coordinator.playbackMode,
                     isPlaying: coordinator.isPlaying,
                     isBuffering: coordinator.isBuffering,
@@ -617,12 +637,7 @@ struct MusicPlayerView: View {
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 10)
-                        HandDrawnHeartButton(
-                            isLiked: coordinator.currentTrack.map { store.isFavorite($0) } ?? false,
-                            palette: palette
-                        ) {
-                            coordinator.toggleLikeCurrentTrack()
-                        }
+                        artworkActions(palette)
                     }
 
                     FloatingLyricWhisperView(
@@ -649,7 +664,7 @@ struct MusicPlayerView: View {
                     )
                     .padding(.top, 12)
 
-                    MusicGoldenTransportBar(
+                    MusicGlassTransport(
                         playbackMode: coordinator.playbackMode,
                         isPlaying: coordinator.isPlaying,
                         isBuffering: coordinator.isBuffering,
@@ -737,12 +752,7 @@ struct MusicPlayerView: View {
                             .lineLimit(1)
                     }
                     Spacer(minLength: 6)
-                    HandDrawnHeartButton(
-                        isLiked: coordinator.currentTrack.map { store.isFavorite($0) } ?? false,
-                        palette: palette
-                    ) {
-                        coordinator.toggleLikeCurrentTrack()
-                    }
+                    artworkActions(palette)
                 }
 
                 FloatingLyricWhisperView(
@@ -769,7 +779,7 @@ struct MusicPlayerView: View {
                 )
                 .padding(.top, 6)
 
-                MusicGoldenTransportBar(
+                MusicGlassTransport(
                     playbackMode: coordinator.playbackMode,
                     isPlaying: coordinator.isPlaying,
                     isBuffering: coordinator.isBuffering,
@@ -853,7 +863,6 @@ struct MusicPlayerView: View {
                 defer { coverAxis = nil }
                 if coverAxis == .horizontal {
                     guard abs(dx) > abs(dy), abs(dx) > 54 || (dx * predictedX > 0 && abs(predictedX) > 150) else { return }
-                    KinoHaptics.shared.selection()
                     if dx < 0 { coordinator.nextTrack(userInitiated: true) }
                     else { coordinator.previousTrack() }
                 } else if coverAxis == .vertical {
@@ -868,6 +877,21 @@ struct MusicPlayerView: View {
         let coverInteractiveStage = ZStack {
             Color.clear
             if !fullBleed { cover }
+        }
+        .overlay(alignment: .bottom) {
+            if abs(dynamicSwipeOffset) > 16,
+               let target = dynamicSwipeOffset < 0 ? coordinator.nextPreviewTrack : coordinator.previousPreviewTrack {
+                Label(target.title, systemImage: dynamicSwipeOffset < 0 ? "forward.fill" : "backward.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .kinoLiquidGlass(tint: coverTint.opacity(0.3), in: Capsule())
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 12)
+                    .allowsHitTesting(false)
+            }
         }
         .contentShape(Rectangle())
         .onTapGesture {
@@ -890,6 +914,9 @@ struct MusicPlayerView: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { showingLyrics = true }
         .accessibilityAction(named: "打开工具") { onOpenDrawer() }
+        .accessibilityAction(named: "上一首") { coordinator.previousTrack() }
+        .accessibilityAction(named: "下一首") { coordinator.nextTrack(userInitiated: true) }
+        .accessibilityAction(named: "播放队列") { onOpenPlaylist() }
 
         let consoleBlock = VStack(spacing: 0) {
             HStack(alignment: .center, spacing: 12) {
@@ -918,12 +945,7 @@ struct MusicPlayerView: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                HandDrawnHeartButton(
-                    isLiked: coordinator.currentTrack.map { store.isFavorite($0) } ?? false,
-                    palette: luminousPalette
-                ) {
-                    coordinator.toggleLikeCurrentTrack()
-                }
+                artworkActions(luminousPalette)
             }
 
             FloatingLyricWhisperView(
@@ -948,10 +970,12 @@ struct MusicPlayerView: View {
             )
             .padding(.top, gap)
 
-            LuminousCinemaTransportBar(
+            MusicGlassTransport(
                 playbackMode: coordinator.playbackMode,
                 isPlaying: coordinator.isPlaying,
                 isBuffering: coordinator.isBuffering,
+                palette: luminousPalette,
+                tint: coverTint,
                 playSize: playSize,
                 onCycleMode: { coordinator.cyclePlaybackMode() },
                 onPrevious: { coordinator.previousTrack() },
@@ -1025,18 +1049,13 @@ struct MusicPlayerView: View {
         guard !Task.isCancelled, normalizedCurrentArtworkURL == key else { return }
         let raw = coordinator.currentTrack?.artworkURL
         guard !key.isEmpty else { return }
-        var image = MusicArtworkImageLoader.memoryCached(for: key, rawURL: raw, maxPixelSize: 1024)
-            ?? coordinator.currentArtworkImage ?? (dynamicArtworkURL == key ? dynamicArtworkImage : nil)
-        if image == nil {
-            for attempt in 0..<3 {
-                if attempt > 0 {
-                    do { try await Task.sleep(nanoseconds: 1_100_000_000) }
-                    catch { return }
-                }
-                image = await MusicArtworkImageLoader.load(for: key, rawURL: raw, maxPixelSize: 1024)
-                guard !Task.isCancelled else { return }
-                if image != nil { break }
-            }
+        // Embedded ID3 covers have no network URL. The coordinator publishes their revision
+        // when the local metadata arrives. Network images share its in-flight cache request.
+        var image = coordinator.currentArtworkImage ?? MusicArtworkImageLoader.memoryCached(
+            for: key, rawURL: raw, maxPixelSize: 1024
+        )
+        if image == nil && !key.hasPrefix("embedded:") {
+            image = await KinoImageCache.shared.loadImage(from: key, maxPixelSize: 1024)
         }
         guard !Task.isCancelled, normalizedCurrentArtworkURL == key else { return }
         guard let image else {
@@ -1851,12 +1870,13 @@ struct MusicLyricView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 30)
 
-                    MusicGoldenTransportBar(
+                    MusicGlassTransport(
                         playbackMode: coordinator.playbackMode,
                         isPlaying: coordinator.isPlaying,
                         isBuffering: coordinator.isBuffering,
                         palette: palette,
                         playSize: 54,
+                        dismissesLyrics: true,
                         onCycleMode: { coordinator.cyclePlaybackMode() },
                         onPrevious: { coordinator.previousTrack() },
                         onTogglePlayPause: { coordinator.togglePlayPause() },

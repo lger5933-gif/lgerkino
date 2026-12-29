@@ -742,7 +742,8 @@ struct FluidCinemaCoverStageView: View {
         let t = rhythm.swayPhase
         let gain = effectiveMotionScale
         let pulse = Double(rhythm.beatPulse) * gain
-        let dx = (sin(t * 0.39) + gyro.tiltX) * gain
+        let drag = max(-1.0, min(1.0, Double(dragOffsetX) / 76.0))
+        let dx = (sin(t * 0.39) + gyro.tiltX) * gain + drag
         let dy = (cos(t * 0.48) + gyro.tiltY) * gain
         let shape = RoundedRectangle(cornerRadius: fullBleed ? 0 : min(size.width, size.height) * 0.045,
                                      style: .continuous)
@@ -765,15 +766,20 @@ struct FluidCinemaCoverStageView: View {
                 .clipShape(shape)
                 .overlay {
                     if !fullBleed {
-                        shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.72), .clear, light, .white.opacity(0.4)],
-                                                          startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
+                        let angle = t * 0.42 + dx * 0.85
+                        let x = CGFloat(cos(angle)) * 0.54
+                        let y = CGFloat(sin(angle)) * 0.54
+                        shape.strokeBorder(LinearGradient(
+                            colors: [.white.opacity(0.91), light.opacity(0.35), .clear, .white.opacity(0.72)],
+                            startPoint: UnitPoint(x: 0.5 - x, y: 0.5 - y),
+                            endPoint: UnitPoint(x: 0.5 + x, y: 0.5 + y)), lineWidth: 1.5)
                     }
                 }
         }
         .frame(width: size.width, height: size.height)
-        .scaleEffect(1 + (fullBleed ? 0.045 : 0.0) * gain + pulse * 0.018)
+        .scaleEffect(fullBleed ? 1 : 1 + pulse * 0.012)
         .rotation3DEffect(.degrees(fullBleed ? 0 : dx * 2.1), axis: (x: 0.3, y: 1, z: 0), perspective: 0.35)
-        .offset(x: dragOffsetX * (fullBleed ? 0.25 : 1) + dx * 3, y: dy * 3.5)
+        .offset(x: fullBleed ? 0 : dragOffsetX + dx * 2, y: fullBleed ? 0 : dy * 2)
         .frame(width: slot.width, height: slot.height)
     }
 
@@ -860,7 +866,16 @@ struct LuminousVibrancyProgressBar: View {
                             y: 0
                         )
                         .blendMode(.plusLighter)
+                    if isDragging {
+                        Circle()
+                            .fill(Color.white.opacity(0.35))
+                            .frame(width: 24, height: 24)
+                            .kinoLiquidGlass(tint: .white.opacity(0.28), interactive: true, in: Circle())
+                            .offset(x: max(0, min(width - 24, width * CGFloat(clamped) - 12)))
+                            .allowsHitTesting(false)
+                    }
                 }
+                .frame(width: width, alignment: .leading)
                 .frame(maxHeight: .infinity, alignment: .center)
                 .contentShape(Rectangle())
                 .gesture(
@@ -868,7 +883,7 @@ struct LuminousVibrancyProgressBar: View {
                         .updating($touching) { _, active, _ in active = true }
                         .onChanged { val in
                             let ratio = min(max(Double(val.location.x / width), 0), 1)
-                            if !isDragging { dragGeneration = clock.playbackGeneration }
+                            if !isDragging && dragGeneration == nil { dragGeneration = clock.playbackGeneration }
                             guard MusicPlaybackClock.acceptsPreview(dragGeneration, current: clock.playbackGeneration) else { return }
                             if !isDragging {
                                 isDragging = true
@@ -915,10 +930,16 @@ struct LuminousVibrancyProgressBar: View {
             .blendMode(.plusLighter)
             .animation(reduceMotion ? nil : KinoTheme.Motion.tap, value: isDragging)
         }
+        .onChange(of: clock.playbackGeneration) { _ in
+            isDragging = false
+            clock.scrubbingTime = nil
+        }
         .onChange(of: touching) { active in
+            if !active { dragGeneration = nil }
             if !active && isDragging { isDragging = false; clock.scrubbingTime = nil }
         }
         .onDisappear {
+            dragGeneration = nil
             if isDragging { isDragging = false; clock.scrubbingTime = nil }
         }
         .accessibilityElement(children: .ignore)
@@ -940,102 +961,5 @@ struct LuminousVibrancyProgressBar: View {
         let mins = total / 60
         let secs = total % 60
         return String(format: "%02d:%02d", mins, secs)
-    }
-}
-
-// MARK: - Harmonized Dark Luminous 5-Button Transport Bar (Zero Harsh Grey Shadow)
-
-struct LuminousCinemaTransportBar: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let playbackMode: MusicPlaybackMode
-    let isPlaying: Bool
-    let isBuffering: Bool
-    var playSize: CGFloat = 62
-    let onCycleMode: () -> Void
-    let onPrevious: () -> Void
-    let onTogglePlayPause: () -> Void
-    let onNext: () -> Void
-    let onQueue: () -> Void
-
-    var body: some View {
-        HStack(spacing: 0) {
-            Button(action: onCycleMode) {
-                Image(systemName: playbackMode.sfSymbol)
-                    .font(.system(size: 16.5, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.60))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(KinoPressButtonStyle(scale: 0.90))
-            .blendMode(.plusLighter)
-            .accessibilityLabel(playbackMode.displayName)
-
-            Spacer(minLength: 4)
-
-            Button(action: onPrevious) {
-                Image(systemName: "backward.fill")
-                    .font(.system(size: 24, weight: .regular))
-                    .foregroundStyle(Color.white.opacity(0.92))
-                    .frame(width: 48, height: 48)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(KinoPressButtonStyle(scale: 0.88))
-            .accessibilityLabel("上一首")
-
-            Spacer(minLength: 4)
-
-            Button(action: onTogglePlayPause) {
-                ZStack {
-                    Circle()
-                        .fill(Color(hex: 0xFAF8F4))
-                        .overlay {
-                            Circle()
-                                .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.6)
-                        }
-                        .blendMode(.plusLighter)
-
-                    if isBuffering {
-                        ProgressView()
-                            .tint(.black)
-                            .scaleEffect(0.95)
-                    } else {
-                        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: playSize * 0.37, weight: .semibold))
-                            .foregroundStyle(Color(hex: 0x191819))
-                            .offset(x: isPlaying ? 0 : 2)
-                            .modifier(KinoSymbolReplaceTransition())
-                            .animation(reduceMotion ? nil : KinoTheme.Motion.control, value: isPlaying)
-                    }
-                }
-                .frame(width: playSize, height: playSize)
-            }
-            .buttonStyle(KinoPressButtonStyle(scale: 0.90))
-            .accessibilityLabel(isPlaying ? "暂停" : "播放")
-
-            Spacer(minLength: 4)
-
-            Button(action: onNext) {
-                Image(systemName: "forward.fill")
-                    .font(.system(size: 24, weight: .regular))
-                    .foregroundStyle(Color.white.opacity(0.92))
-                    .frame(width: 48, height: 48)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(KinoPressButtonStyle(scale: 0.88))
-            .accessibilityLabel("下一首")
-
-            Spacer(minLength: 4)
-
-            Button(action: onQueue) {
-                Image(systemName: "list.bullet")
-                    .font(.system(size: 16.5, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.60))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(KinoPressButtonStyle(scale: 0.90))
-            .blendMode(.plusLighter)
-            .accessibilityLabel("播放队列")
-        }
     }
 }

@@ -30,9 +30,12 @@ public struct PlaybackCheckpoint: Codable, Equatable, Sendable {
         lyricOffset: TimeInterval,
         savedAt: Date = Date()
     ) {
-        self.queue = Array(queue.prefix(200))
+        // Keep the playing item in the saved window even for long playlists.
+        let index = min(max(0, currentIndex), max(0, queue.count - 1))
+        let start = min(max(0, index - 100), max(0, queue.count - 200))
+        self.queue = Array(queue.dropFirst(start).prefix(200))
         self.currentTrackID = currentTrackID
-        self.currentIndex = max(0, min(currentIndex, max(0, self.queue.count - 1)))
+        self.currentIndex = index - start
         self.positionMilliseconds = max(0, Int64((positionSeconds * 1000.0).rounded()))
         self.durationSeconds = max(0, durationSeconds)
         self.playbackMode = playbackMode
@@ -44,6 +47,7 @@ public struct PlaybackCheckpoint: Codable, Equatable, Sendable {
     /// Resolves the exact queue index matching `currentTrackID` first, falling back to `currentIndex`.
     public func resolvedTrackIndex() -> Int {
         guard !queue.isEmpty else { return 0 }
+        if queue.indices.contains(currentIndex), queue[currentIndex].id == currentTrackID { return currentIndex }
         if let id = currentTrackID, let hit = queue.firstIndex(where: { $0.id == id }) {
             return hit
         }

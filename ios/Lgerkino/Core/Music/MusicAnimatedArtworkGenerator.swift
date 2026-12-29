@@ -56,7 +56,7 @@ public actor MusicAnimatedArtworkGenerator {
             guard let files = try? fileMgr.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
             for file in files {
                 let name = file.lastPathComponent
-                guard name.hasSuffix(".mp4"), !name.hasPrefix("v6-") else { continue }
+                guard name.hasSuffix(".mp4"), !name.hasPrefix("v7-") else { continue }
                 if name.hasPrefix(".tmp-") || name.hasPrefix("tmp-") {
                     guard let created = try? file.resourceValues(forKeys: [.creationDateKey]).creationDate,
                           created < sessionStart.addingTimeInterval(-3600) else { continue }
@@ -117,15 +117,39 @@ public actor MusicAnimatedArtworkGenerator {
         }
     }
 
+    /// A signed CDN URL can change without changing the artwork, or serve a different
+    /// master at the same address. Use the rendered pixels and resolution for both caches.
+    nonisolated static func sourceKey(_ image: UIImage) -> String {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let rect = CGRect(x: 0, y: 0, width: 64, height: 64)
+        let sample = UIGraphicsImageRenderer(size: rect.size, format: format).image { _ in
+            image.draw(in: rect)
+        }
+        guard let pixels = sample.cgImage?.dataProvider?.data else { return UUID().uuidString }
+        let data = pixels as Data
+        let digest = SHA256.hash(data: data).prefix(16).map { String(format: "%02x", $0) }.joined()
+        return "\(image.size.width * image.scale)x\(image.size.height * image.scale)-\(digest)"
+    }
+
+    nonisolated static func variantID(_ key: String, aspect: MusicAnimatedArtworkAspect, isDark: Bool) -> String {
+        "v7-" + sha256Hex("\(key)|\(aspect.rawValue)|\(isDark)")
+    }
+
     /// Returns a cached or newly encoded seamless looping MP4 URL for `MPMediaItemAnimatedArtwork`.
     public func videoURL(
         for source: UIImage,
         cacheKey: String,
         aspect: MusicAnimatedArtworkAspect,
-        isDark: Bool
+        isDark: Bool,
+        prioritizeCurrent: Bool = false
     ) async -> URL? {
-        let safeKey = Self.sha256Hex("\(cacheKey)|\(aspect.rawValue)|rhythm-aurora|v6|\(isDark)")
-        let targetURL = cacheDirectory.appendingPathComponent("v6-\(safeKey).mp4")
+        guard !Task.isCancelled else { return nil }
+        let safeKey = Self.variantID(cacheKey, aspect: aspect, isDark: isDark)
+        let targetURL = cacheDirectory.appendingPathComponent("\(safeKey).mp4")
+        if prioritizeCurrent {
+            for (key, job) in inflight where key != safeKey { job.cancel() }
+        }
 
         if fm.fileExists(atPath: targetURL.path),
            let attrs = try? fm.attributesOfItem(atPath: targetURL.path),
@@ -136,7 +160,11 @@ public actor MusicAnimatedArtworkGenerator {
         }
 
         if let existing = inflight[safeKey] {
-            return await existing.value
+            let value = await existing.value
+            if !existing.isCancelled || Task.isCancelled { return value }
+            // A rapid A → B → A may rejoin a cancelled job before its owner unwinds.
+            if inflight[safeKey] == existing { inflight[safeKey] = nil }
+            return await videoURL(for: source, cacheKey: cacheKey, aspect: aspect, isDark: isDark, prioritizeCurrent: prioritizeCurrent)
         }
 
         guard !Task.isCancelled, let cgSource = Self.normalizedCGImage(from: source) else { return nil }
@@ -168,25 +196,11 @@ public actor MusicAnimatedArtworkGenerator {
         }
         inflight[safeKey] = task
         let result = await task.value
-        inflight.removeValue(forKey: safeKey)
+        if inflight[safeKey] == task { inflight[safeKey] = nil }
         if result != nil {
             pruneOldCacheFilesIfNeeded()
         }
         return result
-    }
-
-    /// Pre-warms both 3:4 (primary Lock Screen) and 1:1 looping videos concurrently in the background.
-    public func prewarm(source: UIImage, cacheKey: String, isDark: Bool) {
-        Task(priority: .utility) {
-            await prewarmAndWait(source: source, cacheKey: cacheKey, isDark: isDark)
-        }
-    }
-
-    /// Awaits encoding of both 3:4 and 1:1 Lock Screen looping videos so callers can notify `MPNowPlayingInfoCenter`.
-    public func prewarmAndWait(source: UIImage, cacheKey: String, isDark: Bool) async {
-        async let tallURL = videoURL(for: source, cacheKey: cacheKey, aspect: .tall3x4, isDark: isDark)
-        async let squareURL = videoURL(for: source, cacheKey: cacheKey, aspect: .square1x1, isDark: isDark)
-        _ = await (tallURL, squareURL)
     }
 
     private func cancelEncoding(_ key: String) {
@@ -388,7 +402,7 @@ public actor MusicAnimatedArtworkGenerator {
                             if state.claimFinish() { continuation.resume(returning: false) }
                             return
                         }
-                        do {
+                        autoreleasepool {
                             // Flip CoreGraphics coordinate space to UIKit top-left origin so drawing matches preview 1:1.
                             cgCtx.translateBy(x: 0, y: CGFloat(height))
                             cgCtx.scaleBy(x: 1, y: -1)
@@ -431,6 +445,7 @@ public actor MusicAnimatedArtworkGenerator {
             return nil
         }
 
+        writer.endSession(atSourceTime: CMTime(value: CMTimeValue(totalFrames), timescale: fps))
         await writer.finishWriting()
 
         guard writer.status == .completed, !Task.isCancelled else {
@@ -488,60 +503,59 @@ public actor MusicAnimatedArtworkGenerator {
         let p2 = palette.secondary
         let p3 = palette.accent
 
-        // 2. Three bold orbiting luminous aurora orbs pulsing strongly with the beat
-        let orb1Center = CGPoint(
-            x: w * (0.24 + 0.34 * cosP),
-            y: h * (0.22 + 0.24 * sinP)
-        )
-        let orb2Center = CGPoint(
-            x: w * (0.76 - 0.32 * sinP),
-            y: h * (0.68 - 0.26 * cosP)
-        )
-        let orb3Center = CGPoint(
-            x: w * (0.50 + 0.30 * sin2P),
-            y: h * (0.44 + 0.22 * cos2P)
-        )
-
-        let beatBoost: CGFloat = 1.0 + beatKick * 0.34
-        drawRadialOrb(
-            in: ctx,
-            colorSpace: colorSpace,
-            center: orb1Center,
-            radius: max(w, h) * (0.68 + beatKick * 0.14),
-            rgb: p1,
-            alpha: min(0.95, 0.72 * beatBoost)
-        )
-        drawRadialOrb(
-            in: ctx,
-            colorSpace: colorSpace,
-            center: orb2Center,
-            radius: max(w, h) * (0.66 + grooveWave * 0.12),
-            rgb: p2,
-            alpha: min(0.92, 0.66 * beatBoost)
-        )
-        drawRadialOrb(
-            in: ctx,
-            colorSpace: colorSpace,
-            center: orb3Center,
-            radius: max(w, h) * (0.52 + beatKick * 0.16),
-            rgb: p3,
-            alpha: min(0.82, 0.48 + beatKick * 0.28)
-        )
-
         let imgW = CGFloat(max(1, source.width))
         let imgH = CGFloat(max(1, source.height))
         let sourceRatio = imgW / imgH
-
+        // Full-bleed artwork covers these three gradients completely.
         if isTall && sourceRatio >= 0.85 {
+            let orb1Center = CGPoint(
+                x: w * (0.24 + 0.34 * cosP),
+                y: h * (0.22 + 0.24 * sinP)
+            )
+            let orb2Center = CGPoint(
+                x: w * (0.76 - 0.32 * sinP),
+                y: h * (0.68 - 0.26 * cosP)
+            )
+            let orb3Center = CGPoint(
+                x: w * (0.50 + 0.30 * sin2P),
+                y: h * (0.44 + 0.22 * cos2P)
+            )
+
+            let beatBoost: CGFloat = 1.0 + beatKick * 0.34
+            drawRadialOrb(
+                in: ctx,
+                colorSpace: colorSpace,
+                center: orb1Center,
+                radius: max(w, h) * (0.68 + beatKick * 0.14),
+                rgb: p1,
+                alpha: min(0.95, 0.72 * beatBoost)
+            )
+            drawRadialOrb(
+                in: ctx,
+                colorSpace: colorSpace,
+                center: orb2Center,
+                radius: max(w, h) * (0.66 + grooveWave * 0.12),
+                rgb: p2,
+                alpha: min(0.92, 0.66 * beatBoost)
+            )
+            drawRadialOrb(
+                in: ctx,
+                colorSpace: colorSpace,
+                center: orb3Center,
+                radius: max(w, h) * (0.52 + beatKick * 0.16),
+                rgb: p3,
+                alpha: min(0.82, 0.48 + beatKick * 0.28)
+            )
+
             // Restrained, silky floating album sleeve with soft optical floor reflection
-            let baseSide = w * 0.76
+            let baseSide = w * 0.82
             let pulseScale: CGFloat = 1.0 + beatKick * 0.012 + grooveWave * 0.016
             let sleeveSide = baseSide * pulseScale
             let sleeveWidth = sleeveSide * min(1, sourceRatio)
             let sleeveHeight = sleeveSide * min(1, 1 / sourceRatio)
-            let centerX = w * 0.5 + sinP * 6.0
-            let centerY = h * 0.42 + cos2P * 5.0 - beatKick * 2.5
-            let tiltAngle = CGFloat(sin(phase)) * 0.018 + CGFloat(sin(phase * 2.0)) * 0.008
+            let centerX = w * 0.5 + sinP * 9.0
+            let centerY = h * 0.425 + cos2P * 7.0 - beatKick * 2.5
+            let tiltAngle = sinP * 0.032 + sin2P * 0.010
 
             // Subtle optical floor reflection beneath the floating album sleeve
             let reflTop = centerY + sleeveHeight * 0.5 + 14.0
@@ -619,44 +633,33 @@ public actor MusicAnimatedArtworkGenerator {
             }
             ctx.restoreGState()
 
-            // Glowing beat-pulsing rim
+            // Two highlights move in opposite directions around the polished bevel.
+            ctx.saveGState()
             ctx.addPath(clipPath)
-            ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.28 + beatKick * 0.34).cgColor)
-            ctx.setLineWidth(1.6 + beatKick * 1.0)
-            ctx.strokePath()
-            ctx.restoreGState()
-
-            // Rhythmic 17-bar audio spectrum wave dancing below the floating sleeve
-            let barCount = 17
-            let barAreaWidth = w * 0.68
-            let barSpacing = barAreaWidth / CGFloat(barCount)
-            let barWidth = max(4.0, barSpacing * 0.44)
-            let baseY = h * 0.80
-            for idx in 0..<barCount {
-                let norm = Double(idx) / Double(barCount - 1)
-                let centerWeight = 1.0 - abs(norm - 0.5) * 1.45
-                let harmonic = 0.5 + 0.5 * sin(phase * 2.0 + Double(idx) * 0.68)
-                let subHarmonic = 0.5 + 0.5 * cos(phase * 4.0 - Double(idx) * 0.92)
-                let barH = max(8.0, (12.0 + CGFloat(harmonic * 26.0 + subHarmonic * 18.0) + beatKick * 30.0) * CGFloat(max(0.32, centerWeight)))
-                let bx = (w - barAreaWidth) * 0.5 + CGFloat(idx) * barSpacing + (barSpacing - barWidth) * 0.5
-                let barRect = CGRect(x: bx, y: baseY - barH * 0.5, width: barWidth, height: barH)
-                let barPath = UIBezierPath(roundedRect: barRect, cornerRadius: barWidth * 0.5).cgPath
-                ctx.addPath(barPath)
-                let mixT = CGFloat(norm)
-                let br = p1.r * (1 - mixT) + p3.r * mixT
-                let bg = p1.g * (1 - mixT) + p3.g * mixT
-                let bb = p1.b * (1 - mixT) + p3.b * mixT
-                ctx.setFillColor(UIColor(red: min(1, br * 1.35 + 0.2), green: min(1, bg * 1.35 + 0.2), blue: min(1, bb * 1.35 + 0.2), alpha: 0.72 + beatKick * 0.22).cgColor)
-                ctx.fillPath()
+            ctx.setLineWidth(5)
+            ctx.replacePathWithStrokedPath()
+            ctx.clip()
+            if let rim = CGGradient(colorsSpace: colorSpace, colors: [
+                UIColor.white.withAlphaComponent(0.95).cgColor,
+                UIColor.white.withAlphaComponent(0.10).cgColor,
+                UIColor(red: p3.r, green: p3.g, blue: p3.b, alpha: 0.66).cgColor,
+                UIColor.white.withAlphaComponent(0.94).cgColor
+            ] as CFArray, locations: [0, 0.35, 0.65, 1]) {
+                let x = cosP * sleeveSide * 0.54
+                let y = sinP * sleeveSide * 0.54
+                ctx.drawLinearGradient(rim, start: CGPoint(x: -x, y: -y), end: CGPoint(x: x, y: y),
+                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
             }
+            ctx.restoreGState()
+            ctx.restoreGState()
         } else {
             // 1:1 Lock Screen widget/compact slot or tall 3:4 full-bleed cover: restrained beat breathing + sway
-            let scale: CGFloat = 1.05 + beatKick * 0.010 + grooveWave * 0.010
+            let scale: CGFloat = 1.075 + beatKick * 0.010 + grooveWave * 0.015
             let coverScale = max(w / imgW, h / imgH) * scale
             let drawW = imgW * coverScale
             let drawH = imgH * coverScale
-            let swayX = sinP * w * 0.012
-            let swayY = cos2P * h * 0.009
+            let swayX = sinP * w * 0.022
+            let swayY = cos2P * h * 0.015
             let tiltAngle = CGFloat(sin(phase)) * 0.014
 
             ctx.saveGState()
@@ -664,7 +667,7 @@ public actor MusicAnimatedArtworkGenerator {
             ctx.rotate(by: tiltAngle)
             let drawRect = CGRect(
                 x: -drawW * 0.5,
-                y: isTall ? (-h * 0.52) : (-drawH * 0.5),
+                y: isTall ? (-h * 0.535) : (-drawH * 0.5),
                 width: drawW,
                 height: drawH
             )
@@ -693,6 +696,14 @@ public actor MusicAnimatedArtworkGenerator {
                 )
                 ctx.restoreGState()
             }
+
+            // A travelling caustic preserves the centre of the photographed subject.
+            ctx.saveGState()
+            ctx.setBlendMode(.screen)
+            drawRadialOrb(in: ctx, colorSpace: colorSpace,
+                center: CGPoint(x: w * (0.5 + cosP * 0.51), y: h * (0.5 + sinP * 0.49)),
+                radius: w * 0.42, rgb: p2, alpha: 0.42 + 0.12 * beatKick)
+            ctx.restoreGState()
 
             if isTall {
                 let darkFloor = UIColor(red: 0.04, green: 0.04, blue: 0.05, alpha: 1)

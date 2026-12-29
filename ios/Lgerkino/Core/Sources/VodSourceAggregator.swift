@@ -38,30 +38,19 @@ public final class VodSourceAggregator: ObservableObject {
 
     // MARK: - Title Normalization & Matching
 
-    /// Normalizes a VOD title by stripping brackets, resolution tags, years, punctuation and whitespace
-    /// so identical titles across 10+ 4K sites merge accurately.
+    // Compile once. A home refresh can contain 400 entries, many repeated across sites.
+    private nonisolated static let titleFilters: [NSRegularExpression] = [
+        #"\[[^\]]*\]"#, #"【[^】]*】"#, #"\([^\)]*\)"#, #"（[^）]*）"#,
+        #"(?i)\b(4k|2160p|1080p|720p|hdr|dv|dolby|remux|bluray|bd|hd|uhd|web-dl|webrip)\b"#,
+        #"(国语|粤语|中字|双语|原画|蓝光|超清|高清|臻彩|高码|修复版|导演剪辑版|未删减版)"#
+    ].map { try! NSRegularExpression(pattern: $0) }
+
     nonisolated public static func normalizeTitle(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return "" }
 
-        // Strip bracketed annotations like [4K], 【蓝光】, (2025), （国语）
-        let bracketPatterns = [
-            #"\[[^\]]*\]"#,
-            #"【[^】]*】"#,
-            #"\([^\)]*\)"#,
-            #"（[^）]*）"#
-        ]
-        for pattern in bracketPatterns {
-            s = s.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
-        }
-
-        // Strip trailing quality/edition tags
-        let tagPatterns = [
-            #"(?i)\b(4k|2160p|1080p|720p|hdr|dv|dolby|remux|bluray|bd|hd|uhd|web-dl|webrip)\b"#,
-            #"(国语|粤语|中字|双语|原画|蓝光|超清|高清|臻彩|高码|修复版|导演剪辑版|未删减版)"#
-        ]
-        for pattern in tagPatterns {
-            s = s.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+        for filter in titleFilters {
+            s = filter.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
         }
 
         // Remove whitespace & punctuation
@@ -171,12 +160,28 @@ public final class VodSourceAggregator: ObservableObject {
 
     /// Merges VOD items from multiple sites into deduplicated `AggregatedVodItem` entries.
     nonisolated public static func mergeItems(_ items: [VodItem]) -> [AggregatedVodItem] {
+        mergeRows(indexed(items))
+    }
+
+    struct HomeRow: Sendable {
+        let key: String
+        let item: VodItem
+    }
+
+    nonisolated static func indexed(_ items: [VodItem]) -> [HomeRow] {
+        items.map { item in
+            let name = normalizeTitle(item.vodName)
+            return HomeRow(key: name.isEmpty ? item.id : name, item: item)
+        }
+    }
+
+    nonisolated static func mergeRows(_ rows: [HomeRow]) -> [AggregatedVodItem] {
         var order: [String] = []
         var grouped: [String: [VodItem]] = [:]
 
-        for item in items {
-            let norm = normalizeTitle(item.vodName)
-            let key = norm.isEmpty ? item.id : norm
+        for row in rows {
+            let item = row.item
+            let key = row.key
             if grouped[key] == nil {
                 order.append(key)
                 grouped[key] = [item]
@@ -205,7 +210,9 @@ public final class VodSourceAggregator: ObservableObject {
                 collected.append(contentsOf: cached.list.prefix(36))
             }
         }
-        return Self.mergeItems(collected)
+        return await Task.detached(priority: .userInitiated) { [collected] in
+            Self.mergeItems(collected)
+        }.value
     }
 
     /// Concurrently fetches home feeds across top reachable 4K/VOD sites with bounded concurrency and streams merged updates.
@@ -217,52 +224,48 @@ public final class VodSourceAggregator: ObservableObject {
         let targets = Self.prioritizedAggregationSites(from: sites, limit: 10)
         guard !targets.isEmpty else { return [] }
 
-        let client = self.tvboxClient
-        var siteResults: [String: [VodItem]] = [:]
-        let siteOrder = targets.map(\.id)
+        return await Self.streamHome(client: tvboxClient, targets: targets, force: forceRefresh, publish: onPartialUpdate)
+    }
 
-        func buildMerged() -> [AggregatedVodItem] {
-            var all: [VodItem] = []
-            for sid in siteOrder {
-                if let list = siteResults[sid] {
-                    all.append(contentsOf: list)
-                }
+    // The main actor only receives ready-to-display batches. Keep site priority independent of arrival order.
+    private nonisolated static func streamHome(
+        client: TVBoxClient, targets: [SiteConfig], force: Bool,
+        publish: @escaping @MainActor ([AggregatedVodItem]) -> Void
+    ) async -> [AggregatedVodItem] {
+        var results: [String: [HomeRow]] = [:]
+        var merged: [AggregatedVodItem] = []
+        var lastCommit = Date.distantPast
+        var dirty = false
+        await withTaskGroup(of: (String, [HomeRow]).self) { group in
+            var next = 0
+            @Sendable func fetch(_ site: SiteConfig) async -> (String, [HomeRow]) {
+                let (id, items) = await fetchSingleSiteHome(client: client, site: site, forceRefresh: force)
+                return (id, indexed(items))
             }
-            return Self.mergeItems(all)
-        }
-
-        await withTaskGroup(of: (String, [VodItem]).self) { group in
-            let maxConcurrency = 4
-            var nextIdx = 0
-
-            while nextIdx < min(maxConcurrency, targets.count) {
-                let site = targets[nextIdx]
-                nextIdx += 1
-                group.addTask {
-                    await Self.fetchSingleSiteHome(client: client, site: site, forceRefresh: forceRefresh)
-                }
+            while next < min(4, targets.count) {
+                let site = targets[next]
+                next += 1
+                group.addTask { await fetch(site) }
             }
-
-            while let (siteId, list) = await group.next() {
-                if Task.isCancelled {
-                    group.cancelAll()
-                    break
+            while let (id, rows) = await group.next() {
+                guard !Task.isCancelled else { group.cancelAll(); break }
+                if next < targets.count {
+                    let site = targets[next]
+                    next += 1
+                    group.addTask { await fetch(site) }
                 }
-                if !list.isEmpty {
-                    siteResults[siteId] = list
-                    onPartialUpdate(buildMerged())
-                }
-                if nextIdx < targets.count {
-                    let site = targets[nextIdx]
-                    nextIdx += 1
-                    group.addTask {
-                        await Self.fetchSingleSiteHome(client: client, site: site, forceRefresh: forceRefresh)
-                    }
-                }
+                guard !rows.isEmpty else { continue }
+                results[id] = rows
+                dirty = true
+                guard Date().timeIntervalSince(lastCommit) >= 0.09 else { continue }
+                merged = mergeRows(targets.flatMap { results[$0.id] ?? [] })
+                dirty = false
+                lastCommit = Date()
+                await publish(merged)
             }
         }
-
-        return buildMerged()
+        if dirty && !Task.isCancelled { merged = mergeRows(targets.flatMap { results[$0.id] ?? [] }) }
+        return merged
     }
 
     // MARK: - Cross-Source Discovery for VodDetailView

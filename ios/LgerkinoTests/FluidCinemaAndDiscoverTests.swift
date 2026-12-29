@@ -8,6 +8,63 @@ import UIKit
 #endif
 
 final class FluidCinemaAndDiscoverTests: XCTestCase {
+    func testIndexedHomePreservesPriorityWhileDeduplicatingTenSites() {
+        var rows: [VodSourceAggregator.HomeRow] = []
+        for site in 0..<10 {
+            let items = (0..<40).map { n in
+                VodItem(siteId: String(site), siteName: site == 5 ? "蓝光" : "普通",
+                        vodId: String(n), vodName: "电影 \(n)【线路\(site)】", vodPic: "poster")
+            }
+            rows.append(contentsOf: VodSourceAggregator.indexed(items))
+        }
+        let merged = VodSourceAggregator.mergeRows(rows + Array(rows.prefix(40)))
+        XCTAssertEqual(merged.count, 40)
+        XCTAssertEqual(merged.map(\.normalizedTitle), (0..<40).map { "电影\($0)" })
+        XCTAssertTrue(merged.allSatisfy { $0.primary.siteId == "5" && $0.sourceCount == 10 })
+        XCTAssertEqual(merged.first?.sources.map(\.siteId), (0..<10).map { String($0) })
+    }
+
+    func testCancelledPosterDoesNotConsumeNextPermit() async {
+        let gate = KinoImageDecodeGate(maxConcurrent: 1)
+        let acquired = await gate.acquire()
+        XCTAssertTrue(acquired)
+        let obsolete = Task { await gate.acquire() }
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        obsolete.cancel()
+        await gate.release()
+        let tookSlot = await obsolete.value
+        if tookSlot { await gate.release() }
+        let next = await gate.acquire()
+        XCTAssertTrue(next)
+        await gate.release()
+    }
+
+    func testCheckpointRetainsPlayingItemBeyondFirstTwoHundred() {
+        let tracks = (0..<510).map { MusicTrack(sourceKind: .netease, sourceID: String($0), title: "Track", artists: []) }
+        for i in [0, 199, 200, 366, 509] {
+            let checkpoint = PlaybackCheckpoint(queue: tracks, currentTrackID: tracks[i].id, currentIndex: i,
+                positionSeconds: 82, durationSeconds: 192, playbackMode: .listLoop, isPrivateFM: false, lyricOffset: 0)
+            XCTAssertEqual(checkpoint.queue.count, 200)
+            XCTAssertEqual(checkpoint.queue[checkpoint.resolvedTrackIndex()].id, tracks[i].id)
+        }
+    }
+
+    func testArtworkIdentityTracksPixelsAspectAndTheme() {
+        func fixture(_ color: UIColor) -> UIImage {
+            UIGraphicsImageRenderer(size: CGSize(width: 80, height: 80)).image { context in
+                color.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 80, height: 80))
+            }
+        }
+        typealias Encoder = MusicAnimatedArtworkGenerator
+        let red = Encoder.sourceKey(fixture(.red))
+        XCTAssertEqual(red, Encoder.sourceKey(fixture(.red)))
+        XCTAssertNotEqual(red, Encoder.sourceKey(fixture(.blue)))
+        let dark = Encoder.variantID(red, aspect: .tall3x4, isDark: true)
+        XCTAssertNotEqual(dark, Encoder.variantID(red, aspect: .square1x1, isDark: true))
+        XCTAssertNotEqual(dark, Encoder.variantID(red, aspect: .tall3x4, isDark: false))
+    }
+
     @MainActor
     func testClearingLastTrackRemovesCheckpointAndCancelsPlayback() async {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -324,6 +381,31 @@ final class FluidCinemaAndDiscoverTests: XCTestCase {
         let bot34 = sampleRGB(cg34, xNorm: 0.5, yNorm: 0.56)
         XCTAssertGreaterThan(top34.r, top34.b + 50, "3:4 preview top sleeve must be red, got \(top34)")
         XCTAssertGreaterThan(bot34.b, bot34.r + 50, "3:4 preview bottom sleeve must be blue, got \(bot34)")
+
+        let tallKey = "portrait-test-" + UUID().uuidString
+        let encoded = await MusicAnimatedArtworkGenerator.shared.videoURL(
+            for: splitSource, cacheKey: tallKey, aspect: .tall3x4, isDark: true)
+        let tallURL = try XCTUnwrap(encoded)
+        let cached = await MusicAnimatedArtworkGenerator.shared.videoURL(
+            for: splitSource, cacheKey: tallKey, aspect: .tall3x4, isDark: true)
+        XCTAssertEqual(tallURL, cached)
+        let movie = AVURLAsset(url: tallURL)
+        let duration = try await movie.load(.duration)
+        XCTAssertEqual(duration.seconds, 4, accuracy: 0.05)
+        let frames = AVAssetImageGenerator(asset: movie)
+        frames.requestedTimeToleranceBefore = .zero
+        frames.requestedTimeToleranceAfter = .zero
+        let first = try frames.copyCGImage(at: .zero, actualTime: nil)
+        let middle = try frames.copyCGImage(at: CMTime(value: 24, timescale: 24), actualTime: nil)
+        XCTAssertEqual(first.width, 600)
+        XCTAssertEqual(first.height, 800)
+        let top = sampleRGB(first, xNorm: 0.5, yNorm: 0.28)
+        let bottom = sampleRGB(first, xNorm: 0.5, yNorm: 0.56)
+        XCTAssertGreaterThan(top.r, top.b + 50)
+        XCTAssertGreaterThan(bottom.b, bottom.r + 50)
+        let a = sampleRGB(first, xNorm: 0.1, yNorm: 0.08)
+        let b = sampleRGB(middle, xNorm: 0.1, yNorm: 0.08)
+        XCTAssertGreaterThan(abs(a.r - b.r) + abs(a.g - b.g) + abs(a.b - b.b), 5)
 
         // 3. Verify non-blocking MP4 video synthesis frame-0 orientation
         let cacheKey = "orientation-test-\(UUID().uuidString)"
