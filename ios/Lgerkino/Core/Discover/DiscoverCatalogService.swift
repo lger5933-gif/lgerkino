@@ -67,11 +67,10 @@ public final class DiscoverCatalogService: ObservableObject {
             self.cacheDirectory = caches.appendingPathComponent("LgerkinoDiscover", isDirectory: true)
         }
         try? FileManager.default.createDirectory(at: self.cacheDirectory, withIntermediateDirectories: true)
-
-        hydrateFastSnapshotOnInit()
     }
 
-    private func hydrateFastSnapshotOnInit() {
+    private func hydrateFastSnapshotIfNeeded() {
+        guard snapshotTask == nil else { return }
         let snapURL = cacheDirectory.appendingPathComponent("discover_snapshot_v2.json")
         let skipWindow = freshSkipWindow
         // Decode snapshot off-main-thread so cold launch never stalls the UI thread on large JSON
@@ -196,6 +195,8 @@ public final class DiscoverCatalogService: ObservableObject {
             // Register the owner before the first suspension. Re-entrancy during disk reads
             // must join this task instead of starting another refresh and cancelling the first.
             if !force {
+                // Other startup tabs do not need a catalog decode or poster prefetch.
+                if self.shelfItems.isEmpty { self.hydrateFastSnapshotIfNeeded() }
                 await self.snapshotTask?.value
                 guard !Task.isCancelled, self.loadGeneration == generation else { return }
                 if self.hasFreshCatalog(hasTMDB: !cleanToken.isEmpty) { return }

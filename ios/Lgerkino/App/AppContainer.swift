@@ -56,7 +56,17 @@ public struct DeviceTelemetry: Equatable, Sendable {
 /// Root dependency injection container and shared reactive UI state for Lgerkino.
 @MainActor
 public final class AppContainer: ObservableObject {
-    @Published public var selectedTab: AppTab
+    // Only the navigation shell needs selection events. Broadcasting them through
+    // AppContainer invalidates every mounted tab, including hidden grids.
+    final class TabSelection: ObservableObject {
+        @Published var value: AppTab
+        init(_ value: AppTab) { self.value = value }
+    }
+    let tabSelection: TabSelection
+    public var selectedTab: AppTab {
+        get { tabSelection.value }
+        set { if newValue != tabSelection.value { tabSelection.value = newValue } }
+    }
     @Published public var activePlaybackRequest: PlaybackMediaRequest? {
         didSet {
             if oldValue != nil && activePlaybackRequest == nil {
@@ -285,10 +295,15 @@ public final class AppContainer: ObservableObject {
         static let appMode = "lgerkino.pref.appMode"
     }
 
+    static func savedTheme(_ userDefaults: UserDefaults) -> KinoGlassTheme {
+        (userDefaults.string(forKey: DefaultsKey.glassTheme)).flatMap(KinoGlassTheme.init(rawValue:)) ?? .daylight
+    }
+
     public init(
         userDefaults: UserDefaults = .standard,
         keychain: KeychainStore = KeychainStore(),
         store: LocalStore? = nil,
+        musicCoordinator: MusicPlayerCoordinator? = nil,
         tvboxClient: TVBoxClient? = nil
     ) {
         self.userDefaults = userDefaults
@@ -318,7 +333,7 @@ public final class AppContainer: ObservableObject {
         self.searchAggregator = aggregator
         self.vodSourceAggregator = VodSourceAggregator(tvboxClient: resolvedTVBox)
         self.discoverService = DiscoverCatalogService()
-        self.musicCoordinator = MusicPlayerCoordinator(keychain: keychain)
+        self.musicCoordinator = musicCoordinator ?? MusicPlayerCoordinator(keychain: keychain)
 
         let storedHaptics = userDefaults.object(forKey: DefaultsKey.hapticsEnabled) as? Bool ?? true
         let storedHoldSpeed = userDefaults.object(forKey: DefaultsKey.holdSpeed) as? Double ?? 2.0
@@ -330,7 +345,7 @@ public final class AppContainer: ObservableObject {
         let storedNativeQuality = userDefaults.object(forKey: DefaultsKey.nativeQualityEnhancement) as? Bool ?? false
         let storedSDRToHDR = userDefaults.object(forKey: DefaultsKey.sdrToHDR) as? Bool ?? false
         let storedHDRStrength = (userDefaults.string(forKey: DefaultsKey.hdrStrength)).flatMap(VideoHDRStrength.init(rawValue:)) ?? .medium
-        let storedGlassTheme = (userDefaults.string(forKey: DefaultsKey.glassTheme)).flatMap(KinoGlassTheme.init(rawValue:)) ?? .daylight
+        let storedGlassTheme = Self.savedTheme(userDefaults)
         let storedAccentPalette = (userDefaults.string(forKey: DefaultsKey.accentPalette)).flatMap(KinoAccentPalette.init(rawValue:)) ?? .default
         let storedDockRaw = userDefaults.stringArray(forKey: DefaultsKey.dockTabs) ?? []
         let parsedDock = storedDockRaw.compactMap(AppTab.init(rawValue:))
@@ -391,7 +406,7 @@ public final class AppContainer: ObservableObject {
         self.accentPalette = storedAccentPalette
         self.dockTabs = resolvedDock
         self.startupTab = storedStartupTab
-        self.selectedTab = storedStartupTab
+        self.tabSelection = TabSelection(storedStartupTab)
         self.isCinemaAggregatedMode = storedAggregated
         self.tmdbToken = storedTMDBToken
         self.omdbApiKey = storedOMDbKey
@@ -410,6 +425,7 @@ public final class AppContainer: ObservableObject {
         // Forward LocalStore updates cleanly (BilibiliClient & SearchAggregator are observed directly by their own views
         // to avoid broadcasting unrelated high-frequency UI redraws across all 5 persistent tabs).
         resolvedStore.$document
+            .dropFirst() // Initial cloud configuration and site were resolved above.
             .sink { [weak self] doc in
                 guard let self else { return }
                 self.cloudConfigBox.write(doc.cloudDriveConfig ?? CloudDriveMountConfig())
@@ -468,7 +484,7 @@ public final class AppContainer: ObservableObject {
         }
         guard selectedTab != tab else { return }
         KinoHaptics.shared.selection()
-        detailPushDepth = 0
+        if detailPushDepth != 0 { detailPushDepth = 0 }
         selectedTab = tab
     }
 
@@ -477,14 +493,14 @@ public final class AppContainer: ObservableObject {
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         KinoHaptics.shared.selection()
-        detailPushDepth = 0
+        if detailPushDepth != 0 { detailPushDepth = 0 }
         selectedTab = .search
         searchAggregator.search(keyword: trimmed, scope: .vod)
     }
 
     public func setTabNavigationDepth(_ depth: Int, for tab: AppTab) {
         let clamped = max(0, depth)
-        if tabDetailDepths[tab] != clamped {
+        if (tabDetailDepths[tab] ?? 0) != clamped {
             tabDetailDepths[tab] = clamped
         }
         if tab == selectedTab && clamped == 0 && detailPushDepth != 0 {
@@ -780,9 +796,10 @@ public final class AppContainer: ObservableObject {
     private func reconcileActiveSite() {
         let visible = store.mergedSites(includeHidden: false)
         if let current = activeSite, let updated = visible.first(where: { $0.id == current.id }) {
-            activeSite = updated
+            if activeSite != updated { activeSite = updated }
         } else {
-            activeSite = store.preferredActiveSite()
+            let fallback = store.preferredActiveSite(in: visible)
+            if activeSite != fallback { activeSite = fallback }
         }
     }
 }

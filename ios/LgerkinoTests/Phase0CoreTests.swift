@@ -1,4 +1,5 @@
 import XCTest
+import Combine
 @testable import Lgerkino
 import SwiftUI
 
@@ -93,7 +94,17 @@ final class Phase0CoreTests: XCTestCase {
         XCTAssertEqual(container.selectedTab, .watchNow)
         XCTAssertEqual(container.preferredHoldSpeed, 2.0)
 
-        container.selectTab(.bilibili)
+        var broadcasts = 0
+        var selections: [AppTab] = []
+        let global = container.objectWillChange.sink { broadcasts += 1 }
+        let navigation = container.tabSelection.$value.sink { selections.append($0) }
+        withExtendedLifetime((global, navigation)) {
+            container.selectTab(.bilibili)
+            container.setTabNavigationDepth(0, for: .bilibili)
+            container.selectTab(.bilibili)
+            XCTAssertEqual(selections, [.watchNow, .bilibili])
+            XCTAssertEqual(broadcasts, 0)
+        }
         container.preferredHoldSpeed = 2.5
         container.hapticsEnabled = false
         container.autoEnterPiP = false
@@ -102,6 +113,25 @@ final class Phase0CoreTests: XCTestCase {
         XCTAssertEqual(reloaded.preferredHoldSpeed, 2.5)
         XCTAssertFalse(reloaded.hapticsEnabled)
         XCTAssertFalse(reloaded.autoEnterPiP)
+    }
+
+    @MainActor
+    func testBackgroundLaunchPreservesBackupAndMusicState() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var cinema = CinemaStoreDocument(settings: DesktopAppSettingsSnapshot(danmu: .default))
+        cinema.lastSiteId = "saved"
+        try CinemaBackupCodec.encode(cinema).write(to: dir.appendingPathComponent("cinema-store.json.bak"))
+        try Data("broken".utf8).write(to: dir.appendingPathComponent("cinema-store.json"))
+        var music = MusicStoreDocument.empty
+        music.lastPlaybackPosition = 42
+        try JSONEncoder().encode(music).write(to: dir.appendingPathComponent("music_store_v1.json"))
+        let (launch, document) = await Task.detached {
+            (LocalStore.readLaunchData(storageDirectory: dir), MusicStore.readDocument(baseDirectory: dir))
+        }.value
+        XCTAssertEqual(LocalStore(launch: launch).document.lastSiteId, "saved")
+        XCTAssertEqual(document.lastPlaybackPosition, 42)
     }
 
     func testRoadmapContainsSevenPhasesWithPhase0Ready() {

@@ -19,11 +19,18 @@ public final class LocalStore: ObservableObject {
     private let storeFileURL: URL
     private let backupFileURL: URL
     private let iCloudSyncConfigURL: URL
-    private static let sharedIOQueue = DispatchQueue(label: "com.lgerkino.localstore.io", qos: .utility)
+    private nonisolated static let sharedIOQueue = DispatchQueue(label: "com.lgerkino.localstore.io", qos: .utility)
     private let ioQueue = LocalStore.sharedIOQueue
     private var flushWorkItem: DispatchWorkItem?
 
-    public init(storageDirectory: URL? = nil) {
+    struct LaunchData: Sendable {
+        let directory: URL
+        let document: CinemaStoreDocument
+        let syncConfig: ICloudSyncConfig
+        let scrubbed: Bool
+    }
+
+    nonisolated static func readLaunchData(storageDirectory: URL? = nil) -> LaunchData {
         let baseDir: URL
         if let storageDirectory {
             baseDir = storageDirectory
@@ -34,10 +41,9 @@ public final class LocalStore: ObservableObject {
         }
         try? FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
 
-        self.storageDirectory = baseDir
-        self.storeFileURL = baseDir.appendingPathComponent("cinema-store.json")
-        self.backupFileURL = baseDir.appendingPathComponent("cinema-store.json.bak")
-        self.iCloudSyncConfigURL = baseDir.appendingPathComponent("icloud-sync-config.json")
+        let storeFileURL = baseDir.appendingPathComponent("cinema-store.json")
+        let backupFileURL = baseDir.appendingPathComponent("cinema-store.json.bak")
+        let iCloudSyncConfigURL = baseDir.appendingPathComponent("icloud-sync-config.json")
 
         // Drain any queued async snapshot writes before loading from disk so rapid reloads remain deterministic
         Self.sharedIOQueue.sync {}
@@ -83,9 +89,24 @@ public final class LocalStore: ObservableObject {
             }
         }
 
-        self.document = loadedDoc
-        self.iCloudSyncConfig = Self.loadICloudSyncConfig(url: iCloudSyncConfigURL)
-        if scrubbedAny {
+        return LaunchData(directory: baseDir, document: loadedDoc,
+                          syncConfig: loadICloudSyncConfig(url: iCloudSyncConfigURL), scrubbed: scrubbedAny)
+    }
+
+    public convenience init(storageDirectory: URL? = nil) {
+        self.init(launch: Self.readLaunchData(storageDirectory: storageDirectory))
+    }
+
+    init(launch: LaunchData) {
+        let baseDir = launch.directory
+        self.storageDirectory = baseDir
+        self.storeFileURL = baseDir.appendingPathComponent("cinema-store.json")
+        self.backupFileURL = baseDir.appendingPathComponent("cinema-store.json.bak")
+        self.iCloudSyncConfigURL = baseDir.appendingPathComponent("icloud-sync-config.json")
+
+        self.document = launch.document
+        self.iCloudSyncConfig = launch.syncConfig
+        if launch.scrubbed {
             persist(immediate: true)
         }
     }
@@ -365,8 +386,11 @@ public final class LocalStore: ObservableObject {
     }
 
     public func preferredActiveSite() -> SiteConfig? {
-        let visible = mergedSites(includeHidden: false)
-        let reachable = visible.filter { Self.isSiteLikelyReachable($0) }
+        preferredActiveSite(in: mergedSites(includeHidden: false))
+    }
+
+    func preferredActiveSite(in visible: [SiteConfig]) -> SiteConfig? {
+        let reachable = visible.lazy.filter { Self.isSiteLikelyReachable($0) }
         if let lastId = document.lastSiteId,
            let matched = visible.first(where: { $0.id == lastId }) {
             if Self.isSiteLikelyReachable(matched) || reachable.isEmpty {
@@ -1204,7 +1228,7 @@ public final class LocalStore: ObservableObject {
         return true
     }
 
-    private static func loadDocument(primary: URL, backup: URL) -> CinemaStoreDocument {
+    private nonisolated static func loadDocument(primary: URL, backup: URL) -> CinemaStoreDocument {
         if let data = try? Data(contentsOf: primary),
            let doc = try? CinemaBackupCodec.decode(data: data) {
             return doc
@@ -1239,7 +1263,7 @@ public final class LocalStore: ObservableObject {
         }
     }
 
-    private static func loadICloudSyncConfig(url: URL) -> ICloudSyncConfig {
+    private nonisolated static func loadICloudSyncConfig(url: URL) -> ICloudSyncConfig {
         guard let data = try? Data(contentsOf: url),
               let cfg = try? JSONDecoder().decode(ICloudSyncConfig.self, from: data) else {
             return ICloudSyncConfig()

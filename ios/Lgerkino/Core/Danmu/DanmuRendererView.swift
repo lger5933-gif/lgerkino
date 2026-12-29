@@ -95,18 +95,36 @@ public struct DanmuTrackScheduler: Sendable {
 // MARK: - 120Hz iPhone / 60Hz iPad Adaptive CADisplayLink Danmu Renderer
 
 #if canImport(UIKit)
+struct DanmuFrameClock {
+    private var lastTarget: TimeInterval?
+    private(set) var elapsed: TimeInterval = 0
+
+    mutating func suspend() { lastTarget = nil }
+
+    mutating func advance(to target: TimeInterval, rate: Float) -> TimeInterval {
+        defer { lastTarget = target }
+        guard let lastTarget else { return 0 }
+        let delta = min(max(target - lastTarget, 0), 0.1) * Double(rate)
+        elapsed += delta
+        return delta
+    }
+}
+
 public struct DanmuRendererView: UIViewRepresentable {
     @ObservedObject var engine: DanmuEngine
     var currentTime: TimeInterval
     var isPlaying: Bool
+    var playbackRate: Float
     var timeProvider: (() -> TimeInterval)?
 
     public init(
         engine: DanmuEngine,
         currentTime: TimeInterval = 0,
         isPlaying: Bool,
+        playbackRate: Float = 1,
         timeProvider: (() -> TimeInterval)? = nil
     ) {
+        self.playbackRate = playbackRate
         self.engine = engine
         self.currentTime = currentTime
         self.isPlaying = isPlaying
@@ -128,7 +146,8 @@ public struct DanmuRendererView: UIViewRepresentable {
         uiView.updateState(
             settings: engine.settings,
             playbackTime: timeProvider?() ?? currentTime,
-            isPlaying: isPlaying
+            isPlaying: isPlaying,
+            playbackRate: playbackRate
         )
     }
 
@@ -171,7 +190,8 @@ public final class DanmuCanvasUIView: UIView {
     private var cancellables: Set<AnyCancellable> = []
 
     private var displayLink: CADisplayLink?
-    private var lastFrameTimestamp: CFTimeInterval = 0
+    private var frameClock = DanmuFrameClock()
+    private var playbackRate: Float = 1
     private var currentSettings: DanmuSettings = .default
     private var playbackTime: TimeInterval = 0
     private var lastPlaybackTime: TimeInterval = 0
@@ -251,29 +271,30 @@ public final class DanmuCanvasUIView: UIView {
     private func handleDidEnterBackground() {
         isAppInBackground = true
         displayLink?.isPaused = true
-        lastFrameTimestamp = 0
+        frameClock.suspend()
         clearActiveBullets()
         layerPool.removeAll(keepingCapacity: false)
     }
 
     private func handleWillEnterForeground() {
         isAppInBackground = false
-        lastFrameTimestamp = 0
+        frameClock.suspend()
         syncDisplayLinkPauseState()
     }
 
     private func syncDisplayLinkPauseState() {
-        let hasTimelineWork = isPlaying && !(engine?.timelineItems.isEmpty ?? true)
-        let shouldRun = !isAppInBackground && currentSettings.enabled && (!activeBullets.isEmpty || hasTimelineWork)
+        let hasTimelineWork = !(engine?.timelineItems.isEmpty ?? true)
+        let shouldRun = isPlaying && !isAppInBackground && currentSettings.enabled && (!activeBullets.isEmpty || hasTimelineWork)
         displayLink?.isPaused = !shouldRun
         if !shouldRun {
-            lastFrameTimestamp = 0
+            frameClock.suspend()
         } else if let link = displayLink {
             configureAdaptiveFrameRate(for: link)
         }
     }
 
-    public func updateState(settings: DanmuSettings, playbackTime: TimeInterval, isPlaying: Bool) {
+    public func updateState(settings: DanmuSettings, playbackTime: TimeInterval, isPlaying: Bool, playbackRate: Float = 1) {
+        self.playbackRate = min(max(playbackRate, 0.5), 3)
         let previous = currentSettings
         currentSettings = settings
         self.isPlaying = isPlaying
@@ -380,7 +401,7 @@ public final class DanmuCanvasUIView: UIView {
             } else {
                 nextDueDelta = .infinity
             }
-            if nextDueDelta > 1.2 {
+            if nextDueDelta > 1.2 * Double(playbackRate) {
                 if !isLowFrequencyWaitMode {
                     isLowFrequencyWaitMode = true
                     link.preferredFrameRateRange = CAFrameRateRange(minimum: 5, maximum: 15, preferred: 10)
@@ -404,14 +425,8 @@ public final class DanmuCanvasUIView: UIView {
     }
 
     @objc private func stepFrame(_ link: CADisplayLink) {
-        let now = link.timestamp
-        if lastFrameTimestamp == 0 {
-            lastFrameTimestamp = now
-            return
-        }
-        let dt = min(max(now - lastFrameTimestamp, 0), 0.05) // clamp spike to 50ms
-        lastFrameTimestamp = now
-
+        let now = link.targetTimestamp
+        let dt = frameClock.advance(to: now, rate: playbackRate)
         guard currentSettings.enabled, bounds.width > 40, bounds.height > 40 else { return }
 
         // Periodically adapt frame rate if thermal state or bullet activity changes
@@ -432,8 +447,8 @@ public final class DanmuCanvasUIView: UIView {
                 playbackTime = latest
                 lastPlaybackTime = latest
             }
+            advanceActiveBullets(dt: dt)
             drainTimelineBullets()
-            advanceActiveBullets(dt: dt, now: now)
             if wasEmpty != activeBullets.isEmpty {
                 configureAdaptiveFrameRate(for: link)
             }
@@ -448,13 +463,17 @@ public final class DanmuCanvasUIView: UIView {
     private func drainTimelineBullets() {
         guard let timeline = engine?.timelineItems, !timeline.isEmpty else { return }
         let effectiveTime = playbackTime + currentSettings.timeOffset
-        var spawnedThisFrame = 0
+        // Leave time for video composition even on 120 Hz screens.
+        guard timelineCursor < timeline.count, timeline[timelineCursor].time <= effectiveTime else { return }
+        let deadline = CACurrentMediaTime() + 0.002
+        var attempts = 0
 
         while timelineCursor < timeline.count {
             let item = timeline[timelineCursor]
             if item.time > effectiveTime {
                 break
             }
+            if attempts >= 6 || CACurrentMediaTime() >= deadline { break }
             timelineCursor += 1
 
             // Skip stale bullets older than 1.2s behind playhead
@@ -464,18 +483,13 @@ public final class DanmuCanvasUIView: UIView {
             if DanmuParser.isBlocked(item.text, blockWords: currentSettings.blockWords) {
                 continue
             }
-            // Cap burst spawns per single frame to prevent stutter on dense anime climaxes
-            if spawnedThisFrame >= 6 {
-                droppedCount += 1
-                continue
-            }
-            if spawn(item: item) {
-                spawnedThisFrame += 1
-            }
+            // Defer excess work to the next tick, including rejected lane attempts.
+            attempts += 1
+            spawn(item: item)
         }
     }
 
-    private func advanceActiveBullets(dt: CFTimeInterval, now: CFTimeInterval) {
+    private func advanceActiveBullets(dt: CFTimeInterval) {
         guard !activeBullets.isEmpty else { return }
 
         CATransaction.begin()
@@ -487,37 +501,34 @@ public final class DanmuCanvasUIView: UIView {
             scrollSlots[idx].speedPxPerSec = 0
         }
 
-        var remaining: [ActiveBullet] = []
-        remaining.reserveCapacity(activeBullets.count)
-
-        for bullet in activeBullets {
+        // Compact in place so steady-state scrolling does not allocate an array every tick.
+        activeBullets.removeAll { bullet in
             switch bullet.type {
             case .scroll:
                 bullet.x -= bullet.speedPxPerSec * CGFloat(dt)
                 let rightEdge = bullet.x + bullet.width
                 if rightEdge < -24 {
                     recycle(bullet.layer)
+                    return true
                 } else {
-                    bullet.layer.frame.origin.x = bullet.x
+                    bullet.layer.position.x = bullet.x + bullet.width * 0.5
                     if scrollSlots.indices.contains(bullet.laneIndex),
                        rightEdge > scrollSlots[bullet.laneIndex].trailingRightEdge {
                         scrollSlots[bullet.laneIndex].trailingRightEdge = rightEdge
                         scrollSlots[bullet.laneIndex].speedPxPerSec = bullet.speedPxPerSec
                     }
-                    remaining.append(bullet)
+                    return false
                 }
 
             case .top, .bottom:
                 bullet.remainingPinnedLifetime -= dt
                 if bullet.remainingPinnedLifetime <= 0 {
                     recycle(bullet.layer)
-                } else {
-                    remaining.append(bullet)
+                    return true
                 }
+                return false
             }
         }
-
-        activeBullets = remaining
         CATransaction.commit()
     }
 
@@ -551,18 +562,11 @@ public final class DanmuCanvasUIView: UIView {
             ? uiColor(fromHex: item.color)
             : UIColor(red: 0.96, green: 0.96, blue: 0.97, alpha: 1.0)
 
-        // Two-pass bitmap rendering: (1) stroke-only outline, (2) solid fill on top.
-        // This removes the "line-segment splicing" artefact where per-contour strokes of CJK glyphs
-        // (PingFang SC) bled into the glyph interior when stroke+fill were drawn in a single CoreText pass.
-        let rendered = Self.renderBulletBitmap(
-            text: item.text,
-            font: font,
-            fill: fillColor,
-            strokePt: strokePt,
-            scale: UIScreen.main.scale
-        )
-        let bulletWidth = rendered.size.width
-        let bulletHeight = rendered.size.height
+        // Measure first. A full lane must not pay for a two-pass bitmap.
+        let measured = (item.text as NSString).size(withAttributes: [.font: font])
+        let pad = ceil(strokePt) + 2
+        let bulletWidth = ceil(measured.width) + pad * 2
+        let bulletHeight = max(ceil(font.lineHeight), ceil(measured.height)) + pad * 2
         let laneHeight = Self.laneStride(fontSize: fontSize, lineSpacing: CGFloat(currentSettings.lineSpacing), strokePt: strokePt)
         let region = DanmuTrackScheduler.verticalRegion(
             canvasHeight: bounds.height,
@@ -570,7 +574,7 @@ public final class DanmuCanvasUIView: UIView {
             position: currentSettings.displayPosition
         )
 
-        let now = CACurrentMediaTime()
+        let now = frameClock.elapsed
         let speedMultiplier = CGFloat(min(max(currentSettings.speed, 0.4), 2.2))
         // Longer comments move slightly faster so travel duration feels visually uniform
         let baseSpeed = (bounds.width * 0.145 + bulletWidth * 0.18) * speedMultiplier
@@ -630,6 +634,10 @@ public final class DanmuCanvasUIView: UIView {
             bottomSlots[laneIndex].occupiedUntil = now + 4.2
         }
 
+        let image = Self.renderBulletBitmap(
+            text: item.text, font: font, fill: fillColor, strokePt: strokePt,
+            size: CGSize(width: bulletWidth, height: bulletHeight), scale: UIScreen.main.scale
+        )
         let textLayer = dequeueTextLayer()
 
         // CRITICAL: Wrap ALL layer property & geometry mutations inside a disabled-actions transaction
@@ -637,7 +645,7 @@ public final class DanmuCanvasUIView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         textLayer.removeAllAnimations()
-        textLayer.contents = rendered.image.cgImage
+        textLayer.contents = image.cgImage
         textLayer.opacity = Float(min(max(currentSettings.opacity, 0.1), 1.0))
         textLayer.contentsScale = UIScreen.main.scale
         textLayer.frame = CGRect(x: startX, y: yPos, width: bulletWidth, height: bulletHeight)
@@ -654,7 +662,6 @@ public final class DanmuCanvasUIView: UIView {
                 x: startX
             )
         )
-        syncDisplayLinkPauseState()
         return true
     }
 
@@ -748,16 +755,11 @@ public final class DanmuCanvasUIView: UIView {
         font: UIFont,
         fill: UIColor,
         strokePt: CGFloat,
+        size: CGSize,
         scale: CGFloat
-    ) -> (image: UIImage, size: CGSize) {
+    ) -> UIImage {
         let ns = text as NSString
         let pad = ceil(strokePt) + 2
-        let measured = ns.size(withAttributes: [.font: font])
-        let size = CGSize(
-            width: ceil(measured.width) + pad * 2,
-            height: max(ceil(font.lineHeight), ceil(measured.height)) + pad * 2
-        )
-
         let format = UIGraphicsImageRendererFormat.default()
         format.scale = scale
         format.opaque = false
@@ -787,7 +789,7 @@ public final class DanmuCanvasUIView: UIView {
                 .foregroundColor: fill
             ])
         }
-        return (image, size)
+        return image
     }
 
     private func dequeueTextLayer() -> CALayer {

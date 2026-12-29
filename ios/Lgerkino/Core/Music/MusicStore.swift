@@ -95,13 +95,40 @@ public final class MusicStore: ObservableObject {
         "mp3", "flac", "m4a", "aac", "wav", "alac", "aiff", "ogg", "opus", "ape", "wv", "dsf", "dff"
     ]
 
-    public init(baseDirectory: URL? = nil) {
+    nonisolated private static func directories(_ baseDirectory: URL?) -> (root: URL, caches: URL) {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
 
         let root = baseDirectory ?? appSupport.appendingPathComponent("LgerkinoMusic", isDirectory: true)
+        return (root, caches)
+    }
+
+    nonisolated static func readDocument(baseDirectory: URL? = nil) -> MusicStoreDocument {
+        let documentURL = directories(baseDirectory).root.appendingPathComponent("music_store_v1.json")
+        if let data = try? Data(contentsOf: documentURL),
+           var decoded = try? JSONDecoder().decode(MusicStoreDocument.self, from: data) {
+            decoded.playlists = decoded.playlists.map { $0.upgradingArtworkToHD() }
+            decoded.favoriteTracks = decoded.favoriteTracks.map { $0.upgradingArtworkToHD() }
+            decoded.historyTracks = decoded.historyTracks.map { $0.upgradingArtworkToHD() }
+            decoded.downloadedTracks = decoded.downloadedTracks.map { $0.upgradingArtworkToHD() }
+            decoded.lastQueue = decoded.lastQueue.map { $0.upgradingArtworkToHD() }
+            if !decoded.config.drawerTools.contains(where: { $0.kind == .dynamicCover }) {
+                decoded.config.drawerTools.insert(MusicDrawerToolConfig(kind: .dynamicCover, isVisible: true), at: 0)
+            }
+            return decoded
+        } else {
+            return .empty
+        }
+    }
+
+    public convenience init(baseDirectory: URL? = nil) {
+        self.init(baseDirectory: baseDirectory, document: Self.readDocument(baseDirectory: baseDirectory))
+    }
+
+    init(baseDirectory: URL? = nil, document: MusicStoreDocument) {
+        let (root, caches) = Self.directories(baseDirectory)
         self.baseDirectory = root
         self.documentURL = root.appendingPathComponent("music_store_v1.json")
         self.downloadsDirectory = root.appendingPathComponent("MusicDownloads", isDirectory: true)
@@ -115,21 +142,7 @@ public final class MusicStore: ObservableObject {
         try? fm.createDirectory(at: autoCacheDirectory, withIntermediateDirectories: true)
         try? fm.createDirectory(at: feedCacheDirectory, withIntermediateDirectories: true)
 
-        if let data = try? Data(contentsOf: documentURL),
-           var decoded = try? JSONDecoder().decode(MusicStoreDocument.self, from: data) {
-            decoded.playlists = decoded.playlists.map { $0.upgradingArtworkToHD() }
-            decoded.favoriteTracks = decoded.favoriteTracks.map { $0.upgradingArtworkToHD() }
-            decoded.historyTracks = decoded.historyTracks.map { $0.upgradingArtworkToHD() }
-            decoded.downloadedTracks = decoded.downloadedTracks.map { $0.upgradingArtworkToHD() }
-            decoded.lastQueue = decoded.lastQueue.map { $0.upgradingArtworkToHD() }
-            if !decoded.config.drawerTools.contains(where: { $0.kind == .dynamicCover }) {
-                decoded.config.drawerTools.insert(MusicDrawerToolConfig(kind: .dynamicCover, isVisible: true), at: 0)
-            }
-            self.document = decoded
-        } else {
-            self.document = .empty
-        }
-
+        self.document = document
         seedMissingBuiltinPluginsIfNeeded()
     }
 
@@ -330,7 +343,15 @@ public final class MusicStore: ObservableObject {
 
     // MARK: - Fast Disk Snapshot Caches (Music Discover & Playlists)
 
+    nonisolated static var defaultFeedDirectory: URL {
+        directories(nil).caches.appendingPathComponent("MusicFeedCache", isDirectory: true)
+    }
+
     public func loadDiscoverSnapshot() -> MusicDiscoverFeedSnapshot? {
+        Self.loadDiscoverSnapshot(in: feedCacheDirectory)
+    }
+
+    nonisolated static func loadDiscoverSnapshot(in feedCacheDirectory: URL) -> MusicDiscoverFeedSnapshot? {
         let url = feedCacheDirectory.appendingPathComponent("discover_snapshot_v1.json")
         guard let data = try? Data(contentsOf: url),
               var snap = try? JSONDecoder().decode(MusicDiscoverFeedSnapshot.self, from: data) else { return nil }
@@ -351,6 +372,10 @@ public final class MusicStore: ObservableObject {
     }
 
     public func loadCachedNeteasePlaylists() -> [MusicPlaylist]? {
+        Self.loadCachedNeteasePlaylists(in: feedCacheDirectory)
+    }
+
+    nonisolated static func loadCachedNeteasePlaylists(in feedCacheDirectory: URL) -> [MusicPlaylist]? {
         let url = feedCacheDirectory.appendingPathComponent("netease_playlists_v1.json")
         guard let data = try? Data(contentsOf: url),
               let lists = try? JSONDecoder().decode([MusicPlaylist].self, from: data) else { return nil }

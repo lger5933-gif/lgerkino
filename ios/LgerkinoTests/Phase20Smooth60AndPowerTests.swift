@@ -172,6 +172,32 @@ final class Phase20Smooth60AndPowerTests: XCTestCase {
 
     // MARK: - Hold 2x Speed Swipe-Down Lock State Machine
 
+    #if canImport(UIKit)
+    func testDanmuFrameClockScalesAcrossRateChangesAndSuspension() {
+        var clock = DanmuFrameClock()
+        XCTAssertEqual(clock.advance(to: 1, rate: 1), 0)
+        XCTAssertEqual(clock.advance(to: 1.01, rate: 1), 0.01, accuracy: 1e-8)
+        XCTAssertEqual(clock.advance(to: 1.02, rate: 2), 0.02, accuracy: 1e-8)
+        XCTAssertEqual(clock.advance(to: 1.03, rate: 0.5), 0.005, accuracy: 1e-8)
+        clock.suspend()
+        XCTAssertEqual(clock.advance(to: 10, rate: 3), 0)
+        XCTAssertEqual(clock.advance(to: 10.01, rate: 3), 0.03, accuracy: 1e-8)
+        XCTAssertEqual(clock.elapsed, 0.065, accuracy: 1e-8)
+    }
+    #endif
+
+    @MainActor
+    func testHoldReleaseRestoresDanmuAndVideoRate() {
+        let coordinator = PlayerCoordinator()
+        coordinator.playbackRate = 1.25
+        for _ in 0..<3 {
+            coordinator.beginHoldSpeed(overrideRate: 2)
+            XCTAssertEqual(coordinator.effectiveRate, 2)
+            coordinator.endHoldSpeed()
+            XCTAssertEqual(coordinator.effectiveRate, 1.25)
+        }
+    }
+
     @MainActor
     func testHoldSpeedLockAndUnlockRestoresOriginalRate() {
         let coordinator = PlayerCoordinator()

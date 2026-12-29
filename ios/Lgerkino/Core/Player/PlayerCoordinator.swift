@@ -647,7 +647,6 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     private var lastVodStallReloadAt: CFTimeInterval = 0
     private var previousRequestId: String?
     private var lastHistoryCheckpointAt: Date = .distantPast
-    private var lastBackendRate: Float = 0
     /// Resume target for the current item; progress is NOT persisted until playback has really reached it,
     /// so a failed/ignored start-seek can never overwrite the saved position with ~0.
     private var resumeTarget: TimeInterval?
@@ -766,7 +765,6 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         stallCount = 0
         stallStartedAt = nil
         lastSeekRequestAt = CACurrentMediaTime()
-        lastBackendRate = 0
         errorMessage = nil
         currentTime = request.startTime
         duration = 0
@@ -1762,7 +1760,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
 
     // MARK: - Playback Speed & Hold-to-Speed
 
-    private var effectiveRate: Float {
+    var effectiveRate: Float {
         isHoldSpeedActive ? activeHoldSpeed : playbackRate
     }
 
@@ -1788,13 +1786,16 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         }
         guard !isHoldSpeedActive else { return }
         rateBeforeHold = playbackRate
-        activeHoldSpeed = overrideRate ?? preferredHoldSpeed
+        activeHoldSpeed = min(max(overrideRate ?? preferredHoldSpeed, 0.5), 3)
         isHoldSpeedActive = true
         isHoldSpeedLocked = false
-        if !isPlaying {
-            play()
+        if isPlaying {
+            if activeHoldSpeed != rateBeforeHold {
+                applyRateToBackend(activeHoldSpeed, isTransientHold: true)
+            }
+        } else {
+            play() // Already applies effectiveRate.
         }
-        applyRateToBackend(activeHoldSpeed, isTransientHold: true)
         KinoHaptics.shared.lockEngage()
     }
 
@@ -1812,8 +1813,10 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         guard isHoldSpeedActive || isHoldSpeedLocked else { return }
         isHoldSpeedLocked = false
         isHoldSpeedActive = false
-        playbackRate = rateBeforeHold
-        applyRateToBackend(rateBeforeHold, isTransientHold: true)
+        if playbackRate != rateBeforeHold { playbackRate = rateBeforeHold }
+        if activeHoldSpeed != rateBeforeHold {
+            applyRateToBackend(rateBeforeHold, isTransientHold: true)
+        }
         KinoHaptics.shared.soft()
         updateNowPlayingInfo()
     }
@@ -1821,8 +1824,10 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     public func endHoldSpeed() {
         guard isHoldSpeedActive, !isHoldSpeedLocked else { return }
         isHoldSpeedActive = false
-        playbackRate = rateBeforeHold
-        applyRateToBackend(rateBeforeHold, isTransientHold: true)
+        if playbackRate != rateBeforeHold { playbackRate = rateBeforeHold }
+        if activeHoldSpeed != rateBeforeHold {
+            applyRateToBackend(rateBeforeHold, isTransientHold: true)
+        }
         KinoHaptics.shared.soft()
     }
 
@@ -1837,14 +1842,9 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
     private func applyRateToBackend(_ rate: Float, isTransientHold: Bool = false) {
         let clamped = min(max(rate, 0.5), 3.0)
         let isLive = currentRequest?.isLive ?? false
-        let rateChanged = lastBackendRate > 0 && abs(clamped - lastBackendRate) > 0.001
-        lastBackendRate = clamped
         #if canImport(UIKit)
         // Smoothly pause/resume explicit interpolation during high-speed playback without flushing the display layer.
         videoEnhancer.setTransientBypass(clamped >= 1.45)
-        if videoEnhancer.isInterpolationModeActive && !isTransientHold && rateChanged && clamped < 1.45 {
-            videoEnhancer.notifyDiscontinuity()
-        }
         #endif
 
         #if canImport(KSPlayer)
@@ -1858,20 +1858,15 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
                 if av.player.automaticallyWaitsToMinimizeStalling == isLive {
                     av.player.automaticallyWaitsToMinimizeStalling = !isLive
                 }
-                Self.applyPitchAlgorithm(av.player.currentItem, rate: clamped)
+                if !isPlaying { Self.applyPitchAlgorithm(av.player.currentItem, rate: clamped) }
                 // AVPlayer: this value IS the read-ahead (pre-buffer) target.
                 Self.applyForwardBuffer(av.player.currentItem, isLive ? policy.preferredForwardBufferDuration : policy.avForwardBufferDuration)
             }
         }
-        // Apply rate once cleanly: during transient 2x hold, avoid double rate/playImmediately transitions
-        // and avoid mutating buffer/audio-pitch properties so playback switches with zero frame hitch.
         if let av = ksLayer?.player as? KSAVPlayer {
-            av.playbackRate = clamped
-            if !isLive, isPlaying, av.player.timeControlStatus != .playing,
-               let item = av.player.currentItem,
-               Self.bufferedAhead(of: item) > 2.0 {
-                av.player.playImmediately(atRate: clamped)
-            }
+            let immediate = !isLive && isPlaying && !isBuffering &&
+                (av.player.currentItem.map { Self.bufferedAhead(of: $0) > 2 } ?? false)
+            av.applyPlaybackRate(clamped, immediately: immediate)
         } else {
             ksLayer?.player.playbackRate = clamped
         }
@@ -1882,11 +1877,11 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
             if avPlayer?.automaticallyWaitsToMinimizeStalling == isLive {
                 avPlayer?.automaticallyWaitsToMinimizeStalling = !isLive
             }
-            Self.applyPitchAlgorithm(avPlayer?.currentItem, rate: clamped)
+            if !isPlaying { Self.applyPitchAlgorithm(avPlayer?.currentItem, rate: clamped) }
             Self.applyForwardBuffer(avPlayer?.currentItem, isLive ? policy.preferredForwardBufferDuration : policy.avForwardBufferDuration)
         }
         if isPlaying {
-            if !isLive, avPlayer?.timeControlStatus != .playing,
+            if !isLive, !isBuffering,
                let item = avPlayer?.currentItem, Self.bufferedAhead(of: item) > 2.0 {
                 avPlayer?.playImmediately(atRate: clamped)
             } else {
@@ -2907,12 +2902,11 @@ extension PlayerCoordinator: KSPlayerLayerDelegate {
             isPlaying = true
             applyAspectModeToBackend()
             if let av = layer.player as? KSAVPlayer {
-                Self.applyPitchAlgorithm(av.player.currentItem, rate: effectiveRate)
                 // Re-assert the real read-ahead target in case KSAVPlayer re-applied its own (short) options value
                 // to the item after a seek / item replacement.
                 let isLive = currentRequest?.isLive ?? false
                 if !isLive {
-                    let policy = PlaybackThermalPolicy.resolve(isLive: false, playbackRate: effectiveRate)
+                    let policy = PlaybackThermalPolicy.resolve(isLive: false, playbackRate: playbackRate)
                     Self.applyForwardBuffer(av.player.currentItem, policy.avForwardBufferDuration)
                 }
             }

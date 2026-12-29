@@ -139,11 +139,20 @@ public class KSAVPlayer {
     public private(set) var fileSize: Double = 0
     public private(set) var playableTime: TimeInterval = 0
     public let chapters: [Chapter] = []
-    public var playbackRate: Float = 1 {
-        didSet {
-            if playbackState == .playing {
-                player.rate = playbackRate
-            }
+    private var requestedRate: Float = 1
+    public var playbackRate: Float {
+        get { requestedRate }
+        set { applyPlaybackRate(newValue, immediately: false) }
+    }
+
+    /// Store the resume rate without issuing two transport commands for one change.
+    public func applyPlaybackRate(_ rate: Float, immediately: Bool) {
+        requestedRate = rate
+        guard playbackState == .playing, player.rate != rate else { return }
+        if immediately {
+            player.playImmediately(atRate: rate)
+        } else {
+            player.rate = rate
         }
     }
 

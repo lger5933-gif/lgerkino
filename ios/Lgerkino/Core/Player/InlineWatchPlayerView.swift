@@ -342,6 +342,7 @@ struct InlineWatchPlayerView: View {
                     .onDisappear { enhancer.detach() }
                 if session.isDanmuEnabled && !pip.active {
                     DanmuRendererView(engine: danmu, isPlaying: session.isPlaying && !session.isBuffering,
+                                      playbackRate: session.playbackRate,
                                       timeProvider: { [weak player] in player?.currentTime().seconds ?? 0 })
                         .allowsHitTesting(false)
                         .task(id: session.cid) {

@@ -37,6 +37,7 @@ public final class MetalPlayView: UIView, VideoOutput {
         }
     }
 
+    private var requestedFPS: Float = 0
     private var fps = Float(60) {
         didSet {
             if fps != oldValue {
@@ -168,7 +169,10 @@ extension MetalPlayView {
         appliedDisplayRate = options.displayPlaybackRate
         guard KSOptions.preferredFrame else { return }
         let rate = max(options.displayPlaybackRate, 1)
-        let preferredFramesPerSecond = min(ceil(fps * rate), 120)
+        // Avoid renegotiating display cadence on 24/25/30 fps 1x to 2x transitions.
+        let preferredFramesPerSecond = min(max(ceil(fps * rate), 60), 120)
+        guard requestedFPS != preferredFramesPerSecond else { return }
+        requestedFPS = preferredFramesPerSecond
         if #available(iOS 15.0, tvOS 15.0, macOS 14.0, *) {
             displayLink.preferredFrameRateRange = CAFrameRateRange(
                 minimum: preferredFramesPerSecond,

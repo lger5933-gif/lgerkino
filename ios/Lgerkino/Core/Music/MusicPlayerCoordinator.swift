@@ -283,12 +283,19 @@ public final class MusicPlayerCoordinator: ObservableObject {
         monthlyListeningSeconds / 3600.0
     }
 
-    public init(
+    public convenience init(
         keychain: KeychainStore,
         store: MusicStore? = nil,
         checkpointStore: PlaybackCheckpointStore = PlaybackCheckpointStore()
     ) {
         let resolvedStore = store ?? MusicStore()
+        self.init(keychain: keychain, resolvedStore: resolvedStore, checkpointStore: checkpointStore,
+                  checkpoint: checkpointStore.load(), playlists: resolvedStore.loadCachedNeteasePlaylists(),
+                  feed: resolvedStore.loadDiscoverSnapshot())
+    }
+
+    init(keychain: KeychainStore, resolvedStore: MusicStore, checkpointStore: PlaybackCheckpointStore,
+         checkpoint: PlaybackCheckpoint?, playlists: [MusicPlaylist]?, feed: MusicDiscoverFeedSnapshot?) {
         let netease = NeteaseMusicClient(keychain: keychain)
         let apple = AppleMusicCatalogClient()
         let runtime = MusicPluginRuntime()
@@ -304,8 +311,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
             store: resolvedStore
         )
 
-        restoreSavedSnapshot()
-        hydratePersistentCaches()
+        restoreSavedSnapshot(checkpoint)
+        hydratePersistentCaches(playlists, feed)
         hydrateMonthlyListeningMetrics()
         netease.onPlaylistsUpdated = { [weak resolvedStore] lists in
             resolvedStore?.saveCachedNeteasePlaylists(lists)
@@ -315,11 +322,11 @@ public final class MusicPlayerCoordinator: ObservableObject {
         configureLifecycleCheckpointing()
     }
 
-    private func hydratePersistentCaches() {
-        if let cachedPlaylists = store.loadCachedNeteasePlaylists(), !cachedPlaylists.isEmpty {
+    private func hydratePersistentCaches(_ playlists: [MusicPlaylist]?, _ feed: MusicDiscoverFeedSnapshot?) {
+        if let cachedPlaylists = playlists, !cachedPlaylists.isEmpty {
             netease.hydrateCachedPlaylists(cachedPlaylists)
         }
-        if let snap = store.loadDiscoverSnapshot() {
+        if let snap = feed {
             self.discoverDailyTracks = snap.dailyTracks
             self.discoverAppleTopSongs = snap.appleTopSongs
             self.discoverAppleNewAlbums = snap.appleNewAlbums
@@ -329,8 +336,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
         }
     }
 
-    private func restoreSavedSnapshot() {
-        if let checkpoint = checkpointStore.load(), !checkpoint.queue.isEmpty {
+    private func restoreSavedSnapshot(_ checkpoint: PlaybackCheckpoint?) {
+        if let checkpoint, !checkpoint.queue.isEmpty {
             self.queue = checkpoint.queue
             self.currentIndex = checkpoint.resolvedTrackIndex()
             self.currentTime = checkpoint.positionSeconds

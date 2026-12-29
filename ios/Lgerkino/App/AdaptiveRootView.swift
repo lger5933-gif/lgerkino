@@ -9,6 +9,7 @@ import UIKit
 /// - iPad Landscape / Wide Split View: Translucent floating frosted-glass Sidebar / Slim Rail.
 /// - iPhone & iPad Portrait/Compact: Ultra-slim Floating Glass Dock.
 struct AdaptiveRootView: View {
+    @ObservedObject var selection: AppContainer.TabSelection
     @EnvironmentObject private var container: AppContainer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var musicPlaying = false
@@ -86,9 +87,14 @@ struct AdaptiveRootView: View {
             }
         }
         .onAppear {
-            visitedTabs.insert(container.selectedTab)
+            visitedTabs.insert(selection.value)
         }
-        .onChange(of: container.selectedTab) { tab in
+        .onChange(of: container.appMode) { mode in
+            // Music replaces the cinema subtree. Its old mounted tabs no longer
+            // exist, so returning must only construct the visible tab.
+            if mode == .music { visitedTabs = [selection.value] }
+        }
+        .onChange(of: selection.value) { tab in
             if !visitedTabs.contains(tab) {
                 visitedTabs.insert(tab)
             }
@@ -137,13 +143,10 @@ struct AdaptiveRootView: View {
     }
 
     private func selectOrPop(_ tab: AppTab) {
-        if container.selectedTab == tab {
+        if selection.value == tab {
             KinoHaptics.shared.selection()
             popToRootCounters[tab, default: 0] &+= 1
         } else {
-            if !visitedTabs.contains(tab) {
-                visitedTabs.insert(tab)
-            }
             container.selectTab(tab)
         }
     }
@@ -153,8 +156,8 @@ struct AdaptiveRootView: View {
     private func persistentTabStage(contentWidth: CGFloat? = nil) -> some View {
         ZStack {
             ForEach(AppTab.cinemaTabs) { tab in
-                if visitedTabs.contains(tab) || container.selectedTab == tab {
-                    let isActive = container.selectedTab == tab
+                if visitedTabs.contains(tab) || selection.value == tab {
+                    let isActive = selection.value == tab
                     tabRootView(for: tab, popCounter: popToRootCounters[tab, default: 0])
                         .environment(\.kinoIsTabActive, isActive)
                         .environment(\.kinoOverrideViewportWidth, contentWidth)
@@ -250,7 +253,7 @@ struct AdaptiveRootView: View {
 
                 FloatingGlassDock(
                     tabs: container.dockTabs,
-                    selectedTab: container.selectedTab,
+                    selectedTab: selection.value,
                     accentPalette: container.accentPalette,
                     namespace: dockNamespace,
                     dockWidth: resolvedDockWidth,
@@ -461,7 +464,7 @@ struct AdaptiveRootView: View {
     }
 
     private func iPadSidebarRow(tab: AppTab) -> some View {
-        let isSelected = container.selectedTab == tab
+        let isSelected = selection.value == tab
         return Button {
             selectOrPop(tab)
         } label: {
