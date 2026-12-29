@@ -768,10 +768,38 @@ public enum KinoLayoutMetrics {
         return tabs.contains(selected) ? selected : nil
     }
 
-    static func dockIndex(x: CGFloat, width: CGFloat, count: Int) -> Int? {
-        guard count > 0, width > 12, width.isFinite, x.isFinite else { return nil }
-        let fraction = min(1, max(0, (x - 6) / (width - 12)))
-        return min(count - 1, Int(fraction * CGFloat(count)))
+    // A gap belongs half to each neighbour. Use this same pitch for both
+    // the visual selection and touch coordinates, including on wide docks.
+    struct SelectionTrack {
+        let count: Int
+        let slotWidth: CGFloat
+        let pitch: CGFloat
+
+        init?(width: CGFloat, count: Int, spacing: CGFloat) {
+            guard count > 0, width.isFinite, spacing.isFinite, spacing >= 0 else { return nil }
+            let available = width - CGFloat(count - 1) * spacing
+            guard available > 0 else { return nil }
+            self.count = count
+            slotWidth = available / CGFloat(count)
+            pitch = slotWidth + spacing
+        }
+
+        func index(at x: CGFloat, rtl: Bool) -> Int? {
+            guard x.isFinite else { return nil }
+            let position = (x + (pitch - slotWidth) * 0.5) / pitch
+            let index = Int(min(CGFloat(count - 1), max(0, position)))
+            return rtl ? count - 1 - index : index
+        }
+    }
+
+    static func dockIndex(x: CGFloat, width: CGFloat, count: Int, spacing: CGFloat = 2, rtl: Bool = false) -> Int? {
+        SelectionTrack(width: width - 12, count: count, spacing: spacing)?.index(at: x - 6, rtl: rtl)
+    }
+
+    static func acceptsSelectionDrag(_ translation: CGSize) -> Bool {
+        // Retire the preview when the user leaves the rail or turns into a vertical scroll.
+        translation.width.isFinite && translation.height.isFinite && abs(translation.width) >= 8 &&
+            abs(translation.height) <= 44 && abs(translation.width) > abs(translation.height) * 1.15
     }
 
     /// Horizontal outer gutter adapted to available container width.

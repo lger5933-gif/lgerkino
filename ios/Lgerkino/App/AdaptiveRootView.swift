@@ -323,7 +323,7 @@ struct AdaptiveRootView: View {
                                 )
                                 .shadow(color: .black.opacity(0.34), radius: 14, y: 7)
                         }
-                        .buttonStyle(KinoPressButtonStyle(scale: 0.94))
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
                         .accessibilityLabel("展开侧边栏")
                         Spacer()
                     }
@@ -346,20 +346,19 @@ struct AdaptiveRootView: View {
     private var iPadSidebar: some View {
         let isTranslucent = glassTheme.isLightGlass
         return VStack(alignment: .leading, spacing: 0) {
-            // One stable view tree. The label collapses through frame/opacity
-            // instead of replacing the header with a different branch.
-            HStack(spacing: isSidebarCompactRail ? 2 : 9) {
-                KinoBrandMark(size: 28)
-                    .frame(width: isSidebarCompactRail ? 28 : 40, height: 40)
-
-                Text("Lgerkino")
-                    .font(.system(size: 16.5, weight: .semibold))
-                    .tracking(0.2)
-                    .foregroundStyle(KinoTheme.Palette.textPrimary)
-                    .lineLimit(1)
-                    .frame(maxWidth: isSidebarCompactRail ? 0 : .infinity, alignment: .leading)
-                    .clipped()
-                    .opacity(isSidebarCompactRail ? 0 : 1)
+            HStack(spacing: 0) {
+                if !isSidebarCompactRail {
+                    KinoBrandMark(size: 28)
+                        .accessibilityHidden(true)
+                    Text("Lgerkino")
+                        .font(.system(size: 16.5, weight: .semibold))
+                        .tracking(0.2)
+                        .foregroundStyle(KinoTheme.Palette.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, 5)
+                }
 
                 Button {
                     KinoHaptics.shared.selection()
@@ -367,12 +366,26 @@ struct AdaptiveRootView: View {
                         isSidebarCompactRail.toggle()
                     }
                 } label: {
-                    Image(systemName: isSidebarCompactRail ? "sidebar.left" : "sidebar.leading")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-                        .frame(width: isSidebarCompactRail ? 20 : 26, height: 28)
+                    Group {
+                        if isSidebarCompactRail {
+                            KinoBrandMark(size: 28)
+                                .overlay(alignment: .bottomTrailing) {
+                                    Image(systemName: "chevron.forward.circle.fill")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .symbolRenderingMode(.palette)
+                                        .foregroundStyle(KinoTheme.Palette.surface, accentPalette.bright)
+                                        .offset(x: 5, y: 4)
+                                }
+                        } else {
+                            Image(systemName: "sidebar.leading")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(KinoTheme.Palette.textSecondary)
+                        }
+                    }
+                    .frame(width: isSidebarCompactRail ? 52 : 44, height: 44)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                 .accessibilityLabel(isSidebarCompactRail ? "展开侧边栏" : "折叠侧边栏")
 
                 if !isSidebarCompactRail {
@@ -383,17 +396,18 @@ struct AdaptiveRootView: View {
                         }
                     } label: {
                         Image(systemName: "circle.grid.2x2")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(KinoTheme.Palette.textTertiary)
-                            .frame(width: 26, height: 28)
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                     .accessibilityLabel("最小化为悬浮球")
                     .transition(.opacity)
                 }
             }
             .padding(.leading, 10)
-            .padding(.trailing, 6)
+            .padding(.trailing, isSidebarCompactRail ? 10 : 6)
             .padding(.top, 16)
             .padding(.bottom, 12)
 
@@ -417,33 +431,34 @@ struct AdaptiveRootView: View {
 
             // Clean Theme Toggle (Dark Glass / Translucent Glass / Warm Paper)
             Button {
-                withAnimation(.easeInOut(duration: 0.3)) {
+                withAnimation(reduceMotion ? nil : KinoTheme.Motion.control) {
                     container.toggleGlassTheme()
                 }
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: container.glassTheme.iconName)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(KinoTheme.Palette.vermilion)
-                        .frame(width: 38, height: 36)
-
-                    Text(container.glassTheme.displayName)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(KinoTheme.Palette.textPrimary)
-                        .lineLimit(1)
-
-                    Spacer(minLength: 0)
-
-                    Image(systemName: "arrow.left.arrow.right")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(KinoTheme.Palette.textTertiary)
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(accentPalette.bright)
+                        .frame(width: 44, height: 44)
+                    if !isSidebarCompactRail {
+                        Text(container.glassTheme.displayName)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(KinoTheme.Palette.textPrimary)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        Image(systemName: "arrow.left.arrow.right")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(KinoTheme.Palette.textSecondary)
+                            .padding(.trailing, 12)
+                    }
                 }
-                .frame(maxWidth: isSidebarCompactRail ? 48 : .infinity)
-                .clipped()
-                .opacity(1)
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
                 .kinoGlassCard(cornerRadius: 12, tintOpacity: 0.58)
             }
             .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+            .accessibilityLabel("切换主题")
+            .accessibilityValue(container.glassTheme.displayName)
             .padding(.horizontal, 10)
             .padding(.bottom, 16)
         }
@@ -507,6 +522,8 @@ private struct FloatingGlassDock: View {
     @Environment(\.kinoGlassTheme) private var rawGlassTheme
     @Environment(\.colorScheme) private var dockScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var direction
+    @Environment(\.colorSchemeContrast) private var contrast
 
     let tabs: [AppTab]
     let selectedTab: AppTab
@@ -521,17 +538,19 @@ private struct FloatingGlassDock: View {
 
     private var glassTheme: KinoGlassTheme { rawGlassTheme.resolved(for: dockScheme) }
     /// Unified glide curve respecting Reduce Motion.
-    private var glideAnim: Animation? { reduceMotion ? nil : (scrubIndex == nil ? KinoTheme.Motion.glide : KinoTheme.Motion.control) }
+    private var glideAnim: Animation? { reduceMotion ? nil : (scrubIndex == nil ? KinoTheme.Motion.glide : KinoTheme.Motion.tap) }
+    private var spacing: CGFloat { isWideIsland ? 6 : 2 }
 
     var body: some View {
         let isDaylight = glassTheme == .daylight
         let selectedIndex = tabs.firstIndex(of: selectedTab) ?? -1
-        let highlighted = scrubIndex ?? selectedIndex
+        let highlightedTab = KinoLayoutMetrics.highlightedTab(tabs, selected: selectedTab, preview: scrubIndex)
+        let highlighted = highlightedTab.flatMap { tabs.firstIndex(of: $0) } ?? -1
         let isScrubbing = scrubIndex != nil && !reduceMotion
 
-        HStack(spacing: isWideIsland ? 6 : 2) {
+        HStack(spacing: spacing) {
             ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
-                let isOn = KinoLayoutMetrics.highlightedTab(tabs, selected: selectedTab, preview: scrubIndex) == tab
+                let isOn = tab == highlightedTab
                 Button {
                     onSelect(tab)
                 } label: {
@@ -555,11 +574,12 @@ private struct FloatingGlassDock: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
+                .accessibilityLabel(tab.title)
                 .accessibilityAddTraits(idx == selectedIndex ? .isSelected : [])
             }
         }
         .background {
-            KinoGlassSelectionRail(count: tabs.count, active: highlighted, spacing: isWideIsland ? 6 : 2) {
+            KinoGlassSelectionRail(count: tabs.count, active: highlighted, spacing: spacing) {
                 activePillLens(scrubbing: isScrubbing)
             }
         }
@@ -581,25 +601,29 @@ private struct FloatingGlassDock: View {
             .kinoLiquidGlass(tint: accentPalette.primary.opacity(scrubbing ? 0.16 : 0.22), interactive: true, in: capsule)
             .kinoGlassEffectID("dockScrubLens", in: namespace)
             .scaleEffect(x: scrubbing ? 1.06 : 1.0, y: scrubbing ? 1.14 : 1.0)
-            .matchedGeometryEffect(id: "dockPill", in: namespace)
     }
 
     private func inactiveForeground(isDaylight: Bool) -> Color {
-        isDaylight ? Color(hex: 0x1F1C19).opacity(0.68) : Color(hex: 0xF4F0E8).opacity(0.72)
+        let ink = isDaylight ? Color(hex: 0x1F1C19) : Color(hex: 0xF4F0E8)
+        return ink.opacity(contrast == .increased ? 1 : 0.78)
+    }
+
+    private func slot(at x: CGFloat) -> Int? {
+        KinoLayoutMetrics.dockIndex(x: x, width: dockWidth, count: tabs.count,
+                                    spacing: spacing, rtl: direction == .rightToLeft)
     }
 
     // GestureState also clears the highlight when the system interrupts a drag.
     private var scrubGesture: some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .local)
             .updating($scrubIndex) { value, index, _ in
-                index = KinoLayoutMetrics.dockIndex(x: value.location.x, width: dockWidth, count: tabs.count)
+                index = KinoLayoutMetrics.acceptsSelectionDrag(value.translation) ? slot(at: value.location.x) : nil
             }
             .onEnded { value in
-                let start = KinoLayoutMetrics.dockIndex(x: value.startLocation.x, width: dockWidth, count: tabs.count)
-                if let end = KinoLayoutMetrics.dockIndex(x: value.location.x, width: dockWidth, count: tabs.count),
-                   tabs.indices.contains(end), end != start, tabs[end] != selectedTab {
-                    onSelect(tabs[end])
-                }
+                guard KinoLayoutMetrics.acceptsSelectionDrag(value.translation),
+                      let start = slot(at: value.startLocation.x), let end = slot(at: value.location.x),
+                      end != start, tabs[end] != selectedTab else { return }
+                onSelect(tabs[end])
             }
     }
 

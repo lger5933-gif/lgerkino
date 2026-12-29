@@ -114,18 +114,30 @@ private enum KinoGlassBuilder {
 /// Keep all labels outside the glass container so the moving lens samples
 /// the underlying scene without refracting text or accessibility content.
 struct KinoGlassSelectionRail<Lens: View>: View {
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
+    @Environment(\.accessibilityReduceTransparency) private var solid
     let count: Int
     let active: Int
     let spacing: CGFloat
     @ViewBuilder let lens: () -> Lens
 
     var body: some View {
-        KinoGlassGroup(spacing: 4) {
-            HStack(spacing: spacing) {
-                ForEach(0..<count, id: \.self) { index in
-                    Color.clear.overlay {
-                        if index == active { lens() }
-                    }
+        // Keep one glass surface mounted while scrubbing. Animate its leading
+        // inset locally, without removing and recreating a lens in every slot.
+        GeometryReader { proxy in
+            if let track = KinoLayoutMetrics.SelectionTrack(width: proxy.size.width, count: count, spacing: spacing),
+               active >= 0, active < count {
+                KinoGlassGroup(spacing: 4) {
+                    lens()
+                        .frame(width: track.slotWidth, height: proxy.size.height)
+                        .overlay {
+                            if differentiate || solid || contrast == .increased {
+                                Capsule().strokeBorder(Color.primary.opacity(contrast == .increased ? 0.68 : 0.38), lineWidth: 1.5)
+                            }
+                        }
+                        .padding(.leading, CGFloat(active) * track.pitch)
+                        .frame(width: proxy.size.width, alignment: .leading)
                 }
             }
         }
@@ -147,10 +159,7 @@ struct KinoGlassSegments<Item: Hashable, Label: View>: View {
     @ViewBuilder let label: (Item, Bool) -> Label
 
     nonisolated static func index(at x: CGFloat, width: CGFloat, count: Int, rtl: Bool) -> Int? {
-        guard count > 0, x.isFinite, width.isFinite, width > 0 else { return nil }
-        let fraction = min(1, max(0, x / width))
-        let index = min(count - 1, Int(fraction * CGFloat(count)))
-        return rtl ? count - 1 - index : index
+        KinoLayoutMetrics.SelectionTrack(width: width, count: count, spacing: 0)?.index(at: x, rtl: rtl)
     }
 
     private func commit(_ item: Item) {
@@ -182,22 +191,25 @@ struct KinoGlassSegments<Item: Hashable, Label: View>: View {
                         .scaleEffect(preview != nil && !reduceMotion ? 1.07 : 1)
                 }
             }
-            .animation(reduceMotion ? nil : KinoTheme.Motion.control, value: active)
+            .animation(reduceMotion ? nil : (preview == nil ? KinoTheme.Motion.glide : KinoTheme.Motion.tap), value: active)
             .simultaneousGesture(
                 DragGesture(minimumDistance: 12)
                     .updating($preview) { value, state, _ in
-                        guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                        guard KinoLayoutMetrics.acceptsSelectionDrag(value.translation) else {
+                            state = nil
+                            return
+                        }
                         state = Self.index(at: value.location.x, width: width, count: items.count, rtl: direction == .rightToLeft)
                     }
                     .onEnded { value in
-                        guard abs(value.translation.width) > abs(value.translation.height),
+                        guard KinoLayoutMetrics.acceptsSelectionDrag(value.translation),
                               let index = Self.index(at: value.location.x, width: width, count: items.count, rtl: direction == .rightToLeft)
                         else { return }
                         commit(items[index])
                     }
             )
             .onChange(of: preview) { index in
-                if index != nil { KinoHaptics.shared.selection() }
+                if let index, index != items.firstIndex(of: selected) { KinoHaptics.shared.selection() }
             }
         }
         .frame(height: 44)
