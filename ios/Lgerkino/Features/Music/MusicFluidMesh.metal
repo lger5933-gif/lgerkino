@@ -152,14 +152,25 @@ fragment float4 fluid_mesh_fragment(KinoFluidVertexOut in [[stage_in]], constant
     float wave = sin(23.0*r - time*2.1 + 1.15*sin(6.0*p.y + time*0.55));
     float fold = sin(p.x*7.0 + time*0.72 + 1.6*cos(p.y*4.0 - time*0.53));
     float2 drift = float2(wave, fold) * edge * gain * (0.95 + 2.7*spectrum.x);
-    float2 samplePos = clamp(position + drift, bounds.xy + 0.5, bounds.xy + size - 0.5);
+    // A shallow rounded lens around the very edge. Refract the existing sample
+    // instead of creating a second blurred layer or moving the entire album.
+    float2 edgeDistance = min(uv, 1.0 - uv) * size;
+    float inset = min(edgeDistance.x, edgeDistance.y);
+    float bevel = 1.0 - smoothstep(0.0, 11.0, inset);
+    float2 normal = sign(p) * (1.0 - smoothstep(float2(0.0), float2(11.0), edgeDistance));
+    float2 bend = -normal * (2.1 + 0.9 * spectrum.x) * min(gain, 1.0);
+    float2 delta = clamp(drift + bend, float2(-7.5), float2(7.5));
+    float2 samplePos = clamp(position + delta, bounds.xy + 0.5, bounds.xy + size - 0.5);
     half4 pixel = layer.sample(samplePos);
     float ribbon = p.y + 0.29*fold + 0.13*wave + 0.27*cos(time*0.44);
     float veil = exp(-ribbon*ribbon*88.0) * (0.24 + edge*0.76);
     float crest = pow(saturate(0.5 + 0.5*wave), 12.0) * edge;
     float3 tint = mix(float3(0.48,0.84,1.0), float3(1.0,0.74,0.44), 0.5 + 0.5*fold);
     float light = veil*(0.12 + spectrum.y*0.24) + crest*(0.05 + spectrum.w*0.21);
+    float azimuth = time * 0.42 + motion.z * 0.85;
+    float facing = dot(normal, float2(cos(azimuth), sin(azimuth)));
+    float reflection = bevel * (0.06 + 0.26 * saturate(facing) + 0.12 * spectrum.z);
     float3 rgb = float3(pixel.rgb);
-    rgb += (float(pixel.a) - rgb) * tint * light * gain;
+    rgb += (float(pixel.a) - rgb) * tint * saturate((light + reflection) * gain);
     return half4(half3(rgb), pixel.a);
 }

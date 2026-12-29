@@ -9,12 +9,14 @@ final class MusicLockScreenArtwork {
     private var task: Task<Void, Never>?
     private var ready: [String: Any] = [:]
     private var retryAfter = Date.distantPast
+    private var didRetry = false
 
     func reset() {
         task?.cancel()
         task = nil
         ready.removeAll()
         retryAfter = .distantPast
+        didRetry = false
     }
 
     func apply(to info: inout [String: Any]) {
@@ -61,8 +63,19 @@ final class MusicLockScreenArtwork {
                 changed()
             }
             guard !Task.isCancelled else { return }
-            self?.retryAfter = Date().addingTimeInterval(5)
-            self?.task = nil
+            // A transient writer or background lease failure may outlast the last
+            // metadata change. Give missing variants one retry without a new seek.
+            guard let self else { return }
+            if !self.didRetry && missing.contains(where: { self.ready[$0.0] == nil }) {
+                self.didRetry = true
+                do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
+                guard !Task.isCancelled else { return }
+                self.task = nil
+                changed()
+            } else {
+                self.retryAfter = Date().addingTimeInterval(5)
+                self.task = nil
+            }
         }
     }
 

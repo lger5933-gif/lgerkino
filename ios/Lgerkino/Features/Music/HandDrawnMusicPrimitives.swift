@@ -1350,12 +1350,12 @@ struct HandDrawnHeartButton: View {
                 }
                 HandDrawnHeartPath()
                     .stroke(
-                        isLiked ? palette.sealRed : palette.iconPrimary.opacity(0.55),
+                        isLiked ? palette.sealRed : palette.iconPrimary.opacity(0.87),
                         style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
                     )
             }
-            .frame(width: 22, height: 20)
-            .padding(8)
+            .frame(width: 21, height: 19)
+            .frame(width: 44, height: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

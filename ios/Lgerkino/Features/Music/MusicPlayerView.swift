@@ -87,7 +87,10 @@ struct MusicPlayerView: View {
             ) { coordinator.toggleLikeCurrentTrack() }
             .frame(width: 44, height: 44)
         }
-        .kinoLiquidGlass(tint: isFullScreenDynamicMode ? coverTint.opacity(0.18) : nil, in: Capsule())
+        .kinoLiquidGlass(tint: isFullScreenDynamicMode ? coverTint.opacity(0.16) : nil, in: Capsule())
+        // A rotated hosting controller can still supply the parent sheet's light scheme.
+        // Match the material to its foreground in the same transaction as the transport.
+        .environment(\.colorScheme, ink.isDark ? .dark : .light)
     }
 
     private var ambientWashColor: Color {
@@ -1026,6 +1029,7 @@ struct MusicPlayerView: View {
                 }
             }
         }
+        .environment(\.colorScheme, .dark)
         .preferredColorScheme(.dark)
         .task(id: key) {
             // Bound how long an old cover can remain on slow or artwork-less tracks.
