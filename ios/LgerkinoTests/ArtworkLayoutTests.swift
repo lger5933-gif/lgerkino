@@ -285,7 +285,7 @@ final class ArtworkLayoutTests: XCTestCase {
         let store = MusicStore(baseDirectory: dir)
         store.updateConfig { $0.fullScreenDynamicCover = true }
         @MainActor
-        func makePlayer(for url: String, id: String) -> MusicPlayerView {
+        func makePlayer(for url: String, id: String, dark: Bool = true) -> MusicPlayerView {
             let track = MusicTrack(sourceKind: .netease, sourceID: id, title: "海风与日落 · 夏日漫游特别现场版",
                                    artists: ["海岸线"], album: "傍晚六点", duration: 246, artworkURL: url)
             let checkpoints = PlaybackCheckpointStore(fileURL: dir.appendingPathComponent(id + ".json"))
@@ -293,7 +293,7 @@ final class ArtworkLayoutTests: XCTestCase {
                 positionSeconds: 64, durationSeconds: 246, playbackMode: .listLoop, isPrivateFM: false, lyricOffset: 0))
             let coordinator = MusicPlayerCoordinator(keychain: KeychainStore(service: "layout-\(UUID().uuidString)"),
                                                      store: store, checkpointStore: checkpoints)
-            return MusicPlayerView(coordinator: coordinator, palette: MusicCanvasPalette(isDark: true),
+            return MusicPlayerView(coordinator: coordinator, palette: MusicCanvasPalette(isDark: dark),
                                    onOpenDrawer: {}, onOpenPlaylist: {}, onPlaylistDrag: { _, _ in }, onOpenDiscover: {})
         }
         let player = makePlayer(for: url, id: "fixture")
@@ -303,6 +303,20 @@ final class ArtworkLayoutTests: XCTestCase {
         let tallURL = "https://example.invalid/cover/960x1280.jpg"
         KinoImageCache.shared.storeDecodedImage(cover(height: 1280), for: tallURL)
         try await capture(makePlayer(for: tallURL, id: "tall"), width: 393, height: 760, name: "tall")
+
+        // Exercise both extremes behind the drawer without depending on the
+        // simulator's sheet animation or on a specific wallpaper.
+        for dark in [true, false] {
+            store.updateConfig { $0.fullScreenDynamicCover = dark }
+            let drawer = MusicToolDrawerView(
+                coordinator: player.coordinator, palette: MusicCanvasPalette(isDark: dark),
+                onSwitchToCinema: {}, onOpenDiscover: {}, onOpenSettings: {}, onOpenShareCard: {}, onDismiss: {}
+            )
+            .environment(\.colorScheme, dark ? .dark : .light)
+            .background(LinearGradient(colors: [.white, .black], startPoint: .leading, endPoint: .trailing))
+            try await capture(drawer, width: dark ? 393 : 320, height: 420, name: dark ? "toolsDark" : "toolsLight")
+        }
+        try await capture(makePlayer(for: url, id: "sleeve", dark: false), width: 393, height: 760, name: "sleeve")
     }
 
     @MainActor

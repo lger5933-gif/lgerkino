@@ -925,9 +925,8 @@ struct LuminousVibrancyProgressBar: View {
                 Text("-\(Self.formatTime(max(0, clock.duration - displayedCurrentTime)))")
                     .scaleEffect(isDragging && !reduceMotion ? 1.05 : 1.0, anchor: .trailing)
             }
-            .font(.system(size: 11, weight: .medium, design: .monospaced).monospacedDigit())
-            .foregroundStyle(Color.white.opacity(isDragging ? 0.96 : 0.74))
-            .blendMode(.plusLighter)
+            .font(.system(size: 13, weight: .semibold, design: .monospaced).monospacedDigit())
+            .foregroundStyle(Color.white.opacity(isDragging ? 1 : 0.96))
             .animation(reduceMotion ? nil : KinoTheme.Motion.tap, value: isDragging)
         }
         .onChange(of: clock.playbackGeneration) { _ in

@@ -64,6 +64,10 @@ struct MusicModeRootView: View {
         MusicCanvasPalette.resolve(store.config.appearanceMode, appGlassTheme: appGlassTheme)
     }
 
+    private var playerPalette: MusicCanvasPalette {
+        store.config.isFullScreenDynamicCoverEnabled ? MusicCanvasPalette(isDark: true) : palette
+    }
+
     var body: some View {
         let dockClearance: CGFloat = isEmbeddedInTabShell ? 86 : 0
 
@@ -196,9 +200,7 @@ struct MusicModeRootView: View {
         .modifier(
             StandaloneColorSchemeModifier(
                 isStandalone: !isEmbeddedInTabShell,
-                scheme: store.config.isFullScreenDynamicCoverEnabled
-                    ? .dark
-                    : palette.preferredColorScheme
+                scheme: playerPalette.preferredColorScheme
             )
         )
         .sheet(isPresented: $showingDrawer, onDismiss: {
@@ -212,7 +214,7 @@ struct MusicModeRootView: View {
         }) {
             MusicToolDrawerView(
                 coordinator: coordinator,
-                palette: palette,
+                palette: playerPalette,
                 onSwitchToCinema: {
                     container.enterCinemaMode()
                 },

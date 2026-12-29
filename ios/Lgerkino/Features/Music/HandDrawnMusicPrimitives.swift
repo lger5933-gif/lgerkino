@@ -87,7 +87,7 @@ struct MusicCanvasPalette: Equatable {
 
     /// Editorial Artist · Album Subtitle Ink
     var subtitleInk: Color {
-        isDark ? Color(hex: 0xA8A095, opacity: 0.84) : Color(hex: 0x7D756D)
+        isDark ? Color(hex: 0xE5DED5) : Color(hex: 0x48413A)
     }
 
     /// Active Lyric Focus Warm Black (#1A1715 light / #F4F0E8 dark)
@@ -102,7 +102,7 @@ struct MusicCanvasPalette: Equatable {
 
     /// Intro Preview Lyric Ink
     var lyricIntroInk: Color {
-        isDark ? Color(hex: 0xE6DFD5, opacity: 0.78) : Color(hex: 0x4A433C)
+        isDark ? Color(hex: 0xE6DFD5) : Color(hex: 0x4A433C)
     }
 
     /// Distance +1 Lyric Ink
@@ -112,12 +112,12 @@ struct MusicCanvasPalette: Equatable {
 
     /// Distance +2 Lyric Ink
     var lyricFade2Ink: Color {
-        isDark ? Color(hex: 0xC6C1BB) : Color(hex: 0x57524E)
+        isDark ? Color(hex: 0xD1CCC6) : Color(hex: 0x57524E)
     }
 
     /// Distance +3 Lyric Ink
     var lyricFade3Ink: Color {
-        isDark ? Color(hex: 0xB6B1AA) : Color(hex: 0x605B55)
+        isDark ? Color(hex: 0xC7C2BC) : Color(hex: 0x605B55)
     }
 
     /// Precision tonearm brushed titanium-gray shaft & pivot palette
@@ -1336,35 +1336,6 @@ struct HandDrawnHeartPath: Shape {
     }
 }
 
-struct HandDrawnHeartButton: View {
-    let isLiked: Bool
-    let palette: MusicCanvasPalette
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            ZStack {
-                if isLiked {
-                    HandDrawnHeartPath()
-                        .fill(palette.sealRed.opacity(0.20))
-                }
-                HandDrawnHeartPath()
-                    .stroke(
-                        isLiked ? palette.sealRed : palette.iconPrimary.opacity(0.87),
-                        style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
-                    )
-            }
-            .frame(width: 21, height: 19)
-            .frame(width: 44, height: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .scaleEffect(isLiked ? 1.08 : 1.0)
-        .animation(.spring(response: 0.30, dampingFraction: 0.58), value: isLiked)
-        .accessibilityLabel(isLiked ? "取消喜欢" : "喜欢")
-    }
-}
-
 /// Delicate hand-drawn radio-wave icon with single cinnabar status indicator dot.
 struct HandDrawnRadioButton: View {
     let isActiveFM: Bool
@@ -1541,13 +1512,13 @@ struct VernierProgressBarView: View {
             // Mono tabular timestamps always visible at both ends (elapsed & remaining)
             HStack {
                 Text(Self.formatTime(currentSec))
-                    .foregroundStyle(isDragging ? palette.vermilion : palette.textSecondary)
+                    .foregroundStyle(isDragging ? palette.vermilion : palette.subtitleInk)
                 Spacer()
                 Text(clock.duration > 0 ? "-\(Self.formatTime(remainingSec))" : "--:--")
-                    .foregroundStyle(palette.textSecondary)
+                    .foregroundStyle(palette.subtitleInk)
             }
-            .font(.system(size: 10.5, weight: .regular, design: .monospaced).monospacedDigit())
-            .frame(height: 14)
+            .font(.system(size: 13, weight: .medium, design: .monospaced).monospacedDigit())
+            .frame(minHeight: 17)
         }
         .animation(.spring(response: 0.32, dampingFraction: 0.78), value: isDragging)
         .onChange(of: touching) { active in

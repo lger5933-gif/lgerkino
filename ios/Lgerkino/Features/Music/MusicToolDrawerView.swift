@@ -47,7 +47,14 @@ struct MusicToolDrawerView: View {
     @State private var commentTask: Task<Void, Never>?
     @State private var alternateTask: Task<Void, Never>?
 
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 6),
+              count: typeSize.isAccessibilitySize ? 2 : (typeSize > .large ? 3 : 4))
+    }
+
+    private var labelInk: Color { palette.isDark ? .white : palette.titleInk }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -69,12 +76,10 @@ struct MusicToolDrawerView: View {
                         Image(systemName: "film")
                             .font(.system(size: 13, weight: .medium))
                         Text("切回影视")
-                            .font(.system(size: 13.5, weight: .medium))
+                            .font(.system(size: 14, weight: .semibold))
                     }
-                    .foregroundStyle(palette.textPrimary)
-                    .padding(.horizontal, 12)
+                    .foregroundStyle(labelInk)
                     .padding(.vertical, 7)
-                    .kinoLiquidGlass(interactive: true, in: Capsule())
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
@@ -105,10 +110,10 @@ struct MusicToolDrawerView: View {
                             .fill(coordinator.isPrivateFM ? palette.vermilion : palette.textTertiary.opacity(0.45))
                             .frame(width: 5.5, height: 5.5)
                         Text("FM")
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: 14, weight: .semibold))
                         Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
                     }
-                    .foregroundStyle(coordinator.isPrivateFM ? palette.vermilion : palette.textSecondary)
+                    .foregroundStyle(labelInk)
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
                 }
@@ -123,9 +128,9 @@ struct MusicToolDrawerView: View {
                         Image(systemName: "sparkles")
                             .font(.system(size: 12.5, weight: .medium))
                         Text("发现")
-                            .font(.system(size: 13.5, weight: .medium))
+                            .font(.system(size: 14, weight: .semibold))
                     }
-                    .foregroundStyle(palette.textSecondary)
+                    .foregroundStyle(labelInk)
                     .frame(minWidth: 48, minHeight: 44)
                     .contentShape(Rectangle())
                 }
@@ -139,9 +144,9 @@ struct MusicToolDrawerView: View {
                         Image(systemName: "gearshape")
                             .font(.system(size: 13, weight: .medium))
                         Text("设置")
-                            .font(.system(size: 13.5, weight: .medium))
+                            .font(.system(size: 14, weight: .semibold))
                     }
-                    .foregroundStyle(palette.textSecondary)
+                    .foregroundStyle(labelInk)
                     .frame(minWidth: 48, minHeight: 44)
                     .contentShape(Rectangle())
                 }
@@ -153,8 +158,8 @@ struct MusicToolDrawerView: View {
             if let mins = coordinator.sleepTimerRemainingMinutes {
                 HStack {
                     Text("定时关闭 \(mins) 分钟")
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(palette.textSecondary)
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundStyle(labelInk)
                     Spacer()
                 }
                 .padding(.horizontal, 20)
@@ -164,8 +169,7 @@ struct MusicToolDrawerView: View {
             Divider().overlay(palette.hairline)
 
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 18) {
-                    // Customizable 4-column monochrome tool grid
+                VStack(alignment: .leading, spacing: 14) {
                     let visibleTools = coordinator.store.config.drawerTools.filter { tool in
                         guard tool.isVisible else { return false }
                         if tool.kind == .fmDislike && !coordinator.isPrivateFM {
@@ -174,24 +178,23 @@ struct MusicToolDrawerView: View {
                         return true
                     }
 
-                    KinoGlassGroup(spacing: 5) {
-                        LazyVGrid(columns: columns, spacing: 14) {
-                            ForEach(visibleTools, id: \.id) { tool in
-                                toolTile(tool.kind)
-                            }
+                    // Use the sheet as a single pane. Glyphs and labels share the
+                    // same contrast, without a second lens above each label.
+                    LazyVGrid(columns: columns, spacing: 10) {
+                        ForEach(visibleTools, id: \.id) { tool in
+                            toolTile(tool.kind)
                         }
                     }
-                    .padding(.horizontal, 18)
-                    .padding(.top, 16)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 12)
 
-                    // Motion intensity 3-tier selector when Full-Screen Dynamic Cover is active
                     if coordinator.store.config.isFullScreenDynamicCoverEnabled {
-                        HStack(spacing: 10) {
+                        HStack(spacing: 8) {
                             Text("律动强度")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(palette.textSecondary)
-                            Spacer()
-                            HStack(spacing: 6) {
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(labelInk)
+                            Spacer(minLength: 0)
+                            HStack(spacing: 2) {
                                 ForEach(MusicDynamicMotionIntensity.allCases) { level in
                                     let active = dynamicMotionIntensityRaw == level.rawValue
                                     Button {
@@ -201,17 +204,23 @@ struct MusicToolDrawerView: View {
                                         }
                                     } label: {
                                         Text(level.title)
-                                            .font(.system(size: 12, weight: active ? .semibold : .regular))
-                                            .foregroundStyle(active ? palette.textPrimary : palette.textSecondary)
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 5.5)
-                                            .kinoLiquidGlass(tint: active ? palette.vermilion.opacity(0.25) : nil, interactive: true, in: Capsule())
+                                            .font(.system(size: 14, weight: active ? .bold : .medium))
+                                            .foregroundStyle(labelInk)
+                                            .frame(width: 58, height: 34)
+                                            .background {
+                                                if active {
+                                                    Capsule().fill(palette.vermilion.opacity(0.2))
+                                                }
+                                            }
+                                            .frame(height: 44)
+                                            .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(KinoPressButtonStyle(scale: 0.94))
+                                    .buttonStyle(.plain)
+                                    .accessibilityAddTraits(active ? .isSelected : [])
                                 }
                             }
                         }
-                        .padding(.horizontal, 18)
+                        .padding(.horizontal, 20)
                     }
 
                     // Inline expanded sub-panel (zero layered popup fatigue)
@@ -237,50 +246,47 @@ struct MusicToolDrawerView: View {
             if activePanel == .comments { loadComments() }
         }
         .onDisappear { alternateTask?.cancel(); commentTask?.cancel() }
+        // Keep one continuous tint over the native sheet, including its safe area.
+        // Refraction can sample light artwork even when the console behind it is dark.
+        .background(palette.canvas.opacity(palette.isDark ? 0.58 : 0.56).ignoresSafeArea())
         .modifier(MusicSheetSurface(palette: palette))
     }
 
     @ViewBuilder
     private func toolTile(_ kind: MusicDrawerToolKind) -> some View {
+        let highlighted = isToolActive(kind)
         if kind == .airPlay {
-            VStack(spacing: 7) {
-                ZStack {
-                    Color.clear.frame(height: 52)
-                    MusicAirPlayRoutePicker(
-                        tint: palette.isDark
-                            ? UIColor(red: 0.957, green: 0.941, blue: 0.910, alpha: 0.92)
-                            : UIColor(red: 0.118, green: 0.102, blue: 0.086, alpha: 0.90)
-                    )
-                        .frame(width: 28, height: 28)
-                }
-                .kinoLiquidGlass(interactive: true, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                Text(kind.title)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(palette.textSecondary)
-                    .lineLimit(1)
+            VStack(spacing: 4) {
+                MusicAirPlayRoutePicker(tint: UIColor(labelInk))
+                    .frame(width: 44, height: 44)
+                    .frame(height: 30)
+                toolCaption(kind.title)
             }
+            .frame(maxWidth: .infinity, minHeight: 62)
         } else {
-            let isHighlighted = isToolActive(kind)
-            Button {
-                handleToolTap(kind)
-            } label: {
-                VStack(spacing: 7) {
+            Button { handleToolTap(kind) } label: {
+                VStack(spacing: 4) {
                     Image(systemName: toolSymbol(for: kind))
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(kind == .fmDislike || isHighlighted ? palette.vermilion : palette.textPrimary)
-                        .frame(maxWidth: .infinity, minHeight: 52)
-                        .contentShape(Rectangle())
-                        .kinoLiquidGlass(tint: isHighlighted ? palette.vermilion.opacity(0.16) : nil,
-                                         interactive: true, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    Text(toolLabel(for: kind))
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(1)
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(kind == .fmDislike || highlighted ? palette.vermilion : labelInk)
+                        .frame(height: 30)
+                    toolCaption(toolLabel(for: kind))
                 }
+                .frame(maxWidth: .infinity, minHeight: 62)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityAddTraits(isHighlighted ? .isSelected : [])
+            .accessibilityAddTraits(highlighted ? .isSelected : [])
         }
+    }
+
+    private func toolCaption(_ title: String) -> some View {
+        Text(title)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(labelInk)
+            .multilineTextAlignment(.center)
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private func isToolActive(_ kind: MusicDrawerToolKind) -> Bool {
@@ -395,7 +401,7 @@ struct MusicToolDrawerView: View {
             if coordinator.queue.isEmpty {
                 Text("队列为空")
                     .font(.system(size: 13))
-                    .foregroundStyle(palette.textSecondary)
+                    .foregroundStyle(labelInk)
             } else {
                 ForEach(Array(coordinator.queue.enumerated()), id: \.element.id) { idx, track in
                     let isCurrent = idx == coordinator.currentIndex
@@ -404,17 +410,17 @@ struct MusicToolDrawerView: View {
                             coordinator.selectQueueIndex(idx)
                         } label: {
                             HStack(spacing: 10) {
-                                Text(String(format: "%02d", idx + 1))
-                                    .font(.system(size: 11.5, design: .monospaced))
-                                    .foregroundStyle(isCurrent ? palette.vermilion : palette.textTertiary)
+                                Text(isCurrent ? "▶" : String(format: "%02d", idx + 1))
+                                    .font(.system(size: 13, design: .monospaced))
+                                    .foregroundStyle(labelInk)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(track.title)
                                         .font(.system(size: 14, weight: isCurrent ? .semibold : .regular))
-                                        .foregroundStyle(isCurrent ? palette.vermilion : palette.textPrimary)
+                                        .foregroundStyle(labelInk)
                                         .lineLimit(1)
                                     Text(track.artistDisplay)
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(palette.textSecondary)
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(labelInk)
                                         .lineLimit(1)
                                 }
                                 Spacer()
@@ -428,7 +434,7 @@ struct MusicToolDrawerView: View {
                         } label: {
                             Image(systemName: "xmark")
                                 .font(.system(size: 11))
-                                .foregroundStyle(palette.textTertiary)
+                                .foregroundStyle(labelInk)
                                 .padding(6)
                         }
                         .buttonStyle(.plain)
@@ -485,7 +491,7 @@ struct MusicToolDrawerView: View {
                             .foregroundStyle(palette.textPrimary)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 9)
-                            .kinoLiquidGlass(tint: selected ? palette.vermilion.opacity(0.28) : nil, interactive: true, in: Capsule())
+                            .kinoLiquidGlass(tint: selected ? palette.vermilion.opacity(0.14) : nil, interactive: true, in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -510,7 +516,7 @@ struct MusicToolDrawerView: View {
                             .foregroundStyle(palette.textPrimary)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 9)
-                            .kinoLiquidGlass(tint: selected ? palette.vermilion.opacity(0.28) : nil, interactive: true, in: Capsule())
+                            .kinoLiquidGlass(tint: selected ? palette.vermilion.opacity(0.14) : nil, interactive: true, in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -532,7 +538,7 @@ struct MusicToolDrawerView: View {
                         onDismiss()
                     } label: {
                         Text("清除记忆重配")
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(palette.vermilion)
                     }
                     .buttonStyle(.plain)
@@ -544,8 +550,8 @@ struct MusicToolDrawerView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(palette.vermilion)
                     Text("已记住音源：\(remembered.sourceLabel) · 下次直连免匹配")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(palette.textSecondary)
+                        .font(.system(size: 13))
+                        .foregroundStyle(labelInk)
                         .lineLimit(1)
                 }
             }
@@ -554,7 +560,7 @@ struct MusicToolDrawerView: View {
             } else if alternateCandidates.isEmpty {
                 Text("未搜索到其他候选音源")
                     .font(.system(size: 13))
-                    .foregroundStyle(palette.textSecondary)
+                    .foregroundStyle(labelInk)
             } else {
                 ForEach(alternateCandidates) { cand in
                     Button {
@@ -568,13 +574,13 @@ struct MusicToolDrawerView: View {
                                     .foregroundStyle(palette.textPrimary)
                                     .lineLimit(1)
                                 Text("\(cand.artistDisplay) · \(cand.sourceLabel)")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(palette.textSecondary)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(labelInk)
                                     .lineLimit(1)
                             }
                             Spacer()
                             Image(systemName: "play.circle")
-                                .foregroundStyle(palette.textSecondary)
+                                .foregroundStyle(labelInk)
                         }
                         .padding(.vertical, 6)
                         .contentShape(Rectangle())
@@ -598,18 +604,18 @@ struct MusicToolDrawerView: View {
             } else if comments.isEmpty {
                 Text("暂无评论或当前非网易云曲目")
                     .font(.system(size: 13))
-                    .foregroundStyle(palette.textSecondary)
+                    .foregroundStyle(labelInk)
             } else {
                 ForEach(comments) { c in
                     VStack(alignment: .leading, spacing: 5) {
                         HStack {
                             Text(c.authorName)
                                 .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(palette.textSecondary)
+                                .foregroundStyle(labelInk)
                             Spacer()
                             Text("\(c.likedCount) 赞")
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(palette.textTertiary)
+                                .font(.system(size: 13, design: .monospaced))
+                                .foregroundStyle(labelInk)
                         }
                         Text(c.content)
                             .font(.system(size: 13.5))

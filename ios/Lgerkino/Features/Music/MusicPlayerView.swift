@@ -68,29 +68,21 @@ struct MusicPlayerView: View {
         return Color(red: rgb.r, green: rgb.g, blue: rgb.b)
     }
 
-    private func artworkActions(_ ink: MusicCanvasPalette) -> some View {
-        HStack(spacing: 0) {
-            Button {
-                KinoHaptics.shared.selection()
-                store.toggleFullScreenDynamicCover()
-            } label: {
-                Image(systemName: isFullScreenDynamicMode ? "record.circle" : "sparkles.rectangle.stack")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(ink.iconPrimary)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+    @ViewBuilder
+    private var trackMenu: some View {
+        if let track = coordinator.currentTrack {
+            let liked = store.isFavorite(track)
+            Button { coordinator.toggleLikeCurrentTrack() } label: {
+                Label(liked ? "取消喜欢" : "喜欢", systemImage: liked ? "heart.slash" : "heart")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(isFullScreenDynamicMode ? "切换到唱片封面" : "开启动态封面")
-            HandDrawnHeartButton(
-                isLiked: coordinator.currentTrack.map { store.isFavorite($0) } ?? false, palette: ink
-            ) { coordinator.toggleLikeCurrentTrack() }
-            .frame(width: 44, height: 44)
         }
-        .kinoLiquidGlass(interactive: true, in: Capsule())
-        // A rotated hosting controller can still supply the parent sheet's light scheme.
-        // Match the material to its foreground in the same transaction as the transport.
-        .environment(\.colorScheme, ink.isDark ? .dark : .light)
+        Button { store.toggleFullScreenDynamicCover() } label: {
+            Label(isFullScreenDynamicMode ? "切换到唱片封面" : "开启动态封面",
+                  systemImage: isFullScreenDynamicMode ? "record.circle" : "sparkles.rectangle.stack")
+        }
+        Button { onOpenDrawer() } label: {
+            Label("播放工具", systemImage: "slider.horizontal.3")
+        }
     }
 
     private var ambientWashColor: Color {
@@ -374,22 +366,21 @@ struct MusicPlayerView: View {
             Spacer(minLength: 14)
 
             VStack(spacing: 0) {
-                HStack(alignment: .top, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        KinoMarqueeText(
-                            text: titleText,
-                            font: typography.font(for: .songTitle, size: compact ? 21 : 23.5),
-                            color: palette.titleInk
-                        )
-                        Text(subtitleText)
-                            .font(typography.font(for: .subtitle, size: 13))
-                            .tracking(MusicTypographyRegistry.tracking(for: .subtitle, size: 13, text: subtitleText))
-                            .foregroundStyle(palette.subtitleInk)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 8)
-                    artworkActions(palette)
+                VStack(alignment: .leading, spacing: 5) {
+                    KinoMarqueeText(
+                        text: titleText,
+                        font: typography.font(for: .songTitle, size: compact ? 21 : 23.5),
+                        color: palette.titleInk
+                    )
+                    Text(subtitleText)
+                        .font(typography.font(for: .subtitle, size: 15))
+                        .tracking(MusicTypographyRegistry.tracking(for: .subtitle, size: 15, text: subtitleText))
+                        .foregroundStyle(palette.subtitleInk)
+                        .lineLimit(1)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .contextMenu { trackMenu }
                 .padding(.horizontal, horizontalPad)
 
                 FloatingLyricWhisperView(
@@ -400,8 +391,8 @@ struct MusicPlayerView: View {
                     alignment: .leading,
                     maxLinesCount: 3,
                     stageHeight: lyricStageHeight,
-                    activeFontSize: 15.0,
-                    secondaryFontSize: 14.0
+                    activeFontSize: 17,
+                    secondaryFontSize: 15.5
                 ) {
                     KinoHaptics.shared.selection()
                     showingLyrics = true
@@ -419,18 +410,12 @@ struct MusicPlayerView: View {
                 .padding(.top, 10)
 
                 MusicGlassTransport(
-                    playbackMode: coordinator.playbackMode,
                     isPlaying: coordinator.isPlaying,
                     isBuffering: coordinator.isBuffering,
                     palette: palette,
-                    playSize: compact ? 54 : 62,
-                    onCycleMode: { coordinator.cyclePlaybackMode() },
-                    onPrevious: { coordinator.previousTrack() },
-                    onTogglePlayPause: { coordinator.togglePlayPause() },
-                    onNext: { coordinator.nextTrack(userInitiated: true) },
-                    onQueue: onOpenPlaylist
+                    playSize: compact ? 48 : 52,
+                    onTogglePlayPause: { coordinator.togglePlayPause() }
                 )
-                .padding(.horizontal, horizontalPad - 4)
                 .padding(.top, 10)
 
                 Capsule()
@@ -494,22 +479,21 @@ struct MusicPlayerView: View {
             Spacer(minLength: 20)
 
             VStack(spacing: 0) {
-                HStack(alignment: .top, spacing: 14) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(titleText)
-                            .font(typography.font(for: .songTitle, size: 26))
-                            .tracking(MusicTypographyRegistry.tracking(for: .songTitle, size: 26, text: titleText))
-                            .foregroundStyle(palette.titleInk)
-                            .lineLimit(1)
-                        Text(subtitleText)
-                            .font(typography.font(for: .subtitle, size: 13.5))
-                            .tracking(MusicTypographyRegistry.tracking(for: .subtitle, size: 13.5, text: subtitleText))
-                            .foregroundStyle(palette.subtitleInk)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 12)
-                    artworkActions(palette)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(titleText)
+                        .font(typography.font(for: .songTitle, size: 26))
+                        .tracking(MusicTypographyRegistry.tracking(for: .songTitle, size: 26, text: titleText))
+                        .foregroundStyle(palette.titleInk)
+                        .lineLimit(1)
+                    Text(subtitleText)
+                        .font(typography.font(for: .subtitle, size: 16))
+                        .tracking(MusicTypographyRegistry.tracking(for: .subtitle, size: 16, text: subtitleText))
+                        .foregroundStyle(palette.subtitleInk)
+                        .lineLimit(1)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .contextMenu { trackMenu }
 
                 FloatingLyricWhisperView(
                     lyrics: coordinator.lyrics,
@@ -519,8 +503,8 @@ struct MusicPlayerView: View {
                     alignment: .leading,
                     maxLinesCount: 4,
                     stageHeight: lyricStageHeight,
-                    activeFontSize: 16.0,
-                    secondaryFontSize: 15.0
+                    activeFontSize: 17,
+                    secondaryFontSize: 15.5
                 ) {
                     KinoHaptics.shared.selection()
                     showingLyrics = true
@@ -536,16 +520,11 @@ struct MusicPlayerView: View {
                 .padding(.top, 12)
 
                 MusicGlassTransport(
-                    playbackMode: coordinator.playbackMode,
                     isPlaying: coordinator.isPlaying,
                     isBuffering: coordinator.isBuffering,
                     palette: palette,
-                    playSize: 66,
-                    onCycleMode: { coordinator.cyclePlaybackMode() },
-                    onPrevious: { coordinator.previousTrack() },
-                    onTogglePlayPause: { coordinator.togglePlayPause() },
-                    onNext: { coordinator.nextTrack(userInitiated: true) },
-                    onQueue: onOpenPlaylist
+                    playSize: 56,
+                    onTogglePlayPause: { coordinator.togglePlayPause() }
                 )
                 .padding(.top, 14)
 
@@ -624,22 +603,21 @@ struct MusicPlayerView: View {
                 )
 
                 VStack(alignment: .leading, spacing: 0) {
-                    HStack(alignment: .top, spacing: 14) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(titleText)
-                                .font(typography.font(for: .songTitle, size: 26))
-                                .tracking(MusicTypographyRegistry.tracking(for: .songTitle, size: 26, text: titleText))
-                                .foregroundStyle(palette.titleInk)
-                                .lineLimit(2)
-                            Text(subtitleText)
-                                .font(typography.font(for: .subtitle, size: 13.5))
-                                .tracking(MusicTypographyRegistry.tracking(for: .subtitle, size: 13.5, text: subtitleText))
-                                .foregroundStyle(palette.subtitleInk)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 10)
-                        artworkActions(palette)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(titleText)
+                            .font(typography.font(for: .songTitle, size: 26))
+                            .tracking(MusicTypographyRegistry.tracking(for: .songTitle, size: 26, text: titleText))
+                            .foregroundStyle(palette.titleInk)
+                            .lineLimit(2)
+                        Text(subtitleText)
+                            .font(typography.font(for: .subtitle, size: 16))
+                            .tracking(MusicTypographyRegistry.tracking(for: .subtitle, size: 16, text: subtitleText))
+                            .foregroundStyle(palette.subtitleInk)
+                            .lineLimit(1)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .contextMenu { trackMenu }
 
                     FloatingLyricWhisperView(
                         lyrics: coordinator.lyrics,
@@ -649,8 +627,8 @@ struct MusicPlayerView: View {
                         alignment: .leading,
                         maxLinesCount: 5,
                         stageHeight: lyricStageHeight,
-                        activeFontSize: 16.0,
-                        secondaryFontSize: 15.0
+                        activeFontSize: 17,
+                        secondaryFontSize: 15.5
                     ) {
                         KinoHaptics.shared.selection()
                         showingLyrics = true
@@ -666,16 +644,11 @@ struct MusicPlayerView: View {
                     .padding(.top, 12)
 
                     MusicGlassTransport(
-                        playbackMode: coordinator.playbackMode,
                         isPlaying: coordinator.isPlaying,
                         isBuffering: coordinator.isBuffering,
                         palette: palette,
-                        playSize: 62,
-                        onCycleMode: { coordinator.cyclePlaybackMode() },
-                        onPrevious: { coordinator.previousTrack() },
-                        onTogglePlayPause: { coordinator.togglePlayPause() },
-                        onNext: { coordinator.nextTrack(userInitiated: true) },
-                        onQueue: onOpenPlaylist
+                        playSize: 52,
+                        onTogglePlayPause: { coordinator.togglePlayPause() }
                     )
                     .padding(.top, 12)
                 }
@@ -739,22 +712,21 @@ struct MusicPlayerView: View {
             .clipped()
 
             VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .top, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(titleText)
-                            .font(typography.font(for: .songTitle, size: 19.5))
-                            .tracking(MusicTypographyRegistry.tracking(for: .songTitle, size: 19.5, text: titleText))
-                            .foregroundStyle(palette.titleInk)
-                            .lineLimit(1)
-                        Text(subtitleText)
-                            .font(typography.font(for: .subtitle, size: 12))
-                            .tracking(MusicTypographyRegistry.tracking(for: .subtitle, size: 12, text: subtitleText))
-                            .foregroundStyle(palette.subtitleInk)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 6)
-                    artworkActions(palette)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(titleText)
+                        .font(typography.font(for: .songTitle, size: 19.5))
+                        .tracking(MusicTypographyRegistry.tracking(for: .songTitle, size: 19.5, text: titleText))
+                        .foregroundStyle(palette.titleInk)
+                        .lineLimit(1)
+                    Text(subtitleText)
+                        .font(typography.font(for: .subtitle, size: 14))
+                        .tracking(MusicTypographyRegistry.tracking(for: .subtitle, size: 14, text: subtitleText))
+                        .foregroundStyle(palette.subtitleInk)
+                        .lineLimit(1)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .contextMenu { trackMenu }
 
                 FloatingLyricWhisperView(
                     lyrics: coordinator.lyrics,
@@ -764,8 +736,8 @@ struct MusicPlayerView: View {
                     alignment: .leading,
                     maxLinesCount: 2,
                     stageHeight: lyricStageHeight,
-                    activeFontSize: 14.5,
-                    secondaryFontSize: 13.5
+                    activeFontSize: 16,
+                    secondaryFontSize: 15
                 ) {
                     KinoHaptics.shared.selection()
                     showingLyrics = true
@@ -781,16 +753,11 @@ struct MusicPlayerView: View {
                 .padding(.top, 6)
 
                 MusicGlassTransport(
-                    playbackMode: coordinator.playbackMode,
                     isPlaying: coordinator.isPlaying,
                     isBuffering: coordinator.isBuffering,
                     palette: palette,
-                    playSize: 50,
-                    onCycleMode: { coordinator.cyclePlaybackMode() },
-                    onPrevious: { coordinator.previousTrack() },
-                    onTogglePlayPause: { coordinator.togglePlayPause() },
-                    onNext: { coordinator.nextTrack(userInitiated: true) },
-                    onQueue: onOpenPlaylist
+                    playSize: 48,
+                    onTogglePlayPause: { coordinator.togglePlayPause() }
                 )
                 .padding(.top, 6)
             }
@@ -817,10 +784,10 @@ struct MusicPlayerView: View {
         let titleText = coordinator.currentTrack?.title ?? "轻点播放开始听歌"
         let subtitleText = artistSubtitle
         let titleSize: CGFloat = spacious ? 30 : (isPadPortrait ? 27 : (short || compact ? 21 : 24))
-        let subtitleSize: CGFloat = spacious ? 16 : (short ? 12 : 14)
+        let subtitleSize: CGFloat = spacious ? 17 : (short ? 14 : 16)
         let lyricLines = short || compact ? 2 : (spacious ? 5 : (isPadPortrait ? 4 : 3))
         let lyricHeight: CGFloat = short || compact ? 54 : (spacious ? 184 : (isPadPortrait ? 144 : 102))
-        let playSize: CGFloat = short || compact ? 52 : (isPadPortrait ? 66 : 62)
+        let playSize: CGFloat = short || compact ? 48 : (isPadPortrait ? 56 : 52)
         let gap: CGFloat = short ? 5 : (compact ? 8 : 14)
         let key = normalizedCurrentArtworkURL
         // Keep the displayed image, its aspect ratio and its blur cache key together.
@@ -885,8 +852,8 @@ struct MusicPlayerView: View {
         .overlay(alignment: .bottom) {
             if abs(dynamicSwipeOffset) > 16,
                let target = dynamicSwipeOffset < 0 ? coordinator.nextPreviewTrack : coordinator.previousPreviewTrack {
-                Label(target.title, systemImage: dynamicSwipeOffset < 0 ? "forward.fill" : "backward.fill")
-                    .font(.system(size: 13, weight: .semibold))
+                Text(target.title)
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .padding(.horizontal, 14)
@@ -923,34 +890,33 @@ struct MusicPlayerView: View {
         .accessibilityAction(named: "播放队列") { onOpenPlaylist() }
 
         let consoleBlock = VStack(spacing: 0) {
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    if spacious || short || compact || !artworkMotion {
-                        Text(titleText)
-                            .font(typography.font(for: .songTitle, size: titleSize))
-                            .tracking(MusicTypographyRegistry.tracking(for: .songTitle, size: titleSize, text: titleText))
-                            .foregroundStyle(Color(hex: 0xFAF8F4))
-                            .lineLimit(2)
-                            .minimumScaleFactor(0.86)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        KinoMarqueeText(
-                            text: titleText,
-                            font: typography.font(for: .songTitle, size: titleSize),
-                            color: Color(hex: 0xFAF8F4),
-                            alignment: .leading
-                        )
-                        .frame(height: titleSize * 1.38)
-                    }
-                    Text(subtitleText)
-                        .font(typography.font(for: .subtitle, size: subtitleSize))
-                        .tracking(MusicTypographyRegistry.tracking(for: .subtitle, size: subtitleSize, text: subtitleText))
-                        .foregroundStyle(Color.white.opacity(0.76))
-                        .lineLimit(1)
+            VStack(alignment: .leading, spacing: 4) {
+                if spacious || short || compact || !artworkMotion {
+                    Text(titleText)
+                        .font(typography.font(for: .songTitle, size: titleSize))
+                        .tracking(MusicTypographyRegistry.tracking(for: .songTitle, size: titleSize, text: titleText))
+                        .foregroundStyle(Color(hex: 0xFAF8F4))
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.86)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    KinoMarqueeText(
+                        text: titleText,
+                        font: typography.font(for: .songTitle, size: titleSize),
+                        color: Color(hex: 0xFAF8F4),
+                        alignment: .leading
+                    )
+                    .frame(height: titleSize * 1.38)
                 }
-                Spacer(minLength: 8)
-                artworkActions(luminousPalette)
+                Text(subtitleText)
+                    .font(typography.font(for: .subtitle, size: subtitleSize))
+                    .tracking(MusicTypographyRegistry.tracking(for: .subtitle, size: subtitleSize, text: subtitleText))
+                    .foregroundStyle(Color.white.opacity(0.96))
+                    .lineLimit(1)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .contextMenu { trackMenu }
 
             FloatingLyricWhisperView(
                 lyrics: coordinator.lyrics,
@@ -960,8 +926,8 @@ struct MusicPlayerView: View {
                 alignment: .leading,
                 maxLinesCount: lyricLines,
                 stageHeight: lyricHeight,
-                activeFontSize: spacious ? 22 : (isPadPortrait ? 19 : 16),
-                secondaryFontSize: spacious ? 17 : (isPadPortrait ? 16 : 14)
+                activeFontSize: spacious ? 22 : (isPadPortrait ? 20 : 18),
+                secondaryFontSize: spacious ? 18 : (isPadPortrait ? 17 : 16)
             ) {
                 KinoHaptics.shared.selection()
                 showingLyrics = true
@@ -975,17 +941,11 @@ struct MusicPlayerView: View {
             .padding(.top, gap)
 
             MusicGlassTransport(
-                playbackMode: coordinator.playbackMode,
                 isPlaying: coordinator.isPlaying,
                 isBuffering: coordinator.isBuffering,
                 palette: luminousPalette,
-                tint: coverTint,
                 playSize: playSize,
-                onCycleMode: { coordinator.cyclePlaybackMode() },
-                onPrevious: { coordinator.previousTrack() },
-                onTogglePlayPause: { coordinator.togglePlayPause() },
-                onNext: { coordinator.nextTrack(userInitiated: true) },
-                onQueue: onOpenPlaylist
+                onTogglePlayPause: { coordinator.togglePlayPause() }
             )
             .padding(.top, gap)
 
@@ -1007,8 +967,8 @@ struct MusicPlayerView: View {
             LinearGradient(
                 stops: [
                     .init(color: .clear, location: 0.16),
-                    .init(color: Color.black.opacity(fullBleed ? 0.52 : 0.16), location: 0.56),
-                    .init(color: Color.black.opacity(fullBleed ? 0.74 : 0.30), location: 1)
+                    .init(color: Color.black.opacity(fullBleed ? 0.64 : 0.24), location: 0.48),
+                    .init(color: Color.black.opacity(fullBleed ? 0.76 : 0.36), location: 1)
                 ],
                 startPoint: landscape ? .leading : .top,
                 endPoint: landscape ? .trailing : .bottom
@@ -1308,7 +1268,7 @@ struct FloatingLyricWhisperView: View {
                     .fixedSize(horizontal: false, vertical: true)
 
                     if isActive, let trans = line.translation, !trans.isEmpty, maxLinesCount >= 3 {
-                        let transSize = max(11.5, secondaryFontSize - 2.0)
+                        let transSize = max(14, secondaryFontSize - 1)
                         Text(trans)
                             .font(typography.font(for: .lyricTranslation, size: transSize))
                             .tracking(MusicTypographyRegistry.tracking(for: .lyricTranslation, size: transSize, text: trans))
@@ -1600,6 +1560,14 @@ private struct VinylAlbumCarousel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
         .gesture(carouselGesture)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("查看歌词")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { onTapCover() }
+        .accessibilityAction(named: "打开工具") { onLongPressCover() }
+        .accessibilityAction(named: "上一首") { onPrevious() }
+        .accessibilityAction(named: "下一首") { onNext() }
+        .accessibilityAction(named: "播放列表") { onSwipeUp() }
         .onChange(of: dragging) { active in
             if !active && !isCommitting {
                 axisLock = .none
@@ -1792,8 +1760,8 @@ struct MusicLyricView: View {
                             .foregroundStyle(palette.titleInk)
                             .lineLimit(1)
                         Text(artistAlbumLine)
-                            .font(typography.font(for: .subtitle, size: 12))
-                            .tracking(MusicTypographyRegistry.tracking(for: .subtitle, size: 12, text: artistAlbumLine))
+                            .font(typography.font(for: .subtitle, size: 14))
+                            .tracking(MusicTypographyRegistry.tracking(for: .subtitle, size: 14, text: artistAlbumLine))
                             .foregroundStyle(palette.subtitleInk)
                             .lineLimit(1)
                     }
@@ -1882,17 +1850,11 @@ struct MusicLyricView: View {
                     .padding(.top, 30)
 
                     MusicGlassTransport(
-                        playbackMode: coordinator.playbackMode,
                         isPlaying: coordinator.isPlaying,
                         isBuffering: coordinator.isBuffering,
                         palette: palette,
                         playSize: 54,
-                        dismissesLyrics: true,
-                        onCycleMode: { coordinator.cyclePlaybackMode() },
-                        onPrevious: { coordinator.previousTrack() },
-                        onTogglePlayPause: { coordinator.togglePlayPause() },
-                        onNext: { coordinator.nextTrack(userInitiated: true) },
-                        onQueue: onDismiss
+                        onTogglePlayPause: { coordinator.togglePlayPause() }
                     )
                     .padding(.horizontal, 6)
                     .padding(.top, 12)
