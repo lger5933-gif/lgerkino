@@ -6,11 +6,27 @@ import Foundation
 @MainActor
 public final class LocalStore: ObservableObject {
     @Published public private(set) var document: CinemaStoreDocument {
-        didSet { sortedHistory = nil }
+        didSet {
+            sortedHistory = nil
+            // History, favorites and position checkpoints leave the site catalog unchanged.
+            if document.subscriptions != oldValue.subscriptions ||
+                document.cachedSites != oldValue.cachedSites ||
+                document.sitePreferences != oldValue.sitePreferences ||
+                document.cloudDriveConfig?.mountedDrives != oldValue.cloudDriveConfig?.mountedDrives {
+                visibleSites = nil
+                allSites = nil
+                // @Published emits before assignment. Only reconcile after the new
+                // subscription data and cache invalidation are both visible.
+                sitesDidChange.send()
+            }
+        }
     }
     @Published private(set) var saveFailed = false
     @Published private(set) var syncSettingsSaveFailed = false
     private var sortedHistory: [WatchHistoryItem]?
+    private var visibleSites: [SiteConfig]?
+    private var allSites: [SiteConfig]?
+    let sitesDidChange = PassthroughSubject<Void, Never>()
     @Published public var iCloudSyncConfig: ICloudSyncConfig {
         didSet { persistICloudSyncConfig() }
     }
@@ -312,7 +328,7 @@ public final class LocalStore: ObservableObject {
 
     /// Returns all sites across enabled subscriptions + locally mounted Alist/WebDAV drives with user `sitePreferences` applied.
     public func mergedSites(includeHidden: Bool = false) -> [SiteConfig] {
-        let enabledSubIds = Set(document.subscriptions.filter(\.enabled).map(\.id))
+        if let cached = includeHidden ? allSites : visibleSites { return cached }
         var all: [SiteConfig] = []
 
         // 1. Locally mounted Alist / OpenList / WebDAV cloud drives from Config Center (appear at top of Cinema)
@@ -329,7 +345,7 @@ public final class LocalStore: ObservableObject {
         }
 
         // 2. Subscription-sourced sites
-        for sub in document.subscriptions where enabledSubIds.contains(sub.id) {
+        for sub in document.subscriptions where sub.enabled {
             let sites = document.cachedSites[sub.id] ?? []
             let subRuntime = sub.runtimeUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             for site in sites {
@@ -349,10 +365,12 @@ public final class LocalStore: ObservableObject {
             }
         }
 
-        return all.sorted { lhs, rhs in
+        all.sort { lhs, rhs in
             if lhs.order != rhs.order { return lhs.order < rhs.order }
             return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
         }
+        if includeHidden { allSites = all } else { visibleSites = all }
+        return all
     }
 
     public func site(for siteId: String) -> SiteConfig? {

@@ -430,8 +430,10 @@ public final class AppContainer: ObservableObject {
                 guard let self else { return }
                 self.cloudConfigBox.write(doc.cloudDriveConfig ?? CloudDriveMountConfig())
                 self.storeRevision &+= 1
-                self.reconcileActiveSite()
             }
+            .store(in: &cancellables)
+        resolvedStore.sitesDidChange
+            .sink { [weak self] in self?.reconcileActiveSite() }
             .store(in: &cancellables)
 
         // DiscoverView loads its catalog on demand. Avoid competing with the
@@ -755,7 +757,6 @@ public final class AppContainer: ObservableObject {
                 sites: result.sites,
                 tvBoxLiveSources: result.liveSources
             )
-            reconcileActiveSite()
             return result
         } catch {
             if !(error is CancellationError), store.document.subscriptions.first(where: { $0.id == sub.id }) == sub {

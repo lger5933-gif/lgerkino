@@ -134,7 +134,7 @@ public final class MusicStore: ObservableObject {
         self.downloadsDirectory = root.appendingPathComponent("MusicDownloads", isDirectory: true)
         self.localImportsDirectory = root.appendingPathComponent("LocalImports", isDirectory: true)
         self.autoCacheDirectory = (baseDirectory ?? caches).appendingPathComponent("MusicAutoCache", isDirectory: true)
-        self.feedCacheDirectory = caches.appendingPathComponent("MusicFeedCache", isDirectory: true)
+        self.feedCacheDirectory = (baseDirectory ?? caches).appendingPathComponent("MusicFeedCache", isDirectory: true)
 
         try? fm.createDirectory(at: root, withIntermediateDirectories: true)
         try? fm.createDirectory(at: downloadsDirectory, withIntermediateDirectories: true)
@@ -391,8 +391,17 @@ public final class MusicStore: ObservableObject {
         }
     }
 
-    public func loadCachedPlaylistTracks(playlistID: String) -> CachedPlaylistTracksEnvelope? {
-        let url = feedCacheDirectory.appendingPathComponent("pl_\(Self.stableHash(playlistID)).json")
+    public func loadCachedPlaylistTracks(playlistID: String) async -> CachedPlaylistTracksEnvelope? {
+        let directory = feedCacheDirectory
+        return await withCheckedContinuation { continuation in
+            persistQueue.async {
+                continuation.resume(returning: Self.readPlaylistTracks(playlistID: playlistID, directory: directory))
+            }
+        }
+    }
+
+    nonisolated static func readPlaylistTracks(playlistID: String, directory: URL) -> CachedPlaylistTracksEnvelope? {
+        let url = directory.appendingPathComponent("pl_\(Self.stableHash(playlistID)).json")
         guard let data = try? Data(contentsOf: url),
               var env = try? JSONDecoder().decode(CachedPlaylistTracksEnvelope.self, from: data) else { return nil }
         env.tracks = env.tracks.map { $0.upgradingArtworkToHD() }
@@ -873,7 +882,7 @@ public final class MusicStore: ObservableObject {
         }
     }
 
-    private static func stableHash(_ raw: String) -> String {
+    nonisolated private static func stableHash(_ raw: String) -> String {
         SHA256.hash(data: Data(raw.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
     }
 

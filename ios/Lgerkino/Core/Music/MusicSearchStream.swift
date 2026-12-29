@@ -33,6 +33,7 @@ struct MusicSearchStream: Sendable {
             let secondary = existing.filter { $0.sourceKind != .netease }
             var nextOffset: Int?
             var failed = false
+            var matcher = MusicResults.Matcher(query: query)
             var merged = MusicResults()
             for await (index, page) in group {
                 guard !Task.isCancelled else { return }
@@ -47,7 +48,7 @@ struct MusicSearchStream: Sendable {
                 var ids = Set<String>()
                 let tracks = (primary + batches.flatMap { $0 } + secondary).filter { ids.insert($0.id).inserted }
                 if page?.isEmpty == false || !existing.isEmpty {
-                    merged = MusicResults(tracks, query: query)
+                    merged = matcher.merge(tracks)
                 }
                 guard !Task.isCancelled else { return }
                 await publish(Snapshot(tracks: tracks, merged: merged, nextOffset: nextOffset,

@@ -91,6 +91,61 @@ final class ResponsivenessTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testSiteListAndActiveSelectionChangeTogether() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = LocalStore(storageDirectory: dir)
+        let sub = SubscriptionItem(id: "s", name: "Test", url: "https://example.invalid", type: .tvbox, enabled: true)
+        store.upsertSubscription(sub)
+        let site = SiteConfig(id: "s::a", subscriptionId: "s", subscriptionName: "Test",
+                              subscriptionType: .tvbox, key: "a", name: "A", api: sub.url)
+        let app = AppContainer(store: store)
+        XCTAssertTrue(store.mergedSites(includeHidden: true).isEmpty)
+        store.setCachedSites(for: "s", sites: [site])
+        XCTAssertEqual(app.activeSite?.id, site.id)
+        XCTAssertEqual(store.mergedSites().map(\.id), [site.id])
+        store.setSiteHidden(siteId: site.id, hidden: true)
+        XCTAssertNil(app.activeSite)
+        XCTAssertTrue(store.mergedSites().isEmpty)
+        XCTAssertEqual(store.mergedSites(includeHidden: true).first?.hidden, true)
+        store.setSiteHidden(siteId: site.id, hidden: false)
+        XCTAssertEqual(app.activeSite?.id, site.id)
+        store.removeSubscription(id: "s")
+        XCTAssertNil(app.activeSite)
+        XCTAssertTrue(store.mergedSites(includeHidden: true).isEmpty)
+    }
+
+    @MainActor
+    func testPlaylistReadFollowsQueuedSaveAndWarmsMemory() async {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let library = MusicStore(baseDirectory: dir)
+        let player = MusicPlayerCoordinator(keychain: KeychainStore(service: UUID().uuidString),
+            store: library, checkpointStore: PlaybackCheckpointStore(fileURL: dir.appendingPathComponent("checkpoint.json")))
+        let tracks = [track("1"), track("2")]
+        library.saveCachedPlaylistTracks(playlistID: "test", tracks: tracks)
+        XCTAssertNil(player.cachedPlaylistTracks(playlistID: "test"))
+        let loaded = await player.loadCachedPlaylistTracks(playlistID: "test")
+        XCTAssertEqual(loaded, tracks)
+        XCTAssertEqual(player.cachedPlaylistTracks(playlistID: "test"), tracks)
+        let fresh = await player.fetchPlaylistTracksSWR(playlistID: "test")
+        XCTAssertEqual(fresh, tracks)
+    }
+
+    func testIncrementalMatchingKeepsConfiguredSourceAndPlainTitlePriority() {
+        let studio = track("1")
+        let duplicate = track("2", apple: true)
+        var concert = track("3")
+        concert.title = "Example (Live)"
+        var extra = track("4")
+        extra.title = "Example 2"
+        var matcher = MusicResults.Matcher(query: "Example")
+        XCTAssertEqual(matcher.merge([concert, extra]).top, concert)
+        XCTAssertEqual(matcher.merge([concert, extra, duplicate]).top, duplicate)
+        XCTAssertEqual(matcher.merge([studio, concert, extra, duplicate]).tracks, [studio, extra])
+    }
+
     func testMusicQueryIsOneLiteralParameter() throws {
         let term = "A+B & 夏 #1=2"
         let url = try XCTUnwrap(AppleMusicCatalogClient.searchURL(keyword: term, country: "cn", limit: 20))

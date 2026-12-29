@@ -590,6 +590,7 @@ public actor MusicPluginRuntime {
             resolved = await Self.runMusicFreeMediaSource(track: track, quality: quality, plugin: plugin, urlSession: session)
         }
 
+        guard !Task.isCancelled else { return nil }
         if let resolved {
             if !plugin.isBuiltin {
                 recordPluginOutcome(pluginID: plugin.id, succeeded: true)
@@ -2213,19 +2214,7 @@ public final class MusicSourceRouter {
         seconds: TimeInterval,
         operation: @escaping @Sendable () async -> T?
     ) async -> T? {
-        if Task.isCancelled { return nil }
-        return await withTaskGroup(of: T?.self) { group in
-            group.addTask {
-                await operation()
-            }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: UInt64(max(0.15, seconds) * 1_000_000_000))
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
-        }
+        try? await SearchQueryHelpers.withTimeout(seconds: max(0.15, seconds), operation: operation)
     }
 
     public func resolvePlayableStream(

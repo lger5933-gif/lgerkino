@@ -203,6 +203,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
     // In-memory playlist track cache & Discover SWR timestamp
     private var playlistTracksMemoryCache: [String: (savedAt: Date, tracks: [MusicTrack])] = [:]
+    private var playlistFetches: [String: Task<[MusicTrack]?, Never>] = [:]
+    private var playlistWarmup: Task<Void, Never>?
     private var lastDiscoverRefreshAt: Date?
     private var lastDiscoverStorefront: String = ""
 
@@ -550,42 +552,60 @@ public final class MusicPlayerCoordinator: ObservableObject {
         store.saveDiscoverSnapshot(snapshot)
     }
 
-    /// Synchronous 0ms cache lookup for playlist tracks (memory -> disk).
+    /// SwiftUI initializers must never synchronously open or decode a playlist.
     public func cachedPlaylistTracks(playlistID: String) -> [MusicTrack]? {
-        if let mem = playlistTracksMemoryCache[playlistID] {
-            return mem.tracks
-        }
-        if let disk = store.loadCachedPlaylistTracks(playlistID: playlistID), !disk.tracks.isEmpty {
-            playlistTracksMemoryCache[playlistID] = (disk.savedAt, disk.tracks)
-            return disk.tracks
-        }
-        return nil
+        playlistTracksMemoryCache[playlistID]?.tracks
     }
 
-    /// Loads playlist tracks with SWR: skips network when cache < 10 minutes old unless forced.
-    public func fetchPlaylistTracksSWR(playlistID: String, forceRefresh: Bool = false) async -> [MusicTrack]? {
-        if !forceRefresh,
-           let mem = playlistTracksMemoryCache[playlistID],
-           Date().timeIntervalSince(mem.savedAt) < 600 {
-            return mem.tracks
+    public func loadCachedPlaylistTracks(playlistID: String) async -> [MusicTrack]? {
+        if let cached = cachedPlaylistTracks(playlistID: playlistID) { return cached }
+        let disk = await store.loadCachedPlaylistTracks(playlistID: playlistID)
+        // A simultaneous refresh may have installed newer tracks during the read.
+        if let cached = cachedPlaylistTracks(playlistID: playlistID) { return cached }
+        guard let disk, !disk.tracks.isEmpty else { return nil }
+        rememberPlaylist(playlistID, tracks: disk.tracks, savedAt: disk.savedAt)
+        return disk.tracks
+    }
+
+    private func rememberPlaylist(_ id: String, tracks: [MusicTrack], savedAt: Date) {
+        if playlistTracksMemoryCache.count >= 16, playlistTracksMemoryCache[id] == nil,
+           let oldest = playlistTracksMemoryCache.min(by: { $0.value.savedAt < $1.value.savedAt }) {
+            playlistTracksMemoryCache.removeValue(forKey: oldest.key)
         }
-        if let fetched = try? await netease.fetchPlaylistDetail(playlistID: playlistID), !fetched.tracks.isEmpty {
-            playlistTracksMemoryCache[playlistID] = (Date(), fetched.tracks)
-            store.saveCachedPlaylistTracks(playlistID: playlistID, tracks: fetched.tracks)
+        playlistTracksMemoryCache[id] = (savedAt, tracks)
+    }
+
+    /// A warm-up and a tap on the same playlist share a single request.
+    public func fetchPlaylistTracksSWR(playlistID: String, forceRefresh: Bool = false) async -> [MusicTrack]? {
+        guard !playlistID.isEmpty, !Task.isCancelled else { return nil }
+        if let running = playlistFetches[playlistID] { return await running.value }
+        let task = Task { [weak self] () -> [MusicTrack]? in
+            guard let self else { return nil }
+            defer { self.playlistFetches[playlistID] = nil }
+            let cached = await self.loadCachedPlaylistTracks(playlistID: playlistID)
+            if !forceRefresh, let mem = self.playlistTracksMemoryCache[playlistID],
+               Date().timeIntervalSince(mem.savedAt) < 600 {
+                return mem.tracks
+            }
+            guard let fetched = try? await self.netease.fetchPlaylistDetail(playlistID: playlistID),
+                  !fetched.tracks.isEmpty else { return cached }
+            self.rememberPlaylist(playlistID, tracks: fetched.tracks, savedAt: Date())
+            self.store.saveCachedPlaylistTracks(playlistID: playlistID, tracks: fetched.tracks)
             return fetched.tracks
         }
-        return cachedPlaylistTracks(playlistID: playlistID)
+        playlistFetches[playlistID] = task
+        return await task.value
     }
 
     public func prewarmTopUserPlaylists() {
         let topIDs = netease.userPlaylists.prefix(3).compactMap(\.remoteID)
-        guard !topIDs.isEmpty else { return }
-        Task(priority: .utility) { [weak self] in
+        guard !topIDs.isEmpty, playlistWarmup == nil else { return }
+        playlistWarmup = Task(priority: .utility) { [weak self] in
             guard let self else { return }
+            defer { self.playlistWarmup = nil }
             for rid in topIDs {
-                if self.cachedPlaylistTracks(playlistID: rid) == nil {
-                    _ = await self.fetchPlaylistTracksSWR(playlistID: rid, forceRefresh: false)
-                }
+                guard !Task.isCancelled else { return }
+                _ = await self.fetchPlaylistTracksSWR(playlistID: rid)
             }
         }
     }

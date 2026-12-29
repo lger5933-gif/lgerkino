@@ -1314,39 +1314,86 @@ struct MusicResults: Sendable {
     let top: MusicTrack?
     let tracks: [MusicTrack]
 
-    init(_ candidates: [MusicTrack] = [], query: String = "") {
-        guard !candidates.isEmpty else {
-            top = nil
-            tracks = []
-            return
+    // Each response only classifies newly arrived tracks. A partial page never
+    // has to re-normalize earlier titles, artists or album names.
+    struct Matcher {
+        private enum Match {
+            case exact(plain: Bool)
+            case related(String)
+            case reject
         }
-        let anchor = MusicTrack(sourceKind: .netease, sourceID: "query", title: query, artists: [])
-        let key = MusicTrack.normalizeToken(query)
-        let raw = MusicTrack.toSimplifiedChinese(query).lowercased()
-        let versions = ["live", "现场", "伴奏", "翻唱", "remix", "cover", "演唱会", "纯音乐", "dj", "改编", "重制", "remaster"]
-        let explicit = versions.contains { raw.contains($0) }
-        var best: MusicTrack?
-        var hasPlainTitle = false
-        var seen = Set<String>()
-        var other = [MusicTrack]()
-        for track in candidates {
+
+        private let anchor: MusicTrack
+        private let key: String
+        private let raw: String
+        private let explicit: Bool
+        private static let versions = ["live", "现场", "伴奏", "翻唱", "remix", "cover", "演唱会", "纯音乐", "dj", "改编", "重制", "remaster"]
+        private var classified = [MusicTrack: Match]()
+
+        init(query: String) {
+            anchor = MusicTrack(sourceKind: .netease, sourceID: "query", title: query, artists: [])
+            key = MusicTrack.normalizeToken(query)
+            let simplified = MusicTrack.toSimplifiedChinese(query).lowercased()
+            raw = simplified
+            explicit = Self.versions.contains { simplified.contains($0) }
+        }
+
+        private func classify(_ track: MusicTrack) -> Match {
             let title = MusicTrack.normalizeToken(track.title)
-            guard !title.isEmpty else { continue }
+            guard !title.isEmpty else { return .reject }
             if !explicit && title == key {
                 let plain = MusicTrack.toSimplifiedChinese(track.title).lowercased().trimmingCharacters(in: .whitespaces)
-                if best == nil || (plain == raw && !hasPlainTitle) {
-                    hasPlainTitle = plain == raw
-                    best = track
-                }
-                continue
+                return .exact(plain: plain == raw)
             }
-            if !explicit && title.hasPrefix(key) && versions.contains(where: { String(title.dropFirst(key.count)).contains($0) }) { continue }
-            if !explicit && MusicSourceRouter.isUnwantedDerivative(candidate: track, for: anchor) { continue }
-            let identity = title + "|" + MusicTrack.normalizeToken(track.artists.first ?? "")
-            if seen.insert(identity).inserted { other.append(track) }
+            if !explicit && title.hasPrefix(key) {
+                let suffix = String(title.dropFirst(key.count))
+                if Self.versions.contains(where: { suffix.contains($0) }) { return .reject }
+            }
+            if !explicit && MusicSourceRouter.isUnwantedDerivative(candidate: track, for: anchor) { return .reject }
+            return .related(title + "|" + MusicTrack.normalizeToken(track.artists.first ?? ""))
         }
-        top = best
-        tracks = (best.map { [$0] } ?? []) + other
+
+        mutating func merge(_ candidates: [MusicTrack]) -> MusicResults {
+            var best: MusicTrack?
+            var hasPlainTitle = false
+            var seen = Set<String>()
+            var other = [MusicTrack]()
+            for track in candidates {
+                let result: Match
+                if let previous = classified[track] {
+                    result = previous
+                } else {
+                    result = classify(track)
+                    classified[track] = result
+                }
+                switch result {
+                case .exact(let plain):
+                    if best == nil || (plain && !hasPlainTitle) {
+                        hasPlainTitle = plain
+                        best = track
+                    }
+                case .related(let identity):
+                    if seen.insert(identity).inserted { other.append(track) }
+                case .reject:
+                    continue
+                }
+            }
+            return MusicResults(top: best, other: other)
+        }
+    }
+
+    private init(top: MusicTrack?, other: [MusicTrack]) {
+        self.top = top
+        tracks = (top.map { [$0] } ?? []) + other
+    }
+
+    init(_ candidates: [MusicTrack] = [], query: String = "") {
+        guard !candidates.isEmpty else {
+            self = MusicResults(top: nil, other: [])
+            return
+        }
+        var matcher = Matcher(query: query)
+        self = matcher.merge(candidates)
     }
 
     func visible(expanded: Bool) -> [MusicTrack] {
