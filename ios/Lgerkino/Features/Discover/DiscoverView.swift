@@ -58,7 +58,6 @@ private struct DiscoverContent: View {
         let candidates = heroCandidates
         return candidates.indices.contains(selectedHeroIndex) ? candidates[selectedHeroIndex] : nil
     }
-    @Namespace private var channelPillNS
 
     @State private var selectedChannel: DiscoverChannelTab = .featured
     @State private var showCatalogFilterMatrix: Bool = false
@@ -497,40 +496,15 @@ private struct DiscoverContent: View {
     }
 
     private func channelSegmentRail(hPad: CGFloat) -> some View {
-        let activeFill = glassTheme == .daylight ? Color(hex: 0x1F1C19) : Color(hex: 0xF4F0E8)
-        let activeInk = glassTheme == .daylight ? Color(hex: 0xFAF8F4) : Color(hex: 0x1A1816)
-
-        return HStack(spacing: 3) {
-            ForEach(DiscoverChannelTab.allCases) { channel in
-                let isSelected = selectedChannel == channel
-
-                Button {
-                    KinoHaptics.shared.selection()
-                    withAnimation(reduceMotion ? nil : KinoTheme.Motion.glide) {
-                        selectedChannel = channel
-                    }
-                } label: {
-                    Text(channel.title)
-                        .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? activeInk : secondaryInk)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .background {
-                            if isSelected {
-                                Capsule(style: .continuous)
-                                    .fill(activeFill)
-                                    .matchedGeometryEffect(id: "discoverChannelPill", in: channelPillNS)
-                            }
-                        }
-                        .contentShape(Capsule(style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-            }
+        KinoGlassSegments(items: DiscoverChannelTab.allCases, selected: selectedChannel, tint: accentColor, select: { channel in
+            selectedChannel = channel
+        }) { channel, active in
+            Text(channel.title)
+                .font(.system(size: 13.5, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? primaryInk : secondaryInk)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
         }
-        .padding(3)
-        .kinoLiquidGlass(in: Capsule(style: .continuous))
         .frame(maxWidth: isRegularLayout ? 460 : .infinity)
         .padding(.horizontal, hPad)
         .padding(.bottom, profile.tier == .phoneLandscape ? 0 : 12)
@@ -667,11 +641,7 @@ private struct DiscoverContent: View {
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(primaryInk)
                     .frame(width: 38, height: 38)
-                    .background(cardSurface, in: Circle())
-                    .overlay {
-                        Circle()
-                            .strokeBorder(EditorialPalette.hairline(for: glassTheme), lineWidth: 0.5)
-                    }
+                    .kinoLiquidGlass(interactive: true, in: Circle())
 
                 if showsActiveDot {
                     Circle()
@@ -947,10 +917,7 @@ private struct DiscoverContent: View {
                 .foregroundStyle(primaryInk)
                 .padding(.horizontal, 15)
                 .padding(.vertical, 9.5)
-                .background(cardSurface, in: Capsule(style: .continuous))
-                .overlay {
-                    Capsule(style: .continuous).strokeBorder(cardStroke, lineWidth: 0.6)
-                }
+                .kinoLiquidGlass(interactive: true, in: Capsule())
             }
             .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
 
@@ -967,10 +934,7 @@ private struct DiscoverContent: View {
                     .foregroundStyle(accentColor)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9.5)
-                    .background(cardSurface, in: Capsule(style: .continuous))
-                    .overlay {
-                        Capsule(style: .continuous).strokeBorder(cardStroke, lineWidth: 0.6)
-                    }
+                    .kinoLiquidGlass(interactive: true, in: Capsule())
                 }
                 .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
             }
@@ -1523,7 +1487,7 @@ struct WatchlistShortcut: View {
             .foregroundStyle(accent.bright)
             .padding(.horizontal, 10)
             .frame(height: 36)
-            .background(accent.glow, in: Capsule())
+            .kinoLiquidGlass(tint: accent.primary.opacity(0.12), interactive: true, in: Capsule())
             .frame(minHeight: 44)
             .contentShape(Rectangle())
             .fixedSize()

@@ -26,7 +26,7 @@ struct MusicGlassTransport: View {
                 .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(KinoPressButtonStyle(scale: 0.91))
+        .buttonStyle(.plain)
         .accessibilityLabel(label)
     }
 
@@ -42,30 +42,28 @@ struct MusicGlassTransport: View {
                     key("backward.fill", "上一首", primary: true, action: onPrevious)
                 }
                 .frame(height: min(52, playSize))
-                .kinoLiquidGlass(tint: tint?.opacity(0.14), in: Capsule())
+                .kinoLiquidGlass(interactive: true, in: Capsule())
 
                 Button {
                     KinoHaptics.shared.soft()
                     onTogglePlayPause()
                 } label: {
                     ZStack {
-                        Circle().fill(palette.iconPrimary.opacity(0.92))
                         if isBuffering {
-                            ProgressView().tint(palette.canvas)
+                            ProgressView().tint(palette.iconPrimary)
                         } else {
                             Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                                 .font(.system(size: playSize * 0.36, weight: .bold))
-                                .foregroundStyle(palette.canvas)
+                                .foregroundStyle(palette.iconPrimary)
                                 .offset(x: isPlaying ? 0 : 1.5)
                                 .modifier(KinoSymbolReplaceTransition())
                         }
                     }
-                    .frame(width: playSize - 7, height: playSize - 7)
                     .frame(width: playSize, height: playSize)
                     .contentShape(Circle())
-                    .kinoLiquidGlass(tint: tint?.opacity(0.42), interactive: true, in: Circle())
+                    .kinoLiquidGlass(tint: tint?.opacity(0.12), interactive: true, in: Circle())
                 }
-                .buttonStyle(KinoPressButtonStyle(scale: 0.92))
+                .buttonStyle(.plain)
                 .animation(reduceMotion ? nil : KinoTheme.Motion.control, value: isPlaying)
                 .accessibilityLabel(isPlaying ? "暂停" : "播放")
 
@@ -75,7 +73,7 @@ struct MusicGlassTransport: View {
                         dismissesLyrics ? "收起歌词" : "播放队列", action: onQueue)
                 }
                 .frame(height: min(52, playSize))
-                .kinoLiquidGlass(tint: tint?.opacity(0.14), in: Capsule())
+                .kinoLiquidGlass(interactive: true, in: Capsule())
             }
         }
         .frame(maxWidth: 460)

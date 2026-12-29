@@ -3,6 +3,20 @@ import SwiftUI
 
 // MARK: - Minimal Monochrome Half-Sheet Tool Drawer (Long-Press Cover / Pull Down Top)
 
+struct MusicSheetSurface: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var solid
+    let palette: MusicCanvasPalette
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *), !solid {
+            // Keep the system sheet's own glass. A second opaque canvas hides its refraction.
+            content.preferredColorScheme(palette.preferredColorScheme)
+        } else {
+            content.background(palette.surface.ignoresSafeArea())
+        }
+    }
+}
+
 struct MusicToolDrawerView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var coordinator: MusicPlayerCoordinator
@@ -60,7 +74,7 @@ struct MusicToolDrawerView: View {
                     .foregroundStyle(palette.textPrimary)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
-                    .background(palette.tile, in: Capsule())
+                    .kinoLiquidGlass(interactive: true, in: Capsule())
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
@@ -160,10 +174,11 @@ struct MusicToolDrawerView: View {
                         return true
                     }
 
-                    LazyVGrid(columns: columns, spacing: 14) {
-                        ForEach(Array(visibleTools.enumerated()), id: \.element.id) { idx, tool in
-                            toolTile(tool.kind)
-                                .kinoStaggeredReveal(index: idx)
+                    KinoGlassGroup(spacing: 5) {
+                        LazyVGrid(columns: columns, spacing: 14) {
+                            ForEach(visibleTools, id: \.id) { tool in
+                                toolTile(tool.kind)
+                            }
                         }
                     }
                     .padding(.horizontal, 18)
@@ -190,7 +205,7 @@ struct MusicToolDrawerView: View {
                                             .foregroundStyle(active ? palette.textPrimary : palette.textSecondary)
                                             .padding(.horizontal, 12)
                                             .padding(.vertical, 5.5)
-                                            .background(active ? palette.inkStroke.opacity(0.16) : palette.tile, in: Capsule())
+                                            .kinoLiquidGlass(tint: active ? palette.vermilion.opacity(0.25) : nil, interactive: true, in: Capsule())
                                     }
                                     .buttonStyle(KinoPressButtonStyle(scale: 0.94))
                                 }
@@ -222,10 +237,7 @@ struct MusicToolDrawerView: View {
             if activePanel == .comments { loadComments() }
         }
         .onDisappear { alternateTask?.cancel(); commentTask?.cancel() }
-        .background(palette.surface.ignoresSafeArea())
-        .overlay(alignment: .top) {
-            Rectangle().fill(palette.hairline).frame(height: 0.5)
-        }
+        .modifier(MusicSheetSurface(palette: palette))
     }
 
     @ViewBuilder
@@ -233,9 +245,7 @@ struct MusicToolDrawerView: View {
         if kind == .airPlay {
             VStack(spacing: 7) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(palette.tile)
-                        .frame(height: 52)
+                    Color.clear.frame(height: 52)
                     MusicAirPlayRoutePicker(
                         tint: palette.isDark
                             ? UIColor(red: 0.957, green: 0.941, blue: 0.910, alpha: 0.92)
@@ -243,6 +253,7 @@ struct MusicToolDrawerView: View {
                     )
                         .frame(width: 28, height: 28)
                 }
+                .kinoLiquidGlass(interactive: true, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 Text(kind.title)
                     .font(.system(size: 11.5))
                     .foregroundStyle(palette.textSecondary)
@@ -254,25 +265,20 @@ struct MusicToolDrawerView: View {
                 handleToolTap(kind)
             } label: {
                 VStack(spacing: 7) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(isHighlighted ? palette.inkStroke.opacity(0.16) : palette.tile)
-                            .frame(height: 52)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .stroke(isHighlighted ? palette.inkStroke.opacity(0.45) : Color.clear, lineWidth: 0.8)
-                            )
-                        Image(systemName: toolSymbol(for: kind))
-                            .font(.system(size: 18, weight: .regular))
-                            .foregroundStyle(kind == .fmDislike ? palette.vermilion : palette.textPrimary)
-                    }
+                    Image(systemName: toolSymbol(for: kind))
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(kind == .fmDislike || isHighlighted ? palette.vermilion : palette.textPrimary)
+                        .frame(maxWidth: .infinity, minHeight: 52)
+                        .contentShape(Rectangle())
+                        .kinoLiquidGlass(tint: isHighlighted ? palette.vermilion.opacity(0.16) : nil,
+                                         interactive: true, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                     Text(toolLabel(for: kind))
                         .font(.system(size: 11.5))
                         .foregroundStyle(palette.textSecondary)
                         .lineLimit(1)
                 }
             }
-            .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+            .buttonStyle(.plain)
             .accessibilityAddTraits(isHighlighted ? .isSelected : [])
         }
     }
@@ -476,10 +482,10 @@ struct MusicToolDrawerView: View {
                     } label: {
                         Text(String(format: "%.2gx", r))
                             .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
-                            .foregroundStyle(selected ? palette.canvas : palette.textPrimary)
+                            .foregroundStyle(palette.textPrimary)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 9)
-                            .background(selected ? palette.inkStroke : palette.tile, in: RoundedRectangle(cornerRadius: 8))
+                            .kinoLiquidGlass(tint: selected ? palette.vermilion.opacity(0.28) : nil, interactive: true, in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -501,10 +507,10 @@ struct MusicToolDrawerView: View {
                     } label: {
                         Text(label)
                             .font(.system(size: 12, weight: selected ? .semibold : .regular))
-                            .foregroundStyle(selected ? palette.canvas : palette.textPrimary)
+                            .foregroundStyle(palette.textPrimary)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 9)
-                            .background(selected ? palette.inkStroke : palette.tile, in: RoundedRectangle(cornerRadius: 8))
+                            .kinoLiquidGlass(tint: selected ? palette.vermilion.opacity(0.28) : nil, interactive: true, in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }

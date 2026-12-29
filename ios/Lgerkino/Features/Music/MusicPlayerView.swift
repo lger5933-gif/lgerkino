@@ -80,14 +80,14 @@ struct MusicPlayerView: View {
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(KinoPressButtonStyle(scale: 0.91))
+            .buttonStyle(.plain)
             .accessibilityLabel(isFullScreenDynamicMode ? "切换到唱片封面" : "开启动态封面")
             HandDrawnHeartButton(
                 isLiked: coordinator.currentTrack.map { store.isFavorite($0) } ?? false, palette: ink
             ) { coordinator.toggleLikeCurrentTrack() }
             .frame(width: 44, height: 44)
         }
-        .kinoLiquidGlass(tint: isFullScreenDynamicMode ? coverTint.opacity(0.16) : nil, in: Capsule())
+        .kinoLiquidGlass(interactive: true, in: Capsule())
         // A rotated hosting controller can still supply the parent sheet's light scheme.
         // Match the material to its foreground in the same transaction as the transport.
         .environment(\.colorScheme, ink.isDark ? .dark : .light)
@@ -160,9 +160,7 @@ struct MusicPlayerView: View {
                             .foregroundStyle(bannerPalette.textPrimary)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 7)
-                            .background(bannerPalette.surface.opacity(isFullScreenDynamicMode ? 0.78 : 1.0), in: Capsule())
-                            .overlay(Capsule().stroke(bannerPalette.hairline, lineWidth: 0.5))
-                            .shadow(color: bannerPalette.warmShadow.opacity(0.6), radius: 8, x: 0, y: 4)
+                            .kinoLiquidGlass(in: Capsule())
                             .padding(.top, 52)
                         Spacer()
                     }
@@ -1171,7 +1169,7 @@ private struct MusicSignalChainSheet: View {
                 .padding(.bottom, 18)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(palette.surface.ignoresSafeArea())
+        .modifier(MusicSheetSurface(palette: palette))
     }
 
     private func chainRow(index: String, label: String, value: String, isLast: Bool) -> some View {
@@ -1808,7 +1806,8 @@ struct MusicLyricView: View {
                     Image(systemName: "metronome")
                         .font(.system(size: 14.5, weight: .regular))
                         .foregroundStyle(abs(coordinator.lyricTimeOffset) >= 0.05 ? palette.vermilion : palette.iconPrimary.opacity(0.55))
-                        .frame(width: 34, height: 34)
+                        .frame(width: 44, height: 44)
+                        .kinoLiquidGlass(interactive: true, in: Circle())
                         .contentShape(Circle())
                     if abs(coordinator.lyricTimeOffset) >= 0.05 {
                         Circle()
@@ -1829,7 +1828,8 @@ struct MusicLyricView: View {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(palette.iconPrimary.opacity(0.55))
-                    .frame(width: 34, height: 34)
+                    .frame(width: 44, height: 44)
+                    .kinoLiquidGlass(interactive: true, in: Circle())
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -2320,7 +2320,7 @@ private struct MusicLyricSyncSheet: View {
                         .foregroundStyle(showTranslation ? palette.vermilion : palette.textSecondary)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
-                        .background(palette.tile, in: Capsule())
+                        .kinoLiquidGlass(interactive: true, in: Capsule())
                         .overlay(
                             Capsule().strokeBorder(showTranslation ? palette.vermilion.opacity(0.42) : palette.hairline, lineWidth: 0.5)
                         )
@@ -2333,7 +2333,7 @@ private struct MusicLyricSyncSheet: View {
             Spacer(minLength: 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(palette.surface.ignoresSafeArea())
+        .modifier(MusicSheetSurface(palette: palette))
     }
 
     private func stepperButton(label: String, action: @escaping () -> Void) -> some View {
@@ -2343,7 +2343,7 @@ private struct MusicLyricSyncSheet: View {
                 .foregroundStyle(palette.titleInk)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(palette.tile, in: Capsule())
+                .kinoLiquidGlass(interactive: true, in: Capsule())
                 .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.5))
         }
         .buttonStyle(.plain)

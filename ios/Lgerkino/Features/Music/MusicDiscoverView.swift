@@ -59,7 +59,8 @@ struct MusicDiscoverView: View {
                         Image(systemName: "chevron.left")
                             .font(.system(size: 16, weight: .light))
                             .foregroundStyle(palette.inkStroke)
-                            .padding(6)
+                            .frame(width: 44, height: 44)
+                            .kinoLiquidGlass(interactive: true, in: Circle())
                     }
                     .buttonStyle(.plain)
 
@@ -87,8 +88,8 @@ struct MusicDiscoverView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
-                    .background(palette.surface, in: Capsule())
-                    .overlay(Capsule().stroke(palette.hairline, lineWidth: 0.6))
+                    .frame(minHeight: 44)
+                    .kinoLiquidGlass(in: Capsule())
 
                     Button {
                         KinoHaptics.shared.selection()
@@ -97,7 +98,8 @@ struct MusicDiscoverView: View {
                         Image(systemName: "slider.horizontal.3")
                             .font(.system(size: 16, weight: .light))
                             .foregroundStyle(palette.inkStroke)
-                            .padding(6)
+                            .frame(width: 44, height: 44)
+                            .kinoLiquidGlass(interactive: true, in: Circle())
                     }
                     .buttonStyle(.plain)
                 }

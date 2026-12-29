@@ -28,6 +28,8 @@ public struct KinoGlassGroup<Content: View>: View {
 
 private struct KinoLiquidSurface<S: InsettableShape>: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var solid
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var enabled
     @Environment(\.kinoGlassTheme) private var theme
     @Environment(\.colorScheme) private var scheme
     let tint: Color?
@@ -45,18 +47,14 @@ private struct KinoLiquidSurface<S: InsettableShape>: ViewModifier {
         let resolved = theme.resolved(for: scheme)
         if KinoGlassRole.materialPath(solid: solid, native: supportsNativeGlass) == .solid {
             content.background {
-                shape.fill(role.base(resolved))
+                shape.fill(role.base(scheme == .dark ? .obsidian : .daylight))
                 if let tint { shape.fill(tint.opacity(0.16)) }
             }
         } else if #available(iOS 26.0, *) {
             content.glassEffect(
-                KinoGlassBuilder.makeGlass(tint: tint, interactive: interactive, clear: clear),
+                KinoGlassBuilder.makeGlass(tint: tint, interactive: interactive && enabled && !reduceMotion),
                 in: shape
             )
-            .overlay {
-                shape.strokeBorder(KinoTheme.Palette.glassRim(for: resolved), lineWidth: 0.75)
-                    .allowsHitTesting(false)
-            }
         } else {
             content.background {
                 ZStack {
@@ -77,7 +75,7 @@ public extension View {
     func kinoLiquidGlass<S: InsettableShape>(
         tint: Color? = nil,
         interactive: Bool = false,
-        clear: Bool = false,
+        clear: Bool = true,
         in shape: S
     ) -> some View {
         modifier(KinoLiquidSurface(tint: tint, interactive: interactive, clear: clear, shape: shape))
@@ -93,7 +91,7 @@ public extension View {
     }
 
     /// Unified capsule chrome group (e.g. top-right filter/search capsule or player control pill).
-    func kinoChromeCapsuleGroup(padding: CGFloat = 4, tint: Color? = nil, clear: Bool = false) -> some View {
+    func kinoChromeCapsuleGroup(padding: CGFloat = 4, tint: Color? = nil, clear: Bool = true) -> some View {
         self.padding(padding)
             .kinoLiquidGlass(tint: tint, interactive: true, clear: clear, in: Capsule(style: .continuous))
     }
@@ -101,8 +99,8 @@ public extension View {
 
 @available(iOS 26.0, *)
 private enum KinoGlassBuilder {
-    static func makeGlass(tint: Color?, interactive: Bool, clear: Bool = false) -> Glass {
-        var glass = clear ? Glass.clear : Glass.regular
+    static func makeGlass(tint: Color?, interactive: Bool) -> Glass {
+        var glass = Glass.clear
         if let tint {
             glass = glass.tint(tint)
         }
@@ -110,6 +108,80 @@ private enum KinoGlassBuilder {
             glass = glass.interactive()
         }
         return glass
+    }
+}
+
+/// Keep network-backed content on the committed section until the finger lifts.
+struct KinoGlassSegments<Item: Hashable, Label: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var direction
+    @GestureState private var preview: Int?
+    @Namespace private var lens
+    let items: [Item]
+    let selected: Item
+    let tint: Color
+    let select: (Item) -> Void
+    @ViewBuilder let label: (Item, Bool) -> Label
+
+    nonisolated static func index(at x: CGFloat, width: CGFloat, count: Int, rtl: Bool) -> Int? {
+        guard count > 0, x.isFinite, width.isFinite, width > 0 else { return nil }
+        let fraction = min(1, max(0, x / width))
+        let index = min(count - 1, Int(fraction * CGFloat(count)))
+        return rtl ? count - 1 - index : index
+    }
+
+    private func commit(_ item: Item) {
+        guard item != selected else { return }
+        if preview == nil { KinoHaptics.shared.selection() }
+        select(item)
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let active = preview ?? items.firstIndex(of: selected) ?? -1
+            KinoGlassGroup(spacing: 4) {
+                HStack(spacing: 0) {
+                    ForEach(Array(items.enumerated()), id: \.element) { index, item in
+                        Button { commit(item) } label: {
+                            label(item, active == index)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background {
+                                    if active == index {
+                                        Color.clear
+                                            .kinoLiquidGlass(tint: tint.opacity(0.25), interactive: true, in: Capsule())
+                                            .kinoGlassEffectID("selection", in: lens)
+                                            .scaleEffect(preview != nil && !reduceMotion ? 1.07 : 1)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected == item ? .isSelected : [])
+                    }
+                }
+                .animation(reduceMotion ? nil : KinoTheme.Motion.control, value: active)
+            }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12)
+                    .updating($preview) { value, state, _ in
+                        guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                        state = Self.index(at: value.location.x, width: width, count: items.count, rtl: direction == .rightToLeft)
+                    }
+                    .onEnded { value in
+                        guard abs(value.translation.width) > abs(value.translation.height),
+                              let index = Self.index(at: value.location.x, width: width, count: items.count, rtl: direction == .rightToLeft)
+                        else { return }
+                        commit(items[index])
+                    }
+            )
+            .onChange(of: preview) { index in
+                if index != nil { KinoHaptics.shared.selection() }
+            }
+        }
+        .frame(height: 44)
+        .padding(3)
+        .kinoLiquidGlass(in: Capsule())
     }
 }
 
@@ -203,12 +275,8 @@ public struct KinoCapsulePlayButton: View {
             .foregroundStyle(.white)
             .padding(.horizontal, 20)
             .frame(minHeight: 46)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(accentColor.opacity(0.86))
-            )
-            .kinoLiquidGlass(tint: accentColor, interactive: true, in: Capsule(style: .continuous))
-            .shadow(color: accentColor.opacity(0.20), radius: 8, x: 0, y: 3)
+            .kinoLiquidGlass(tint: accentColor.opacity(0.52), interactive: true, in: Capsule())
+            .environment(\.colorScheme, .dark)
         }
         .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
     }

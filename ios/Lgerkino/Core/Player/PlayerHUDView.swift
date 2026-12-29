@@ -876,7 +876,7 @@ struct PlayerHUDView: View {
                         .foregroundStyle(KinoTheme.Palette.textSecondary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(KinoTheme.Palette.surfaceElevated, in: Capsule())
+                        .kinoLiquidGlass(interactive: true, in: Capsule())
                 }
                 .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
             }
@@ -1020,7 +1020,7 @@ struct PlayerHUDView: View {
                         .foregroundStyle(KinoTheme.Palette.textPrimary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
-                        .background(KinoTheme.Palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .kinoLiquidGlass(interactive: true, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                     Button("添加") {
                         let trimmed = newBlockWord.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !trimmed.isEmpty else { return }
@@ -1057,7 +1057,7 @@ struct PlayerHUDView: View {
                                 }
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 5)
-                                .background(KinoTheme.Palette.surfaceElevated, in: Capsule())
+                                .kinoLiquidGlass(interactive: true, in: Capsule())
                             }
                         }
                     }
@@ -1217,7 +1217,7 @@ struct PlayerHUDView: View {
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(KinoTheme.Palette.textSecondary)
                             .frame(width: 24, height: 24)
-                            .background(KinoTheme.Palette.surfaceElevated, in: Circle())
+                            .kinoLiquidGlass(interactive: true, in: Circle())
                     }
                     .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
 
@@ -1234,7 +1234,7 @@ struct PlayerHUDView: View {
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(KinoTheme.Palette.textSecondary)
                             .frame(width: 24, height: 24)
-                            .background(KinoTheme.Palette.surfaceElevated, in: Circle())
+                            .kinoLiquidGlass(interactive: true, in: Circle())
                     }
                     .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
                 }

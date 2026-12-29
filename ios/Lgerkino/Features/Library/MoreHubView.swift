@@ -75,16 +75,7 @@ private struct PassportCardModifier: ViewModifier {
     var cornerRadius: CGFloat = 16
 
     func body(content: Content) -> some View {
-        content
-            .background {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(PassportPalette.paper)
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(PassportPalette.hairline, lineWidth: 0.5)
-            }
-            .shadow(color: PassportPalette.ticketShadow, radius: 6, x: 0, y: 2)
+        content.kinoLiquidGlass(in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 }
 

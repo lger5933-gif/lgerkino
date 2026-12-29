@@ -526,7 +526,7 @@ struct CinemaView: View {
                                     .lineLimit(1)
                                     .padding(.horizontal, 9)
                                     .padding(.vertical, 4)
-                                    .background(Color.black.opacity(0.64), in: Capsule(style: .continuous))
+                                    .kinoLiquidGlass(tint: .black.opacity(0.24), in: Capsule()).environment(\.colorScheme, .dark)
                                     .overlay {
                                         Capsule(style: .continuous)
                                             .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
@@ -538,7 +538,7 @@ struct CinemaView: View {
                                     .foregroundStyle(Color.white.opacity(0.90))
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
-                                    .background(Color.black.opacity(0.60), in: Capsule(style: .continuous))
+                                    .kinoLiquidGlass(tint: .black.opacity(0.24), in: Capsule()).environment(\.colorScheme, .dark)
                             }
                         }
 
@@ -655,7 +655,7 @@ struct CinemaView: View {
                                 .lineLimit(1)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 4)
-                                .background(Color.black.opacity(0.68), in: Capsule(style: .continuous))
+                                .kinoLiquidGlass(tint: .black.opacity(0.24), in: Capsule()).environment(\.colorScheme, .dark)
                                 .overlay {
                                     Capsule(style: .continuous)
                                         .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
@@ -667,7 +667,7 @@ struct CinemaView: View {
                                 .foregroundStyle(Color.white.opacity(0.90))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
-                                .background(Color.black.opacity(0.64), in: Capsule(style: .continuous))
+                                .kinoLiquidGlass(tint: .black.opacity(0.24), in: Capsule()).environment(\.colorScheme, .dark)
                         }
                         Spacer()
                     }
@@ -707,7 +707,7 @@ struct CinemaView: View {
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(KinoTheme.Palette.textPrimary)
                                 .frame(width: 38, height: 38)
-                                .background(Color.white.opacity(0.12), in: Circle())
+                                .kinoLiquidGlass(interactive: true, in: Circle())
                                 .overlay {
                                     Circle().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.6)
                                 }
@@ -823,14 +823,15 @@ struct CinemaView: View {
                                 .foregroundStyle(KinoTheme.Palette.amberBright)
                                 .padding(.horizontal, 6.5)
                                 .padding(.vertical, 3)
-                                .background(Color.black.opacity(0.60), in: Capsule(style: .continuous))
+                                .kinoLiquidGlass(tint: .black.opacity(0.24), in: Capsule()).environment(\.colorScheme, .dark)
                         }
                         Spacer()
                         Image(systemName: "play.fill")
                             .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(Color(hex: 0x0A0B0E))
-                            .frame(width: 26, height: 26)
-                            .background(KinoTheme.Palette.amberButtonGradient, in: Circle())
+                            .foregroundStyle(.white)
+                            .frame(width: 30, height: 30)
+                            .kinoLiquidGlass(tint: .black.opacity(0.18), interactive: true, in: Circle())
+                            .environment(\.colorScheme, .dark)
                     }
                     .padding(10)
                     Spacer()
@@ -1245,7 +1246,7 @@ struct CinemaView: View {
                                     .lineLimit(1)
                                     .padding(.horizontal, 6.5)
                                     .padding(.vertical, 2.5)
-                                    .background(Color.black.opacity(0.72), in: Capsule(style: .continuous))
+                                    .kinoLiquidGlass(tint: .black.opacity(0.24), in: Capsule()).environment(\.colorScheme, .dark)
                             }
                         }
                         .padding(6)
@@ -1307,10 +1308,10 @@ struct CinemaView: View {
             } label: {
                 Text("移除")
                     .font(KinoTheme.Typography.metaMedium)
-                    .foregroundStyle(Color(hex: 0x0B0C10))
+                    .foregroundStyle(KinoTheme.Palette.ink)
                     .padding(.horizontal, 11)
                     .padding(.vertical, 6)
-                    .background(KinoTheme.Palette.amberButtonGradient, in: Capsule(style: .continuous))
+                    .kinoLiquidGlass(tint: .red.opacity(0.18), interactive: true, in: Capsule())
             }
             .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
         }

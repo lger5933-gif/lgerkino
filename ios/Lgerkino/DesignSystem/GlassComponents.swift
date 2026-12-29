@@ -270,9 +270,7 @@ public final class KinoAmbientLight: ObservableObject {
 
 // MARK: - 120Hz Optical Glass Surface Modifier
 
-/// Precision obsidian/crystal glass card modifier.
-/// - Default `liveBlur: false` renders a crisp, zero-offscreen-blur specular optical surface locked at 120fps inside ScrollViews & Lists.
-/// - Pass `liveBlur: true` ONLY on stationary chrome overlays (floating Dock, TopBar, Modal Sheets, Player Controls) where real backdrop blur shines.
+/// Native surfaces on iOS 26. Avoid per-cell live blur on older hardware.
 public struct KinoGlassModifier: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var solid
     @Environment(\.kinoGlassTheme) private var rawGlassTheme
@@ -285,17 +283,31 @@ public struct KinoGlassModifier: ViewModifier {
     public var highlighted: Bool
     public var liveBlur: Bool
 
+    @ViewBuilder
     public func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if #available(iOS 26.0, *), !solid {
+            content.kinoLiquidGlass(
+                tint: highlighted ? KinoTheme.Palette.amber.opacity(0.18) : nil,
+                interactive: liveBlur || highlighted, in: shape
+            )
+        } else if solid {
+            content.background(KinoGlassRole.card.base(kinoGlassScheme == .dark ? .obsidian : .daylight), in: shape)
+                .overlay(shape.strokeBorder(highlighted ? KinoTheme.Palette.amber : KinoTheme.Palette.hairline, lineWidth: 1)
+                    .allowsHitTesting(false))
+        } else {
+            legacyCard(content, shape: shape)
+        }
+    }
+
+    private func legacyCard(_ content: Content, shape: RoundedRectangle) -> some View {
         let isTranslucent = glassTheme == .translucent
         let smokedOpacity = min(0.74, max(0.42, tintOpacity * 0.82))
 
-        content
+        return content
             .background {
                 ZStack {
-                    if solid {
-                        shape.fill(KinoGlassRole.card.base(glassTheme))
-                    } else if liveBlur {
+                    if liveBlur {
                         shape.fill(material)
                     }
 
@@ -382,7 +394,7 @@ public struct KinoGlassModifier: ViewModifier {
 
 public extension View {
     /// Applies Lgerkino's specular optical glass surface.
-    /// Set `liveBlur: true` only on static floating chrome (docks/bars) to preserve locked 120Hz scrolling.
+    /// Live blur only applies to the compatibility renderer.
     func kinoGlassCard(
         cornerRadius: CGFloat = KinoTheme.Radius.medium,
         material: Material = .ultraThinMaterial,
@@ -698,17 +710,10 @@ public struct KinoAmberButton: View {
                     .font(.subheadline.weight(.semibold))
                     .multilineTextAlignment(.center)
             }
-            .foregroundStyle(Color(hex: 0xFBF9F4))
+            .foregroundStyle(KinoTheme.Palette.ink)
             .padding(.horizontal, 18)
             .frame(minHeight: 44)
-            .background {
-                Capsule(style: .continuous)
-                    .fill(accent.actionGradient)
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.32), lineWidth: 0.5)
-                    }
-            }
+            .kinoLiquidGlass(tint: accent.primary.opacity(0.28), interactive: true, in: Capsule())
         }
         .buttonStyle(KinoPressButtonStyle())
     }
@@ -742,7 +747,7 @@ public struct KinoGlassButton: View {
                     .font(.subheadline.weight(.semibold))
                     .multilineTextAlignment(.center)
             }
-            .foregroundStyle(KinoGlassRole.card.foreground(glassTheme))
+            .foregroundStyle(KinoTheme.Palette.ink)
             .padding(.horizontal, 16)
             .padding(.vertical, 7)
             .frame(minHeight: 44)
@@ -802,22 +807,14 @@ public struct KinoFilterPill: View {
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
             }
-            .foregroundStyle(isSelected ? Color(hex: 0xFBF9F4) : KinoTheme.Palette.ink.opacity(isTranslucent ? 0.84 : 0.74))
+            .foregroundStyle(KinoTheme.Palette.ink.opacity(isSelected ? 1 : (isTranslucent ? 0.84 : 0.78)))
             .padding(.horizontal, horizontalInset)
             .padding(.vertical, 9)
             .background {
                 if isSelected {
                     selectedBackground
                 } else {
-                    Capsule(style: .continuous)
-                        .fill(isTranslucent ? KinoTheme.Palette.frost(0.14) : Color(hex: 0x1A1816).opacity(0.84))
-                        .overlay {
-                            Capsule(style: .continuous)
-                                .strokeBorder(
-                                    isTranslucent ? KinoTheme.Palette.frostRim(0.14) : Color.white.opacity(0.08),
-                                    lineWidth: 0.5
-                                )
-                        }
+                    Color.clear.kinoLiquidGlass(interactive: true, in: Capsule())
                 }
             }
             .frame(minHeight: 44)
@@ -830,14 +827,9 @@ public struct KinoFilterPill: View {
 
     @ViewBuilder
     private var selectedBackground: some View {
-        let base = Capsule(style: .continuous)
-            .fill(accent.actionGradient)
-            .overlay {
-                Capsule(style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.32), lineWidth: 0.6)
-            }
+        let base = Color.clear.kinoLiquidGlass(tint: accent.primary.opacity(0.32), interactive: true, in: Capsule())
         if let namespace, !reduceMotion {
-            base.matchedGeometryEffect(id: matchID, in: namespace)
+            base.kinoGlassEffectID(matchID, in: namespace).matchedGeometryEffect(id: matchID, in: namespace)
         } else {
             base
         }
@@ -1026,41 +1018,7 @@ public struct KinoAmbientGlowCard<Content: View>: View {
     }
 
     public var body: some View {
-        let isTranslucent = glassTheme.isLightGlass
         content()
-            .background {
-                ZStack(alignment: .topTrailing) {
-                    Rectangle().fill(
-                        glassTheme == .daylight
-                            ? Color(hex: 0xFBF9F4).opacity(0.92)
-                            : (isTranslucent ? Color(hex: 0x1A2230).opacity(0.76) : Color(hex: 0x1A1816).opacity(0.90))
-                    )
-                    RadialGradient(
-                        colors: [accent.opacity(isTranslucent ? 0.22 : 0.16), Color.clear],
-                        center: .topTrailing,
-                        startRadius: 4,
-                        endRadius: 230
-                    )
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(isTranslucent ? 0.12 : 0.05),
-                            Color.clear
-                        ],
-                        startPoint: .top,
-                        endPoint: .center
-                    )
-                }
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .strokeBorder(KinoTheme.Palette.glassRim(for: glassTheme).opacity(0.68), lineWidth: 0.5)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .shadow(
-                color: glassTheme == .daylight ? Color(hex: 0x2C2218).opacity(0.06) : Color.black.opacity(0.20),
-                radius: 12,
-                x: 0,
-                y: 5
-            )
+            .kinoLiquidGlass(tint: accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 }

@@ -169,11 +169,11 @@ struct DiscoverCinemaHeroCarousel: View {
                                 Text("查看详情")
                                     .font(.system(size: 13.5, weight: .semibold))
                             }
-                            .foregroundStyle(Color(hex: 0x1A1816))
+                            .foregroundStyle(.white)
                             .lineLimit(1)
                             .minimumScaleFactor(0.90)
                             .frame(width: cardWidth < 320 ? 116 : 128, height: 44)
-                            .background(Color(hex: 0xFBF9F4), in: Capsule(style: .continuous))
+                            .kinoLiquidGlass(interactive: true, in: Capsule())
                         }
                         .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
 
@@ -193,18 +193,12 @@ struct DiscoverCinemaHeroCarousel: View {
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.90)
                                 .frame(width: cardWidth < 320 ? 108 : 116, height: 44)
-                                .background(
-                                    (saved ? Color.black.opacity(0.52) : Color.white.opacity(0.16)),
-                                    in: Capsule(style: .continuous)
-                                )
-                                .overlay {
-                                    Capsule(style: .continuous)
-                                        .strokeBorder(saved ? accentColor : Color.white.opacity(0.32), lineWidth: saved ? 1.4 : 0.6)
-                                }
+                                .kinoLiquidGlass(tint: saved ? accentColor.opacity(0.28) : nil, interactive: true, in: Capsule())
                             }
                             .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
                         }
                     }
+                    .environment(\.colorScheme, .dark)
                     .padding(.bottom, cardHeight < 300 ? 10 : 16)
                     .disabled(dragging || abs(livePageOffset - CGFloat(safeIndex)) > 0.12)
                     .zIndex(3)
@@ -611,11 +605,7 @@ private struct DiscoverHeroPosterSlide: View {
                         .foregroundStyle(Color(hex: 0xFAF8F4).opacity(0.92))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4.5)
-                        .background(Color.black.opacity(0.38), in: Capsule(style: .continuous))
-                        .overlay {
-                            Capsule(style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
-                        }
+                        .kinoLiquidGlass(tint: .black.opacity(0.24), in: Capsule()).environment(\.colorScheme, .dark)
 
                     Spacer()
 
@@ -625,11 +615,7 @@ private struct DiscoverHeroPosterSlide: View {
                             .foregroundStyle(Color(hex: 0xFAF8F4).opacity(0.86))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 4.5)
-                            .background(Color.black.opacity(0.38), in: Capsule(style: .continuous))
-                            .overlay {
-                                Capsule(style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
-                            }
+                            .kinoLiquidGlass(tint: .black.opacity(0.24), in: Capsule()).environment(\.colorScheme, .dark)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -857,7 +843,7 @@ struct DiscoverAnimeTimelineCard: View, Equatable {
         }
         .padding(10)
         .frame(width: width, alignment: .leading)
-        .background(cardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .kinoLiquidGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(hairline, lineWidth: 0.6)
@@ -1135,7 +1121,7 @@ struct DiscoverAnimeBroadcastBoard: View {
                                 tertiaryInk: tertiaryInk
                             )
                             .padding(10)
-                            .background(cardSurface, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                            .kinoLiquidGlass(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
                             .overlay {
                                 RoundedRectangle(cornerRadius: 15, style: .continuous)
                                     .strokeBorder(hairline, lineWidth: 0.6)
@@ -1194,7 +1180,7 @@ struct DiscoverAnimeBroadcastBoard: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .background(cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .kinoLiquidGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .strokeBorder(hairline, lineWidth: 0.6)
@@ -1423,7 +1409,7 @@ struct DiscoverRankedSpotlightShelf: View {
                             .frame(maxWidth: .infinity, minHeight: 126, maxHeight: 126, alignment: .topLeading)
                         }
                         .padding(12)
-                        .background(cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .kinoLiquidGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                         .overlay {
                             RoundedRectangle(cornerRadius: 18, style: .continuous)
                                 .strokeBorder(hairline, lineWidth: 0.6)

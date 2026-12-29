@@ -868,9 +868,9 @@ struct LuminousVibrancyProgressBar: View {
                         .blendMode(.plusLighter)
                     if isDragging {
                         Circle()
-                            .fill(Color.white.opacity(0.35))
+                            .fill(Color.clear)
                             .frame(width: 24, height: 24)
-                            .kinoLiquidGlass(tint: .white.opacity(0.28), interactive: true, in: Circle())
+                            .kinoLiquidGlass(interactive: true, in: Circle())
                             .offset(x: max(0, min(width - 24, width * CGFloat(clamped) - 12)))
                             .allowsHitTesting(false)
                     }

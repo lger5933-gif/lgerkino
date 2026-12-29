@@ -152,59 +152,37 @@ struct MusicLibraryView: View {
         .musicSwipeRightToReturn(isEnabled: navPath.isEmpty, edgeOnly: true, onDismiss: onDismissToPlayer)
     }
 
-    // MARK: - Top Minimal Hand-Drawn Header
-
     private var topEditorialBar: some View {
-        HStack(spacing: 22) {
-            ForEach(LibrarySegment.allCases) { item in
-                let isSelected = segment == item
+        HStack(spacing: 8) {
+            KinoGlassSegments(items: LibrarySegment.allCases, selected: segment, tint: palette.vermilion, select: { segment = $0 }) { item, selected in
+                Text(item.rawValue)
+                    .font(.system(size: 14, weight: selected ? .semibold : .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .foregroundStyle(selected ? palette.textPrimary : palette.textSecondary)
+            }
+            HStack(spacing: 8) {
+                Button {
+                    KinoHaptics.shared.tap()
+                    showingAddMenu = true
+                } label: {
+                    Image(systemName: "plus").frame(width: 44, height: 44)
+                        .kinoLiquidGlass(interactive: true, in: Circle())
+                }
+                .accessibilityLabel("添加歌单")
                 Button {
                     KinoHaptics.shared.selection()
-                    withAnimation(.easeInOut(duration: 0.22)) {
-                        segment = item
-                    }
+                    onDismissToPlayer()
                 } label: {
-                    VStack(spacing: 4) {
-                        Text(item.rawValue)
-                            .font(.system(size: isSelected ? 17 : 15, weight: isSelected ? .semibold : .regular))
-                            .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
-                        if isSelected {
-                            HandDrawnBrushUnderline(palette: palette, width: 28)
-                                .transition(.opacity)
-                        } else {
-                            Color.clear.frame(height: 6)
-                        }
-                    }
+                    Image(systemName: "chevron.down").frame(width: 44, height: 44)
+                        .kinoLiquidGlass(interactive: true, in: Circle())
                 }
-                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
+                .accessibilityLabel("返回播放页")
             }
-
-            Spacer()
-
-            // Delicate hand-drawn "+" icon
-            Button {
-                KinoHaptics.shared.tap()
-                showingAddMenu = true
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 18, weight: .light))
-                    .foregroundStyle(palette.inkStroke)
-                    .padding(6)
-            }
-            .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
-
-            // Subtle return-to-player chevron
-            Button {
-                KinoHaptics.shared.selection()
-                onDismissToPlayer()
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 14, weight: .light))
-                    .foregroundStyle(palette.textSecondary)
-                    .padding(6)
-            }
-            .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
+            .foregroundStyle(palette.iconPrimary)
+            .buttonStyle(.plain)
         }
+        .environment(\.colorScheme, palette.preferredColorScheme)
     }
 
     // MARK: - V2 Tactile Vinyl Gallery Playlist Space (Zero Stacked Boxes)
@@ -462,8 +440,7 @@ struct MusicLibraryView: View {
                     TextField("例如 https://music.163.com/playlist?id=3778678", text: $importLinkInput)
                         .textFieldStyle(.plain)
                         .padding(14)
-                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.hairline, lineWidth: 0.7))
+                        .kinoLiquidGlass(in: RoundedRectangle(cornerRadius: 14))
                         .foregroundStyle(palette.textPrimary)
 
                     if let importError {
@@ -476,14 +453,14 @@ struct MusicLibraryView: View {
                         performPlaylistImport()
                     } label: {
                         HStack {
-                            if isImporting { ProgressView().tint(palette.canvas) }
+                            if isImporting { ProgressView().tint(palette.iconPrimary) }
                             Text(isImporting ? "正在解析歌单…" : "立即导入")
                                 .font(.system(size: 15, weight: .semibold))
                         }
-                        .foregroundStyle(palette.canvas)
+                        .foregroundStyle(palette.textPrimary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 13)
-                        .background(palette.inkStroke, in: Capsule())
+                        .kinoLiquidGlass(tint: palette.vermilion.opacity(0.20), interactive: true, in: Capsule())
                     }
                     .disabled(isImporting)
 
@@ -610,10 +587,10 @@ struct MusicPlaylistDetailView: View {
                                 } label: {
                                     Text("全部播放")
                                         .font(.system(size: 13.5, weight: .semibold))
-                                        .foregroundStyle(palette.canvas)
+                                        .foregroundStyle(palette.textPrimary)
                                         .padding(.horizontal, 16)
                                         .padding(.vertical, 8)
-                                        .background(palette.inkStroke, in: Capsule())
+                                        .kinoLiquidGlass(tint: palette.vermilion.opacity(0.20), interactive: true, in: Capsule())
                                 }
                                 .buttonStyle(KinoPressButtonStyle(scale: 0.96))
 
@@ -628,7 +605,7 @@ struct MusicPlaylistDetailView: View {
                                         .foregroundStyle(palette.textPrimary)
                                         .padding(.horizontal, 13)
                                         .padding(.vertical, 8)
-                                        .background(palette.tile, in: Capsule())
+                                        .kinoLiquidGlass(interactive: true, in: Capsule())
                                 }
                                 .buttonStyle(KinoPressButtonStyle(scale: 0.96))
                             }

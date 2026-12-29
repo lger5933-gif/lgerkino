@@ -445,23 +445,8 @@ struct AdaptiveRootView: View {
             .padding(.bottom, 16)
         }
         .background {
-            ZStack {
-                Color.clear.kinoLiquidGlass(in: Rectangle())
-                Rectangle().fill(
-                    glassTheme == .daylight
-                        ? Color(hex: 0xF5F1E8).opacity(0.26)
-                        : (isTranslucent ? Color.white.opacity(0.06) : Color(hex: 0x0F0E0D).opacity(0.32))
-                )
-                LinearGradient(
-                    colors: [
-                        Color.white.opacity(glassTheme == .daylight ? 0.36 : (isTranslucent ? 0.12 : 0.04)),
-                        Color.clear
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-            }
-            .ignoresSafeArea()
+            Color.clear.kinoLiquidGlass(in: Rectangle())
+                .ignoresSafeArea()
         }
         .overlay(alignment: .trailing) {
             Rectangle()
@@ -477,7 +462,6 @@ struct AdaptiveRootView: View {
 
     private func iPadSidebarRow(tab: AppTab) -> some View {
         let isSelected = container.selectedTab == tab
-        let isTranslucent = glassTheme.isLightGlass
         return Button {
             selectOrPop(tab)
         } label: {
@@ -499,26 +483,9 @@ struct AdaptiveRootView: View {
             .frame(height: isSidebarCompactRail ? 54 : 44)
             .background {
                 if isSelected {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(
-                            isTranslucent
-                                ? Color.white.opacity(0.14)
-                                : accentPalette.glow.opacity(0.88)
-                        )
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(
-                                    LinearGradient(
-                                        colors: [
-                                            accentPalette.bright.opacity(isTranslucent ? 0.62 : 0.48),
-                                            Color.white.opacity(isTranslucent ? 0.24 : 0.08)
-                                        ],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    ),
-                                    lineWidth: 0.75
-                                )
-                        }
+                    Color.clear
+                        .kinoLiquidGlass(tint: accentPalette.primary.opacity(0.22), interactive: true,
+                                         in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .matchedGeometryEffect(id: "sidebarActive", in: sidebarNamespace)
                 }
             }
@@ -555,7 +522,6 @@ private struct FloatingGlassDock: View {
 
     var body: some View {
         let isDaylight = glassTheme == .daylight
-        let isTranslucent = glassTheme == .translucent
         let selectedIndex = tabs.firstIndex(of: selectedTab) ?? -1
         let highlighted = scrubIndex ?? selectedIndex
         let isScrubbing = scrubIndex != nil && !reduceMotion
@@ -586,11 +552,7 @@ private struct FloatingGlassDock: View {
                         .frame(height: 50)
                         .background {
                             if isOn {
-                                activePillLens(
-                                    isDaylight: isDaylight,
-                                    isTranslucent: isTranslucent,
-                                    scrubbing: isScrubbing
-                                )
+                                activePillLens(scrubbing: isScrubbing)
                             }
                         }
                         .contentShape(Rectangle())
@@ -607,50 +569,18 @@ private struct FloatingGlassDock: View {
             .onChange(of: scrubIndex) { index in
                 if let index, index != selectedIndex { KinoHaptics.shared.selection() }
             }
-            .modifier(
-                LiquidGlassDockChromeModifier(
-                    glassTheme: glassTheme,
-                    isScrubbing: isScrubbing
-                )
-            )
         }
+        .kinoLiquidGlass(in: Capsule())
     }
 
     @ViewBuilder
-    private func activePillLens(isDaylight: Bool, isTranslucent: Bool, scrubbing: Bool) -> some View {
+    private func activePillLens(scrubbing: Bool) -> some View {
         let capsule = Capsule(style: .continuous)
-        if #available(iOS 26.0, *) {
-            if scrubbing {
-                // Magnifying refractive liquid lens that swells cleanly above the bar while scrubbing across tabs.
-                capsule
-                    .fill(Color.clear)
-                    .glassEffect(Glass.clear.interactive(), in: capsule)
-                    .scaleEffect(x: 1.08, y: 1.18)
-                    .matchedGeometryEffect(id: "dockPill", in: namespace)
-                    .glassEffectID("dockScrubLens", in: namespace)
-            } else {
-                capsule
-                    .fill(pillFill(isDaylight: isDaylight, isTranslucent: isTranslucent, scrubbing: false))
-                    .overlay {
-                        capsule
-                            .strokeBorder(pillRimGradient(isDaylight: isDaylight, isTranslucent: isTranslucent), lineWidth: 0.6)
-                    }
-                    .padding(.horizontal, 2)
-                    .padding(.vertical, 1)
-                    .matchedGeometryEffect(id: "dockPill", in: namespace)
-            }
-        } else {
-            capsule
-                .fill(pillFill(isDaylight: isDaylight, isTranslucent: isTranslucent, scrubbing: scrubbing))
-                .overlay {
-                    capsule
-                        .strokeBorder(pillRimGradient(isDaylight: isDaylight, isTranslucent: isTranslucent), lineWidth: scrubbing ? 0.9 : 0.6)
-                }
-                .scaleEffect(x: scrubbing ? 1.07 : 1.0, y: scrubbing ? 1.15 : 1.0)
-                .padding(.horizontal, scrubbing ? 0 : 2)
-                .padding(.vertical, scrubbing ? 0 : 1)
-                .matchedGeometryEffect(id: "dockPill", in: namespace)
-        }
+        Color.clear
+            .kinoLiquidGlass(tint: accentPalette.primary.opacity(scrubbing ? 0.16 : 0.22), interactive: true, in: capsule)
+            .kinoGlassEffectID("dockScrubLens", in: namespace)
+            .scaleEffect(x: scrubbing ? 1.06 : 1.0, y: scrubbing ? 1.14 : 1.0)
+            .matchedGeometryEffect(id: "dockPill", in: namespace)
     }
 
     private func inactiveForeground(isDaylight: Bool) -> Color {
@@ -672,31 +602,7 @@ private struct FloatingGlassDock: View {
             }
     }
 
-    private func pillFill(isDaylight: Bool, isTranslucent: Bool, scrubbing: Bool) -> Color {
-        if isDaylight {
-            return Color(hex: 0x1F1C19).opacity(scrubbing ? 0.09 : 0.055)
-        }
-        return Color(hex: 0xF4F0E8).opacity(scrubbing ? 0.18 : (isTranslucent ? 0.16 : 0.11))
-    }
 
-    private func pillRimGradient(isDaylight: Bool, isTranslucent: Bool) -> LinearGradient {
-        if isDaylight {
-            return LinearGradient(
-                colors: [Color.white.opacity(0.65), Color(hex: 0x1F1C19).opacity(0.08), Color.white.opacity(0.45)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-        return LinearGradient(
-            colors: [
-                Color.white.opacity(isTranslucent ? 0.36 : 0.24),
-                Color.white.opacity(0.06),
-                Color.white.opacity(isTranslucent ? 0.20 : 0.12)
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-    }
 }
 
 // MARK: - Bottom 72pt Zero-Offscreen-Blur Static Feather Scrim (120Hz ProMotion)
@@ -818,46 +724,7 @@ private struct MicroVinylCapsule: View {
                 .padding(.horizontal, 18)
         }
         .contentShape(capsule)
-        .background {
-            ZStack {
-                capsule.fill(.ultraThinMaterial)
-                capsule.fill(
-                    isDaylight
-                        ? Color(hex: 0xFBF9F4).opacity(0.68)
-                        : Color(hex: 0x1A1816).opacity(0.66)
-                )
-                // Inner top highlight: 0.5pt white @ 65%
-                capsule.inset(by: 0.5).strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(isDaylight ? 0.65 : 0.28),
-                            Color.white.opacity(0.06),
-                            Color.clear
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.5
-                )
-                // Outer micro-border: 0.5pt warm charcoal @ 8% (light) / subtle light (dark)
-                capsule.strokeBorder(
-                    isDaylight
-                        ? Color(hex: 0x1F1C19).opacity(0.08)
-                        : Color(hex: 0xF4F0E8).opacity(0.14),
-                    lineWidth: 0.5
-                )
-            }
-            .clipShape(capsule)
-        }
-        #if canImport(UIKit)
-        .background {
-            KinoStaticCapsuleShadow(
-                opacity: isDaylight ? 0.08 : 0.24,
-                radius: 10,
-                yOffset: 4
-            )
-        }
-        #endif
+        .kinoLiquidGlass(interactive: true, in: capsule)
         .accessibilityElement(children: .contain)
         .accessibilityHint("轻点进入声乐页面")
     }
@@ -987,120 +854,7 @@ private struct MusicResumeToast: View {
         }
         .padding(.leading, 16)
         .padding(.trailing, 2)
-        .background {
-            ZStack {
-                capsule.fill(.ultraThinMaterial)
-                capsule.fill(isDaylight ? Color(hex: 0xFBF9F4).opacity(0.86) : Color(hex: 0x1A1816).opacity(0.86))
-                capsule.inset(by: 0.5).strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(isDaylight ? 0.65 : 0.24), Color.clear],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.5
-                )
-                capsule.strokeBorder(
-                    isDaylight ? Color(hex: 0x1F1C19).opacity(0.08) : Color(hex: 0xF4F0E8).opacity(0.14),
-                    lineWidth: 0.5
-                )
-            }
-            .clipShape(capsule)
-        }
-        .shadow(color: Color(hex: 0x1F1C19).opacity(isDaylight ? 0.08 : 0.28), radius: 10, y: 4)
-    }
-}
-
-/// GPU-native Liquid Glass capsule surface for the bottom floating dock.
-/// - iOS 26+: Real WindowServer `.glassEffect(.clear/.regular)` with optical refraction and zero SwiftUI offscreen shadow pass.
-/// - iOS 16-18: Crystal-clear `.ultraThinMaterial` with double micro-border and pre-pathed `KinoStaticCapsuleShadow` (zero scroll hitching).
-private struct LiquidGlassDockChromeModifier: ViewModifier {
-    let glassTheme: KinoGlassTheme
-    let isScrubbing: Bool
-
-    func body(content: Content) -> some View {
-        let capsule = Capsule(style: .continuous)
-        if #available(iOS 26.0, *) {
-            let baseGlass: Glass = {
-                switch glassTheme {
-                case .daylight:
-                    return Glass.regular.tint(Color(hex: 0xFBF9F4).opacity(0.28)).interactive()
-                case .translucent:
-                    return Glass.clear.interactive()
-                case .obsidian:
-                    return Glass.clear.tint(Color(hex: 0x1A1816).opacity(0.24)).interactive()
-                }
-            }()
-            content
-                .glassEffect(baseGlass, in: capsule)
-                .overlay {
-                    capsule.strokeBorder(
-                        KinoTheme.Palette.glassRim(for: glassTheme),
-                        lineWidth: isScrubbing ? 1.2 : 0.85
-                    )
-                }
-        } else {
-            let isDaylight = glassTheme == .daylight
-            let isTranslucent = glassTheme == .translucent
-            content
-                .background {
-                    ZStack {
-                        capsule.fill(.ultraThinMaterial)
-
-                        if isDaylight {
-                            capsule.fill(Color(hex: 0xFBF9F4).opacity(0.62))
-                        } else if isTranslucent {
-                            capsule.fill(Color.white.opacity(0.08))
-                        } else {
-                            capsule.fill(Color(hex: 0x1A1816).opacity(0.56))
-                        }
-
-                        // Subtle curved top-edge liquid meniscus glaze.
-                        capsule.fill(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: Color.white.opacity(isDaylight ? 0.36 : 0.14), location: 0.0),
-                                    .init(color: Color.clear, location: 0.45)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-
-                        // Double micro-border 1: inner top edge highlight (0.5pt #FFFFFF @ 65% on light).
-                        capsule.inset(by: 0.5).strokeBorder(
-                            LinearGradient(
-                                colors: [
-                                    Color.white.opacity(isDaylight ? 0.65 : (isTranslucent ? 0.48 : 0.30)),
-                                    Color.white.opacity(isDaylight ? 0.08 : 0.04),
-                                    Color.clear
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            lineWidth: 0.5
-                        )
-
-                        // Double micro-border 2: outer hairline (0.5pt #1F1C19 @ 8% on light / subtle light on dark).
-                        capsule.strokeBorder(
-                            isDaylight
-                                ? Color(hex: 0x1F1C19).opacity(0.08)
-                                : Color(hex: 0xF4F0E8).opacity(isTranslucent ? 0.22 : 0.14),
-                            lineWidth: 0.5
-                        )
-                    }
-                    .clipShape(capsule)
-                }
-                #if canImport(UIKit)
-                .background {
-                    // Explicit CALayer.shadowPath behind the material: zero offscreen alpha-mask shadow pass during 120Hz scroll.
-                    KinoStaticCapsuleShadow(
-                        opacity: isDaylight ? 0.09 : 0.28,
-                        radius: isScrubbing ? 18 : 14,
-                        yOffset: 6
-                    )
-                }
-                #endif
-        }
+        .kinoLiquidGlass(interactive: true, in: capsule)
     }
 }
 
@@ -1113,7 +867,7 @@ private struct StoreSaveWarning: View {
                 Label("未能保存本机更改，请检查剩余空间并轻点重试", systemImage: "exclamationmark.triangle")
                     .font(.footnote.weight(.medium))
                     .padding(12)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    .kinoLiquidGlass(interactive: true, in: RoundedRectangle(cornerRadius: 14))
             }
             .padding(.horizontal)
         }

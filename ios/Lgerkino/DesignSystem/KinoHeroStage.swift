@@ -560,26 +560,8 @@ struct EditorialMonochromeRatingBadge: View {
         .foregroundStyle(onPicture ? Color(hex: 0xF4F0E8) : EditorialPalette.primaryInk(for: theme))
         .padding(.horizontal, onPicture ? 8.5 : 6)
         .padding(.vertical, onPicture ? 3.5 : 2)
-        .background {
-            if onPicture {
-                Capsule(style: .continuous)
-                    .fill(.ultraThinMaterial)
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .fill(Color(hex: 0x141210, opacity: 0.58))
-                    }
-            } else {
-                Capsule(style: .continuous)
-                    .fill(EditorialPalette.cardSurface(for: theme))
-            }
-        }
-        .overlay {
-            Capsule(style: .continuous)
-                .strokeBorder(
-                    onPicture ? Color.white.opacity(0.22) : EditorialPalette.hairline(for: theme),
-                    lineWidth: 0.5
-                )
-        }
+        .kinoLiquidGlass(tint: onPicture ? .black.opacity(0.30) : nil, in: Capsule())
+        .environment(\.colorScheme, onPicture ? .dark : theme.colorScheme)
         .fixedSize()
         .accessibilityLabel("\(label) \(value.score)")
     }

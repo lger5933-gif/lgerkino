@@ -1144,10 +1144,7 @@ struct WatchNowView: View {
                                 }
                                 .padding(.horizontal, 13)
                                 .padding(.vertical, 8.5)
-                                .background(cardSurface, in: Capsule(style: .continuous))
-                                .overlay {
-                                    Capsule(style: .continuous).strokeBorder(cardStroke, lineWidth: 0.6)
-                                }
+                                .kinoLiquidGlass(interactive: true, in: Capsule())
                             }
                             .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
                         }

@@ -1207,8 +1207,6 @@ private struct SearchSourceExclusionSheet: View {
 struct SearchScopeBar: View {
     @Environment(\.kinoGlassTheme) private var glassTheme
     @Environment(\.kinoAccentPalette) private var accentPalette
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var scopeNamespace
     let scope: GlobalSearchScope
     let showsCounts: Bool
     let hitCount: (GlobalSearchScope) -> Int
@@ -1217,47 +1215,20 @@ struct SearchScopeBar: View {
     var body: some View {
         let mutedInk = EditorialPalette.secondaryInk(for: glassTheme)
         let tint = EditorialPalette.accent(for: glassTheme, palette: accentPalette)
-        // Equal columns keep tap targets still as results stream in.
-        HStack(spacing: 4) {
-            ForEach(GlobalSearchScope.allCases) { item in
-                let selected = scope == item
-                let hits = hitCount(item)
-                Button {
-                    guard !selected else { return }
-                    KinoHaptics.shared.selection()
-                    select(item)
-                } label: {
-                    VStack(spacing: 2) {
-                        Text(item.rawValue)
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1).minimumScaleFactor(0.8)
-                        if showsCounts {
-                            Text(String(hits))
-                                .font(.caption.monospacedDigit())
-                                .lineLimit(1).minimumScaleFactor(0.75)
-                        }
-                    }
-                    .foregroundStyle(selected ? tint : mutedInk)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .padding(.vertical, 2)
-                    .background {
-                        if selected {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(EditorialPalette.elevatedSurface(for: glassTheme))
-                                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(accentPalette.stroke, lineWidth: 1))
-                                .matchedGeometryEffect(id: "globalSearchScope", in: scopeNamespace)
-                        }
-                    }
-                    .contentShape(Rectangle())
+        KinoGlassSegments(items: GlobalSearchScope.allCases, selected: scope, tint: tint, select: select) { item, active in
+            let hits = hitCount(item)
+            VStack(spacing: 2) {
+                Text(item.rawValue)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1).minimumScaleFactor(0.8)
+                if showsCounts {
+                    Text(String(hits)).font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.75)
                 }
-                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
-                .accessibilityLabel(item.rawValue)
-                .accessibilityValue(showsCounts ? "\(hits) 条结果" : "")
-                .accessibilityAddTraits(selected ? .isSelected : [])
             }
+            .foregroundStyle(active ? tint : mutedInk)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(item.rawValue)
+            .accessibilityValue(showsCounts ? "\(hits) 条结果" : "")
         }
-        .padding(4)
-        .kinoLiquidGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .animation(reduceMotion ? nil : KinoTheme.Motion.control, value: scope)
     }
 }

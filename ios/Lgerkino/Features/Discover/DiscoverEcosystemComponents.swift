@@ -486,7 +486,7 @@ struct DiscoverTabletHeroBannerStage: View {
                                     .foregroundStyle(Color(hex: 0xFAF8F4))
                                     .padding(.horizontal, 20)
                                     .padding(.vertical, 10)
-                                    .background(accentColor, in: Capsule())
+                                    .kinoLiquidGlass(tint: accentColor.opacity(0.20), interactive: true, in: Capsule()).environment(\.colorScheme, .dark)
                             }
                             .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
 
@@ -499,10 +499,7 @@ struct DiscoverTabletHeroBannerStage: View {
                                     .foregroundStyle(KinoTheme.Palette.onMediaPrimary)
                                     .padding(.horizontal, 16)
                                     .padding(.vertical, 10)
-                                    .background(Color.white.opacity(0.18), in: Capsule())
-                                    .overlay {
-                                        Capsule().strokeBorder(Color.white.opacity(0.28), lineWidth: 0.6)
-                                    }
+                                    .kinoLiquidGlass(interactive: true, in: Capsule()).environment(\.colorScheme, .dark)
                             }
                             .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
                         }
@@ -623,13 +620,10 @@ struct DiscoverCatalogFilterMatrix: View {
                             } label: {
                                 Text(sortOpt.title)
                                     .font(.system(size: 12, weight: active ? .semibold : .medium))
-                                    .foregroundStyle(active ? Color(hex: 0xFAF6EE) : primaryInk)
+                                    .foregroundStyle(primaryInk)
                                     .padding(.horizontal, 11)
                                     .padding(.vertical, 5.5)
-                                    .background(active ? accentColor : cardSurface, in: Capsule())
-                                    .overlay {
-                                        Capsule().strokeBorder(active ? Color.clear : hairline, lineWidth: 0.6)
-                                    }
+                                    .kinoLiquidGlass(tint: active ? accentColor.opacity(0.25) : nil, interactive: true, in: Capsule())
                             }
                             .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
                         }
@@ -691,13 +685,10 @@ struct DiscoverCatalogFilterMatrix: View {
                         } label: {
                             Text(opt)
                                 .font(.system(size: 12, weight: active ? .semibold : .medium))
-                                .foregroundStyle(active ? Color(hex: 0xFAF6EE) : primaryInk)
+                                .foregroundStyle(primaryInk)
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 5.5)
-                                .background(active ? accentColor : EditorialPalette.canvas(for: glassTheme), in: Capsule())
-                                .overlay {
-                                    Capsule().strokeBorder(active ? Color.clear : hairline, lineWidth: 0.6)
-                                }
+                                .kinoLiquidGlass(tint: active ? accentColor.opacity(0.25) : nil, interactive: true, in: Capsule())
                         }
                         .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
                     }

@@ -106,6 +106,16 @@ final class ArtworkLayoutTests: XCTestCase {
         }
     }
 
+    func testGlassSegmentDragStaysInsideAndMirrorsInRTL() {
+        typealias Rail = KinoGlassSegments<Int, Text>
+        XCTAssertEqual(Rail.index(at: -12, width: 300, count: 3, rtl: false), 0)
+        XCTAssertEqual(Rail.index(at: 120, width: 300, count: 3, rtl: false), 1)
+        XCTAssertEqual(Rail.index(at: 300, width: 300, count: 3, rtl: false), 2)
+        XCTAssertEqual(Rail.index(at: 302, width: 300, count: 3, rtl: true), 0)
+        XCTAssertNil(Rail.index(at: 3, width: 0, count: 3, rtl: false))
+        XCTAssertNil(Rail.index(at: .nan, width: 300, count: 3, rtl: false))
+    }
+
     func testDockDragClampsToVisibleSlots() {
         for width: CGFloat in [288, 343, 361, 420] {
             for count in 4...5 {
