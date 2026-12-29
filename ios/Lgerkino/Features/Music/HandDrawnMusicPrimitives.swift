@@ -70,14 +70,13 @@ struct MusicCanvasPalette: Equatable {
         isDark ? Color(hex: 0xF4F0E8, opacity: 0.95) : Color(hex: 0x1F1C19)
     }
 
-    /// Muted Warm Gray (#7D756D) / Warm Stone (#A8A095)
+    /// Keep small artist and source labels legible over both tinted paper surfaces.
     var textSecondary: Color {
-        isDark ? Color(hex: 0xA8A095, opacity: 0.84) : Color(hex: 0x7D756D)
+        isDark ? Color(hex: 0xBEB5AA) : Color(hex: 0x5E554D)
     }
 
-    /// Driftwood tertiary text
     var textTertiary: Color {
-        isDark ? Color(hex: 0x7A7268, opacity: 0.72) : Color(hex: 0x948A7E, opacity: 0.78)
+        isDark ? Color(hex: 0xA3998E) : Color(hex: 0x6F665E)
     }
 
     /// Editorial Song Title Ink (#1A1715 / #F4F0E8)
@@ -585,6 +584,7 @@ struct MusicArtworkImage: View {
     var placeholderSymbol: String = "music.note"
     var maxPixelSize: Int = 960
     var isDarkCanvas: Bool = false
+    var residentImage: UIImage? = nil
 
     #if canImport(UIKit)
     @State private var loadedImage: UIImage?
@@ -653,11 +653,12 @@ struct MusicArtworkImage: View {
     #if canImport(UIKit)
     private var displayedImage: UIImage? {
         let key = normalizedURL
-        guard !key.isEmpty else { return nil }
+        guard !key.isEmpty else { return residentImage }
+        if loadedKey == key, let loadedImage { return loadedImage }
         if let mem = MusicArtworkImageLoader.memoryCached(for: key, rawURL: urlString, maxPixelSize: maxPixelSize) {
             return mem
         }
-        return loadedKey == key ? loadedImage : nil
+        return residentImage
     }
     #endif
 }
@@ -1391,183 +1392,6 @@ struct HandDrawnRadioButton: View {
         .buttonStyle(.plain)
         .animation(.spring(response: 0.34, dampingFraction: 0.72), value: isActiveFM)
         .accessibilityLabel(isActiveFM ? "私人 FM 已开启，轻点切回标准播放" : "切换到私人 FM")
-    }
-}
-
-// MARK: - Dual-State Breathing Scrubber (Resting 1.5pt Line -> Dragging Elastic Waveform + Haptic Ticks)
-
-struct VernierProgressBarView: View {
-    @ObservedObject var clock: MusicPlaybackClock
-    let palette: MusicCanvasPalette
-    var waveformSeed: String = ""
-    let onSeek: (TimeInterval) -> Void
-
-    @State private var isDragging: Bool = false
-    @State private var dragProgress: Double = 0
-    @State private var dragGeneration: UInt64?
-    @GestureState private var touching = false
-    @State private var lastHapticBarIndex: Int = -1
-
-    private static let barCount: Int = 42
-
-    private var displayedProgress: Double {
-        isDragging ? dragProgress : clock.progress
-    }
-
-    private var waveformHeights: [CGFloat] {
-        Self.deterministicWaveform(seed: waveformSeed, count: Self.barCount)
-    }
-
-    var body: some View {
-        let clamped = min(max(displayedProgress, 0), 1)
-        let currentSec = isDragging ? clock.duration * dragProgress : clock.effectiveTime
-        let remainingSec = max(0, clock.duration - currentSec)
-        let bars = waveformHeights
-
-        VStack(spacing: 4) {
-            GeometryReader { geo in
-                let width = max(1, geo.size.width)
-                let needleX = width * clamped
-                let midY = geo.size.height * 0.5
-
-                ZStack(alignment: .leading) {
-                    if isDragging {
-                        // Expanded elastic procedural audio Waveform bar visualization
-                        HStack(alignment: .center, spacing: 2.2) {
-                            ForEach(0..<bars.count, id: \.self) { idx in
-                                let ratio = Double(idx) / Double(max(1, bars.count - 1))
-                                let isElapsed = ratio <= clamped
-                                Capsule()
-                                    .fill(isElapsed ? palette.vermilion : palette.hairline.opacity(1.35))
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: max(3.5, bars[idx] * 26.0))
-                            }
-                        }
-                        .frame(maxHeight: .infinity, alignment: .center)
-                        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .center)))
-
-                        // Active precision needle piercing the waveform
-                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                            .fill(palette.iconPrimary)
-                            .frame(width: 2.4, height: 28)
-                            .position(x: min(max(needleX, 1.5), width - 1.5), y: midY)
-                    } else {
-                        // Resting state: crisp 1.5pt charcoal line + cinnabar micro-needle
-                        Capsule()
-                            .fill(palette.hairline)
-                            .frame(height: 1.5)
-
-                        Capsule()
-                            .fill(palette.iconPrimary.opacity(0.86))
-                            .frame(width: max(0, needleX), height: 1.5)
-
-                        // Cinnabar micro-needle marker
-                        Capsule()
-                            .fill(palette.vermilion)
-                            .frame(width: 2.6, height: 10.5)
-                            .position(x: min(max(needleX, 1.5), width - 1.5), y: midY)
-                    }
-                }
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .updating($touching) { _, active, _ in active = true }
-                        .onChanged { value in
-                            let ratio = min(max(value.location.x / width, 0), 1)
-                            let barIdx = min(Self.barCount - 1, max(0, Int((ratio * Double(Self.barCount)).rounded(.down))))
-                            if !isDragging { dragGeneration = clock.playbackGeneration }
-                            guard MusicPlaybackClock.acceptsPreview(dragGeneration, current: clock.playbackGeneration) else { return }
-                            if !isDragging {
-                                KinoHaptics.shared.selection()
-                                lastHapticBarIndex = barIdx
-                                withAnimation(.spring(response: 0.32, dampingFraction: 0.76)) {
-                                    isDragging = true
-                                }
-                            } else if barIdx != lastHapticBarIndex {
-                                lastHapticBarIndex = barIdx
-                                KinoHaptics.shared.selection()
-                            }
-                            dragProgress = ratio
-                            clock.scrubbingTime = clock.duration > 0 ? clock.duration * dragProgress : nil
-                        }
-                        .onEnded { value in
-                            guard isDragging, MusicPlaybackClock.acceptsPreview(dragGeneration, current: clock.playbackGeneration) else {
-                                isDragging = false
-                                return
-                            }
-                            let ratio = min(max(value.location.x / width, 0), 1)
-                            withAnimation(.spring(response: 0.34, dampingFraction: 0.80)) {
-                                isDragging = false
-                            }
-                            lastHapticBarIndex = -1
-                            clock.scrubbingTime = nil
-                            if clock.duration > 0 {
-                                onSeek(clock.duration * ratio)
-                            }
-                        }
-                )
-            }
-            .frame(height: isDragging ? 32 : 20)
-
-            // Mono tabular timestamps always visible at both ends (elapsed & remaining)
-            HStack {
-                Text(Self.formatTime(currentSec))
-                    .foregroundStyle(isDragging ? palette.vermilion : palette.subtitleInk)
-                Spacer()
-                Text(clock.duration > 0 ? "-\(Self.formatTime(remainingSec))" : "--:--")
-                    .foregroundStyle(palette.subtitleInk)
-            }
-            .font(.system(size: 13, weight: .medium, design: .monospaced).monospacedDigit())
-            .frame(minHeight: 17)
-        }
-        .animation(.spring(response: 0.32, dampingFraction: 0.78), value: isDragging)
-        .onChange(of: touching) { active in
-            if !active && isDragging {
-                isDragging = false
-                clock.scrubbingTime = nil
-            }
-        }
-        .onDisappear {
-            if isDragging {
-                isDragging = false
-                lastHapticBarIndex = -1
-                clock.scrubbingTime = nil
-            }
-        }
-    }
-
-    private static func formatTime(_ sec: TimeInterval) -> String {
-        let total = max(0, Int(sec.rounded()))
-        return String(format: "%02d:%02d", total / 60, total % 60)
-    }
-
-    /// Deterministic organic acoustic waveform amplitudes (0.16...1.0) per track ID.
-    private static func deterministicWaveform(seed: String, count: Int) -> [CGFloat] {
-        var state: UInt64 = 0xCBF29CE484222325
-        for byte in seed.utf8 {
-            state ^= UInt64(byte)
-            state = state &* 0x100000001B3
-        }
-        if state == 0xCBF29CE484222325 {
-            state = 0x9E3779B97F4A7C15
-        }
-
-        func nextUnit() -> Double {
-            state = state &* 6364136223846793005 &+ 1442695040888963407
-            return Double((state >> 33) & 0xFFFF) / 65535.0
-        }
-
-        var raw: [Double] = []
-        raw.reserveCapacity(count)
-        for i in 0..<count {
-            let x = Double(i) / Double(max(1, count - 1))
-            // Musical envelope: gentle intro, energetic mid, soft outro
-            let envelope = sin(x * Double.pi) * 0.65 + 0.35
-            let chorusBoost = 0.78 + 0.22 * sin(x * Double.pi * 3.0)
-            let noise = 0.28 + nextUnit() * 0.72
-            raw.append(min(1.0, max(0.16, noise * envelope * chorusBoost)))
-        }
-        return raw.map { CGFloat($0) }
     }
 }
 

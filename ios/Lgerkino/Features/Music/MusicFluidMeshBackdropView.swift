@@ -631,6 +631,12 @@ struct MusicCoverLayout {
             : min(available, 540)
     }
 
+    static func usesWideGallery(_ size: CGSize) -> Bool {
+        // A landscape phone can be wider than an iPad split view but has much less
+        // vertical space for the two-line title, preview and playback controls.
+        size.width > size.height && size.width >= 680 && size.height >= 460
+    }
+
     func fullBleed(for art: CGSize?) -> Bool {
         guard !landscape, let art, art.width > 0, art.height > 1 else { return false }
         return art.width / art.height < 0.85
@@ -815,150 +821,5 @@ struct FluidCinemaCoverStageView: View {
                 .font(.system(size: 42, weight: .ultraLight))
                 .foregroundStyle(Color.white.opacity(0.35))
         }
-    }
-}
-
-// MARK: - Apple Vibrancy Luminous Progress Bar (Dynamic Cover Mode)
-
-struct LuminousVibrancyProgressBar: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ObservedObject var clock: MusicPlaybackClock
-    let onSeek: (TimeInterval) -> Void
-
-    @State private var isDragging: Bool = false
-    @State private var dragProgress: Double = 0
-    @GestureState private var touching = false
-    @State private var dragGeneration: UInt64?
-    @State private var lastDetentBucket: Int = -1
-
-    private var displayedProgress: Double {
-        if isDragging { return dragProgress }
-        return clock.progress
-    }
-
-    private var displayedCurrentTime: TimeInterval {
-        if isDragging, clock.duration > 0 {
-            return dragProgress * clock.duration
-        }
-        return clock.currentTime
-    }
-
-    var body: some View {
-        VStack(spacing: 8) {
-            GeometryReader { geo in
-                let width = max(1, geo.size.width)
-                let clamped = min(max(displayedProgress, 0), 1)
-                let trackHeight: CGFloat = isDragging ? 6.5 : 3.5
-
-                ZStack(alignment: .leading) {
-                    Capsule(style: .continuous)
-                        .fill(Color.white.opacity(isDragging ? 0.24 : 0.18))
-                        .frame(height: trackHeight)
-                        .blendMode(.plusLighter)
-
-                    Capsule(style: .continuous)
-                        .fill(Color.white.opacity(isDragging ? 0.96 : 0.82))
-                        .frame(width: max(trackHeight, width * CGFloat(clamped)), height: trackHeight)
-                        .shadow(
-                            color: Color.white.opacity(isDragging ? 0.42 : 0.12),
-                            radius: isDragging ? 8 : 3,
-                            x: 0,
-                            y: 0
-                        )
-                        .blendMode(.plusLighter)
-                    if isDragging {
-                        Circle()
-                            .fill(Color.clear)
-                            .frame(width: 24, height: 24)
-                            .kinoLiquidGlass(interactive: true, in: Circle())
-                            .offset(x: max(0, min(width - 24, width * CGFloat(clamped) - 12)))
-                            .allowsHitTesting(false)
-                    }
-                }
-                .frame(width: width, alignment: .leading)
-                .frame(maxHeight: .infinity, alignment: .center)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .updating($touching) { _, active, _ in active = true }
-                        .onChanged { val in
-                            let ratio = min(max(Double(val.location.x / width), 0), 1)
-                            if !isDragging && dragGeneration == nil { dragGeneration = clock.playbackGeneration }
-                            guard MusicPlaybackClock.acceptsPreview(dragGeneration, current: clock.playbackGeneration) else { return }
-                            if !isDragging {
-                                isDragging = true
-                                lastDetentBucket = Int((ratio * 20).rounded())
-                                KinoHaptics.shared.selection()
-                            }
-                            dragProgress = ratio
-                            let bucket = Int((ratio * 20).rounded())
-                            if bucket != lastDetentBucket {
-                                lastDetentBucket = bucket
-                                KinoHaptics.shared.soft()
-                            }
-                            if clock.duration > 0 {
-                                clock.scrubbingTime = ratio * clock.duration
-                            }
-                        }
-                        .onEnded { val in
-                            guard isDragging, MusicPlaybackClock.acceptsPreview(dragGeneration, current: clock.playbackGeneration) else {
-                                isDragging = false
-                                return
-                            }
-                            let ratio = min(max(Double(val.location.x / width), 0), 1)
-                            isDragging = false
-                            clock.scrubbingTime = nil
-                            KinoHaptics.shared.selection()
-                            if clock.duration > 0 {
-                                onSeek(ratio * clock.duration)
-                            }
-                        }
-                )
-                .animation(reduceMotion ? nil : KinoTheme.Motion.tap, value: isDragging)
-            }
-            .frame(height: 24)
-
-            HStack {
-                Text(Self.formatTime(displayedCurrentTime))
-                    .scaleEffect(isDragging && !reduceMotion ? 1.05 : 1.0, anchor: .leading)
-                Spacer()
-                Text("-\(Self.formatTime(max(0, clock.duration - displayedCurrentTime)))")
-                    .scaleEffect(isDragging && !reduceMotion ? 1.05 : 1.0, anchor: .trailing)
-            }
-            .font(.system(size: 13, weight: .semibold, design: .monospaced).monospacedDigit())
-            .foregroundStyle(Color.white.opacity(isDragging ? 1 : 0.96))
-            .animation(reduceMotion ? nil : KinoTheme.Motion.tap, value: isDragging)
-        }
-        .onChange(of: clock.playbackGeneration) { _ in
-            isDragging = false
-            clock.scrubbingTime = nil
-        }
-        .onChange(of: touching) { active in
-            if !active { dragGeneration = nil }
-            if !active && isDragging { isDragging = false; clock.scrubbingTime = nil }
-        }
-        .onDisappear {
-            dragGeneration = nil
-            if isDragging { isDragging = false; clock.scrubbingTime = nil }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("播放进度")
-        .accessibilityValue("\(Self.formatTime(displayedCurrentTime))，共 \(Self.formatTime(clock.duration))")
-        .accessibilityAdjustableAction { direction in
-            guard clock.duration > 0 else { return }
-            switch direction {
-            case .increment: onSeek(min(clock.duration, clock.currentTime + 10))
-            case .decrement: onSeek(max(0, clock.currentTime - 10))
-            @unknown default: break
-            }
-        }
-    }
-
-    private static func formatTime(_ seconds: TimeInterval) -> String {
-        guard seconds.isFinite, seconds >= 0 else { return "00:00" }
-        let total = Int(seconds.rounded(.down))
-        let mins = total / 60
-        let secs = total % 60
-        return String(format: "%02d:%02d", mins, secs)
     }
 }

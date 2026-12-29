@@ -98,7 +98,7 @@ struct MusicLibraryView: View {
                             trackListSection(
                                 title: "离线已下载",
                                 tracks: coordinator.store.downloadedTracks,
-                                emptyHint: "长按播放页实体封面即可将曲目离线下载到本机"
+                                emptyHint: "长按播放页封面，在播放工具中选择下载"
                             )
                         case .history:
                             trackListSection(
@@ -518,6 +518,8 @@ struct MusicPlaylistDetailView: View {
     let onPlayAndReturn: () -> Void
 
     @State private var remoteTracks: [MusicTrack] = []
+    @State private var loadAttempt = 0
+    @State private var failedToLoad = false
     @State private var isLoading: Bool = false
 
     init(
@@ -540,6 +542,8 @@ struct MusicPlaylistDetailView: View {
             initialTracks = []
         }
         self._remoteTracks = State(initialValue: initialTracks)
+        self._isLoading = State(initialValue: initialTracks.isEmpty && playlist.remoteID != nil &&
+                                playlist.id != MusicLibraryView.unifiedFavoritesPlaylistID)
     }
 
     private var isUnifiedFavorites: Bool {
@@ -560,10 +564,10 @@ struct MusicPlaylistDetailView: View {
 
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 22) {
-                    HStack(alignment: .center, spacing: 20) {
+                    HStack(alignment: .center, spacing: 14) {
                         PhysicalVinylSleeveView(
                             artworkURL: isUnifiedFavorites ? tracks.first?.artworkURL : (playlist.coverURL ?? tracks.first?.artworkURL),
-                            sleeveSize: 112,
+                            sleeveSize: 96,
                             isPlaying: false,
                             palette: palette,
                             discPeekingRatio: 0.30,
@@ -578,40 +582,41 @@ struct MusicPlaylistDetailView: View {
                             Text(isUnifiedFavorites ? "\(tracks.count) 首 · 统一红心歌单" : "\(max(playlist.displayCount, tracks.count)) 首")
                                 .font(.system(size: 13))
                                 .foregroundStyle(palette.textSecondary)
-                            HStack(spacing: 10) {
+                            HStack(spacing: 8) {
                                 Button {
-                                    guard !tracks.isEmpty else { return }
-                                    KinoHaptics.shared.tap()
                                     coordinator.play(tracks: tracks, startingAt: 0)
                                     onPlayAndReturn()
                                 } label: {
-                                    Text("全部播放")
-                                        .font(.system(size: 13.5, weight: .semibold))
-                                        .foregroundStyle(palette.textPrimary)
-                                        .padding(.horizontal, 16)
-                                        .padding(.vertical, 8)
-                                        .kinoLiquidGlass(tint: palette.vermilion.opacity(0.20), interactive: true, in: Capsule())
+                                    ViewThatFits(in: .horizontal) {
+                                        Text("全部播放").fixedSize().padding(.horizontal, 12)
+                                        Image(systemName: "play.fill")
+                                    }
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(palette.textPrimary)
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .kinoLiquidGlass(tint: palette.vermilion.opacity(0.20), interactive: true, in: Capsule())
                                 }
                                 .buttonStyle(KinoPressButtonStyle(scale: 0.96))
+                                .accessibilityLabel("全部播放")
 
                                 Button {
-                                    guard !tracks.isEmpty else { return }
-                                    KinoHaptics.shared.tap()
                                     coordinator.play(tracks: tracks.shuffled(), startingAt: 0)
                                     onPlayAndReturn()
                                 } label: {
-                                    Label("随机", systemImage: "shuffle")
-                                        .font(.system(size: 13, weight: .medium))
+                                    Image(systemName: "shuffle")
+                                        .font(.subheadline.weight(.medium))
                                         .foregroundStyle(palette.textPrimary)
-                                        .padding(.horizontal, 13)
-                                        .padding(.vertical, 8)
-                                        .kinoLiquidGlass(interactive: true, in: Capsule())
+                                        .frame(width: 44, height: 44)
+                                        .kinoLiquidGlass(interactive: true, in: Circle())
                                 }
                                 .buttonStyle(KinoPressButtonStyle(scale: 0.96))
+                                .accessibilityLabel("随机播放")
                             }
+                            .disabled(tracks.isEmpty)
+                            .opacity(tracks.isEmpty ? 0.52 : 1)
                             .padding(.top, 2)
                         }
-                        Spacer(minLength: 0)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .padding(.horizontal, 24)
                     .padding(.top, 10)
@@ -634,8 +639,26 @@ struct MusicPlaylistDetailView: View {
                             }
                         }
                         .padding(.top, 20)
+                    } else if failedToLoad && tracks.isEmpty {
+                        VStack(spacing: 12) {
+                            Text("暂时没有读到歌单曲目")
+                                .font(.subheadline)
+                                .foregroundStyle(palette.textSecondary)
+                            Button {
+                                loadAttempt += 1
+                            } label: {
+                                Label("重新加载", systemImage: "arrow.clockwise")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(palette.textPrimary)
+                                    .padding(.horizontal, 16)
+                                    .frame(minHeight: 44)
+                                    .kinoLiquidGlass(interactive: true, in: Capsule())
+                            }
+                            .buttonStyle(KinoPressButtonStyle())
+                        }
+                        .frame(maxWidth: .infinity)
                     } else if tracks.isEmpty {
-                        Text(isUnifiedFavorites ? "点击播放页红心即可收藏任意音源曲目到这里，不影响网易云歌单" : "歌单暂无曲目")
+                        Text(isUnifiedFavorites ? "长按播放页歌名，选择「喜欢」即可收藏。这里的收藏不影响网易云歌单。" : "歌单暂无曲目")
                             .font(.system(size: 14))
                             .foregroundStyle(palette.textTertiary)
                             .padding(.horizontal, 24)
@@ -677,7 +700,7 @@ struct MusicPlaylistDetailView: View {
                                             Image(systemName: "trash")
                                                 .font(.system(size: 13.5))
                                                 .foregroundStyle(palette.textTertiary)
-                                                .frame(width: 32, height: 32)
+                                                .frame(width: 44, height: 44)
                                                 .contentShape(Rectangle())
                                         }
                                         .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
@@ -702,20 +725,29 @@ struct MusicPlaylistDetailView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .kinoRestoreNavigationPop()
-        .task {
-            guard !isUnifiedFavorites else { return }
+        .task(id: loadAttempt) {
+            guard !Task.isCancelled, !isUnifiedFavorites else { return }
+            failedToLoad = false
             if !playlist.tracks.isEmpty {
                 remoteTracks = playlist.tracks
                 return
             }
             guard let rid = playlist.remoteID else { return }
-            if remoteTracks.isEmpty, let cached = coordinator.cachedPlaylistTracks(playlistID: rid) {
-                remoteTracks = cached
-            }
             isLoading = remoteTracks.isEmpty
-            if let fetched = await coordinator.fetchPlaylistTracksSWR(playlistID: rid, forceRefresh: false),
-               !fetched.isEmpty {
+            if remoteTracks.isEmpty {
+                let cached = await coordinator.loadCachedPlaylistTracks(playlistID: rid)
+                guard !Task.isCancelled else { return }
+                if let cached, !cached.isEmpty {
+                    remoteTracks = cached
+                    isLoading = false
+                }
+            }
+            let fetched = await coordinator.fetchPlaylistTracksSWR(playlistID: rid, forceRefresh: loadAttempt > 0)
+            guard !Task.isCancelled else { return }
+            if let fetched, !fetched.isEmpty {
                 remoteTracks = fetched
+            } else {
+                failedToLoad = remoteTracks.isEmpty
             }
             isLoading = false
         }

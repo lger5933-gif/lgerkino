@@ -80,6 +80,12 @@ struct MusicPlayerView: View {
             Label(isFullScreenDynamicMode ? "切换到唱片封面" : "开启动态封面",
                   systemImage: isFullScreenDynamicMode ? "record.circle" : "sparkles.rectangle.stack")
         }
+        Button { onOpenPlaylist() } label: {
+            Label("播放列表", systemImage: "music.note.list")
+        }
+        Button { onOpenDiscover() } label: {
+            Label("搜索音乐", systemImage: "magnifyingglass")
+        }
         Button { onOpenDrawer() } label: {
             Label("播放工具", systemImage: "slider.horizontal.3")
         }
@@ -102,7 +108,7 @@ struct MusicPlayerView: View {
     var body: some View {
         GeometryReader { geo in
             let isLandscape = geo.size.width > geo.size.height
-            let isWideLandscape = isLandscape && geo.size.width >= 680
+            let isWideLandscape = isLandscape && MusicCoverLayout.usesWideGallery(geo.size)
             let isCompactLandscape = isLandscape && !isWideLandscape
             let isPadPortrait = !isLandscape && geo.size.width >= 600
 
@@ -160,8 +166,8 @@ struct MusicPlayerView: View {
                     .allowsHitTesting(false)
                 }
             }
-            .animation(.easeInOut(duration: 0.28), value: isFullScreenDynamicMode)
-            .animation(.easeInOut(duration: 0.20), value: coordinator.statusBanner)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: isFullScreenDynamicMode)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: coordinator.statusBanner)
             .onAppear {
                 typography.ensureSystemCJKFontsAvailable()
                 syncCachedAmbientWash()
@@ -336,6 +342,7 @@ struct MusicPlayerView: View {
             VinylAlbumCarousel(
                 prevTrack: coordinator.previousPreviewTrack,
                 currentTrack: coordinator.currentTrack,
+                currentArtwork: coordinator.currentArtworkImage,
                 nextTrack: coordinator.nextPreviewTrack,
                 sleeveSide: sleeveSide,
                 containerWidth: size.width,
@@ -399,7 +406,7 @@ struct MusicPlayerView: View {
                 .padding(.horizontal, horizontalPad)
                 .padding(.top, 12)
 
-                VernierProgressBarView(
+                MusicSeekBar(
                     clock: coordinator.clock,
                     palette: palette,
                     waveformSeed: coordinator.currentTrack?.id ?? "",
@@ -447,6 +454,7 @@ struct MusicPlayerView: View {
             VinylAlbumCarousel(
                 prevTrack: coordinator.previousPreviewTrack,
                 currentTrack: coordinator.currentTrack,
+                currentArtwork: coordinator.currentArtworkImage,
                 nextTrack: coordinator.nextPreviewTrack,
                 sleeveSide: sleeveSide,
                 containerWidth: size.width,
@@ -509,7 +517,7 @@ struct MusicPlayerView: View {
                 }
                 .padding(.top, 14)
 
-                VernierProgressBarView(
+                MusicSeekBar(
                     clock: coordinator.clock,
                     palette: palette,
                     waveformSeed: coordinator.currentTrack?.id ?? "",
@@ -559,6 +567,7 @@ struct MusicPlayerView: View {
                 VinylAlbumCarousel(
                     prevTrack: coordinator.previousPreviewTrack,
                     currentTrack: coordinator.currentTrack,
+                    currentArtwork: coordinator.currentArtworkImage,
                     nextTrack: coordinator.nextPreviewTrack,
                     sleeveSide: sleeveSide,
                     containerWidth: leftWidth,
@@ -632,7 +641,7 @@ struct MusicPlayerView: View {
                     }
                     .padding(.top, 16)
 
-                    VernierProgressBarView(
+                    MusicSeekBar(
                         clock: coordinator.clock,
                         palette: palette,
                         waveformSeed: coordinator.currentTrack?.id ?? "",
@@ -679,6 +688,7 @@ struct MusicPlayerView: View {
             VinylAlbumCarousel(
                 prevTrack: coordinator.previousPreviewTrack,
                 currentTrack: coordinator.currentTrack,
+                currentArtwork: coordinator.currentArtworkImage,
                 nextTrack: coordinator.nextPreviewTrack,
                 sleeveSide: sleeveSide,
                 containerWidth: leftWidth,
@@ -740,7 +750,7 @@ struct MusicPlayerView: View {
                 }
                 .padding(.top, 8)
 
-                VernierProgressBarView(
+                MusicSeekBar(
                     clock: coordinator.clock,
                     palette: palette,
                     waveformSeed: coordinator.currentTrack?.id ?? "",
@@ -884,6 +894,7 @@ struct MusicPlayerView: View {
         .accessibilityAction(named: "上一首") { coordinator.previousTrack() }
         .accessibilityAction(named: "下一首") { coordinator.nextTrack(userInitiated: true) }
         .accessibilityAction(named: "播放队列") { onOpenPlaylist() }
+        .accessibilityAction(named: "搜索音乐") { onOpenDiscover() }
 
         let consoleBlock = VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
@@ -929,8 +940,9 @@ struct MusicPlayerView: View {
             }
             .padding(.top, spacious ? 26 : gap)
 
-            LuminousVibrancyProgressBar(
+            MusicSeekBar(
                 clock: coordinator.clock,
+                palette: luminousPalette,
                 onSeek: { coordinator.seek(to: $0) }
             )
             .padding(.top, gap)
@@ -1301,6 +1313,8 @@ struct FloatingLyricWhisperView: View {
 
 private struct GalleryAlbumCoverCard: View {
     let artworkURL: String?
+    var currentArtwork: UIImage? = nil
+    var trackID: String? = nil
     let side: CGFloat
     let isFocused: Bool
     let palette: MusicCanvasPalette
@@ -1310,7 +1324,9 @@ private struct GalleryAlbumCoverCard: View {
     @State private var meshColors: FluidMeshColorQuad = .obsidianCinemaFallback
 
     private var normalizedArtworkURL: String {
-        MusicArtworkURLNormalizer.upgradeToHD(artworkURL) ?? ""
+        if let url = MusicArtworkURLNormalizer.upgradeToHD(artworkURL), !url.isEmpty { return url }
+        if currentArtwork != nil, let trackID { return "embedded:" + trackID }
+        return ""
     }
 
     var body: some View {
@@ -1341,7 +1357,8 @@ private struct GalleryAlbumCoverCard: View {
             MusicArtworkImage(
                 urlString: artworkURL,
                 maxPixelSize: isHeroScale ? 960 : 480,
-                isDarkCanvas: palette.isDark
+                isDarkCanvas: palette.isDark,
+                residentImage: currentArtwork
             )
             .frame(width: side, height: side)
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
@@ -1404,7 +1421,12 @@ private struct GalleryAlbumCoverCard: View {
             }
             #if canImport(UIKit)
             let pixelSize = isHeroScale ? 960 : 480
-            let image = await MusicArtworkImageLoader.load(for: key, rawURL: artworkURL, maxPixelSize: pixelSize)
+            let image: UIImage?
+            if key.hasPrefix("embedded:") {
+                image = currentArtwork
+            } else {
+                image = await MusicArtworkImageLoader.load(for: key, rawURL: artworkURL, maxPixelSize: pixelSize)
+            }
             guard !Task.isCancelled else { return }
             if let image {
                 let extracted = await MusicVinylTintExtractor.shared.extractPalette(for: key, image: image)
@@ -1433,6 +1455,7 @@ private struct VinylAlbumCarousel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let prevTrack: MusicTrack?
     let currentTrack: MusicTrack?
+    let currentArtwork: UIImage?
     let nextTrack: MusicTrack?
     let sleeveSide: CGFloat
     let containerWidth: CGFloat
@@ -1532,6 +1555,8 @@ private struct VinylAlbumCarousel: View {
 
             GalleryAlbumCoverCard(
                 artworkURL: currentTrack?.artworkURL,
+                currentArtwork: currentArtwork,
+                trackID: currentTrack?.id,
                 side: sleeveSide,
                 isFocused: true,
                 palette: palette,
@@ -1750,7 +1775,8 @@ struct MusicLyricView: View {
                     MusicArtworkImage(
                         urlString: coordinator.currentTrack?.artworkURL,
                         maxPixelSize: 160,
-                        isDarkCanvas: palette.isDark
+                        isDarkCanvas: palette.isDark,
+                        residentImage: coordinator.currentArtworkImage
                     )
                     .frame(width: 36, height: 36)
                     .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
@@ -1838,6 +1864,8 @@ struct MusicLyricView: View {
 
                     GalleryAlbumCoverCard(
                         artworkURL: coordinator.currentTrack?.artworkURL,
+                        currentArtwork: coordinator.currentArtworkImage,
+                        trackID: coordinator.currentTrack?.id,
                         side: sleeveSide,
                         isFocused: true,
                         palette: palette
@@ -1847,7 +1875,7 @@ struct MusicLyricView: View {
                         onDismiss()
                     }
 
-                    VernierProgressBarView(
+                    MusicSeekBar(
                         clock: clock,
                         palette: palette,
                         waveformSeed: coordinator.currentTrack?.id ?? "",
