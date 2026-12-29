@@ -191,7 +191,7 @@ struct MusicPlayerView: View {
                 let activePalette = isFullScreenDynamicMode ? MusicCanvasPalette(isDark: true) : palette
                 MusicLyricView(
                     coordinator: coordinator,
-                    clock: coordinator.clock,
+                    cursor: coordinator.clock.lyricCursor,
                     palette: activePalette,
                     ambientColor: ambientWashColor,
                     onDismiss: { showingLyrics = false }
@@ -385,8 +385,7 @@ struct MusicPlayerView: View {
 
                 FloatingLyricWhisperView(
                     lyrics: coordinator.lyrics,
-                    lyricOffset: coordinator.lyricTimeOffset,
-                    clock: coordinator.clock,
+                    cursor: coordinator.clock.lyricCursor,
                     palette: palette,
                     alignment: .leading,
                     maxLinesCount: 3,
@@ -497,8 +496,7 @@ struct MusicPlayerView: View {
 
                 FloatingLyricWhisperView(
                     lyrics: coordinator.lyrics,
-                    lyricOffset: coordinator.lyricTimeOffset,
-                    clock: coordinator.clock,
+                    cursor: coordinator.clock.lyricCursor,
                     palette: palette,
                     alignment: .leading,
                     maxLinesCount: 4,
@@ -621,8 +619,7 @@ struct MusicPlayerView: View {
 
                     FloatingLyricWhisperView(
                         lyrics: coordinator.lyrics,
-                        lyricOffset: coordinator.lyricTimeOffset,
-                        clock: coordinator.clock,
+                        cursor: coordinator.clock.lyricCursor,
                         palette: palette,
                         alignment: .leading,
                         maxLinesCount: 5,
@@ -730,8 +727,7 @@ struct MusicPlayerView: View {
 
                 FloatingLyricWhisperView(
                     lyrics: coordinator.lyrics,
-                    lyricOffset: coordinator.lyricTimeOffset,
-                    clock: coordinator.clock,
+                    cursor: coordinator.clock.lyricCursor,
                     palette: palette,
                     alignment: .leading,
                     maxLinesCount: 2,
@@ -920,8 +916,7 @@ struct MusicPlayerView: View {
 
             FloatingLyricWhisperView(
                 lyrics: coordinator.lyrics,
-                lyricOffset: coordinator.lyricTimeOffset,
-                clock: coordinator.clock,
+                cursor: coordinator.clock.lyricCursor,
                 palette: luminousPalette,
                 alignment: .leading,
                 maxLinesCount: lyricLines,
@@ -1180,8 +1175,7 @@ private struct MusicSignalChainSheet: View {
 struct FloatingLyricWhisperView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let lyrics: MusicLyricDocument
-    let lyricOffset: TimeInterval
-    @ObservedObject var clock: MusicPlaybackClock
+    @ObservedObject var cursor: MusicLyricCursor
     @ObservedObject private var typography = MusicTypographyRegistry.shared
     let palette: MusicCanvasPalette
     var alignment: HorizontalAlignment = .leading
@@ -1192,8 +1186,8 @@ struct FloatingLyricWhisperView: View {
     let onTap: () -> Void
 
     private var activeIndex: Int? {
-        let effectiveTime = max(0, clock.effectiveTime + lyricOffset)
-        return lyrics.activeLineIndex(at: effectiveTime)
+        guard let index = cursor.index, lyrics.lines.indices.contains(index) else { return nil }
+        return index
     }
 
     private var visibleIndices: [Int] {
@@ -1679,7 +1673,8 @@ private struct VinylAlbumCarousel: View {
 
 struct MusicLyricView: View {
     @ObservedObject var coordinator: MusicPlayerCoordinator
-    @ObservedObject var clock: MusicPlaybackClock
+    @ObservedObject var cursor: MusicLyricCursor
+    private var clock: MusicPlaybackClock { coordinator.clock }
     @ObservedObject private var typography = MusicTypographyRegistry.shared
     let palette: MusicCanvasPalette
     var ambientColor: Color? = nil
@@ -1702,7 +1697,7 @@ struct MusicLyricView: View {
     }
 
     var body: some View {
-        let activeIdx = coordinator.lyrics.activeLineIndex(at: effectiveTime)
+        let activeIdx = cursor.index
 
         GeometryReader { geo in
             let isTwoColumnSpread = geo.size.width >= 880 || (geo.size.width >= 740 && geo.size.width > geo.size.height)
@@ -2026,7 +2021,7 @@ struct MusicLyricView: View {
                         }
                     }
                 }
-                .onChange(of: clock.seekRevision) { _ in
+                .onChange(of: cursor.seekRevision) { _ in
                     guard !isUserScrolling else { return }
                     resumeAutoScrollTask?.cancel()
                     let targetIdx = coordinator.lyrics.activeLineIndex(at: effectiveTime)
@@ -2130,20 +2125,11 @@ struct MusicLyricView: View {
     ) -> some View {
         let size = isActive ? fontSizeActive : fontSizeInactive
         let role: MusicTypographyRole = isActive ? .lyricActive : .lyricSecondary
-        let lineIsMixed = MusicTypographyRegistry.containsCJK(line.text) && MusicTypographyRegistry.containsLatin(line.text)
-
         if isActive && !line.words.isEmpty {
-            // Word-by-word ink fill: unsung 40% opacity -> sung 100% solid warm black
-            MusicTypographyRegistry.formattedMixedLyricWords(
-                words: line.words,
-                effectiveTime: effectiveTime,
-                role: role,
-                size: fontSizeActive,
-                sungColor: palette.lyricFocusInk,
-                unsungColor: palette.lyricFocusInk.opacity(0.76),
-                lineIsMixed: lineIsMixed
-            )
-            .lineSpacing(fontSizeActive * 0.42)
+            TimedLyricWords(clock: clock, words: line.words, offset: coordinator.lyricTimeOffset,
+                            size: fontSizeActive, color: palette.lyricFocusInk,
+                            mixed: MusicTypographyRegistry.containsCJK(line.text) && MusicTypographyRegistry.containsLatin(line.text))
+                .lineSpacing(fontSizeActive * 0.42)
         } else {
             MusicTypographyRegistry.formattedMixedLyric(
                 line.text,
@@ -2161,6 +2147,23 @@ struct MusicLyricView: View {
             return "\(track.artistDisplay) · \(track.album)"
         }
         return track.artistDisplay
+    }
+}
+
+private struct TimedLyricWords: View {
+    @ObservedObject var clock: MusicPlaybackClock
+    let words: [MusicLyricWord]
+    let offset: TimeInterval
+    let size: CGFloat
+    let color: Color
+    let mixed: Bool
+
+    var body: some View {
+        MusicTypographyRegistry.formattedMixedLyricWords(
+            words: words, effectiveTime: max(0, clock.effectiveTime + offset),
+            role: .lyricActive, size: size, sungColor: color,
+            unsungColor: color.opacity(0.76), lineIsMixed: mixed
+        )
     }
 }
 

@@ -311,8 +311,8 @@ final class MusicTypographyRegistry: ObservableObject {
             if prog >= 0.99 {
                 wordColor = sungColor
             } else if prog > 0.02 {
-                // Smooth ink fill interpolation from 40% unsung to 100% solid
-                wordColor = sungColor.opacity(0.40 + prog * 0.60)
+                // Start at the same opacity as waiting words to avoid a dark flash.
+                wordColor = sungColor.opacity(0.76 + prog * 0.24)
             } else {
                 wordColor = unsungColor
             }

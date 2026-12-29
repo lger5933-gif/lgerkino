@@ -42,8 +42,9 @@ final class ArtworkLayoutTests: XCTestCase {
         ], hasWordTiming: false, hasTranslation: true)
         for height: CGFloat in [56, 80, 140] {
             for doc in [MusicLyricDocument.empty, lyrics, .empty] {
+                clock.lyricCursor.configure(doc, offset: 0, time: clock.effectiveTime)
                 let slot = FloatingLyricWhisperView(
-                    lyrics: doc, lyricOffset: 0, clock: clock,
+                    lyrics: doc, cursor: clock.lyricCursor,
                     palette: MusicCanvasPalette(isDark: true), stageHeight: height, onTap: {}
                 )
                 let host = UIHostingController(rootView: slot)

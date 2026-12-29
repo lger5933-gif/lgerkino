@@ -23,7 +23,7 @@ final class ResponsivenessTests: XCTestCase {
         var snapshots = [MusicSearchStream.Snapshot]()
         await stream.run { page in
             snapshots.append(page)
-            if page.remaining == 1 { signal.yield(()) }
+            if page.remaining == 1 { signal.finish() }
         }
         XCTAssertEqual(snapshots.count, 2)
         XCTAssertEqual(snapshots.first?.merged.top, other)
@@ -63,6 +63,32 @@ final class ResponsivenessTests: XCTestCase {
         } catch is SearchTimeoutError {
             XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 1)
         } catch { XCTFail("Unexpected error: \(error)") }
+    }
+
+    @MainActor
+    func testLyricPagePublishesOnlyAtLineBoundariesAndScrubChanges() {
+        let clock = MusicPlaybackClock()
+        let doc = MusicLyricDocument(lines: [
+            MusicLyricLine(startTime: 0, text: "A"),
+            MusicLyricLine(startTime: 3, text: "B"),
+            MusicLyricLine(startTime: 6, text: "C")
+        ], hasWordTiming: false, hasTranslation: false)
+        clock.lyricCursor.configure(doc, offset: 0, time: 0)
+        var changes = [Int?]()
+        let token = clock.lyricCursor.$index.dropFirst().sink { changes.append($0) }
+        withExtendedLifetime(token) {
+            for tick in 1...96 { clock.currentTime = Double(tick) * 0.06 }
+            XCTAssertEqual(changes, [1])
+            clock.scrubbingTime = 0
+            clock.currentTime = 7
+            XCTAssertEqual(changes, [1, 0])
+            clock.scrubbingTime = nil
+            XCTAssertEqual(changes, [1, 0, 2])
+            clock.lyricCursor.configure(doc, offset: -2, time: 7)
+            XCTAssertEqual(clock.lyricCursor.index, 1)
+            clock.lyricCursor.configure(.empty, offset: 0, time: 7)
+            XCTAssertNil(clock.lyricCursor.index)
+        }
     }
 
     func testMusicQueryIsOneLiteralParameter() throws {

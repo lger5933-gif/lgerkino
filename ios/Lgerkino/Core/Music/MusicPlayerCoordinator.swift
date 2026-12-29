@@ -8,19 +8,46 @@ import UIKit
 
 // MARK: - High-Frequency Playback Clock (Isolated from Main Player View Tree for Locked 120Hz UI)
 
+/// Only the progress bar and the active timed words need the raw clock.
+@MainActor
+final class MusicLyricCursor: ObservableObject {
+    @Published private(set) var index: Int?
+    @Published fileprivate(set) var seekRevision: UInt64 = 0
+    private var lyrics = MusicLyricDocument.empty
+    private var offset: TimeInterval = 0
+
+    func configure(_ document: MusicLyricDocument, offset: TimeInterval, time: TimeInterval) {
+        lyrics = document
+        self.offset = offset
+        advance(to: time)
+    }
+
+    fileprivate func advance(to time: TimeInterval) {
+        let next = lyrics.activeLineIndex(at: max(0, time + offset))
+        if index != next { index = next }
+    }
+}
+
 @MainActor
 public final class MusicPlaybackClock: ObservableObject {
+    let lyricCursor = MusicLyricCursor()
     @Published fileprivate(set) var playbackGeneration: UInt64 = 0
 
     nonisolated static func acceptsPreview(_ captured: UInt64?, current: UInt64) -> Bool {
         captured == current
     }
-    @Published public var currentTime: TimeInterval = 0
+    @Published public var currentTime: TimeInterval = 0 {
+        didSet { if scrubbingTime == nil { lyricCursor.advance(to: currentTime) } }
+    }
     @Published public var duration: TimeInterval = 0
     /// Non-nil while the user is actively dragging the progress scrubber so lyrics preview in real time.
-    @Published public var scrubbingTime: TimeInterval? = nil
+    @Published public var scrubbingTime: TimeInterval? = nil {
+        didSet { lyricCursor.advance(to: effectiveTime) }
+    }
     /// Incremented whenever a seek starts or settles on AVPlayer so lyric views immediately recenter.
-    @Published public var seekRevision: UInt64 = 0
+    @Published public var seekRevision: UInt64 = 0 {
+        didSet { lyricCursor.seekRevision = seekRevision }
+    }
 
     public var effectiveTime: TimeInterval {
         scrubbingTime ?? currentTime
@@ -46,8 +73,17 @@ public final class MusicPlayerCoordinator: ObservableObject {
     @Published public private(set) var activeQualityLabel: String = ""
     @Published public private(set) var activeSourceLabel: String = ""
     @Published public private(set) var statusBanner: String?
-    @Published public private(set) var lyrics: MusicLyricDocument = .empty
-    @Published public private(set) var lyricTimeOffset: TimeInterval = 0
+    @Published public private(set) var lyrics: MusicLyricDocument = .empty {
+        didSet { refreshLyricCursor() }
+    }
+    @Published public private(set) var lyricTimeOffset: TimeInterval = 0 {
+        didSet { refreshLyricCursor() }
+    }
+
+    private func refreshLyricCursor() {
+        clock.lyricCursor.configure(lyrics, offset: lyricTimeOffset, time: clock.effectiveTime)
+    }
+
     @Published public private(set) var sleepTimerRemainingMinutes: Int?
     @Published public private(set) var isDownloadingCurrent: Bool = false
     @Published public private(set) var isNextTrackPreloaded: Bool = false
