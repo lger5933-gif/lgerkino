@@ -825,15 +825,18 @@ struct MusicPlayerView: View {
         let key = normalizedCurrentArtworkURL
         // Keep the displayed image, its aspect ratio and its blur cache key together.
         // A new request alone must never recreate the visible cover.
-        let image = dynamicArtworkImage
+        // A cold presentation can draw before SwiftUI starts the artwork task.
+        // Use the resident cover on that first frame without hitting disk or the network.
+        let image = dynamicArtworkImage ?? residentArtwork(key)
+        let displayKey = dynamicArtworkImage == nil ? key : dynamicArtworkURL
         let fullBleed = layout.fullBleed(for: image?.size)
         let cover = ZStack {
             FluidCinemaCoverStageView(
-                artworkImage: image, artworkURL: dynamicArtworkURL, fluidColors: fluidMeshColors,
+                artworkImage: image, artworkURL: displayKey, fluidColors: fluidMeshColors,
                 isPlaying: motionActive, gyro: gyroObserver, fullBleed: fullBleed,
                 dragOffsetX: dynamicSwipeOffset, motionIntensity: dynamicMotionIntensity
             )
-            .id(dynamicArtworkURL)
+            .id(displayKey)
             .transition(.opacity)
         }
         .accessibilityHidden(true)
@@ -1046,16 +1049,20 @@ struct MusicPlayerView: View {
         }
     }
 
+    private func residentArtwork(_ key: String) -> UIImage? {
+        if let current = coordinator.currentArtworkImage { return current }
+        guard !key.isEmpty, !key.hasPrefix("embedded:") else { return nil }
+        return MusicArtworkImageLoader.memoryCached(
+            for: key, rawURL: coordinator.currentTrack?.artworkURL, maxPixelSize: 1024
+        )
+    }
+
     @MainActor
     private func resolveArtwork(_ key: String) async {
-        guard !Task.isCancelled, normalizedCurrentArtworkURL == key else { return }
-        let raw = coordinator.currentTrack?.artworkURL
-        guard !key.isEmpty else { return }
+        guard !key.isEmpty, !Task.isCancelled, normalizedCurrentArtworkURL == key else { return }
         // Embedded ID3 covers have no network URL. The coordinator publishes their revision
         // when the local metadata arrives. Network images share its in-flight cache request.
-        var image = coordinator.currentArtworkImage ?? MusicArtworkImageLoader.memoryCached(
-            for: key, rawURL: raw, maxPixelSize: 1024
-        )
+        var image = residentArtwork(key)
         if image == nil && !key.hasPrefix("embedded:") {
             image = await KinoImageCache.shared.loadImage(from: key, maxPixelSize: 1024)
         }

@@ -330,6 +330,21 @@ final class ArtworkLayoutTests: XCTestCase {
             ctx.cgContext.translateBy(x: -rect.minX, y: -rect.minY)
             view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
         }
+        if name == "compact" {
+            // The cached cover has an orange sun here. Both the placeholder and
+            // the dark canvas are neutral, even when the music glyph is visible.
+            let source = try XCTUnwrap(result.cgImage)
+            let patch = try XCTUnwrap(source.cropping(to: CGRect(
+                x: CGFloat(source.width) * 0.46, y: CGFloat(source.height) * 0.17,
+                width: CGFloat(source.width) * 0.08, height: CGFloat(source.height) * 0.04
+            )))
+            let sample = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+            sample.draw(patch, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            let pixel = try XCTUnwrap(sample.data).assumingMemoryBound(to: UInt8.self)
+            XCTAssertGreaterThan(Int(pixel[0]) - Int(pixel[2]), 40, "Cached artwork must replace the placeholder")
+        }
         let attachment = XCTAttachment(image: result, quality: .original)
         attachment.name = "artwork-\(name)"
         attachment.lifetime = .keepAlways
