@@ -8,13 +8,16 @@ struct MusicDiscoverView: View {
     let onDismissToPlayer: () -> Void
 
     @State private var searchText: String = ""
-    @State private var isSearching: Bool = false
-    @State private var searchResults: [MusicTrack] = []
-    @State private var mergedResults = MusicResults()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var searchFocused: Bool
+    @State private var snapshot: MusicSearchStream.Snapshot?
+    @State private var runningQuery: String?
+    private var isSearching: Bool { searchTask != nil }
+    private var searchResults: [MusicTrack] { snapshot?.tracks ?? [] }
+    private var mergedResults: MusicResults { snapshot?.merged ?? MusicResults() }
     @State private var showRelated = false
     @State private var searchTask: Task<Void, Never>?
-    @State private var nextOffset: Int?
-    @State private var searchFailed = false
+    private var searchFailed: Bool { snapshot?.neteaseFailed == true }
     @State private var albumTask: Task<Void, Never>?
     @State private var openingAlbum: String?
     @State private var failedAlbum: AppleMusicAlbumCard?
@@ -73,21 +76,27 @@ struct MusicDiscoverView: View {
                             .font(.system(size: 14))
                             .foregroundStyle(palette.textPrimary)
                             .submitLabel(.search)
-                            .onSubmit { performSearch() }
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .focused($searchFocused)
+                            .onSubmit { searchFocused = false; performSearch() }
                         if !searchText.isEmpty {
                             Button {
                                 searchText = ""
-                                searchResults = []
+                                searchFocused = true
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(palette.textTertiary)
+                                    .font(.system(size: 16))
+                                    .foregroundStyle(palette.textSecondary)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
                             }
+                            .accessibilityLabel("清空搜索")
                             .buttonStyle(.plain)
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
+                    .padding(.leading, 14)
+                    .padding(.trailing, searchText.isEmpty ? 14 : 0)
                     .frame(minHeight: 44)
                     .kinoLiquidGlass(in: Capsule())
 
@@ -118,23 +127,23 @@ struct MusicDiscoverView: View {
         .task {
             await coordinator.loadDiscoverFeedIfNeeded(force: false)
         }
-        .onChange(of: searchText) { _ in
+        .onChange(of: searchText.trimmingCharacters(in: .whitespacesAndNewlines)) { query in
             albumTask?.cancel()
             openingAlbum = nil
+            guard runningQuery != query else { return }
             searchTask?.cancel()
-            searchResults = []
-            mergedResults = MusicResults()
+            searchTask = nil
+            runningQuery = nil
+            snapshot = nil
             showRelated = false
-            nextOffset = nil
-            searchFailed = false
-            isSearching = false
             performSearch(debounce: true)
         }
         .onDisappear {
             searchTask?.cancel()
+            searchTask = nil
+            runningQuery = nil
             albumTask?.cancel()
             openingAlbum = nil
-            isSearching = false
         }
         .alert("专辑加载失败", isPresented: Binding(get: { failedAlbum != nil }, set: { if !$0 { failedAlbum = nil } }),
                presenting: failedAlbum) { album in
@@ -154,35 +163,50 @@ struct MusicDiscoverView: View {
 
     // MARK: - Cross-Source Search Results
 
-    private var searchResultsView: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 16) {
-                ForEach(SearchScope.allCases) { sc in
-                    let active = searchScope == sc
-                    Button {
-                        searchScope = sc
-                    } label: {
-                        Text(sc.rawValue)
-                            .font(.system(size: 13, weight: active ? .semibold : .regular))
-                            .foregroundStyle(active ? palette.textPrimary : palette.textSecondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-                Spacer()
-                Button("搜索") { performSearch() }
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(palette.inkStroke)
+    private var scopePicker: some View {
+        HStack(spacing: 8) {
+            KinoGlassSegments(items: SearchScope.allCases, selected: searchScope, tint: palette.inkStroke, select: { scope in
+                searchFocused = false
+                searchScope = scope
+            }) { scope, active in
+                Text(scope.rawValue)
+                    .font(.subheadline.weight(active ? .semibold : .regular))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
+                    .foregroundStyle(active ? palette.textPrimary : palette.textSecondary)
             }
-            .padding(.horizontal, 24)
-            .padding(.bottom, 10)
 
-            HandDrawnInkDivider(palette: palette).padding(.horizontal, 24)
+            Button {
+                searchFocused = false
+                performSearch()
+            } label: {
+                ZStack {
+                    if runningQuery != nil {
+                        ProgressView().tint(palette.textSecondary)
+                    } else {
+                        Image(systemName: "arrow.clockwise").font(.body.weight(.medium))
+                    }
+                }
+                .foregroundStyle(palette.inkStroke)
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+            }
+            .disabled(runningQuery != nil)
+            .accessibilityLabel(runningQuery == nil ? "立即搜索" : "正在搜索")
+        }
+        .padding(.horizontal, 18)
+        .padding(.bottom, 8)
+    }
 
-            if isSearching && filteredSearchResults.isEmpty {
+    private var searchResultsView: some View {
+        let visible = filteredSearchResults
+        return VStack(spacing: 0) {
+            scopePicker
+            if isSearching && visible.isEmpty {
                 Spacer()
-                ProgressView().tint(palette.textSecondary)
+                Text("正在查找歌曲…").font(.subheadline).foregroundStyle(palette.textSecondary)
                 Spacer()
-            } else if filteredSearchResults.isEmpty {
+            } else if visible.isEmpty {
                 Spacer()
                 VStack(spacing: 14) {
                     Image(systemName: "music.note.list").font(.title)
@@ -190,47 +214,35 @@ struct MusicDiscoverView: View {
                          ? "网易云暂时不可用" : "没有匹配的歌曲，试试其他关键词或音源")
                     Button("重新搜索") { performSearch() }.buttonStyle(.bordered)
                 }
-                .font(.system(size: 14))
+                .font(.subheadline)
                 .foregroundStyle(palette.textSecondary)
                 Spacer()
             } else {
                 ScrollView(showsIndicators: false) {
                     LazyVStack(spacing: 0) {
-                        ForEach(Array(filteredSearchResults.enumerated()), id: \.element.id) { idx, track in
+                        ForEach(Array(visible.enumerated()), id: \.element.id) { idx, track in
                             Button {
-                                coordinator.play(tracks: filteredSearchResults, startingAt: idx)
+                                // Play the row's own snapshot even if a faster provider inserts above it.
+                                coordinator.play(tracks: visible, startingAt: idx)
                                 onDismissToPlayer()
                             } label: {
-                                HStack(spacing: 12) {
-                                    MusicArtworkImage(urlString: MusicArtworkURLNormalizer.upgradeToHD(track.artworkURL), maxPixelSize: 240, isDarkCanvas: palette.isDark)
-                                        .frame(width: 44, height: 44)
-                                        .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(track.title)
-                                            .font(.system(size: 15, weight: .medium))
-                                            .foregroundStyle(palette.textPrimary)
-                                            .lineLimit(1)
-                                        Text("\(track.artistDisplay) · \(track.sourceLabel)")
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(palette.textSecondary)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 24)
-                                .padding(.vertical, 10)
-                                .contentShape(Rectangle())
+                                resultRow(track, featured: searchScope == .all && mergedResults.top?.id == track.id)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(KinoPressButtonStyle(scale: 0.98, triggerHaptic: false))
                         }
                         if searchScope == .all && mergedResults.top != nil && mergedResults.tracks.count > 1 {
-                            Button(showRelated ? "收起相关歌曲" : "查看其他相关歌曲") {
-                                showRelated.toggle()
-                            }.padding()
+                            Button {
+                                withAnimation(reduceMotion ? nil : KinoTheme.Motion.control) { showRelated.toggle() }
+                            } label: {
+                                Label(showRelated ? "收起相关歌曲" : "查看其他 \(mergedResults.tracks.count - 1) 首相关歌曲",
+                                      systemImage: showRelated ? "chevron.up" : "chevron.down")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(palette.textPrimary)
+                                    .frame(minHeight: 44)
+                            }
                         }
-                        if isSearching {
-                            ProgressView().padding()
-                        } else if let offset = nextOffset, searchScope == .netease || (searchScope == .all && (showRelated || mergedResults.tracks.count <= 1)) {
+                        if !isSearching, let offset = snapshot?.nextOffset,
+                           searchScope == .netease || (searchScope == .all && (showRelated || mergedResults.tracks.count <= 1)) {
                             Button(searchFailed ? "重新加载网易云" : "加载更多网易云歌曲") {
                                 performSearch(offset: offset)
                             }.padding()
@@ -238,8 +250,47 @@ struct MusicDiscoverView: View {
                     }
                     .padding(.bottom, 40)
                 }
+                .scrollDismissesKeyboard(.interactively)
+                .id(searchScope)
             }
         }
+    }
+
+    private func resultRow(_ track: MusicTrack, featured: Bool) -> some View {
+        let playing = coordinator.currentTrack?.id == track.id && coordinator.isPlaying
+        let side: CGFloat = featured ? 68 : 48
+        return HStack(spacing: 13) {
+            MusicArtworkImage(urlString: track.artworkURL, maxPixelSize: 240, isDarkCanvas: palette.isDark)
+                .frame(width: side, height: side)
+                .clipShape(RoundedRectangle(cornerRadius: featured ? 11 : 7, style: .continuous))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(track.title)
+                    .font(featured ? .headline : .body.weight(.medium))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                Text("\(track.artistDisplay) · \(track.sourceLabel)")
+                    .font(.footnote)
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            if playing || featured {
+                Image(systemName: playing ? "waveform" : "play.fill")
+                    .foregroundStyle(palette.inkStroke)
+                    .accessibilityLabel(playing ? "正在播放" : "播放")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, featured ? 13 : 9)
+        .background {
+            if featured {
+                RoundedRectangle(cornerRadius: 19, style: .continuous)
+                    .fill(palette.inkStroke.opacity(palette.isDark ? 0.10 : 0.055))
+            }
+        }
+        .contentShape(Rectangle())
+        .padding(.horizontal, 16)
+        .padding(.vertical, featured ? 6 : 0)
     }
 
     // MARK: - Customizable Modular Editorial Feed
@@ -531,58 +582,40 @@ struct MusicDiscoverView: View {
 
     private func performSearch(offset: Int = 0, debounce: Bool = false) {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if offset == 0 { showRelated = false }
-        guard !query.isEmpty else { return }
+        guard !query.isEmpty, query != runningQuery else { return }
         searchTask?.cancel()
-        isSearching = true
-        searchFailed = false
-        let pageSize = 30
-        let plugins = MusicSourceFilter.selectRoutingPlan(from: coordinator.store.plugins).allActiveSearchPlugins
-        let storefront = coordinator.store.config.appleStorefront
+        if offset == 0 { showRelated = false }
         searchTask = Task { @MainActor in
-            if debounce { try? await Task.sleep(nanoseconds: 360_000_000) }
+            if debounce {
+                do { try await Task.sleep(nanoseconds: 220_000_000) } catch { return }
+            }
             guard !Task.isCancelled else { return }
-            async let extras: [MusicTrack] = offset == 0 ? supplementalTracks(query, storefront, plugins) : []
-            let page = try? await coordinator.netease.searchTracks(keyword: query, limit: pageSize, offset: offset)
-            guard !Task.isCancelled else { return }
-            searchFailed = page == nil
-            let existing = offset == 0 ? [] : searchResults.filter { $0.sourceKind == .netease }
-            var ids = Set(existing.map(\.id))
-            let added = (page ?? []).filter { ids.insert($0.id).inserted }
-            nextOffset = page == nil ? offset : ((page?.count == pageSize && !added.isEmpty) ? offset + pageSize : nil)
-            let primary = existing + added
+            runningQuery = query
+            let pageSize = 30
+            let netease = coordinator.netease
+            var providers: [MusicSearchStream.Provider] = [{
+                try await netease.searchTracks(keyword: query, limit: pageSize, offset: offset)
+            }]
             if offset == 0 {
-                searchResults = primary
-                mergedResults = MusicResults(primary, query: query)
-            }
-            let supplement = await extras
-            guard !Task.isCancelled else { return }
-            var allIDs = Set(primary.map(\.id))
-            let secondary = offset == 0 ? supplement : searchResults.filter { $0.sourceKind != .netease }
-            searchResults = primary + secondary.filter { allIDs.insert($0.id).inserted }
-            let snapshot = searchResults
-            let results = await Task.detached(priority: .userInitiated) {
-                MusicResults(snapshot, query: query)
-            }.value
-            guard !Task.isCancelled else { return }
-            mergedResults = results
-            isSearching = false
-        }
-    }
-
-    private func supplementalTracks(_ query: String, _ storefront: String, _ plugins: [MusicPluginRecord]) async -> [MusicTrack] {
-        async let apple = try? coordinator.appleCatalog.searchTracks(keyword: query, country: storefront, limit: 50)
-        let tracks = await withTaskGroup(of: (Int, [MusicTrack]).self) { group in
-            for (index, plugin) in plugins.enumerated() {
-                group.addTask {
-                    (index, await coordinator.pluginRuntime.search(keyword: query, plugin: plugin))
+                let runtime = coordinator.pluginRuntime
+                let apple = coordinator.appleCatalog
+                let storefront = coordinator.store.config.appleStorefront
+                let plan = MusicSourceFilter.selectRoutingPlan(from: coordinator.store.plugins)
+                for plugin in plan.allActiveSearchPlugins {
+                    providers.append { await runtime.search(keyword: query, plugin: plugin) }
                 }
+                providers.append { try await apple.searchTracks(keyword: query, country: storefront, limit: 50) }
             }
-            var batches: [(Int, [MusicTrack])] = []
-            for await batch in group { batches.append(batch) }
-            return batches.sorted { $0.0 < $1.0 }.flatMap(\.1)
+            let stream = MusicSearchStream(query: query, offset: offset, pageSize: pageSize,
+                                           existing: offset == 0 ? [] : searchResults, providers: providers)
+            await stream.run { page in
+                guard !Task.isCancelled, query == runningQuery else { return }
+                if !page.tracks.isEmpty || page.remaining == 0 { snapshot = page }
+            }
+            guard !Task.isCancelled else { return }
+            runningQuery = nil
+            searchTask = nil
         }
-        return tracks + (await apple ?? [])
     }
 
     private func openAlbumAndPlay(_ album: AppleMusicAlbumCard) {

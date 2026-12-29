@@ -99,6 +99,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private var preloadedNextSlot: PreloadedNextSlot?
     private var preloadNextTask: Task<Void, Never>?
     private var preloadedForTrackID: String?
+    private var preloadRetryAfter = Date.distantPast
     private var crossfadeTask: Task<Void, Never>?
     private var isCrossfading: Bool = false
     private var failedStreamURLsForCurrentTrack: Set<String> = []
@@ -112,7 +113,11 @@ public final class MusicPlayerCoordinator: ObservableObject {
     internal private(set) var playGeneration: UInt64 = 0 {
         didSet { clock.playbackGeneration = playGeneration }
     }
-    internal var trackSwitchDebounceNanoseconds: UInt64 = 200_000_000
+    private var lastManualSwitch: TimeInterval?
+    static func switchDelay(sinceLast elapsed: TimeInterval?) -> UInt64 {
+        guard let elapsed, elapsed >= 0, elapsed < 0.32 else { return 0 }
+        return 90_000_000
+    }
     private var switchDebounceTask: Task<Void, Never>?
 
     private var timeObserverToken: Any?
@@ -902,7 +907,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         advanceToIndex(prevIdx, microCrossfade: true)
     }
 
-    /// Jumps to `targetIdx` with instant UI & NowPlaying reset; manual rapid skips debounce network resolution & AVPlayer mounting by 200ms.
+    /// Start single skips immediately. Coalesce resolution only during bursts.
     private func advanceToIndex(_ targetIdx: Int, microCrossfade: Bool) {
         scheduleTrackSwitch(to: targetIdx, debounced: microCrossfade)
     }
@@ -911,15 +916,16 @@ public final class MusicPlayerCoordinator: ObservableObject {
         guard queue.indices.contains(targetIdx) else { return }
         let targetTrack = queue[targetIdx]
 
-        let matchedSlot: PreloadedNextSlot?
-        if let slot = preloadedNextSlot, slot.track.id == targetTrack.id, slot.isFresh {
-            matchedSlot = slot
-            preloadedNextSlot = nil
-            preloadedForTrackID = nil
-            isNextTrackPreloaded = false
-        } else {
-            matchedSlot = nil
-            invalidatePreloadedNext()
+        let now = ProcessInfo.processInfo.systemUptime
+        let delayNs = debounced ? Self.switchDelay(sinceLast: lastManualSwitch.map { now - $0 }) : 0
+        lastManualSwitch = debounced ? now : nil
+        let slot = preloadedNextSlot
+        invalidatePreloadedNext()
+        if let slot, slot.track.id == targetTrack.id, slot.isFresh {
+            currentIndex = targetIdx
+            syncUpcomingIndices()
+            promotePreloadedSlot(slot, crossfadeDuration: 0)
+            return
         }
 
         // Instant UI update & generation bump before any async work or debounce timer.
@@ -953,16 +959,15 @@ public final class MusicPlayerCoordinator: ObservableObject {
         // Immediately clear stale Lock Screen / Dynamic Island artwork so fast switches never show the previous track's cover.
         clearNowPlayingForTrackSwitch(targetTrack)
 
-        if debounced && matchedSlot == nil && trackSwitchDebounceNanoseconds > 0 {
-            let delayNs = trackSwitchDebounceNanoseconds
+        if delayNs > 0 {
             switchDebounceTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: delayNs)
                 guard !Task.isCancelled, let self, self.playGeneration == gen else { return }
                 self.switchDebounceTask = nil
-                self.commitPreparedTrackSwitch(targetTrack, generation: gen, matchedSlot: matchedSlot, autoplay: true, resumeAt: 0)
+                self.beginTrackWork(targetTrack, autoplay: true, resumeAt: 0, generation: gen)
             }
         } else {
-            commitPreparedTrackSwitch(targetTrack, generation: gen, matchedSlot: matchedSlot, autoplay: true, resumeAt: 0)
+            beginTrackWork(targetTrack, autoplay: true, resumeAt: 0, generation: gen)
         }
     }
 
@@ -991,10 +996,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
         prewarmTask?.cancel()
         prewarmTask = nil
         store.cancelBackgroundAutoCache()
-        let runtimeRef = pluginRuntime
-        Task.detached(priority: .utility) {
-            await runtimeRef.cancelObsoleteTransfers()
-        }
+        // Each probe is cancelled by its owning task. A delayed session-wide
+        // cancellation here can kill the new song's already running requests.
 
         if stopPlayer {
             teardownObservers()
@@ -1026,23 +1029,6 @@ public final class MusicPlayerCoordinator: ObservableObject {
         artworkRevision &+= 1
         #endif
         updateNowPlayingInfo(skipArtwork: true)
-    }
-
-    private func commitPreparedTrackSwitch(
-        _ track: MusicTrack,
-        generation gen: UInt64,
-        matchedSlot: PreloadedNextSlot?,
-        autoplay: Bool,
-        resumeAt: TimeInterval
-    ) {
-        guard playGeneration == gen, currentTrack?.id == track.id else { return }
-
-        if let slot = matchedSlot {
-            promotePreloadedSlot(slot, crossfadeDuration: 0.0)
-            return
-        }
-
-        beginTrackWork(track, autoplay: autoplay, resumeAt: resumeAt, generation: gen)
     }
 
     private func beginTrackWork(_ track: MusicTrack, autoplay: Bool, resumeAt: TimeInterval, generation gen: UInt64) {
@@ -1554,18 +1540,23 @@ public final class MusicPlayerCoordinator: ObservableObject {
             let position = self.currentTime.isFinite ? self.currentTime : resumeAt
             self.mountAVPlayer(url: resolved.url, headers: resolved.headers, autoplay: autoplay, resumeAt: position)
 
-            // Defer background auto-cache + next-track metadata pre-resolution until playback settles,
-            // so rapid track skipping never piles up network requests or saturates bandwidth.
-            self.cacheTask?.cancel()
-            self.cacheTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: 6_500_000_000)
-                guard !Task.isCancelled, let self, self.playGeneration == gen else { return }
-                self.prepareNextTrackIfNeeded()
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                guard !Task.isCancelled, self.playGeneration == gen, self.isPlaying else { return }
-                if !resolved.isTrial && !resolved.url.isFileURL {
-                    self.store.cacheStreamInBackground(track: track, url: resolved.url, headers: resolved.headers)
-                }
+            self.schedulePreload(for: track, resolved: resolved, generation: gen)
+        }
+    }
+
+    private func schedulePreload(for track: MusicTrack, resolved: MusicStreamResolution, generation gen: UInt64) {
+        cacheTask?.cancel()
+        cacheTask = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 2_500_000_000) } catch { return }
+            guard let self, self.playGeneration == gen else { return }
+            if self.isPlaying && !self.isBuffering { self.prepareNextTrackIfNeeded() }
+
+            // Keep bulk downloads off the startup path on slow links.
+            do { try await Task.sleep(nanoseconds: 6_000_000_000) } catch { return }
+            guard self.playGeneration == gen, self.isPlaying, !self.isBuffering else { return }
+            self.prepareNextTrackIfNeeded()
+            if !resolved.isTrial && !resolved.url.isFileURL {
+                self.store.cacheStreamInBackground(track: track, url: resolved.url, headers: resolved.headers)
             }
         }
     }
@@ -1666,8 +1657,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
         preloadNextTask?.cancel()
         preloadNextTask = nil
         preloadedForTrackID = nil
+        preloadRetryAfter = .distantPast
         preloadedNextSlot = nil
-        isNextTrackPreloaded = false
+        if isNextTrackPreloaded { isNextTrackPreloaded = false }
     }
 
     private func prepareNextTrackIfNeeded() {
@@ -1675,43 +1667,31 @@ public final class MusicPlayerCoordinator: ObservableObject {
               let nextTrack = nextPreviewTrack,
               nextTrack.id != currentTrack?.id else { return }
 
-        if let existing = preloadedNextSlot, existing.track.id == nextTrack.id, existing.isFresh {
-            isNextTrackPreloaded = true
-            return
-        }
-        if preloadedForTrackID == nextTrack.id {
-            return
-        }
+        if let existing = preloadedNextSlot, existing.track.id == nextTrack.id, existing.isFresh { return }
+        guard preloadedForTrackID != nextTrack.id, Date() >= preloadRetryAfter else { return }
 
-        preloadNextTask?.cancel()
+        invalidatePreloadedNext()
         preloadedForTrackID = nextTrack.id
-        isNextTrackPreloaded = false
-
-        let targetTrack = nextTrack
         let quality = store.config.preferredQuality
-
         preloadNextTask = Task { [weak self] in
-            guard let self else { return }
-            async let streamTask = self.router.resolvePlayableStream(for: targetTrack, quality: quality)
-            async let lyricsTask = self.fetchBestLyricsDocument(for: targetTrack, matchedNeteaseID: nil, matchedTrack: nil)
-
-            guard let resolved = await streamTask, !Task.isCancelled else {
-                if self.preloadedForTrackID == targetTrack.id {
-                    self.preloadedForTrackID = nil
-                }
+            guard let self, !Task.isCancelled else { return }
+            async let lyrics = self.fetchBestLyricsDocument(for: nextTrack, matchedNeteaseID: nil, matchedTrack: nil)
+            let result = await self.router.resolvePlayableStream(for: nextTrack, quality: quality)
+            guard !Task.isCancelled, self.preloadedForTrackID == nextTrack.id else { return }
+            self.preloadedForTrackID = nil
+            guard self.nextPreviewTrack?.id == nextTrack.id else { return }
+            guard let resolved = result else {
+                // A failed lookup near the end must not be restarted on every clock tick.
+                self.preloadRetryAfter = Date().addingTimeInterval(5)
                 return
             }
-
-            let fetchedLyrics = await lyricsTask
-            guard !Task.isCancelled, self.nextPreviewTrack?.id == targetTrack.id else { return }
-
-            self.preloadedNextSlot = PreloadedNextSlot(
-                track: targetTrack,
-                resolution: resolved,
-                lyrics: fetchedLyrics,
-                resolvedAt: Date()
-            )
+            // The stream is usable immediately, even when the lyric server is slow.
+            self.preloadedNextSlot = PreloadedNextSlot(track: nextTrack, resolution: resolved,
+                                                       lyrics: .empty, resolvedAt: Date())
             self.isNextTrackPreloaded = true
+            let document = await lyrics
+            guard !Task.isCancelled, self.preloadedNextSlot?.track.id == nextTrack.id else { return }
+            self.preloadedNextSlot?.lyrics = document
         }
     }
 
@@ -1744,17 +1724,14 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
         currentIndex = targetIdx
         syncUpcomingIndices()
-        preloadedNextSlot = nil
-        preloadedForTrackID = nil
-        isNextTrackPreloaded = false
-
+        invalidatePreloadedNext()
         promotePreloadedSlot(slot, crossfadeDuration: min(fadeSec, remaining))
     }
 
     private func promotePreloadedSlot(_ slot: PreloadedNextSlot, crossfadeDuration: TimeInterval) {
         playGeneration &+= 1
         let gen = playGeneration
-        cancelAllInFlightTrackTasks(stopPlayer: false)
+        cancelAllInFlightTrackTasks(stopPlayer: crossfadeDuration < 0.15)
 
         failedStreamURLsForCurrentTrack.removeAll()
         failoverAttemptsForCurrentTrack = 0
@@ -1853,18 +1830,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
             mountAVPlayer(url: slot.resolution.url, headers: slot.resolution.headers, autoplay: true, resumeAt: 0)
         }
 
-        // Schedule next pre-resolution + optional current-track cache after playback settles
-        let resolved = slot.resolution
-        cacheTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 6_500_000_000)
-            guard !Task.isCancelled, let self, self.playGeneration == gen else { return }
-            self.prepareNextTrackIfNeeded()
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            guard !Task.isCancelled, self.playGeneration == gen, self.isPlaying else { return }
-            if !resolved.isTrial && !resolved.url.isFileURL {
-                self.store.cacheStreamInBackground(track: track, url: resolved.url, headers: resolved.headers)
-            }
-        }
+        schedulePreload(for: track, resolved: slot.resolution, generation: gen)
     }
 
     private func cancelActiveCrossfade() {
@@ -1932,7 +1898,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 // Trigger pre-cache & Apple Music-style crossfade as song approaches its finale
                 if nowPlaying && self.isPlaying && self.duration > 15, sec.isFinite {
                     let remaining = self.duration - sec
-                    if remaining <= 28 && remaining > 0 && !self.isNextTrackPreloaded {
+                    if remaining <= 28 && remaining > 0 && self.preloadedNextSlot?.isFresh != true {
                         self.prepareNextTrackIfNeeded()
                     }
                     if remaining <= self.store.config.effectiveCrossfadeSeconds {
@@ -1948,7 +1914,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
             queue: .main
         ) { [weak self, weak item] _ in
             Task { @MainActor [weak self, weak item] in
-                guard let self, self.playGeneration == gen, let item, self.player?.currentItem === item, !self.isCrossfading else { return }
+                guard let self, self.isPlaying, self.playGeneration == gen, let item,
+                      self.player?.currentItem === item, !self.isCrossfading else { return }
                 self.nextTrack(userInitiated: false)
             }
         }
@@ -2341,7 +2308,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
             currentTime = livePlaybackTime
         }
         flushListeningMetrics()
-        persistSnapshot()
+        persistSnapshot(synchronously: true)
         if currentTrack != nil {
             updateNowPlayingInfo()
         }
@@ -2353,13 +2320,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
         var taskID: UIBackgroundTaskIdentifier = .invalid
         taskID = UIApplication.shared.beginBackgroundTask(withName: "LgerkinoMusicTrackTransition") { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.trackTransitionBackgroundTaskID == taskID else { return }
+                self.endTrackTransitionBackgroundTask()
                 self.flushCheckpointNow()
-                if self.trackTransitionBackgroundTaskID != .invalid {
-                    let expired = self.trackTransitionBackgroundTaskID
-                    self.trackTransitionBackgroundTaskID = .invalid
-                    UIApplication.shared.endBackgroundTask(expired)
-                }
             }
         }
         trackTransitionBackgroundTaskID = taskID
@@ -2787,10 +2750,10 @@ public final class MusicPlayerCoordinator: ObservableObject {
         let now = Date()
         guard !queue.isEmpty, now >= nextCheckpointCheck else { return }
         nextCheckpointCheck = now.addingTimeInterval(1)
-        checkpointStore.saveIfDue(makeCurrentCheckpoint(), interval: 5.0)
+        checkpointStore.enqueue(makeCurrentCheckpoint(), minimumInterval: 5)
     }
 
-    private func persistSnapshot() {
+    private func persistSnapshot(synchronously: Bool = false) {
         let snapshot = makeCurrentCheckpoint()
         store.savePlaybackSnapshot(
             queue: snapshot.queue,
@@ -2800,8 +2763,10 @@ public final class MusicPlayerCoordinator: ObservableObject {
         )
         if queue.isEmpty {
             checkpointStore.clear()
-        } else {
+        } else if synchronously || isAppInBackground {
             checkpointStore.saveSync(snapshot)
+        } else {
+            checkpointStore.enqueue(snapshot)
         }
     }
 

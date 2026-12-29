@@ -413,10 +413,12 @@ public final class MusicStore: ObservableObject {
     // MARK: - Playback Session Snapshot
 
     public func savePlaybackSnapshot(queue: [MusicTrack], index: Int, position: TimeInterval, isFM: Bool) {
-        document.lastQueue = Array(queue.prefix(200))
-        document.lastTrackIndex = max(0, min(index, max(0, document.lastQueue.count - 1)))
-        document.lastPlaybackPosition = max(0, position)
-        document.lastWasPrivateFM = isFM
+        var snapshot = document
+        snapshot.lastQueue = queue.count <= 200 ? queue : Array(queue.prefix(200))
+        snapshot.lastTrackIndex = max(0, min(index, max(0, snapshot.lastQueue.count - 1)))
+        snapshot.lastPlaybackPosition = max(0, position)
+        snapshot.lastWasPrivateFM = isFM
+        document = snapshot
         persist()
     }
 
@@ -439,11 +441,12 @@ public final class MusicStore: ObservableObject {
     }
 
     public func recordHistory(_ track: MusicTrack) {
-        document.historyTracks.removeAll { $0.id == track.id }
-        document.historyTracks.insert(track, at: 0)
-        if document.historyTracks.count > 200 {
-            document.historyTracks = Array(document.historyTracks.prefix(200))
-        }
+        guard document.historyTracks.first != track else { return }
+        var history = document.historyTracks
+        history.removeAll { $0.id == track.id }
+        history.insert(track, at: 0)
+        if history.count > 200 { history.removeLast(history.count - 200) }
+        document.historyTracks = history
         persist()
     }
 

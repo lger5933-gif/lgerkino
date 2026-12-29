@@ -309,7 +309,13 @@ public actor MusicPluginRuntime {
                 delegate.register(taskID: taskID, allowTrial: allowTrial) { ok in
                     continuation.resume(returning: ok)
                 }
-                dataTask.resume()
+                // Cancellation can arrive before registration or before resume.
+                if Task.isCancelled {
+                    delegate.cancelEntry(taskID: taskID)
+                    dataTask.cancel()
+                } else {
+                    dataTask.resume()
+                }
             }
         } onCancel: {
             dataTask.cancel()
@@ -539,6 +545,7 @@ public actor MusicPluginRuntime {
             tracks = []
         }
 
+        guard !Task.isCancelled else { return [] }
         if !tracks.isEmpty {
             if !plugin.isBuiltin {
                 recordPluginOutcome(pluginID: plugin.id, succeeded: true)

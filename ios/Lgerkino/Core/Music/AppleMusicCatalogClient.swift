@@ -82,14 +82,23 @@ public actor AppleMusicCatalogClient {
         return Self.parseITunesSearchTracks(data: data)
     }
 
-    /// Searches Apple Music / iTunes catalog metadata (includes 30s high-quality AAC preview fallback).
+    static func searchURL(keyword: String, country: String, limit: Int) -> URL? {
+        let term = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty, var parts = URLComponents(string: "https://itunes.apple.com/search") else { return nil }
+        parts.queryItems = [
+            URLQueryItem(name: "term", value: term),
+            URLQueryItem(name: "media", value: "music"),
+            URLQueryItem(name: "entity", value: "song"),
+            URLQueryItem(name: "country", value: country),
+            URLQueryItem(name: "limit", value: String(limit))
+        ]
+        // Form decoders otherwise interpret a literal '+' in an artist name as a space.
+        parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        return parts.url
+    }
+
     public func searchTracks(keyword: String, country: String = "cn", limit: Int = 20) async throws -> [MusicTrack] {
-        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let url = URL(string: "https://itunes.apple.com/search?term=\(encoded)&media=music&entity=song&country=\(country)&limit=\(limit)") else {
-            return []
-        }
+        guard let url = Self.searchURL(keyword: keyword, country: country, limit: limit) else { return [] }
         var req = URLRequest(url: url, timeoutInterval: 10)
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         let (data, _) = try await session.data(for: req)

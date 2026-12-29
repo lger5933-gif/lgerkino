@@ -94,13 +94,12 @@ private struct LoadedRoot: View {
             .tint(container.accentPalette.bright)
             .onAppear {
                 ProMotionDisplayPacer.shared.setEnabled(container.proMotion120HzEnabled)
-                ProMotionDisplayPacer.shared.setAppActive(true)
+                ProMotionDisplayPacer.shared.setAppActive(scenePhase == .active)
             }
             .onChange(of: scenePhase) { newPhase in
                 ProMotionDisplayPacer.shared.setAppActive(newPhase == .active)
-                if newPhase == .inactive {
-                    container.musicCoordinator.flushCheckpointNow()
-                } else if newPhase == .background {
+                // The coordinator handles process-wide checkpoint notifications once.
+                if newPhase == .background {
                     container.handleBackgroundTransition()
                 }
             }

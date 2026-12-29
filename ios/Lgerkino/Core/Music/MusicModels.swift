@@ -232,7 +232,8 @@ public struct MusicTrack: Identifiable, Codable, Hashable, Sendable {
     }
 
     public static func toSimplifiedChinese(_ raw: String) -> String {
-        raw.applyingTransform(StringTransform(rawValue: "Traditional-Simplified"), reverse: false) ?? raw
+        guard raw.unicodeScalars.contains(where: { $0.value >= 0x2E80 }) else { return raw }
+        return raw.applyingTransform(StringTransform(rawValue: "Traditional-Simplified"), reverse: false) ?? raw
     }
 
     public static func normalizeToken(_ raw: String) -> String {
@@ -1309,11 +1310,16 @@ enum RadioPreference: String, CaseIterable {
     case apple = "Apple Music 热榜"
 }
 
-struct MusicResults {
+struct MusicResults: Sendable {
     let top: MusicTrack?
     let tracks: [MusicTrack]
 
     init(_ candidates: [MusicTrack] = [], query: String = "") {
+        guard !candidates.isEmpty else {
+            top = nil
+            tracks = []
+            return
+        }
         let anchor = MusicTrack(sourceKind: .netease, sourceID: "query", title: query, artists: [])
         let key = MusicTrack.normalizeToken(query)
         let raw = MusicTrack.toSimplifiedChinese(query).lowercased()

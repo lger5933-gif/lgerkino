@@ -244,20 +244,31 @@ public enum SearchQueryHelpers {
         let clamped = max(0.05, seconds)
         let nanos = UInt64(clamped * 1_000_000_000)
 
-        return try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask {
-                try await operation()
+        try Task.checkCancellation()
+        // A structured task group waits for every child on exit. Some legacy plug-ins
+        // finish their callback long after cancellation. Only accept the first result.
+        let (stream, continuation) = AsyncStream<Result<T, Error>>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let work = Task {
+            do {
+                try Task.checkCancellation()
+                continuation.yield(.success(try await operation()))
+            } catch {
+                continuation.yield(.failure(error))
             }
-            group.addTask {
-                try await Task.sleep(nanoseconds: nanos)
-                throw SearchTimeoutError.timedOut(seconds: clamped)
-            }
-            guard let first = try await group.next() else {
-                throw CancellationError()
-            }
-            group.cancelAll()
-            return first
         }
+        let timer = Task {
+            do { try await Task.sleep(nanoseconds: nanos) } catch { return }
+            continuation.yield(.failure(SearchTimeoutError.timedOut(seconds: clamped)))
+        }
+        defer {
+            continuation.finish()
+            timer.cancel()
+            work.cancel()
+        }
+        var iterator = stream.makeAsyncIterator()
+        guard let result = await iterator.next() else { throw CancellationError() }
+        try Task.checkCancellation()
+        return try result.get()
     }
 }
 
@@ -576,9 +587,12 @@ public final class SearchAggregator: ObservableObject {
         activeTask?.cancel()
         activeTask = nil
         generation &+= 1
-        for index in sourceProgress.indices where !sourceProgress[index].status.isTerminal {
-            sourceProgress[index].status = .skipped("已停止")
+        guard isSearching else { return }
+        var stopped = sourceProgress
+        for index in stopped.indices where !stopped[index].status.isTerminal {
+            stopped[index].status = .skipped("已停止")
         }
+        sourceProgress = stopped
         isSearching = false
     }
 
@@ -591,9 +605,11 @@ public final class SearchAggregator: ObservableObject {
         let jobs = buildJobs(keyword: query, scope: scope).filter { ids.contains($0.sourceId) }
         guard !jobs.isEmpty else { return }
         let started = Set(jobs.map(\.sourceId))
-        for index in sourceProgress.indices where started.contains(sourceProgress[index].sourceId) {
-            sourceProgress[index].status = .searching
+        var progress = sourceProgress
+        for index in progress.indices where started.contains(progress[index].sourceId) {
+            progress[index].status = .searching
         }
+        sourceProgress = progress
         generation &+= 1
         let run = generation
         isSearching = true
@@ -628,9 +644,8 @@ public final class SearchAggregator: ObservableObject {
         requestID = UUID()
         activeQuery = trimmed
         directBvidMatch = SearchQueryHelpers.extractBvid(from: trimmed)
-        groups = []
-        sourceProgress = []
-        isSearching = true
+        if !groups.isEmpty { groups = [] }
+        if !isSearching { isSearching = true }
 
         let jobs = buildJobs(keyword: trimmed, scope: scope)
         sourceProgress = jobs.map { job in
@@ -767,7 +782,17 @@ public final class SearchAggregator: ObservableObject {
             }
         }
 
-        return jobs
+        guard scope == .all else { return jobs }
+        // Let film, Bilibili and live search all start in the first wave. Preserve
+        // configured order within each source type and the original concurrency cap.
+        let lanes = [GlobalSearchScope.vod, .bilibili, .live].map { scope in
+            jobs.filter { $0.kind.scope == scope }
+        }
+        var ordered: [SourceJob] = []
+        for index in 0..<(lanes.map(\.count).max() ?? 0) {
+            for lane in lanes where lane.indices.contains(index) { ordered.append(lane[index]) }
+        }
+        return ordered
     }
 
     private func runBoundedStream(
@@ -776,6 +801,7 @@ public final class SearchAggregator: ObservableObject {
         generation runGeneration: UInt64,
         query: String
     ) async {
+        guard !Task.isCancelled, generation == runGeneration else { return }
         await withTaskGroup(of: SourceOutcome.self) { group in
             var nextIndex = 0
             let initialBatch = min(maxConcurrency, jobs.count)
@@ -819,21 +845,13 @@ public final class SearchAggregator: ObservableObject {
             }
             let elapsedMs = max(1, Int(Date().timeIntervalSince(startedAt) * 1000))
 
-            // Deduplicate by item id while preserving order, then sort by lightweight relevance
+            try Task.checkCancellation()
+            // Normalize each title once, retaining provider order on ties.
             var seen = Set<String>()
-            var unique: [AggregatedSearchItem] = []
-            unique.reserveCapacity(rawItems.count)
-            for item in rawItems {
-                if seen.insert(item.id).inserted {
-                    unique.append(item)
-                }
-            }
-
-            let ranked = unique.sorted { lhs, rhs in
-                let ls = SearchQueryHelpers.relevanceScore(title: lhs.title, query: query)
-                let rs = SearchQueryHelpers.relevanceScore(title: rhs.title, query: query)
-                return ls > rs
-            }
+            let ranked = rawItems.filter { seen.insert($0.id).inserted }
+                .map { (item: $0, score: SearchQueryHelpers.relevanceScore(title: $0.title, query: query)) }
+                .sorted { $0.score > $1.score }
+                .map(\.item)
 
             return SourceOutcome(
                 sourceId: job.sourceId,

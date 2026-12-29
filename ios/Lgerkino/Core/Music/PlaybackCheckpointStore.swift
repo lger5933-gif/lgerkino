@@ -60,7 +60,8 @@ public struct PlaybackCheckpoint: Codable, Equatable, Sendable {
 /// `willTerminate`, pause, seek, track change).
 public final class PlaybackCheckpointStore: @unchecked Sendable {
     private let fileURL: URL
-    private let lock = NSLock()
+    // Keep reads, queued writes and lifecycle barriers in order, even across clear().
+    private let io = DispatchQueue(label: "com.lgerkino.music.checkpoints", qos: .utility)
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
     private var lastSavedAt: Date = .distantPast
@@ -87,48 +88,49 @@ public final class PlaybackCheckpointStore: @unchecked Sendable {
     }
 
     public func load() -> PlaybackCheckpoint? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let data = try? Data(contentsOf: fileURL),
-              var decoded = try? decoder.decode(PlaybackCheckpoint.self, from: data) else {
-            return nil
+        io.sync {
+            guard let data = try? Data(contentsOf: fileURL),
+                  var decoded = try? decoder.decode(PlaybackCheckpoint.self, from: data) else {
+                return nil
+            }
+            decoded.queue = decoded.queue.map { $0.upgradingArtworkToHD() }
+            return decoded
         }
-        decoded.queue = decoded.queue.map { $0.upgradingArtworkToHD() }
-        return decoded
     }
 
-    /// Immediately writes the checkpoint atomically to disk on the calling thread so background
-    /// suspension or process termination cannot drop the latest position or queue.
     public func saveSync(_ checkpoint: PlaybackCheckpoint) {
-        lock.lock()
-        defer { lock.unlock() }
-        writeUnlocked(checkpoint)
+        io.sync { writeUnlocked(checkpoint) }
     }
 
-    /// Writes a checkpoint when at least `interval` seconds (default 5s) have elapsed since the last
-    /// flush and either the track changed or playback position advanced meaningfully.
+    func enqueue(_ checkpoint: PlaybackCheckpoint, minimumInterval: TimeInterval? = nil) {
+        io.async { [self] in
+            if let minimumInterval, !isDue(checkpoint, interval: minimumInterval) { return }
+            writeUnlocked(checkpoint)
+        }
+    }
+
+    private func isDue(_ checkpoint: PlaybackCheckpoint, interval: TimeInterval) -> Bool {
+        checkpoint.currentTrackID != lastSavedTrackID ||
+            (Date().timeIntervalSince(lastSavedAt) >= interval &&
+             abs(checkpoint.positionMilliseconds - lastSavedPositionMs) >= 500)
+    }
+
     @discardableResult
     public func saveIfDue(_ checkpoint: PlaybackCheckpoint, interval: TimeInterval = 5.0) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        let now = Date()
-        let elapsed = now.timeIntervalSince(lastSavedAt)
-        let trackChanged = checkpoint.currentTrackID != lastSavedTrackID
-        let posDelta = abs(checkpoint.positionMilliseconds - lastSavedPositionMs)
-        guard trackChanged || (elapsed >= interval && posDelta >= 500) else {
-            return false
+        io.sync {
+            guard isDue(checkpoint, interval: interval) else { return false }
+            writeUnlocked(checkpoint)
+            return true
         }
-        writeUnlocked(checkpoint)
-        return true
     }
 
     public func clear() {
-        lock.lock()
-        defer { lock.unlock() }
-        try? FileManager.default.removeItem(at: fileURL)
-        lastSavedAt = .distantPast
-        lastSavedTrackID = nil
-        lastSavedPositionMs = -1
+        io.sync {
+            try? FileManager.default.removeItem(at: fileURL)
+            lastSavedAt = .distantPast
+            lastSavedTrackID = nil
+            lastSavedPositionMs = -1
+        }
     }
 
     private func writeUnlocked(_ checkpoint: PlaybackCheckpoint) {

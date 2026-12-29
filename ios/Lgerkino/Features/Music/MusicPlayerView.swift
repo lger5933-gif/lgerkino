@@ -833,7 +833,7 @@ struct MusicPlayerView: View {
                 let predictedX = value.predictedEndTranslation.width
                 defer { coverAxis = nil }
                 if coverAxis == .horizontal {
-                    guard abs(dx) > abs(dy), abs(dx) > 54 || (dx * predictedX > 0 && abs(predictedX) > 150) else { return }
+                    guard MusicPanelGesture.commitsTrackSwipe(dx, dy, predictedX, distance: 54, flick: 150) else { return }
                     if dx < 0 { coordinator.nextTrack(userInitiated: true) }
                     else { coordinator.previousTrack() }
                 } else if coverAxis == .vertical {
@@ -1578,7 +1578,8 @@ private struct VinylAlbumCarousel: View {
         .onDisappear { resetCarousel() }
         .task(id: pendingDirection) {
             guard let direction = pendingDirection else { return }
-            do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
+            if #available(iOS 17.0, *) { return }
+            do { try await Task.sleep(nanoseconds: 170_000_000) } catch { return }
             guard !Task.isCancelled, pendingDirection == direction else { return }
             finishSwitch(direction)
         }
@@ -1625,10 +1626,9 @@ private struct VinylAlbumCarousel: View {
                 let distanceThreshold = pageSpan * 0.22
                 let velocityThreshold = pageSpan * 0.38
 
-                if (dx < -distanceThreshold || predictedX < -velocityThreshold) && nextTrack != nil {
-                    commitSwitch(direction: -1)
-                } else if (dx > distanceThreshold || predictedX > velocityThreshold) && prevTrack != nil {
-                    commitSwitch(direction: 1)
+                if MusicPanelGesture.commitsTrackSwipe(dx, dy, predictedX, distance: distanceThreshold, flick: velocityThreshold),
+                   (dx < 0 ? nextTrack : prevTrack) != nil {
+                    commitSwitch(direction: dx < 0 ? -1 : 1)
                 } else {
                     withAnimation(reduceMotion ? nil : KinoTheme.Motion.glide) {
                         dragOffset = 0
@@ -1644,7 +1644,19 @@ private struct VinylAlbumCarousel: View {
             return
         }
         pendingDirection = direction
-        withAnimation(.easeOut(duration: 0.20)) { dragOffset = direction * pageSpan }
+        let target = direction * pageSpan
+        if #available(iOS 17.0, *) {
+            let remaining = min(1, abs(target - dragOffset) / max(1, pageSpan))
+            let animation = Animation.easeOut(duration: 0.10 + 0.10 * Double(remaining))
+            withAnimation(animation, completionCriteria: .logicallyComplete) {
+                dragOffset = target
+            } completion: {
+                guard pendingDirection == direction else { return }
+                finishSwitch(direction)
+            }
+        } else {
+            withAnimation(.easeOut(duration: 0.17)) { dragOffset = target }
+        }
     }
 
     private func finishSwitch(_ direction: CGFloat) {

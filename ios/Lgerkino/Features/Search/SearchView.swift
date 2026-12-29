@@ -28,6 +28,11 @@ struct SearchView: View {
     @State private var viewportWidth: CGFloat = 393
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var query: String = ""
+    @State private var activeSourceCount = 0
+
+    private func updateSourceCount() {
+        activeSourceCount = aggregator.activeSourceCount(for: scope)
+    }
     @State private var appliedSearchID: UUID?
     @State private var scope: GlobalSearchScope = .all
     @State private var encyclopediaMatch: DiscoverItem?
@@ -119,6 +124,11 @@ struct SearchView: View {
         }
         .onAppear {
             container.setTabNavigationDepth(navPath.count, for: .search)
+            updateSourceCount()
+        }
+        .onChange(of: scope) { _ in updateSourceCount() }
+        .onChange(of: container.storeRevision) { _ in
+            if tabActive { updateSourceCount() }
         }
         .onChange(of: navPath) { newPath in
             if !newPath.isEmpty { cancelLiveLaunch() }
@@ -127,6 +137,7 @@ struct SearchView: View {
         .sheet(isPresented: $showingExclusionSheet, onDismiss: {
             let changed = aggregator.excludedSourceIds != exclusionSnapshotBeforeSheet
                 || aggregator.hasCustomSourceSelection != customModeSnapshotBeforeSheet
+            if changed { updateSourceCount() }
             if changed && !aggregator.activeQuery.isEmpty {
                 aggregator.search(keyword: aggregator.activeQuery, scope: scope)
             }
@@ -145,7 +156,10 @@ struct SearchView: View {
             Text(liveLaunchError ?? "")
         }
         .onDisappear { cancelLiveLaunch() }
-        .onChange(of: tabActive) { if !$0 { cancelLiveLaunch() } }
+        .onChange(of: tabActive) { active in
+            if active { updateSourceCount() }
+            else { cancelLiveLaunch(); isSearchFocused = false }
+        }
         .task(id: aggregator.requestID) {
             cancelLiveLaunch()
             guard !aggregator.activeQuery.isEmpty, aggregator.requestID != appliedSearchID else { return }
@@ -179,7 +193,7 @@ struct SearchView: View {
                 openSourceSelection()
             } label: {
                 let isCustom = aggregator.isUsingCustomSourceSelection
-                let activeCount = isCustom ? aggregator.activeSourceCount(for: scope) : 0
+                let activeCount = activeSourceCount
                 HStack(spacing: 5) {
                     Image(systemName: isCustom ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                         .font(.system(size: 13.5, weight: .semibold))
@@ -815,7 +829,7 @@ struct SearchView: View {
                         .multilineTextAlignment(.center)
                 }
                 .padding(36)
-            } else if aggregator.activeSourceCount(for: scope) == 0 {
+            } else if activeSourceCount == 0 {
                 KinoEmptyState(systemImage: "line.3.horizontal.decrease.circle", title: "当前范围没有启用的搜索源",
                                subtitle: "选择搜索源后会自动重新搜索。", actionTitle: "选择搜索源",
                                action: openSourceSelection)
@@ -927,13 +941,14 @@ struct SearchView: View {
         guard !trimmed.isEmpty else { return }
         isSearchFocused = false
         KinoHaptics.shared.confirm()
+        if aggregator.isSearching, trimmed == aggregator.activeQuery, scope == aggregator.requestedScope { return }
         aggregator.search(keyword: trimmed, scope: scope)
-
     }
 
     private func refreshEncyclopedia(for trimmed: String) {
         encyclopediaTask?.cancel()
         encyclopediaMatch = nil
+        guard scope == .all || scope == .vod else { return }
         encyclopediaTask = Task {
             let hits = await container.discoverService.searchCatalog(
                 query: trimmed,

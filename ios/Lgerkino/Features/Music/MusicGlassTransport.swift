@@ -13,18 +13,17 @@ struct MusicGlassTransport: View {
 
     var body: some View {
         Button {
-            KinoHaptics.shared.soft()
             onTogglePlayPause()
         } label: {
             ZStack {
+                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: playSize * 0.35, weight: .semibold))
+                    .foregroundStyle(palette.iconPrimary)
+                    .offset(x: isPlaying ? 0 : 1)
+                    .modifier(KinoSymbolReplaceTransition())
                 if isBuffering {
-                    ProgressView().tint(palette.iconPrimary)
-                } else {
-                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: playSize * 0.35, weight: .semibold))
-                        .foregroundStyle(palette.iconPrimary)
-                        .offset(x: isPlaying ? 0 : 1)
-                        .modifier(KinoSymbolReplaceTransition())
+                    KinoOrbitSpinner(size: playSize - 9, lineWidth: 1.8)
+                        .accessibilityHidden(true)
                 }
             }
             .frame(width: playSize, height: playSize)
@@ -35,9 +34,10 @@ struct MusicGlassTransport: View {
             }
             .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))
         .animation(reduceMotion ? nil : KinoTheme.Motion.control, value: isPlaying)
         .accessibilityLabel(isPlaying ? "暂停" : "播放")
+        .accessibilityValue(isBuffering ? "正在缓冲" : "")
         .frame(maxWidth: .infinity)
         .environment(\.colorScheme, palette.preferredColorScheme)
     }

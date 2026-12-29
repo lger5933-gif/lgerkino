@@ -299,6 +299,13 @@ enum MusicPanelGesture {
         return nil
     }
 
+    static func commitsTrackSwipe(_ dx: CGFloat, _ dy: CGFloat, _ predictedX: CGFloat,
+                                  distance: CGFloat, flick: CGFloat) -> Bool {
+        guard abs(dx) > max(12, abs(dy)), dx * predictedX > 0,
+              abs(predictedX) >= abs(dx) - 12 else { return false }
+        return abs(dx) >= distance || abs(predictedX) >= flick
+    }
+
     static func progress(_ distance: CGFloat, _ travel: CGFloat) -> CGFloat {
         min(1, max(0, distance / max(1, travel)))
     }

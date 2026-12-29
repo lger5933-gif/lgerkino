@@ -675,7 +675,6 @@ public final class AppContainer: ObservableObject {
 
     /// Invoked when app transitions to `.background` to minimize memory footprint, thermal draw, and idle JS/socket wakeups.
     public func handleBackgroundTransition() {
-        musicCoordinator.flushCheckpointNow()
         KinoImageCache.shared.purgeMemoryOnly()
         #if canImport(UIKit)
         FluidArtworkBlurCache.shared.purgeMemory()

@@ -24,6 +24,31 @@ public enum MusicAnimatedArtworkAspect: String, Sendable {
 
 #if canImport(UIKit)
 
+// End an expired assertion on the main actor without waiting for the video
+// writer to drain. Normal completion can safely race the expiration callback.
+@MainActor
+private final class ArtworkBackgroundLease {
+    private var identifier = UIBackgroundTaskIdentifier.invalid
+    init(key: String) {
+        identifier = UIApplication.shared.beginBackgroundTask(withName: "MusicArtwork") { [weak self] in
+            guard let self, self.identifier != .invalid else { return }
+            self.end()
+            Task { await MusicAnimatedArtworkGenerator.shared.cancelEncoding(key) }
+        }
+    }
+
+    var canEncode: Bool {
+        identifier != .invalid || UIApplication.shared.applicationState != .background
+    }
+
+    func end() {
+        guard identifier != .invalid else { return }
+        let old = identifier
+        identifier = .invalid
+        UIApplication.shared.endBackgroundTask(old)
+    }
+}
+
 /// Pure-local unified aesthetic looping MP4 synthesizer for iOS/iPadOS 26 Lock Screen (`MPMediaItemAnimatedArtwork`).
 /// Transforms any HD album cover into a crisp 4.0-second looping video with a periodic light pulse
 /// in both 1:1 and 3:4 aspect ratios with fast-start (`moov` front) H.264 encoding and disk LRU caching.
@@ -173,15 +198,8 @@ public actor MusicAnimatedArtworkGenerator {
             guard await self.acquireEncoderSlot() else { return nil }
             defer { self.releaseEncoderSlot() }
             // Keep only one encoder alive during lock, within the system's execution allowance.
-            let lease = await MainActor.run {
-                UIApplication.shared.beginBackgroundTask(withName: "MusicArtwork") {
-                    Task { await MusicAnimatedArtworkGenerator.shared.cancelEncoding(safeKey) }
-                }
-            }
-            let canEncode = await MainActor.run {
-                lease != .invalid || UIApplication.shared.applicationState != .background
-            }
-            guard canEncode else { return nil }
+            let lease = await ArtworkBackgroundLease(key: safeKey)
+            guard await lease.canEncode else { return nil }
             let encoded = await Self.encodeLoopingMP4Async(
                 isDark: isDark,
                 cgSource: cgSource,
@@ -189,9 +207,7 @@ public actor MusicAnimatedArtworkGenerator {
                 destinationURL: targetURL,
                 directory: dir
             )
-            if lease != .invalid {
-                await MainActor.run { UIApplication.shared.endBackgroundTask(lease) }
-            }
+            await lease.end()
             return encoded
         }
         inflight[safeKey] = task
@@ -203,7 +219,7 @@ public actor MusicAnimatedArtworkGenerator {
         return result
     }
 
-    private func cancelEncoding(_ key: String) {
+    fileprivate func cancelEncoding(_ key: String) {
         inflight[key]?.cancel()
     }
 
