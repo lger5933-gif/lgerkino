@@ -526,51 +526,49 @@ private struct FloatingGlassDock: View {
         let highlighted = scrubIndex ?? selectedIndex
         let isScrubbing = scrubIndex != nil && !reduceMotion
 
-        KinoGlassGroup(spacing: 8) {
-            HStack(spacing: isWideIsland ? 6 : 2) {
-                ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
-                    let isOn = KinoLayoutMetrics.highlightedTab(tabs, selected: selectedTab, preview: scrubIndex) == tab
-                    Button {
-                        onSelect(tab)
-                    } label: {
-                        VStack(spacing: 2.5) {
-                            Image(systemName: isOn ? tab.selectedSystemImage : tab.systemImage)
-                                .font(.system(size: 18, weight: isOn ? .semibold : .medium))
-                                .scaleEffect(isOn && !reduceMotion ? (isScrubbing ? 1.08 : 1.04) : 1.0)
-                                .frame(height: 22)
+        HStack(spacing: isWideIsland ? 6 : 2) {
+            ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
+                let isOn = KinoLayoutMetrics.highlightedTab(tabs, selected: selectedTab, preview: scrubIndex) == tab
+                Button {
+                    onSelect(tab)
+                } label: {
+                    VStack(spacing: 2.5) {
+                        Image(systemName: isOn ? tab.selectedSystemImage : tab.systemImage)
+                            .font(.system(size: 18, weight: isOn ? .semibold : .medium))
+                            .scaleEffect(isOn && !reduceMotion ? (isScrubbing ? 1.08 : 1.04) : 1.0)
+                            .frame(height: 22)
 
-                            Text(tab.title)
-                                .font(.system(size: 10.5, weight: isOn ? .semibold : .medium))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(
-                            isOn
-                                ? accentPalette.bright
-                                : inactiveForeground(isDaylight: isDaylight)
-                        )
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 50)
-                        .background {
-                            if isOn {
-                                activePillLens(scrubbing: isScrubbing)
-                            }
-                        }
-                        .contentShape(Rectangle())
+                        Text(tab.title)
+                            .font(.system(size: 10.5, weight: isOn ? .semibold : .medium))
+                            .lineLimit(1)
                     }
-                    .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
-                    .accessibilityAddTraits(idx == selectedIndex ? .isSelected : [])
+                    .foregroundStyle(
+                        isOn
+                            ? accentPalette.bright
+                            : inactiveForeground(isDaylight: isDaylight)
+                    )
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 50)
+                    .contentShape(Rectangle())
                 }
-            }
-            .animation(glideAnim, value: highlighted)
-            .animation(glideAnim, value: isScrubbing)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
-            .simultaneousGesture(scrubGesture)
-            .onChange(of: scrubIndex) { index in
-                if let index, index != selectedIndex { KinoHaptics.shared.selection() }
+                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
+                .accessibilityAddTraits(idx == selectedIndex ? .isSelected : [])
             }
         }
-        .kinoLiquidGlass(in: Capsule())
+        .background {
+            KinoGlassSelectionRail(count: tabs.count, active: highlighted, spacing: isWideIsland ? 6 : 2) {
+                activePillLens(scrubbing: isScrubbing)
+            }
+        }
+        .animation(glideAnim, value: highlighted)
+        .animation(glideAnim, value: isScrubbing)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .simultaneousGesture(scrubGesture)
+        .onChange(of: scrubIndex) { index in
+            if let index, index != selectedIndex { KinoHaptics.shared.selection() }
+        }
+        .background { Color.clear.kinoLiquidGlass(in: Capsule()) }
     }
 
     @ViewBuilder

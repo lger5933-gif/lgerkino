@@ -111,6 +111,29 @@ private enum KinoGlassBuilder {
     }
 }
 
+/// Keep all labels outside the glass container so the moving lens samples
+/// the underlying scene without refracting text or accessibility content.
+struct KinoGlassSelectionRail<Lens: View>: View {
+    let count: Int
+    let active: Int
+    let spacing: CGFloat
+    @ViewBuilder let lens: () -> Lens
+
+    var body: some View {
+        KinoGlassGroup(spacing: 4) {
+            HStack(spacing: spacing) {
+                ForEach(0..<count, id: \.self) { index in
+                    Color.clear.overlay {
+                        if index == active { lens() }
+                    }
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 /// Keep network-backed content on the committed section until the finger lifts.
 struct KinoGlassSegments<Item: Hashable, Label: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -140,28 +163,26 @@ struct KinoGlassSegments<Item: Hashable, Label: View>: View {
         GeometryReader { proxy in
             let width = proxy.size.width
             let active = preview ?? items.firstIndex(of: selected) ?? -1
-            KinoGlassGroup(spacing: 4) {
-                HStack(spacing: 0) {
-                    ForEach(Array(items.enumerated()), id: \.element) { index, item in
-                        Button { commit(item) } label: {
-                            label(item, active == index)
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .background {
-                                    if active == index {
-                                        Color.clear
-                                            .kinoLiquidGlass(tint: tint.opacity(0.25), interactive: true, in: Capsule())
-                                            .kinoGlassEffectID("selection", in: lens)
-                                            .scaleEffect(preview != nil && !reduceMotion ? 1.07 : 1)
-                                    }
-                                }
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(selected == item ? .isSelected : [])
+            HStack(spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.element) { index, item in
+                    Button { commit(item) } label: {
+                        label(item, active == index)
+                            .frame(width: width / CGFloat(max(1, items.count)), height: 44)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected == item ? .isSelected : [])
                 }
-                .animation(reduceMotion ? nil : KinoTheme.Motion.control, value: active)
             }
+            .background {
+                KinoGlassSelectionRail(count: items.count, active: active, spacing: 0) {
+                    Color.clear
+                        .kinoLiquidGlass(tint: tint.opacity(0.25), interactive: true, in: Capsule())
+                        .kinoGlassEffectID("selection", in: lens)
+                        .scaleEffect(preview != nil && !reduceMotion ? 1.07 : 1)
+                }
+            }
+            .animation(reduceMotion ? nil : KinoTheme.Motion.control, value: active)
             .simultaneousGesture(
                 DragGesture(minimumDistance: 12)
                     .updating($preview) { value, state, _ in
@@ -181,7 +202,7 @@ struct KinoGlassSegments<Item: Hashable, Label: View>: View {
         }
         .frame(height: 44)
         .padding(3)
-        .kinoLiquidGlass(in: Capsule())
+        .background { Color.clear.kinoLiquidGlass(in: Capsule()) }
     }
 }
 
