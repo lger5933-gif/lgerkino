@@ -50,6 +50,7 @@ struct SubtitlePanelSection: View {
     @State private var episodeText: String = ""
     @State private var didSeed = false
     @State private var showFileImporter = false
+    @State private var importMediaKey: String?
     @State private var remoteTask: Task<Void, Never>?
     @State private var showRemoteField = false
     @State private var remoteURLText: String = ""
@@ -119,14 +120,20 @@ struct SubtitlePanelSection: View {
                         Spacer()
                         Button {
                             KinoHaptics.shared.tap()
+                            cancelRemote()
+                            matcher.cancel()
+                            speech.stop(resetPhase: true)
                             manager.clear()
                             localMessage = nil
                         } label: {
                             Image(systemName: "trash")
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(KinoTheme.Palette.textSecondary)
-                                .frame(width: 30, height: 30)
+                                .frame(width: 34, height: 34)
                                 .background(KinoTheme.Palette.surfaceElevated, in: Circle())
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                                .accessibilityLabel("移除外挂字幕")
                         }
                         .buttonStyle(.plain)
                     }
@@ -160,6 +167,8 @@ struct SubtitlePanelSection: View {
         VStack(alignment: .leading, spacing: 10) {
             KinoAmberButton("一键匹配中文字幕", icon: "wand.and.stars") {
                 KinoHaptics.shared.tap()
+                cancelRemote()
+                localMessage = nil
                 matcher.autoMatch(
                     editedQuery,
                     mediaKey: context.mediaKey,
@@ -171,6 +180,7 @@ struct SubtitlePanelSection: View {
             HStack(spacing: 10) {
                 KinoGlassButton("本地文件", icon: "folder") {
                     cancelRemote()
+                    importMediaKey = context.mediaKey
                     showFileImporter = true
                 }
                 KinoGlassButton("网络链接", icon: "link") {
@@ -200,6 +210,10 @@ struct SubtitlePanelSection: View {
                     Text(matcher.statusMessage ?? "处理中…")
                         .font(KinoTheme.Typography.meta)
                         .foregroundStyle(KinoTheme.Palette.textSecondary)
+                    Spacer(minLength: 0)
+                    Button("取消") { matcher.cancel() }
+                        .frame(minHeight: 44)
+                        .foregroundStyle(KinoTheme.Palette.amberBright)
                 }
             } else if let message = localMessage ?? matcher.statusMessage {
                 Text(message)
@@ -230,6 +244,7 @@ struct SubtitlePanelSection: View {
             }
             KinoGlassButton("搜索字幕", icon: "magnifyingglass") {
                 localMessage = nil
+                cancelRemote()
                 matcher.search(editedQuery, settings: settings)
             }
 
@@ -249,6 +264,7 @@ struct SubtitlePanelSection: View {
         Button {
             KinoHaptics.shared.tap()
             localMessage = nil
+            cancelRemote()
             matcher.load(
                 result,
                 query: matcher.lastQuery ?? editedQuery,
@@ -505,6 +521,8 @@ struct SubtitlePanelSection: View {
         guard let source = context.speechSource else { return }
         KinoHaptics.shared.tap()
         localMessage = nil
+        cancelRemote()
+        matcher.cancel()
         speech.start(
             source: source,
             mediaKey: context.mediaKey,
@@ -542,42 +560,63 @@ struct SubtitlePanelSection: View {
                     .foregroundStyle(KinoTheme.Palette.textTertiary)
                     .frame(width: 28)
             }
-            HStack(spacing: 10) {
-                Text("时间轴")
+            HStack {
+                Text("底色浓度")
                     .font(KinoTheme.Typography.body)
                     .foregroundStyle(KinoTheme.Palette.textSecondary)
-                    .frame(width: 64, alignment: .leading)
-                offsetButton("minus", delta: -0.5)
-                Text(String(format: "%+.1f 秒", manager.style.timeOffsetSeconds))
+                    .frame(width: 74, alignment: .leading)
+                Slider(value: $manager.style.backgroundOpacity, in: 0...1, step: 0.05)
+                    .tint(KinoTheme.Palette.amber)
+                    .accessibilityLabel("字幕底色浓度")
+                Text("\(Int((manager.style.backgroundOpacity * 100).rounded()))%")
+                    .font(KinoTheme.Typography.meta)
+                    .monospacedDigit()
+                    .foregroundStyle(KinoTheme.Palette.textSecondary)
+            }
+            Toggle("文字阴影", isOn: $manager.style.outlineEnabled)
+                .tint(KinoTheme.Palette.amber)
+            HStack {
+                Text(manager.style.synchronizationLabel)
+                    .monospacedDigit()
                     .font(KinoTheme.Typography.cardTitle)
                     .foregroundStyle(KinoTheme.Palette.amberBright)
-                    .frame(minWidth: 70)
-                offsetButton("plus", delta: 0.5)
                 Spacer()
-                if manager.style.timeOffsetSeconds != 0 {
-                    Button("归零") { manager.style.timeOffsetSeconds = 0 }
-                        .font(KinoTheme.Typography.meta)
-                        .foregroundStyle(KinoTheme.Palette.textSecondary)
-                }
+                Button("归零") { manager.style.timeOffsetSeconds = 0 }
+                    .disabled(manager.style.timeOffsetSeconds == 0)
+                    .frame(minWidth: 44, minHeight: 44)
             }
-            Text("字幕比声音早出现就点「+」，晚出现就点「−」。")
+            HStack(spacing: 6) {
+                offsetButton(-0.5)
+                offsetButton(-0.1)
+                offsetButton(0.1)
+                offsetButton(0.5)
+            }
+            Text("字幕早了就选「延后」，晚了就选「提前」。")
                 .font(KinoTheme.Typography.meta)
-                .foregroundStyle(KinoTheme.Palette.textTertiary)
+                .foregroundStyle(KinoTheme.Palette.textSecondary)
         }
     }
 
-    private func offsetButton(_ icon: String, delta: Double) -> some View {
-        Button {
+    private func offsetButton(_ delta: Double) -> some View {
+        let direction = delta > 0 ? "提前" : "延后"
+        let seconds = String(format: "%.1f 秒", abs(delta))
+        return Button {
             KinoHaptics.shared.soft()
-            manager.style.timeOffsetSeconds = ((manager.style.timeOffsetSeconds + delta) * 10).rounded() / 10
+            manager.style.shift(by: delta)
         } label: {
-            Image(systemName: icon)
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(KinoTheme.Palette.textSecondary)
-                .frame(width: 28, height: 28)
-                .background(KinoTheme.Palette.surfaceElevated, in: Circle())
+            VStack(spacing: 2) {
+                Text(direction).font(.subheadline.weight(.medium))
+                Text(seconds).font(.caption.monospacedDigit())
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .foregroundStyle(KinoTheme.Palette.textPrimary)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background(KinoTheme.Palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
+        .accessibilityLabel("字幕\(direction)\(seconds)")
     }
 
     // MARK: Settings
@@ -674,13 +713,21 @@ struct SubtitlePanelSection: View {
     private func handleImport(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
-            guard let url = urls.first else { return }
-            do {
-                let count = try manager.loadFromFileURL(url, mediaKey: context.mediaKey, showKey: context.showKey)
-                localMessage = "已加载「\(url.lastPathComponent)」\(count) 条 · \(manager.languageLabel)"
-                autoTranslateIfNeeded()
-            } catch {
-                localMessage = error.localizedDescription
+            guard let url = urls.first, importMediaKey == context.mediaKey else { return }
+            cancelRemote()
+            matcher.cancel()
+            localMessage = "正在读取字幕…"
+            remoteTask = Task { @MainActor in
+                defer { if !Task.isCancelled { remoteTask = nil } }
+                do {
+                    let count = try await manager.importFile(url, mediaKey: context.mediaKey, showKey: context.showKey)
+                    guard !Task.isCancelled else { return }
+                    localMessage = "已加载「\(url.lastPathComponent)」\(count) 条 · \(manager.languageLabel)"
+                    autoTranslateIfNeeded()
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    localMessage = error is CancellationError ? nil : error.localizedDescription
+                }
             }
         case .failure(let error):
             localMessage = error.localizedDescription
@@ -701,6 +748,7 @@ struct SubtitlePanelSection: View {
             localMessage = "请输入以 http(s):// 开头的字幕链接"
             return
         }
+        matcher.cancel()
         localMessage = "正在下载字幕…"
         remoteTask = Task { @MainActor in
             defer { if !Task.isCancelled { remoteTask = nil } }

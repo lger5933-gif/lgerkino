@@ -440,9 +440,11 @@ struct BilibiliDetailView: View {
                         context: SubtitlePanelContext(
                             query: SubtitleQueryBuilder.query(
                                 title: heroTitle,
-                                episodeLabel: nil,
-                                fallbackEpisodeIndex: nil
-                            )
+                                episodeLabel: selectedPart?.title,
+                                fallbackEpisodeIndex: activeCollection.count > 1 ? selectedPartIndex + 1 : nil
+                            ),
+                            mediaKey: inlineSession.subtitleKeys?.media,
+                            showKey: inlineSession.subtitleKeys?.show
                         )
                     )
                 }

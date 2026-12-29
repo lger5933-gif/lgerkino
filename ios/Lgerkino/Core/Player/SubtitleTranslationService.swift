@@ -226,12 +226,14 @@ private struct AppleTranslationTaskHost: View {
     @State private var handledRequestID: UUID?
 
     var body: some View {
+        let requestID = handledRequestID
+        let owner = hostID
         Color.clear
             .frame(width: 1, height: 1)
             .allowsHitTesting(false)
             .translationTask(configuration) { session in
                 let translator = AppleSessionSubtitleTranslator(session: session)
-                await manager.runTranslation(with: translator, context: nil)
+                await manager.runAppleTranslation(with: translator, requestID: requestID, hostID: owner)
             }
             .onAppear {
                 manager.registerTranslationHost(hostID)

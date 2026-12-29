@@ -92,10 +92,14 @@ public enum SubtitleQueryBuilder {
         return SubtitleSearchQuery(title: stripNoise(core), season: season, episode: episode)
     }
 
+    public static func bilibiliKeys(aid: Int64, cid: Int64) -> (show: String, media: String) {
+        ("bili:\(aid)", "bili:\(aid):\(cid)")
+    }
+
     /// Stable keys used to drop subtitles when the player switches to another episode / show.
     public static func keys(for request: PlaybackMediaRequest) -> (show: String, media: String) {
         if let bili = request.bilibiliContext {
-            return ("bili:\(bili.aid)", "bili:\(bili.aid):\(bili.cid)")
+            return bilibiliKeys(aid: bili.aid, cid: bili.cid)
         }
         let q = query(from: request)
         let normalizedTitle = q.title.lowercased().replacingOccurrences(of: " ", with: "")
@@ -690,7 +694,19 @@ public final class SubtitleSmartMatcher: ObservableObject {
 
     public init() {}
 
+    private var boundMediaKey: String?
+
+    func bind(mediaKey: String) {
+        guard boundMediaKey != mediaKey else { return }
+        boundMediaKey = mediaKey
+        cancel()
+        lastResults = []
+        lastErrors = []
+        lastQuery = nil
+    }
+
     public func cancel() {
+        statusMessage = nil
         task?.cancel()
         task = nil
         isWorking = false
@@ -736,6 +752,7 @@ public final class SubtitleSmartMatcher: ObservableObject {
         settings: SubtitleServiceSettings
     ) {
         task?.cancel()
+        let requestID = manager.beginLoad()
         isWorking = true
         statusMessage = "正在下载「\(result.title)」…"
         let credentials = OnlineSubtitleService.credentials(from: settings)
@@ -744,10 +761,10 @@ public final class SubtitleSmartMatcher: ObservableObject {
             do {
                 let file = try await OnlineSubtitleService.download(result, query: query, credentials: credentials)
                 guard !Task.isCancelled else { return }
-                try self.apply(file, result: result, query: query, mediaKey: mediaKey, showKey: showKey, manager: manager, settings: settings)
+                try await self.apply(file, requestID: requestID, query: query, mediaKey: mediaKey, showKey: showKey, manager: manager, settings: settings)
             } catch {
                 guard !Task.isCancelled else { return }
-                self.statusMessage = error.localizedDescription
+                self.statusMessage = error is CancellationError ? nil : error.localizedDescription
             }
             self.isWorking = false
         }
@@ -770,6 +787,7 @@ public final class SubtitleSmartMatcher: ObservableObject {
             return
         }
         task?.cancel()
+        let requestID = manager.beginLoad()
         isWorking = true
         statusMessage = "正在为「\(query.displayLabel)」匹配字幕…"
         let credentials = OnlineSubtitleService.credentials(from: settings)
@@ -779,6 +797,11 @@ public final class SubtitleSmartMatcher: ObservableObject {
             self.lastQuery = query
             self.lastResults = outcome.results
             self.lastErrors = outcome.errors
+            guard manager.acceptsLoad(requestID, mediaKey: mediaKey) else {
+                self.statusMessage = nil
+                self.isWorking = false
+                return
+            }
             let candidates = OnlineSubtitleService.pickBest(outcome.results, query: query)
             guard !candidates.isEmpty else {
                 self.isWorking = false
@@ -794,11 +817,16 @@ public final class SubtitleSmartMatcher: ObservableObject {
                 do {
                     let file = try await OnlineSubtitleService.download(candidate, query: query, credentials: credentials)
                     guard !Task.isCancelled else { return }
-                    try self.apply(file, result: candidate, query: query, mediaKey: mediaKey, showKey: showKey, manager: manager, settings: settings)
+                    try await self.apply(file, requestID: requestID, query: query, mediaKey: mediaKey, showKey: showKey, manager: manager, settings: settings)
                     self.isWorking = false
                     return
                 } catch {
                     if Task.isCancelled { return }
+                    if error is CancellationError {
+                        self.isWorking = false
+                        self.statusMessage = nil
+                        return
+                    }
                     lastError = error.localizedDescription
                 }
             }
@@ -809,22 +837,15 @@ public final class SubtitleSmartMatcher: ObservableObject {
 
     private func apply(
         _ file: (data: Data, fileName: String),
-        result: SubtitleSearchResult,
+        requestID: UUID,
         query: SubtitleSearchQuery,
         mediaKey: String?,
         showKey: String?,
         manager: ExternalSubtitleManager,
         settings: SubtitleServiceSettings
-    ) throws {
-        // The player moved on to another episode while we were downloading: discard.
-        if let mediaKey, let bound = manager.boundMediaKey, bound != mediaKey { return }
-        let count = try manager.loadFromData(
-            file.data,
-            trackName: file.fileName,
-            source: .online,
-            mediaKey: mediaKey,
-            showKey: showKey
-        )
+    ) async throws {
+        let count = try await manager.install(file.data, name: file.fileName, source: .online,
+                                              mediaKey: mediaKey, showKey: showKey, requestID: requestID)
         var message = "已加载「\(file.fileName)」\(count) 条 · \(manager.languageLabel)"
         if manager.isForeignLanguage && settings.autoTranslate {
             if let problem = SubtitleTranslationLauncher.start(manager: manager, settings: settings, context: query.title) {

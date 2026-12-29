@@ -25,6 +25,7 @@ public final class InlineWatchSession: ObservableObject {
     private var activeURL: URL?
 
     private(set) var cid: Int64 = 0
+    private(set) var subtitleKeys: (show: String, media: String)?
     private var wantsPlayback = false
     private var resumeKey: String?
     private var resumeReady = false
@@ -46,7 +47,12 @@ public final class InlineWatchSession: ObservableObject {
         aid: Int64 = 0,
         cid: Int64 = 0
     ) {
-        if activeURL == url && self.cid == cid && player != nil && errorMessage == nil {
+        let keys = aid > 0 && cid > 0 ? SubtitleQueryBuilder.bilibiliKeys(aid: aid, cid: cid) : nil
+        if let keys {
+            ExternalSubtitleManager.shared.bind(mediaKey: keys.media, showKey: keys.show)
+            SubtitleSmartMatcher.shared.bind(mediaKey: keys.media)
+        }
+        if activeURL == url && self.cid == cid && subtitleKeys?.media == keys?.media && player != nil && errorMessage == nil {
             if startPosition > 0 { seek(to: startPosition) }
             if autoPlay { play() } else { pause() }
             return
@@ -54,6 +60,7 @@ public final class InlineWatchSession: ObservableObject {
 
         teardown()
         self.cid = cid
+        subtitleKeys = keys
         if aid > 0 && cid > 0 {
             resumeKey = PlaybackResumeStore.bilibiliKey(aid: aid, cid: cid)
         }
@@ -363,7 +370,9 @@ struct InlineWatchPlayerView: View {
                 )
             }
 
-            ExternalSubtitleOverlayView(manager: subtitleManager, currentTime: session.currentTime)
+            if session.subtitleKeys?.media == subtitleManager.boundMediaKey {
+                ExternalSubtitleOverlayView(manager: subtitleManager, currentTime: session.currentTime)
+            }
 
             if session.isBuffering && !showHUD && !isRecovering && session.errorMessage == nil {
                 KinoBreathingDotsView(color: .white).allowsHitTesting(false)

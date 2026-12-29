@@ -754,9 +754,11 @@ public final class SpeechSubtitleGenerator: ObservableObject {
         activeShowKey = showKey
         let engine = settings.speechEngine
         let language = settings.speechLanguage
+        let requestID = manager.beginLoad()
         task = Task { [weak self] in
             await self?.run(
                 token: token,
+                requestID: requestID,
                 source: source,
                 mediaKey: mediaKey,
                 showKey: showKey,
@@ -829,6 +831,7 @@ public final class SpeechSubtitleGenerator: ObservableObject {
 
     private func run(
         token: UUID,
+        requestID: UUID,
         source: SpeechAudioSource,
         mediaKey: String?,
         showKey: String?,
@@ -840,6 +843,10 @@ public final class SpeechSubtitleGenerator: ObservableObject {
     ) async {
         guard let transcriber = await makeTranscriber(token: token, engine: engine, language: language, settings: settings),
               isCurrent(token) else { return }
+        guard manager.acceptsLoad(requestID, mediaKey: mediaKey) else {
+            stop(resetPhase: true)
+            return
+        }
         engineLabel = transcriber.engineName
 
         let effectiveLanguage = (engine == .apple && language == SpeechLanguageOption.auto.code) ? "en-US" : language
@@ -921,7 +928,7 @@ public final class SpeechSubtitleGenerator: ObservableObject {
                         failed: reader.endedWithError,
                         duration: reader.durationSeconds
                     )
-                }), isCurrent(token) else { break session }
+                }), isCurrent(token), manager.trackID == trackID else { break session }
 
                 if let block = step.block, !block.samples.isEmpty {
                     if carry.isEmpty { carryStart = block.startTime }
@@ -960,7 +967,7 @@ public final class SpeechSubtitleGenerator: ObservableObject {
                     } else {
                         do {
                             let texts = try await transcriber.transcribe(samples: piece, sampleRate: sampleRate)
-                            guard isCurrent(token) else { break session }
+                            guard isCurrent(token), manager.trackID == trackID else { break session }
                             recognitionFailures = 0
                             let snapshot = coverage
                             let cues = texts.compactMap { item -> ExternalSubtitleCue? in
@@ -1002,7 +1009,13 @@ public final class SpeechSubtitleGenerator: ObservableObject {
             sessionStart = next
         }
 
+        // A cancelled reader can finish after a new session has installed its own reader.
+        guard isCurrent(token) else { return }
         if let reader = currentReader { closeReader(reader) }
+        guard manager.trackID == trackID else {
+            stop(resetPhase: true)
+            return
+        }
         scheduleFinalTranslationPass(token: token, manager: manager, settings: settings, title: title)
     }
 

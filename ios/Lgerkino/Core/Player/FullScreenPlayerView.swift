@@ -192,24 +192,28 @@ public struct FullScreenPlayerView: View {
             && speech.activeMediaKey != nil
             && speech.activeMediaKey != keys.media
         let speechShow = speech.activeShowKey
+        SubtitleSmartMatcher.shared.bind(mediaKey: keys.media)
         let result = manager.bind(mediaKey: keys.media, showKey: keys.show)
         let settings = SubtitleServiceSettings.shared
 
         if speechWasOnOtherEpisode {
+            let continueSpeech = result.previousSource == .speech || speech.phase == .preparing
             speech.stop(resetPhase: true)
-            if speechShow == keys.show, settings.speechContinueNextEpisode, !activeRequest.isLive {
+            if continueSpeech, speechShow == keys.show, settings.speechContinueNextEpisode, !activeRequest.isLive, !manager.hasSubtitle {
                 let requestID = activeRequest.id
+                let loadRevision = manager.loadRevision
                 let title = SubtitleQueryBuilder.query(from: activeRequest).title
                 Task { @MainActor in
                     // Give the coordinator a moment to rebuild its FFmpeg options for the new episode.
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
-                    guard let current = coordinator.currentRequest, current.id == requestID,
+                    guard manager.acceptsLoad(loadRevision, mediaKey: keys.media), !speech.isActive,
+                          let current = coordinator.currentRequest, current.id == requestID,
                           SubtitleQueryBuilder.keys(for: current).media == keys.media,
                           let source = coordinator.speechAudioSource else { return }
                     speech.start(source: source, mediaKey: keys.media, showKey: keys.show, title: title)
                 }
             }
-            return
+            if continueSpeech { return }
         } else if speech.activeMediaKey != nil && speech.activeMediaKey != keys.media {
             speech.stop(resetPhase: true)
         }

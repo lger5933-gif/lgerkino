@@ -1259,7 +1259,7 @@ struct PlayerHUDView: View {
                 }
             }
 
-            KinoSectionHeader("字幕", actionTitle: "关闭") {
+            KinoSectionHeader("内封字幕", actionTitle: "关闭内封") {
                 coordinator.disableSubtitles()
             }
             if coordinator.subtitleTracks.isEmpty {

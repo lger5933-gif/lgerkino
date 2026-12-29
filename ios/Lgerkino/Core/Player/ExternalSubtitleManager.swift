@@ -22,6 +22,18 @@ public struct ExternalSubtitleStyle: Codable, Equatable, Sendable {
     public var outlineEnabled: Bool = true
     public var timeOffsetSeconds: Double = 0
 
+    // A positive offset looks ahead on the cue timeline and displays subtitles earlier.
+    public var synchronizationLabel: String {
+        if abs(timeOffsetSeconds) < 0.05 { return "已同步" }
+        let direction = timeOffsetSeconds > 0 ? "提前" : "延后"
+        return direction + String(format: " %.1f 秒", abs(timeOffsetSeconds))
+    }
+
+    public mutating func shift(by seconds: TimeInterval) {
+        guard seconds.isFinite else { return }
+        timeOffsetSeconds = ((timeOffsetSeconds + seconds) * 10).rounded() / 10
+    }
+
     public init(
         fontSize: Double = 18,
         bottomPadding: Double = 24,
@@ -121,8 +133,9 @@ public enum ExternalSubtitleParser {
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
 
-        if normalized.contains("[Events]") || normalized.contains("Dialogue:") {
-            return parseASS(normalized)
+        if normalized.localizedCaseInsensitiveContains("Dialogue:") {
+            let ass = parseASS(normalized)
+            if !ass.isEmpty { return ass }
         }
         return parseSRTorVTT(normalized)
     }
@@ -145,22 +158,28 @@ public enum ExternalSubtitleParser {
         return candidateIdx >= 0 ? candidateIdx : nil
     }
 
-    /// Indices of every cue visible at `time` (handles overlapping bilingual lines).
+    /// Cue intervals are half open. Back-to-back lines never flash together.
     public static func activeIndices(in cues: [ExternalSubtitleCue], at time: TimeInterval, offset: TimeInterval = 0) -> [Int] {
-        let t = time + offset
-        guard let candidateIdx = lastIndexStarting(atOrBefore: t, in: cues) else { return [] }
-        var matched: [Int] = []
-        let scanStart = max(0, candidateIdx - 8)
-        for idx in scanStart...candidateIdx {
-            let cue = cues[idx]
-            if t >= cue.startTime && t <= cue.endTime {
-                matched.append(idx)
-            }
-        }
-        return matched
+        activeIndices(in: cues, at: time, offset: offset, latestEnds: [])
     }
 
-    /// O(log N) binary search for active subtitle cue(s) at `time`.
+    /// A running maximum of end times lets playback skip the entire expired prefix,
+    /// including long signs interleaved with an arbitrary number of dialogue lines.
+    fileprivate static func activeIndices(in cues: [ExternalSubtitleCue], at time: TimeInterval,
+                                          offset: TimeInterval, latestEnds: [TimeInterval]) -> [Int] {
+        let t = time + offset
+        guard t.isFinite, let last = lastIndexStarting(atOrBefore: t, in: cues) else { return [] }
+        var first = 0
+        if latestEnds.count == cues.count {
+            var high = last + 1
+            while first < high {
+                let mid = (first + high) / 2
+                if latestEnds[mid] <= t { first = mid + 1 } else { high = mid }
+            }
+        }
+        return (first..<(last + 1)).filter { t < cues[$0].endTime }
+    }
+
     public static func activeText(in cues: [ExternalSubtitleCue], at time: TimeInterval, offset: TimeInterval = 0) -> String? {
         let indices = activeIndices(in: cues, at: time, offset: offset)
         guard !indices.isEmpty else { return nil }
@@ -168,38 +187,47 @@ public enum ExternalSubtitleParser {
     }
 
     private static func parseSRTorVTT(_ text: String) -> [ExternalSubtitleCue] {
-        let blocks = text.components(separatedBy: "\n\n")
         var cues: [ExternalSubtitleCue] = []
-        cues.reserveCapacity(blocks.count)
-
-        for block in blocks {
-            let lines = block
-                .components(separatedBy: "\n")
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty }
-            guard !lines.isEmpty else { continue }
-            if lines[0].uppercased().hasPrefix("WEBVTT") || lines[0].uppercased().hasPrefix("NOTE") {
-                continue
-            }
-
-            guard let timeLineIdx = lines.firstIndex(where: { $0.contains("-->") }) else { continue }
-            let timeParts = lines[timeLineIdx].components(separatedBy: "-->")
-            guard timeParts.count == 2 else { continue }
-            let endRaw = timeParts[1].trimmingCharacters(in: .whitespaces)
-            let endToken = endRaw.components(separatedBy: .whitespaces).first ?? endRaw
-            guard let start = parseTimestamp(timeParts[0]),
-                  let end = parseTimestamp(endToken) else {
-                continue
-            }
-
-            let bodyLines = Array(lines[(timeLineIdx + 1)...])
-            let cleaned = stripHTMLTags(bodyLines.joined(separator: "\n"))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+        var timing: (start: Double, end: Double)?
+        var body: [String] = []
+        var skipMetadata = false
+        func flush() {
+            defer { body.removeAll(keepingCapacity: true); timing = nil }
+            guard let timing, !body.isEmpty else { return }
+            let cleaned = stripHTMLTags(body.joined(separator: "\n")).trimmingCharacters(in: .whitespacesAndNewlines)
             if !cleaned.isEmpty {
-                cues.append(ExternalSubtitleCue(startTime: start, endTime: end, text: cleaned))
+                cues.append(ExternalSubtitleCue(startTime: timing.start, endTime: timing.end, text: cleaned))
             }
         }
-
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty {
+                flush()
+                skipMetadata = false
+                continue
+            }
+            if skipMetadata { continue }
+            if timing == nil && (line == "NOTE" || line.hasPrefix("NOTE ") || line.hasPrefix("NOTE\t")
+                                 || line == "STYLE" || line == "REGION") {
+                skipMetadata = true
+                continue
+            }
+            guard let arrow = line.range(of: "-->") else {
+                if timing != nil { body.append(line) }
+                continue
+            }
+            let lhs = String(line[..<arrow.lowerBound])
+            let rhs = line[arrow.upperBound...].split(whereSeparator: { $0.isWhitespace }).first
+            guard let start = parseTimestamp(lhs), let rhs, let end = parseTimestamp(String(rhs)) else {
+                if timing != nil && !lhs.contains(":") { body.append(line) } else { flush() }
+                continue
+            }
+            // Some SRT exporters omit the blank separator before the next cue number.
+            if body.count > 1, let last = body.last, Int(last) == cues.count + 2 { body.removeLast() }
+            flush()
+            if end > start { timing = (start, end) }
+        }
+        flush()
         return cues.sorted { $0.startTime < $1.startTime }
     }
 
@@ -207,12 +235,12 @@ public enum ExternalSubtitleParser {
         var cues: [ExternalSubtitleCue] = []
         for rawLine in text.components(separatedBy: "\n") {
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
-            guard trimmed.hasPrefix("Dialogue:") else { continue }
+            guard trimmed.lowercased().hasPrefix("dialogue:") else { continue }
             let payload = trimmed.dropFirst("Dialogue:".count).trimmingCharacters(in: .whitespaces)
             let parts = payload.split(separator: ",", maxSplits: 9, omittingEmptySubsequences: false)
             guard parts.count >= 10,
                   let start = parseTimestamp(String(parts[1])),
-                  let end = parseTimestamp(String(parts[2])) else {
+                  let end = parseTimestamp(String(parts[2])), end > start else {
                 continue
             }
 
@@ -236,22 +264,32 @@ public enum ExternalSubtitleParser {
         let cleaned = raw
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: ",", with: ".")
-        let parts = cleaned.split(separator: ":")
-        if parts.count == 3,
-           let h = Double(parts[0]),
-           let m = Double(parts[1]),
-           let s = Double(parts[2]) {
-            return h * 3600 + m * 60 + s
-        } else if parts.count == 2,
-                  let m = Double(parts[0]),
-                  let s = Double(parts[1]) {
-            return m * 60 + s
+        let parts = cleaned.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2 || parts.count == 3,
+              let last = parts.last, let seconds = Double(last), seconds.isFinite, seconds >= 0, seconds < 60,
+              let minutes = Int(parts[parts.count - 2]), minutes >= 0 else { return nil }
+        var hours = 0
+        if parts.count == 3 {
+            guard let value = Int(parts[0]), value >= 0, minutes < 60 else { return nil }
+            hours = value
         }
-        return nil
+        return Double(hours) * 3600 + Double(minutes) * 60 + seconds
     }
 
     private static func stripHTMLTags(_ input: String) -> String {
-        input.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
+        var clean = input
+        if clean.contains("<") {
+            clean = clean.replacingOccurrences(of: #"(?i)<br\s*/?>"#, with: "\n", options: .regularExpression)
+                .replacingOccurrences(of: #"</?[a-zA-Z][^>]*>|<[\d:.]+>"#, with: "", options: .regularExpression)
+        }
+        guard clean.contains("&") else { return clean }
+        return clean.replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "&amp;", with: "&")
     }
 }
 
@@ -346,6 +384,15 @@ public final class ExternalSubtitleManager: ObservableObject {
     private static let displayModeDefaultsKey = "lgerkino.externalSubtitleDisplayMode.v1"
 
     @Published public private(set) var cues: [ExternalSubtitleCue] = []
+    private var latestEnds: [TimeInterval] = []
+
+    private func indexCueEnds(rebuild: Bool = true) {
+        if rebuild { latestEnds.removeAll(keepingCapacity: true) }
+        latestEnds.reserveCapacity(cues.count)
+        for cue in cues.dropFirst(latestEnds.count) {
+            latestEnds.append(max(latestEnds.last ?? -.infinity, cue.endTime))
+        }
+    }
     /// Changes whenever a different track is loaded / cleared; background producers use it to stop writing.
     @Published public private(set) var trackID = UUID()
     /// Aligned with `cues`; `nil` = not translated yet.
@@ -376,7 +423,49 @@ public final class ExternalSubtitleManager: ObservableObject {
 
     private var translationTask: Task<Void, Never>?
     private var translationHostStack: [UUID] = []
-    private var remoteRequest = UUID()
+    private(set) var loadRevision = UUID()
+
+    /// Only the most recently selected source may install its cues after async I/O.
+    func beginLoad() -> UUID {
+        loadRevision = UUID()
+        return loadRevision
+    }
+
+    func acceptsLoad(_ requestID: UUID, mediaKey: String?) -> Bool {
+        requestID == loadRevision && (mediaKey == nil || boundMediaKey == nil || boundMediaKey == mediaKey)
+    }
+
+    private nonisolated static func decodeTrack(_ data: Data) async throws -> [ExternalSubtitleCue] {
+        try Task.checkCancellation()
+        let parsed = ExternalSubtitleParser.parse(SubtitleTextDecoder.decode(data))
+        guard !parsed.isEmpty else { throw ExternalSubtitleError.noCues }
+        return parsed
+    }
+
+    func install(_ data: Data, name: String, source: ExternalSubtitleSourceKind,
+                 mediaKey: String?, showKey: String?, requestID: UUID) async throws -> Int {
+        guard acceptsLoad(requestID, mediaKey: mediaKey) else { throw CancellationError() }
+        let parsed = try await Self.decodeTrack(data)
+        try Task.checkCancellation()
+        guard acceptsLoad(requestID, mediaKey: mediaKey) else { throw CancellationError() }
+        apply(cues: parsed, trackName: name, source: source, mediaKey: mediaKey, showKey: showKey)
+        return parsed.count
+    }
+
+    private nonisolated static func readFile(_ url: URL) async throws -> Data {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        try Task.checkCancellation()
+        return try Data(contentsOf: url)
+    }
+
+    func importFile(_ url: URL, mediaKey: String?, showKey: String?) async throws -> Int {
+        let requestID = beginLoad()
+        let data = try await Self.readFile(url)
+        return try await install(data, name: url.lastPathComponent, source: .local, mediaKey: mediaKey,
+                                 showKey: showKey, requestID: requestID)
+    }
+
     private var generation: Int = 0
     private var lastQueriedTime: TimeInterval = 0
     private var generatedLanguageHint: String?
@@ -463,9 +552,7 @@ public final class ExternalSubtitleManager: ObservableObject {
         mediaKey: String? = nil,
         showKey: String? = nil
     ) async throws -> Int {
-        let requestID = UUID()
-        remoteRequest = requestID
-        let originalTrack = trackID
+        let requestID = beginLoad()
         var req = URLRequest(url: url)
         req.timeoutInterval = 15
         for (k, v) in headers {
@@ -476,16 +563,17 @@ public final class ExternalSubtitleManager: ObservableObject {
             throw ExternalSubtitleError.http(http.statusCode)
         }
         try Task.checkCancellation()
-        guard requestID == remoteRequest, originalTrack == trackID else { throw CancellationError() }
         let name = url.lastPathComponent.isEmpty ? "远程外挂字幕" : url.lastPathComponent
-        return try loadFromData(data, trackName: name, source: .remote, mediaKey: mediaKey, showKey: showKey)
+        return try await install(data, name: name, source: .remote, mediaKey: mediaKey,
+                                 showKey: showKey, requestID: requestID)
     }
 
     public func clear() {
         cancelTranslation(resetState: true)
-        generation &+= 1
+        loadRevision = UUID()
         trackID = UUID()
         cues = []
+        latestEnds.removeAll()
         translatedTexts = []
         activeTrackName = nil
         detectedLanguage = nil
@@ -501,9 +589,10 @@ public final class ExternalSubtitleManager: ObservableObject {
         showKey: String?
     ) {
         cancelTranslation(resetState: true)
-        generation &+= 1
+        loadRevision = UUID()
         trackID = UUID()
         cues = parsed
+        indexCueEnds()
         translatedTexts = Array(repeating: nil, count: parsed.count)
         activeTrackName = parsed.isEmpty ? nil : trackName
         detectedLanguage = SubtitleLanguageGuess.guess(parsed)
@@ -525,9 +614,10 @@ public final class ExternalSubtitleManager: ObservableObject {
         showKey: String?
     ) -> UUID {
         cancelTranslation(resetState: true)
-        generation &+= 1
+        loadRevision = UUID()
         trackID = UUID()
         cues = []
+        latestEnds.removeAll()
         translatedTexts = []
         activeTrackName = name
         generatedLanguageHint = languageHint
@@ -558,11 +648,12 @@ public final class ExternalSubtitleManager: ObservableObject {
             pairs.append(contentsOf: fresh.map { ($0, nil) })
             pairs.sort { $0.0.startTime < $1.0.startTime }
             cancelTranslation(resetState: true)
-            generation &+= 1
             cues = pairs.map { $0.0 }
+            indexCueEnds()
             translatedTexts = pairs.map { $0.1 }
         } else {
             cues.append(contentsOf: fresh)
+            indexCueEnds(rebuild: false)
             translatedTexts.append(contentsOf: [String?](repeating: nil, count: fresh.count))
         }
         if generatedLanguageHint == nil {
@@ -598,7 +689,7 @@ public final class ExternalSubtitleManager: ObservableObject {
     public func displayLines(at playbackTime: TimeInterval) -> SubtitleDisplayLines? {
         lastQueriedTime = playbackTime
         guard isEnabled, !cues.isEmpty else { return nil }
-        let indices = ExternalSubtitleParser.activeIndices(in: cues, at: playbackTime, offset: style.timeOffsetSeconds)
+        let indices = ExternalSubtitleParser.activeIndices(in: cues, at: playbackTime, offset: style.timeOffsetSeconds, latestEnds: latestEnds)
         guard !indices.isEmpty else { return nil }
         let original = indices.map { cues[$0].text }.joined(separator: "\n")
         let translations = indices.compactMap { translatedTexts.indices.contains($0) ? translatedTexts[$0] : nil }
@@ -608,7 +699,11 @@ public final class ExternalSubtitleManager: ObservableObject {
         case .original:
             return SubtitleDisplayLines(primary: original, secondary: nil)
         case .translated:
-            return SubtitleDisplayLines(primary: translated ?? original, secondary: nil)
+            let visible = indices.map { index -> String in
+                if translatedTexts.indices.contains(index), let text = translatedTexts[index] { return text }
+                return cues[index].text
+            }
+            return SubtitleDisplayLines(primary: visible.joined(separator: "\n"), secondary: nil)
         case .bilingual:
             if let translated, translated != original {
                 return SubtitleDisplayLines(primary: translated, secondary: original)
@@ -644,8 +739,15 @@ public final class ExternalSubtitleManager: ObservableObject {
         }
     }
 
+    func runAppleTranslation(with translator: SubtitleLineTranslator, requestID: UUID?, hostID: UUID) async {
+        guard let requestID, requestID == appleTranslationRequest?.id, hostID == activeTranslationHostID else { return }
+        await runTranslation(with: translator, context: nil)
+    }
+
     /// Translates pending lines, starting near the playhead so the next lines on screen arrive first.
     public func runTranslation(with translator: SubtitleLineTranslator, context: String?) async {
+        guard !Task.isCancelled else { return }
+        generation &+= 1
         let gen = generation
         let snapshot = cues
         let total = snapshot.count
@@ -687,6 +789,7 @@ public final class ExternalSubtitleManager: ObservableObject {
     }
 
     public func cancelTranslation(resetState: Bool = true) {
+        generation &+= 1
         translationTask?.cancel()
         translationTask = nil
         appleTranslationRequest = nil
