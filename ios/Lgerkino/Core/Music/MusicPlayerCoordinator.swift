@@ -125,6 +125,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private var mediaServicesResetObserver: NSObjectProtocol?
     private var lifecycleObservers: [NSObjectProtocol] = []
     private var isAppInBackground: Bool = false
+    // Both players publish to the same system centre. Music may finish an artwork
+    // export or flush a checkpoint after video has already taken ownership.
+    private(set) var videoOwnsNowPlaying = false
     private var livePlaybackTime: TimeInterval = 0
     #if canImport(UIKit)
     private var trackTransitionBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
@@ -686,6 +689,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     /// Smoothly fades out audio volume over `duration` (default 400ms linear fade) before pausing,
     /// recording the paused track so the shell can offer a subtle resume toast once video playback ends.
     public func fadeOutAndPauseForVideo(duration: TimeInterval = 0.40) {
+        videoOwnsNowPlaying = true
         if resolveTask != nil || switchDebounceTask != nil || player?.currentItem == nil {
             pauseForCinemaMode()
             return
@@ -1074,7 +1078,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         livePlaybackTime = clamped
         clock.seekRevision &+= 1
 
-        guard let player else {
+        guard let player, player.currentItem != nil, resolveTask == nil else {
             pendingSeekTarget = nil
             persistSnapshot()
             updateNowPlayingInfo()
@@ -1091,6 +1095,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 if finished, let actual = self.player?.currentTime() {
                     let actualSec = CMTimeGetSeconds(actual)
                     if actualSec.isFinite && actualSec >= 0 {
+                        self.livePlaybackTime = actualSec
                         self.currentTime = actualSec
                     }
                 }
@@ -1339,7 +1344,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
             invalidatePreloadedNext()
             syncUpcomingIndices(resetShuffleHistory: true)
             dismissVideoResumePrompt()
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            if !videoOwnsNowPlaying { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
             currentTime = 0
             duration = 0
             currentIndex = 0
@@ -1538,7 +1543,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 self.loadLyrics(for: track, matchedNeteaseID: matchedNcmID, matchedTrack: matched, generation: gen)
             }
 
-            self.mountAVPlayer(url: resolved.url, headers: resolved.headers, autoplay: autoplay, resumeAt: resumeAt)
+            // A seek may originate from the Lock Screen before resolution finishes.
+            let position = self.currentTime.isFinite ? self.currentTime : resumeAt
+            self.mountAVPlayer(url: resolved.url, headers: resolved.headers, autoplay: autoplay, resumeAt: position)
 
             // Defer background auto-cache + next-track metadata pre-resolution until playback settles,
             // so rapid track skipping never piles up network requests or saturates bandwidth.
@@ -1603,6 +1610,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
                     if finished, let actual = self.player?.currentTime() {
                         let actualSec = CMTimeGetSeconds(actual)
                         if actualSec.isFinite && actualSec >= 0 {
+                            self.livePlaybackTime = actualSec
                             self.currentTime = actualSec
                         }
                     }
@@ -1907,17 +1915,15 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 if nowPlaying {
                     self.savePeriodicCheckpointIfDue()
                 }
-                if nowPlaying && sec > 0.08 {
+                // AVPlayer can report .paused or .waiting while opening a URL, seeking,
+                // or failing over. The transport intent stays active until pause/end/error.
+                if nowPlaying && sec > 0.08 && self.startupWatchdogTask != nil {
                     self.startupWatchdogTask?.cancel()
                     self.startupWatchdogTask = nil
                 }
-                if self.isPlaying != nowPlaying && self.duckFadeTask == nil {
-                    self.isPlaying = nowPlaying
-                    self.updateNowPlayingInfo()
-                }
 
                 // Trigger pre-cache & Apple Music-style crossfade as song approaches its finale
-                if self.duration > 15, sec.isFinite {
+                if nowPlaying && self.isPlaying && self.duration > 15, sec.isFinite {
                     let remaining = self.duration - sec
                     if remaining <= 28 && remaining > 0 && !self.isNextTrackPreloaded {
                         self.prepareNextTrackIfNeeded()
@@ -1967,10 +1973,16 @@ public final class MusicPlayerCoordinator: ObservableObject {
             }
         }
 
-        timeControlStatusObserver = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] observedPlayer, _ in
+        timeControlStatusObserver = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self, weak item] observedPlayer, _ in
             let controlStatus = observedPlayer.timeControlStatus
-            Task { @MainActor [weak self, weak observedPlayer] in
-                guard let self, self.playGeneration == gen, let observedPlayer, self.player === observedPlayer else { return }
+            Task { @MainActor [weak self, weak observedPlayer, weak item] in
+                guard let self, self.playGeneration == gen, let observedPlayer, self.player === observedPlayer,
+                      let item, observedPlayer.currentItem === item,
+                      observedPlayer.timeControlStatus == controlStatus else { return }
+                let wasBuffering = self.isBuffering
+                defer {
+                    if wasBuffering != self.isBuffering { self.updateNowPlayingInfo() }
+                }
                 switch controlStatus {
                 case .playing:
                     self.isBuffering = false
@@ -1978,7 +1990,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
                     self.startupWatchdogTask = nil
                     self.endTrackTransitionBackgroundTask()
                 case .paused:
-                    if self.resolveTask == nil && self.switchDebounceTask == nil {
+                    if !self.isPlaying && self.resolveTask == nil && self.switchDebounceTask == nil {
                         self.isBuffering = false
                     }
                 case .waitingToPlayAtSpecifiedRate:
@@ -2002,6 +2014,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private func handleCurrentItemFailure(expectedGeneration: UInt64? = nil) {
         guard isPlaying else { return }
         if let expectedGeneration, expectedGeneration != playGeneration { return }
+        guard resolveTask == nil else { return }
         startupWatchdogTask?.cancel()
         startupWatchdogTask = nil
         guard let track = currentTrack else { return }
@@ -2041,14 +2054,20 @@ public final class MusicPlayerCoordinator: ObservableObject {
         }
 
         if failoverAttemptsForCurrentTrack < 4 {
+            teardownObservers()
+            player?.pause()
+            teardownCurrentItem(player?.currentItem)
+            player?.replaceCurrentItem(with: nil)
             failoverAttemptsForCurrentTrack += 1
             isBuffering = true
+            updateNowPlayingInfo()
             beginTrackTransitionBackgroundTask()
             resolveAndMountTrack(track, autoplay: true, resumeAt: currentTime, generation: playGeneration)
         } else {
             isBuffering = false
             isPlaying = false
             endTrackTransitionBackgroundTask()
+            updateNowPlayingInfo()
             showBanner("当前音源暂不可播，下滑抽屉可手动换源")
         }
     }
@@ -2242,8 +2261,20 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 interruptionBeganAt = Date()
             }
             cancelActiveCrossfade()
+            if wasPlayingBeforeInterruption {
+                resolveTask?.cancel()
+                resolveTask = nil
+                resolveTimeoutTask?.cancel()
+                resolveTimeoutTask = nil
+                switchDebounceTask?.cancel()
+                switchDebounceTask = nil
+                startupWatchdogTask?.cancel()
+                startupWatchdogTask = nil
+                endTrackTransitionBackgroundTask()
+            }
             player?.pause()
             isPlaying = false
+            isBuffering = false
             updateNowPlayingInfo()
 
         case .ended:
@@ -2255,7 +2286,11 @@ public final class MusicPlayerCoordinator: ObservableObject {
             wasPlayingBeforeInterruption = false
             interruptionBeganAt = nil
 
-            guard shouldAutoResume, player != nil else { return }
+            guard shouldAutoResume, currentTrack != nil, !videoOwnsNowPlaying else { return }
+            if player?.currentItem == nil || player?.currentItem?.status == .failed {
+                startCurrentTrack(autoplay: true, resumeAt: currentTime)
+                return
+            }
             interruptionResumeTask?.cancel()
             interruptionResumeTask = Task { [weak self] in
                 guard let self else { return }
@@ -2284,6 +2319,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     /// Re-establishes `.playback` audio session and Lock Screen remote controls after a video player
     /// dismisses so video sessions never leave music background playback or Lock Screen cover dead.
     public func restoreAudioSessionAfterVideo() {
+        videoOwnsNowPlaying = false
         #if os(iOS)
         guard currentTrack != nil else { return }
         _ = activateAudioSession()
@@ -2474,7 +2510,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     }
 
     private func updateNowPlayingInfo(skipArtwork: Bool = false) {
-        guard let track = currentTrack else { return }
+        guard !videoOwnsNowPlaying, let track = currentTrack else { return }
         let resolvedDuration = max(duration, track.duration)
         let reportedElapsed = isAppInBackground ? livePlaybackTime : currentTime
         var info: [String: Any] = [
@@ -2483,7 +2519,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
             MPMediaItemPropertyAlbumTitle: track.album.isEmpty ? track.artistDisplay : track.album,
             MPMediaItemPropertyPlaybackDuration: resolvedDuration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: reportedElapsed,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(playbackRate) : 0.0,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying && !isBuffering ? Double(playbackRate) : 0.0,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(playbackRate),
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
             MPNowPlayingInfoPropertyIsLiveStream: false

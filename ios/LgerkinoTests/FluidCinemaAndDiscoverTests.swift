@@ -77,6 +77,9 @@ final class FluidCinemaAndDiscoverTests: XCTestCase {
         player.play(tracks: [track])
         XCTAssertNotNil(checkpoints.load())
         player.fadeOutAndPauseForVideo()
+        XCTAssertTrue(player.videoOwnsNowPlaying)
+        player.flushCheckpointNow()
+        XCTAssertTrue(player.videoOwnsNowPlaying)
         XCTAssertFalse(player.isPlaying)
         XCTAssertFalse(player.isBuffering)
         player.removeFromQueue(at: IndexSet(integer: 0))
@@ -84,6 +87,30 @@ final class FluidCinemaAndDiscoverTests: XCTestCase {
         XCTAssertNil(checkpoints.load())
         XCTAssertTrue(store.document.lastQueue.isEmpty)
         XCTAssertNil(player.currentTrack)
+        XCTAssertFalse(player.isPlaying)
+        player.restoreAudioSessionAfterVideo()
+        XCTAssertFalse(player.videoOwnsNowPlaying)
+    }
+
+    @MainActor
+    func testPauseDuringInterruptionCancelsPendingSkipAndResume() async {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = MusicStore(baseDirectory: dir)
+        let player = MusicPlayerCoordinator(keychain: KeychainStore(service: UUID().uuidString),
+            store: store, checkpointStore: PlaybackCheckpointStore(fileURL: dir.appendingPathComponent("test.json")))
+        let a = MusicTrack(sourceKind: .netease, sourceID: "a", title: "A", artists: [])
+        let b = MusicTrack(sourceKind: .netease, sourceID: "b", title: "B", artists: [])
+        player.play(tracks: [a, b])
+        player.nextTrack()
+        player.handleAudioInterruption(type: .began, options: [])
+        XCTAssertFalse(player.isBuffering)
+        XCTAssertFalse(player.isPlaying)
+        player.pause()
+        let before = player.playGeneration
+        player.handleAudioInterruption(type: .ended, options: [.shouldResume])
+        await Task.yield()
+        XCTAssertEqual(before, player.playGeneration)
         XCTAssertFalse(player.isPlaying)
     }
 
