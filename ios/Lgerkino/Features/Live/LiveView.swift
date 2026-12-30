@@ -675,7 +675,7 @@ struct LiveView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .kinoLiquidGlass(in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .kinoGlassCard(cornerRadius: 10)
     }
 
     // MARK: - Mode 0: Cross-Platform Following (关注)

@@ -272,11 +272,6 @@ public final class KinoAmbientLight: ObservableObject {
 
 /// Native surfaces on iOS 26. Avoid per-cell live blur on older hardware.
 public struct KinoGlassModifier: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var solid
-    @Environment(\.kinoGlassTheme) private var rawGlassTheme
-    @Environment(\.colorScheme) private var kinoGlassScheme
-    private var glassTheme: KinoGlassTheme { rawGlassTheme.resolved(for: kinoGlassScheme) }
-
     public var cornerRadius: CGFloat
     public var material: Material
     public var tintOpacity: Double
@@ -286,115 +281,12 @@ public struct KinoGlassModifier: ViewModifier {
     @ViewBuilder
     public func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        if #available(iOS 26.0, *), !solid {
-            content.kinoLiquidGlass(
-                tint: highlighted ? KinoTheme.Palette.amber.opacity(0.18) : nil,
-                interactive: liveBlur || highlighted, in: shape
-            )
-        } else if solid {
-            content.background(KinoGlassRole.card.base(kinoGlassScheme == .dark ? .obsidian : .daylight), in: shape)
-                .overlay(shape.strokeBorder(highlighted ? KinoTheme.Palette.amber : KinoTheme.Palette.hairline, lineWidth: 1)
-                    .allowsHitTesting(false))
-        } else {
-            legacyCard(content, shape: shape)
-        }
-    }
-
-    private func legacyCard(_ content: Content, shape: RoundedRectangle) -> some View {
-        let isTranslucent = glassTheme == .translucent
-        let smokedOpacity = min(0.74, max(0.42, tintOpacity * 0.82))
-
-        return content
-            .background {
-                ZStack {
-                    if liveBlur {
-                        shape.fill(material)
-                    }
-
-                    // Single unified multi-stop vertical gradient per theme (cuts per-card compositing passes by ~60%).
-                    if glassTheme == .daylight {
-                        let baseOpacity = liveBlur ? 0.32 : (highlighted ? 0.84 : 0.68)
-                        shape.fill(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: (highlighted ? Color(hex: 0xF8F0E8) : Color(hex: 0xFBF9F4)).opacity(baseOpacity), location: 0.0),
-                                    .init(color: (highlighted ? Color(hex: 0xF5EBE1) : Color(hex: 0xFBF9F4)).opacity(baseOpacity), location: 0.55),
-                                    .init(color: (highlighted ? Color(hex: 0xEFE3D7) : Color(hex: 0xF5F1E8)).opacity(baseOpacity * 0.68), location: 1.0)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                    } else if isTranslucent {
-                        let topAlpha = highlighted ? 0.34 : 0.25
-                        let midAlpha = highlighted ? 0.22 : 0.14
-                        let botAlpha = highlighted ? 0.18 : 0.11
-                        shape.fill(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: Color.white.opacity(topAlpha), location: 0.0),
-                                    .init(color: Color.white.opacity(midAlpha), location: 0.45),
-                                    .init(color: (highlighted ? KinoTheme.Palette.amber : Color.white).opacity(botAlpha), location: 1.0)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                    } else {
-                        let effectiveOpacity = liveBlur ? min(0.46, max(0.22, tintOpacity * 0.44)) : smokedOpacity
-                        shape.fill(
-                            LinearGradient(
-                                stops: highlighted
-                                    ? [
-                                        .init(color: Color(hex: 0x2A231E).opacity(effectiveOpacity), location: 0.0),
-                                        .init(color: Color(hex: 0x211D19).opacity(effectiveOpacity), location: 0.55),
-                                        .init(color: Color(hex: 0x1A1816).opacity(effectiveOpacity), location: 1.0)
-                                    ]
-                                    : [
-                                        .init(color: Color(hex: 0x1F1D1A).opacity(effectiveOpacity), location: 0.0),
-                                        .init(color: Color(hex: 0x1A1816).opacity(effectiveOpacity), location: 0.55),
-                                        .init(color: Color(hex: 0x151312).opacity(effectiveOpacity), location: 1.0)
-                                    ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                    }
-                }
-            }
-            .overlay {
-                shape.strokeBorder(
-                    highlighted
-                        ? AnyShapeStyle(
-                            LinearGradient(
-                                colors: [
-                                    KinoTheme.Palette.amberBright.opacity(isTranslucent ? 0.60 : 0.48),
-                                    KinoTheme.Palette.amber.opacity(0.20),
-                                    Color.white.opacity(isTranslucent ? 0.18 : 0.06)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        : AnyShapeStyle(KinoTheme.Palette.glassRim(for: glassTheme).opacity(glassTheme == .daylight ? 0.90 : 0.72)),
-                    lineWidth: highlighted ? 1 : 0.8
-                )
-            }
-            .clipShape(shape)
-            .shadow(
-                color: glassTheme == .daylight
-                    ? Color(hex: 0x1F1C19).opacity(highlighted ? 0.07 : 0.04)
-                    : Color.black.opacity(highlighted ? 0.24 : 0.14),
-                radius: highlighted ? 12 : 7,
-                x: 0,
-                y: highlighted ? 5 : 3
-            )
+        content.background(highlighted ? KinoTheme.Palette.surfaceInteractive : KinoTheme.Palette.surface, in: shape)
     }
 }
 
 public extension View {
-    /// Applies Lgerkino's specular optical glass surface.
-    /// Live blur only applies to the compatibility renderer.
+    /// Content stays opaque, including on devices that support Liquid Glass.
     func kinoGlassCard(
         cornerRadius: CGFloat = KinoTheme.Radius.medium,
         material: Material = .ultraThinMaterial,
@@ -1019,6 +911,6 @@ public struct KinoAmbientGlowCard<Content: View>: View {
 
     public var body: some View {
         content()
-            .kinoLiquidGlass(tint: accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .kinoGlassCard(cornerRadius: 22)
     }
 }

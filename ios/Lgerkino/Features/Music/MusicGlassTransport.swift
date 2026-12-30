@@ -4,7 +4,6 @@ import SwiftUI
 /// so reducing the material's opacity never fades the play state.
 struct MusicGlassTransport: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var solid
     let isPlaying: Bool
     let isBuffering: Bool
     let palette: MusicCanvasPalette
@@ -27,11 +26,7 @@ struct MusicGlassTransport: View {
                 }
             }
             .frame(width: playSize, height: playSize)
-            .background {
-                Circle().fill(.clear)
-                    .kinoLiquidGlass(interactive: true, in: Circle())
-                    .opacity(solid ? 1 : 0.52)
-            }
+            .kinoLiquidGlass(interactive: true, in: Circle())
             .contentShape(Circle())
         }
         .buttonStyle(KinoPressButtonStyle(scale: 0.95, triggerHaptic: false))

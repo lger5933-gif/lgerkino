@@ -560,7 +560,7 @@ struct EditorialMonochromeRatingBadge: View {
         .foregroundStyle(onPicture ? Color(hex: 0xF4F0E8) : EditorialPalette.primaryInk(for: theme))
         .padding(.horizontal, onPicture ? 8.5 : 6)
         .padding(.vertical, onPicture ? 3.5 : 2)
-        .kinoLiquidGlass(tint: onPicture ? .black.opacity(0.30) : nil, in: Capsule())
+        .background(onPicture ? Color.black.opacity(0.62) : KinoTheme.Palette.surface, in: Capsule())
         .environment(\.colorScheme, onPicture ? .dark : theme.colorScheme)
         .fixedSize()
         .accessibilityLabel("\(label) \(value.score)")

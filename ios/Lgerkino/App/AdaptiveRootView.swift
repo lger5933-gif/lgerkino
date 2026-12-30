@@ -4,10 +4,6 @@ import Combine
 import UIKit
 #endif
 
-/// Dual-device adaptive root navigation architecture:
-/// - Persistent lazy-mounted per-tab views eliminate view-tree destruction during window switching.
-/// - iPad Landscape / Wide Split View: Translucent floating frosted-glass Sidebar / Slim Rail.
-/// - iPhone & iPad Portrait/Compact: Ultra-slim Floating Glass Dock.
 struct AdaptiveRootView: View {
     @ObservedObject var selection: AppContainer.TabSelection
     @EnvironmentObject private var container: AppContainer
@@ -47,7 +43,7 @@ struct AdaptiveRootView: View {
                     if useSidebar {
                         iPadGlassSplitShell(windowWidth: geo.size.width)
                     } else {
-                        compactFloatingDockShell(windowWidth: geo.size.width, bottomSafeArea: geo.safeAreaInsets.bottom)
+                        compactTabs(windowWidth: geo.size.width)
                     }
                 }
             }
@@ -193,90 +189,42 @@ struct AdaptiveRootView: View {
         }
     }
 
-    // MARK: - iPhone & iPad Portrait / Split-View Floating Dock Shell
-
-    private func compactFloatingDockShell(windowWidth: CGFloat, bottomSafeArea: CGFloat) -> some View {
-        let isCenteredIsland = windowWidth >= 500
-        // Devices without a home indicator (iPhone SE, Home-button iPads) have no bottom safe area:
-        // lift the dock off the screen edge there instead of 4pt.
-        let hasHomeIndicator = bottomSafeArea > 0
-        let dockBottomPadding: CGFloat = hasHomeIndicator ? (isCenteredIsland ? 10 : 4) : 12
-        let horizontalInset: CGFloat = isCenteredIsland ? 0 : 16
-        let resolvedDockWidth = isCenteredIsland
-            ? min(420, max(260, windowWidth - 32))
-            : max(260, windowWidth - horizontalInset * 2)
-        let showDock = container.isRootTabBarVisible && !isKeyboardVisible
-        let hasAccessory = musicPlaying || container.musicResumePromptTrack != nil
-        // Reserve room for the 44pt mini player and its inter-item gap only when present.
-        let chromeInset: CGFloat = container.isRootTabBarVisible
-            ? 58 + dockBottomPadding + 16 + (hasAccessory ? 52 : 0)
-            : 0
-        return ZStack(alignment: .bottom) {
-            persistentTabStage(contentWidth: windowWidth)
-                .environment(\.kinoBottomChromeInset, chromeInset)
-                .zIndex(0)
-
-            // Anti-bleed 72pt bottom progressive blur + alpha gradient mask feathering scrolling content under the dock.
-            BottomProgressiveDockScrim(bottomSafeArea: bottomSafeArea)
-                .opacity(showDock ? 1 : 0)
-                .animation(.easeOut(duration: 0.16), value: showDock)
-                .allowsHitTesting(false)
-                .zIndex(10)
-
-            // Keep FloatingGlassDock stably mounted above the tab stage (zIndex 20) instead of tearing it down
-            // via conditional `.transition` so landscape fullscreen player dismissal + rotation can never drop it.
-            VStack(spacing: 8) {
-                if showDock {
-                    if let resumeTrack = container.musicResumePromptTrack {
-                        MusicResumeToast(
-                            track: resumeTrack,
-                            onResume: {
-                                KinoHaptics.shared.tap()
-                                container.resumeMusicAfterVideo()
-                            },
-                            onDismiss: {
-                                container.dismissMusicResumePrompt()
-                            }
-                        )
-                        .transition(reduceMotion ? .opacity : .offset(y: 12).combined(with: .opacity))
-                    } else if musicPlaying {
-                        MicroVinylCapsuleHost(
-                            coordinator: container.musicCoordinator,
-                            namespace: dockNamespace,
-                            onOpenMusic: {
-                                container.enterMusicMode()
-                            }
-                        )
-                        .transition(reduceMotion ? .opacity : .offset(y: 12).combined(with: .opacity))
+    private func compactTabs(windowWidth: CGFloat) -> some View {
+        let visible = container.isRootTabBarVisible && !isKeyboardVisible
+        // A shortcut or saved startup page may point outside the four configured tabs.
+        let tabs = container.dockTabs + (container.dockTabs.contains(selection.value) ? [] : [selection.value])
+        return TabView(selection: Binding(get: { selection.value }, set: { selectOrPop($0) })) {
+            ForEach(tabs) { tab in
+                tabRootView(for: tab, popCounter: popToRootCounters[tab, default: 0])
+                    .environment(\.kinoIsTabActive, selection.value == tab)
+                    .environment(\.kinoOverrideViewportWidth, windowWidth)
+                    .environment(\.kinoBottomChromeInset, 0)
+                    .kinoSoftScrollEdge(edges: .bottom)
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if visible && selection.value == tab {
+                            musicAccessory
+                        }
                     }
-                }
-
-                FloatingGlassDock(
-                    tabs: container.dockTabs,
-                    selectedTab: selection.value,
-                    accentPalette: container.accentPalette,
-                    namespace: dockNamespace,
-                    dockWidth: resolvedDockWidth,
-                    isWideIsland: isCenteredIsland,
-                    onSelect: { tab in
-                        selectOrPop(tab)
-                    }
-                )
-                .frame(maxWidth: isCenteredIsland ? 420 : .infinity)
+                    .toolbar(visible ? .visible : .hidden, for: .tabBar)
+                    .tabItem { Label(tab.title, systemImage: tab.systemImage) }
+                    .tag(tab)
             }
-            .padding(.horizontal, horizontalInset)
-            .padding(.bottom, dockBottomPadding)
-            .ignoresSafeArea(.keyboard, edges: .bottom)
-            .opacity(showDock ? 1 : 0)
-            .offset(y: showDock || reduceMotion ? 0 : 24)
-            .allowsHitTesting(showDock)
-            .accessibilityHidden(!showDock)
-            .zIndex(20)
-            .animation(KinoMotion.resolve(KinoTheme.Motion.control, reduceMotion: reduceMotion), value: showDock)
-            .animation(KinoMotion.resolve(KinoTheme.Motion.glide, reduceMotion: reduceMotion), value: hasAccessory)
-            .animation(KinoMotion.resolve(KinoTheme.Motion.control, reduceMotion: reduceMotion), value: container.musicResumePromptTrack?.id)
         }
-        // Tab content follows the keyboard; the dock hides while typing instead of floating over it.
+        .tint(accentPalette.primary)
+    }
+
+    @ViewBuilder private var musicAccessory: some View {
+        if let track = container.musicResumePromptTrack {
+            MusicResumeToast(track: track, onResume: {
+                KinoHaptics.shared.tap()
+                container.resumeMusicAfterVideo()
+            }, onDismiss: { container.dismissMusicResumePrompt() })
+            .padding(.horizontal, 16)
+        } else if musicPlaying {
+            MicroVinylCapsuleHost(coordinator: container.musicCoordinator, namespace: dockNamespace,
+                                  onOpenMusic: { container.enterMusicMode() })
+                .padding(.horizontal, 16)
+        }
     }
 
     // MARK: - iPad Regular Floating Glass Sidebar Shell
@@ -466,16 +414,6 @@ struct AdaptiveRootView: View {
             Color.clear.kinoLiquidGlass(in: Rectangle())
                 .ignoresSafeArea()
         }
-        .overlay(alignment: .trailing) {
-            Rectangle()
-                .fill(
-                    glassTheme == .daylight
-                        ? Color(hex: 0x1F1C19).opacity(0.08)
-                        : Color.white.opacity(isTranslucent ? 0.22 : 0.10)
-                )
-                .frame(width: 0.5)
-                .ignoresSafeArea()
-        }
     }
 
     private func iPadSidebarRow(tab: AppTab) -> some View {
@@ -501,9 +439,7 @@ struct AdaptiveRootView: View {
             .frame(height: isSidebarCompactRail ? 54 : 44)
             .background {
                 if isSelected {
-                    Color.clear
-                        .kinoLiquidGlass(tint: accentPalette.primary.opacity(0.22), interactive: true,
-                                         in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    RoundedRectangle(cornerRadius: 12).fill(accentPalette.primary.opacity(0.18))
                         .matchedGeometryEffect(id: "sidebarActive", in: sidebarNamespace)
                 }
             }
@@ -513,155 +449,6 @@ struct AdaptiveRootView: View {
         .animation(reduceMotion ? nil : KinoTheme.Motion.glide, value: isSelected)
         .accessibilityLabel(tab.title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-// MARK: - Crystal-Clear Floating Liquid Glass Dock (iOS 26 Native Liquid Glass + 120Hz iOS 16-18 Fallback)
-
-private struct FloatingGlassDock: View {
-    @Environment(\.kinoGlassTheme) private var rawGlassTheme
-    @Environment(\.colorScheme) private var dockScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.layoutDirection) private var direction
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    let tabs: [AppTab]
-    let selectedTab: AppTab
-    let accentPalette: KinoAccentPalette
-    let namespace: Namespace.ID
-    let dockWidth: CGFloat
-    var isWideIsland: Bool = false
-    let onSelect: (AppTab) -> Void
-
-    /// Finger-tracking index while the user drags across the dock (native iOS 26 liquid lens scrub).
-    @GestureState private var scrubIndex: Int?
-
-    private var glassTheme: KinoGlassTheme { rawGlassTheme.resolved(for: dockScheme) }
-    /// Unified glide curve respecting Reduce Motion.
-    private var glideAnim: Animation? { reduceMotion ? nil : (scrubIndex == nil ? KinoTheme.Motion.glide : KinoTheme.Motion.tap) }
-    private var spacing: CGFloat { isWideIsland ? 6 : 2 }
-
-    var body: some View {
-        let isDaylight = glassTheme == .daylight
-        let selectedIndex = tabs.firstIndex(of: selectedTab) ?? -1
-        let highlightedTab = KinoLayoutMetrics.highlightedTab(tabs, selected: selectedTab, preview: scrubIndex)
-        let highlighted = highlightedTab.flatMap { tabs.firstIndex(of: $0) } ?? -1
-        let isScrubbing = scrubIndex != nil && !reduceMotion
-
-        HStack(spacing: spacing) {
-            ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
-                let isOn = tab == highlightedTab
-                Button {
-                    onSelect(tab)
-                } label: {
-                    VStack(spacing: 2.5) {
-                        Image(systemName: isOn ? tab.selectedSystemImage : tab.systemImage)
-                            .font(.system(size: 18, weight: isOn ? .semibold : .medium))
-                            .scaleEffect(isOn && !reduceMotion ? (isScrubbing ? 1.08 : 1.04) : 1.0)
-                            .frame(height: 22)
-
-                        Text(tab.title)
-                            .font(.system(size: 10.5, weight: isOn ? .semibold : .medium))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(
-                        isOn
-                            ? accentPalette.bright
-                            : inactiveForeground(isDaylight: isDaylight)
-                    )
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 50)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
-                .accessibilityLabel(tab.title)
-                .accessibilityAddTraits(idx == selectedIndex ? .isSelected : [])
-            }
-        }
-        .background {
-            KinoGlassSelectionRail(count: tabs.count, active: highlighted, spacing: spacing) {
-                activePillLens(scrubbing: isScrubbing)
-            }
-        }
-        .animation(glideAnim, value: highlighted)
-        .animation(glideAnim, value: isScrubbing)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
-        .simultaneousGesture(scrubGesture)
-        .onChange(of: scrubIndex) { index in
-            if let index, index != selectedIndex { KinoHaptics.shared.selection() }
-        }
-        .background { Color.clear.kinoLiquidGlass(in: Capsule()) }
-    }
-
-    @ViewBuilder
-    private func activePillLens(scrubbing: Bool) -> some View {
-        let capsule = Capsule(style: .continuous)
-        Color.clear
-            .kinoLiquidGlass(tint: accentPalette.primary.opacity(scrubbing ? 0.16 : 0.22), interactive: true, in: capsule)
-            .kinoGlassEffectID("dockScrubLens", in: namespace)
-            .scaleEffect(x: scrubbing ? 1.06 : 1.0, y: scrubbing ? 1.14 : 1.0)
-    }
-
-    private func inactiveForeground(isDaylight: Bool) -> Color {
-        let ink = isDaylight ? Color(hex: 0x1F1C19) : Color(hex: 0xF4F0E8)
-        return ink.opacity(contrast == .increased ? 1 : 0.78)
-    }
-
-    private func slot(at x: CGFloat) -> Int? {
-        KinoLayoutMetrics.dockIndex(x: x, width: dockWidth, count: tabs.count,
-                                    spacing: spacing, rtl: direction == .rightToLeft)
-    }
-
-    // GestureState also clears the highlight when the system interrupts a drag.
-    private var scrubGesture: some Gesture {
-        DragGesture(minimumDistance: 12, coordinateSpace: .local)
-            .updating($scrubIndex) { value, index, _ in
-                index = KinoLayoutMetrics.acceptsSelectionDrag(value.translation) ? slot(at: value.location.x) : nil
-            }
-            .onEnded { value in
-                guard KinoLayoutMetrics.acceptsSelectionDrag(value.translation),
-                      let start = slot(at: value.startLocation.x), let end = slot(at: value.location.x),
-                      end != start, tabs[end] != selectedTab else { return }
-                onSelect(tabs[end])
-            }
-    }
-
-
-}
-
-// MARK: - Bottom 72pt Zero-Offscreen-Blur Static Feather Scrim (120Hz ProMotion)
-
-/// Feathers scrolling text/posters smoothly before they enter the floating dock using a pure
-/// multi-stop alpha gradient (zero per-frame `.ultraThinMaterial` + `.mask` offscreen compositing).
-private struct BottomProgressiveDockScrim: View {
-    @Environment(\.kinoGlassTheme) private var rawGlassTheme
-    @Environment(\.colorScheme) private var colorScheme
-    let bottomSafeArea: CGFloat
-
-    private var glassTheme: KinoGlassTheme { rawGlassTheme.resolved(for: colorScheme) }
-
-    var body: some View {
-        let isDaylight = glassTheme == .daylight
-        let canvasTint = isDaylight ? Color(hex: 0xF5F1E8) : Color(hex: 0x0F0E0D)
-        let totalHeight = 76 + max(0, bottomSafeArea)
-
-        LinearGradient(
-            stops: [
-                .init(color: canvasTint.opacity(0.0), location: 0.0),
-                .init(color: canvasTint.opacity(isDaylight ? 0.28 : 0.24), location: 0.30),
-                .init(color: canvasTint.opacity(isDaylight ? 0.72 : 0.68), location: 0.62),
-                .init(color: canvasTint.opacity(isDaylight ? 0.94 : 0.92), location: 0.86),
-                .init(color: canvasTint.opacity(isDaylight ? 0.98 : 0.98), location: 1.0)
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-        .frame(height: totalHeight)
-        .frame(maxWidth: .infinity)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-        .ignoresSafeArea(edges: .bottom)
     }
 }
 

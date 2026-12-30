@@ -529,7 +529,7 @@ struct DiscoverDetailView: View {
                     }
                     .padding(.horizontal, 18)
                     .padding(.vertical, 12)
-                    .kinoLiquidGlass(interactive: false, in: Capsule(style: .continuous))
+                    .background(KinoTheme.Palette.surfaceElevated, in: Capsule())
                 } else {
                     Button {
                         KinoHaptics.shared.tap()

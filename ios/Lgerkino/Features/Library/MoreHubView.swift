@@ -75,7 +75,7 @@ private struct PassportCardModifier: ViewModifier {
     var cornerRadius: CGFloat = 16
 
     func body(content: Content) -> some View {
-        content.kinoLiquidGlass(in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        content.kinoGlassCard(cornerRadius: cornerRadius)
     }
 }
 

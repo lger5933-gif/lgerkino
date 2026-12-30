@@ -190,6 +190,7 @@ final class ArtworkLayoutTests: XCTestCase {
             let layout = MusicCoverLayout(size: size)
             XCTAssertEqual(layout.landscape, size.width > size.height)
             XCTAssertEqual(layout.fullBleed(for: portrait), !layout.landscape)
+            XCTAssertEqual(layout.fullBleed(for: CGSize(width: 900, height: 900)), !layout.landscape)
             XCTAssertFalse(layout.fullBleed(for: .zero))
             XCTAssertGreaterThanOrEqual(layout.consoleWidth, 262)
             XCTAssertLessThanOrEqual(layout.consoleWidth + 2 * layout.inset, size.width)

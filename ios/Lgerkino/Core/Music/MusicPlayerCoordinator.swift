@@ -2449,7 +2449,15 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 self?.endTrackTransitionBackgroundTask()
             }
         }
-        lifecycleObservers = [resignObs, bgObs, fgObs, activeObs, termObs]
+        let motionObs = nc.addObserver(forName: UIAccessibility.reduceMotionStatusDidChangeNotification,
+                                       object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.currentTrack != nil else { return }
+                self.lockArtwork.reset()
+                self.updateNowPlayingInfo()
+            }
+        }
+        lifecycleObservers = [resignObs, bgObs, fgObs, activeObs, termObs, motionObs]
         #endif
     }
 
@@ -2554,7 +2562,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         #if canImport(UIKit)
         if !skipArtwork, cachedArtworkTrackID == track.id, let artwork = cachedNowPlayingArtwork {
             info[MPMediaItemPropertyArtwork] = artwork
-            if #available(iOS 26.0, *), let image = cachedArtworkImage {
+            if #available(iOS 26.0, *), !UIAccessibility.isReduceMotionEnabled, let image = cachedArtworkImage {
                 if isPlaying {
                     lockArtwork.prepare(image, dark: animatedArtworkThemeIsDark) { [weak self] in
                         self?.updateNowPlayingInfo()

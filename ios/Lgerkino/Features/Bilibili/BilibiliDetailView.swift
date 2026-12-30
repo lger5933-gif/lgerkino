@@ -221,7 +221,7 @@ struct BilibiliDetailView: View {
                             }
                             .frame(maxWidth: .infinity)
                             .padding(22)
-                            .kinoLiquidGlass(interactive: false, in: RoundedRectangle(cornerRadius: KinoTheme.Radius.large, style: .continuous))
+                            .kinoGlassCard(cornerRadius: KinoTheme.Radius.large)
                         } else if let detail {
                             if horizontalSizeClass != .regular {
                                 titleAndOwnerCard(detail)
@@ -267,7 +267,7 @@ struct BilibiliDetailView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .kinoLiquidGlass(tint: accentPalette.primary, interactive: false, in: Capsule(style: .continuous))
+                    .background(KinoTheme.Palette.surfaceElevated, in: Capsule())
                     .padding(.top, 56)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
@@ -357,60 +357,62 @@ struct BilibiliDetailView: View {
     // MARK: - Stable Custom Navigation Bar (Immune to SwiftUI/iOS 26 NavBar Disappearance)
 
     private var detailTopNavigationBar: some View {
-        HStack(spacing: 12) {
-            Button {
-                navigateBack()
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(primaryInk)
-                    .frame(width: 38, height: 38)
-                    .kinoLiquidGlass(interactive: true, in: Circle())
-                    .contentShape(Circle())
-            }
-            .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
-            .accessibilityLabel("返回")
-
-            Spacer(minLength: 4)
-
-            Text(detail?.isBangumi == true ? "番剧详情" : "视频详情")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(primaryInk)
-                .lineLimit(1)
-
-            Spacer(minLength: 4)
-
-            if let detail, !detail.bvid.isEmpty {
-                Menu {
-                    Button {
-                        Task { await handleAddToWatchLater(detail) }
-                    } label: {
-                        Label("加入稍后再看", systemImage: "clock.badge.plus")
-                    }
-                    Button {
-                        #if canImport(UIKit)
-                        UIPasteboard.general.string = "https://www.bilibili.com/video/\(detail.bvid)"
-                        #endif
-                        KinoHaptics.shared.tap()
-                        showToast("已复制视频链接")
-                    } label: {
-                        Label("复制视频链接", systemImage: "link")
-                    }
+        KinoGlassGroup(spacing: 6) {
+            HStack(spacing: 12) {
+                Button {
+                    navigateBack()
                 } label: {
-                    Image(systemName: "ellipsis")
-                        .opacity(pendingWatchLater.contains(detail.bvid) ? 0 : 1)
-                        .overlay {
-                            if pendingWatchLater.contains(detail.bvid) { ProgressView().controlSize(.small) }
-                        }
-                        .font(.system(size: 15, weight: .semibold))
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(primaryInk)
                         .frame(width: 38, height: 38)
                         .kinoLiquidGlass(interactive: true, in: Circle())
                         .contentShape(Circle())
                 }
-            } else {
-                Color.clear
-                    .frame(width: 38, height: 38)
+                .buttonStyle(KinoPressButtonStyle(scale: 0.94, triggerHaptic: false))
+                .accessibilityLabel("返回")
+
+                Spacer(minLength: 4)
+
+                Text(detail?.isBangumi == true ? "番剧详情" : "视频详情")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(primaryInk)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if let detail, !detail.bvid.isEmpty {
+                    Menu {
+                        Button {
+                            Task { await handleAddToWatchLater(detail) }
+                        } label: {
+                            Label("加入稍后再看", systemImage: "clock.badge.plus")
+                        }
+                        Button {
+                            #if canImport(UIKit)
+                            UIPasteboard.general.string = "https://www.bilibili.com/video/\(detail.bvid)"
+                            #endif
+                            KinoHaptics.shared.tap()
+                            showToast("已复制视频链接")
+                        } label: {
+                            Label("复制视频链接", systemImage: "link")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .opacity(pendingWatchLater.contains(detail.bvid) ? 0 : 1)
+                            .overlay {
+                                if pendingWatchLater.contains(detail.bvid) { ProgressView().controlSize(.small) }
+                            }
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(primaryInk)
+                            .frame(width: 38, height: 38)
+                            .kinoLiquidGlass(interactive: true, in: Circle())
+                            .contentShape(Circle())
+                    }
+                } else {
+                    Color.clear
+                        .frame(width: 38, height: 38)
+                }
             }
         }
         .padding(.horizontal, horizontalSizeClass == .regular ? 28 : 16)
@@ -695,7 +697,7 @@ struct BilibiliDetailView: View {
                 }
             }
             .padding(12)
-            .kinoLiquidGlass(interactive: false, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .kinoGlassCard(cornerRadius: 16)
         }
     }
 
@@ -837,7 +839,7 @@ struct BilibiliDetailView: View {
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .kinoLiquidGlass(interactive: true, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .kinoGlassCard(cornerRadius: 16)
         }
         .buttonStyle(KinoPressButtonStyle(scale: 0.98, triggerHaptic: false))
     }

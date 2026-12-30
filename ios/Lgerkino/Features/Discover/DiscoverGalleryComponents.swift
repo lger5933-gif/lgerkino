@@ -157,45 +157,47 @@ struct DiscoverCinemaHeroCarousel: View {
                 if items.indices.contains(safeIndex) {
                     let focused = items[safeIndex]
                     let saved = isWatchlisted?(focused) ?? false
-                    HStack(spacing: 10) {
-                        Button {
-                            interaction &+= 1
-                            KinoHaptics.shared.tap()
-                            onSelect(focused)
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "info.circle.fill")
-                                    .font(.system(size: 11, weight: .bold))
-                                Text("查看详情")
-                                    .font(.system(size: 13.5, weight: .semibold))
-                            }
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.90)
-                            .frame(width: cardWidth < 320 ? 116 : 128, height: 44)
-                            .kinoLiquidGlass(interactive: true, in: Capsule())
-                        }
-                        .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
-
-                        if let onToggleWatchlist {
+                    KinoGlassGroup(spacing: 6) {
+                        HStack(spacing: 10) {
                             Button {
                                 interaction &+= 1
-                                KinoHaptics.shared.success()
-                                onToggleWatchlist(focused)
+                                KinoHaptics.shared.tap()
+                                onSelect(focused)
                             } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: saved ? "checkmark" : "plus")
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                    Text(saved ? "已在想看" : "想看")
-                                        .font(.system(size: 13, weight: .medium))
+                                HStack(spacing: 6) {
+                                    Image(systemName: "info.circle.fill")
+                                        .font(.system(size: 11, weight: .bold))
+                                    Text("查看详情")
+                                        .font(.system(size: 13.5, weight: .semibold))
                                 }
-                                .foregroundStyle(Color(hex: 0xFAF8F4))
+                                .foregroundStyle(.white)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.90)
-                                .frame(width: cardWidth < 320 ? 108 : 116, height: 44)
-                                .kinoLiquidGlass(tint: saved ? accentColor.opacity(0.28) : nil, interactive: true, in: Capsule())
+                                .frame(width: cardWidth < 320 ? 116 : 128, height: 44)
+                                .kinoLiquidGlass(interactive: true, in: Capsule())
                             }
                             .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+
+                            if let onToggleWatchlist {
+                                Button {
+                                    interaction &+= 1
+                                    KinoHaptics.shared.success()
+                                    onToggleWatchlist(focused)
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: saved ? "checkmark" : "plus")
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                        Text(saved ? "已在想看" : "想看")
+                                            .font(.system(size: 13, weight: .medium))
+                                    }
+                                    .foregroundStyle(Color(hex: 0xFAF8F4))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.90)
+                                    .frame(width: cardWidth < 320 ? 108 : 116, height: 44)
+                                    .kinoLiquidGlass(tint: saved ? accentColor.opacity(0.28) : nil, interactive: true, in: Capsule())
+                                }
+                                .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+                            }
                         }
                     }
                     .environment(\.colorScheme, .dark)
@@ -605,7 +607,7 @@ private struct DiscoverHeroPosterSlide: View {
                         .foregroundStyle(Color(hex: 0xFAF8F4).opacity(0.92))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4.5)
-                        .kinoLiquidGlass(tint: .black.opacity(0.24), in: Capsule()).environment(\.colorScheme, .dark)
+                        .background(Color.black.opacity(0.62), in: Capsule()).environment(\.colorScheme, .dark)
 
                     Spacer()
 
@@ -615,7 +617,7 @@ private struct DiscoverHeroPosterSlide: View {
                             .foregroundStyle(Color(hex: 0xFAF8F4).opacity(0.86))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 4.5)
-                            .kinoLiquidGlass(tint: .black.opacity(0.24), in: Capsule()).environment(\.colorScheme, .dark)
+                            .background(Color.black.opacity(0.62), in: Capsule()).environment(\.colorScheme, .dark)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -843,7 +845,7 @@ struct DiscoverAnimeTimelineCard: View, Equatable {
         }
         .padding(10)
         .frame(width: width, alignment: .leading)
-        .kinoLiquidGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .kinoGlassCard(cornerRadius: 14)
         .overlay {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(hairline, lineWidth: 0.6)
@@ -1121,7 +1123,7 @@ struct DiscoverAnimeBroadcastBoard: View {
                                 tertiaryInk: tertiaryInk
                             )
                             .padding(10)
-                            .kinoLiquidGlass(in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                            .kinoGlassCard(cornerRadius: 15)
                             .overlay {
                                 RoundedRectangle(cornerRadius: 15, style: .continuous)
                                     .strokeBorder(hairline, lineWidth: 0.6)
@@ -1180,7 +1182,7 @@ struct DiscoverAnimeBroadcastBoard: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .kinoLiquidGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .kinoGlassCard(cornerRadius: 18)
                 .overlay {
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .strokeBorder(hairline, lineWidth: 0.6)
@@ -1409,7 +1411,7 @@ struct DiscoverRankedSpotlightShelf: View {
                             .frame(maxWidth: .infinity, minHeight: 126, maxHeight: 126, alignment: .topLeading)
                         }
                         .padding(12)
-                        .kinoLiquidGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .kinoGlassCard(cornerRadius: 18)
                         .overlay {
                             RoundedRectangle(cornerRadius: 18, style: .continuous)
                                 .strokeBorder(hairline, lineWidth: 0.6)

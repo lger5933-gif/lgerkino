@@ -111,7 +111,7 @@ struct BilibiliCreatorSpaceView: View {
                                     }
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 12)
-                                    .kinoLiquidGlass(interactive: true, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .kinoGlassCard(cornerRadius: 14)
                                 }
                                 .buttonStyle(.plain)
                                 .disabled(isLoading)
@@ -136,7 +136,7 @@ struct BilibiliCreatorSpaceView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .kinoLiquidGlass(tint: accentPalette.primary, interactive: false, in: Capsule(style: .continuous))
+                    .background(KinoTheme.Palette.surfaceElevated, in: Capsule())
                     .padding(.top, 56)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
@@ -216,7 +216,7 @@ struct BilibiliCreatorSpaceView: View {
             }
         }
         .padding(16)
-        .kinoLiquidGlass(interactive: false, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .kinoGlassCard(cornerRadius: 18)
     }
 
     private var sortControlBar: some View {

@@ -76,13 +76,14 @@ struct MusicSeekBar: View {
                 }
                 .frame(width: width, height: 28)
                 HStack {
-                    Text(elapsed)
+                    Text(elapsed).contentTransition(.numericText())
                         .foregroundStyle(dragging && !luminous ? palette.vermilion : ink)
                     Spacer(minLength: 4)
-                    Text(remaining).foregroundStyle(ink)
+                    Text(remaining).contentTransition(.numericText()).foregroundStyle(ink)
                 }
                 .font(.system(size: 13, weight: luminous ? .semibold : .medium, design: .monospaced))
                 .monospacedDigit()
+                .animation((dragging || reduceMotion) ? nil : KinoTheme.Motion.control, value: elapsed)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
                 .frame(height: 18)

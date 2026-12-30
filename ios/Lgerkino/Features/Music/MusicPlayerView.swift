@@ -27,12 +27,15 @@ struct MusicPlayerView: View {
     @State private var showingLyrics: Bool = false
     @State private var ambientWashTint: MusicAmbientWashTint = .warmParchmentFallback
     @State private var fluidMeshColors: FluidMeshColorQuad = .obsidianCinemaFallback
-    @Environment(\.kinoArtworkCapability) private var artworkCapability
     @Environment(\.kinoArtworkMotion) private var artworkMotion
     // Only the two drawing surfaces subscribe to device motion.
     @State private var gyroObserver = FluidCoverGyroObserver()
+    @Namespace private var coverSpace
+    @GestureState(resetTransaction: Transaction(animation: .spring(response: 0.38, dampingFraction: 0.86)))
+    private var pullDistance: CGFloat = 0
+
     private var motionActive: Bool {
-        isFullScreenDynamicMode && artworkMotion && !showingLyrics && (coordinator.isPlaying || coordinator.isBuffering)
+        isFullScreenDynamicMode && !reduceMotion && artworkMotion && !showingLyrics && (coordinator.isPlaying || coordinator.isBuffering)
     }
     @GestureState(resetTransaction: Transaction(animation: KinoTheme.Motion.glide)) private var dynamicSwipeOffset: CGFloat = 0
     #if canImport(UIKit)
@@ -114,13 +117,7 @@ struct MusicPlayerView: View {
 
             ZStack {
                 if isFullScreenDynamicMode {
-                    MusicFluidMeshBackdropView(
-                        colors: fluidMeshColors,
-                        motionEnabled: artworkCapability,
-                        isPlaying: motionActive,
-                        isSceneActive: scenePhase == .active && artworkMotion && !showingLyrics,
-                        gyro: gyroObserver
-                    )
+                    coverTint.overlay(Color.black.opacity(0.56)).ignoresSafeArea()
                     .transition(.opacity)
                 } else {
                     ZStack {
@@ -151,14 +148,13 @@ struct MusicPlayerView: View {
 
                 // Restrained transient editorial status pill
                 if let banner = coordinator.statusBanner {
-                    let bannerPalette = isFullScreenDynamicMode ? MusicCanvasPalette(isDark: true) : palette
                     VStack {
                         Text(banner)
                             .font(.system(size: 12.5, weight: .medium, design: .serif))
-                            .foregroundStyle(bannerPalette.textPrimary)
+                            .foregroundStyle(Color.white)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 7)
-                            .kinoLiquidGlass(in: Capsule())
+                            .background(Color.black.opacity(0.72), in: Capsule()).environment(\.colorScheme, .dark)
                             .padding(.top, 52)
                         Spacer()
                     }
@@ -166,7 +162,7 @@ struct MusicPlayerView: View {
                     .allowsHitTesting(false)
                 }
             }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: isFullScreenDynamicMode)
+            .animation(reduceMotion ? nil : .spring(response: 0.46, dampingFraction: 0.88), value: isFullScreenDynamicMode)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: coordinator.statusBanner)
             .onAppear {
                 typography.ensureSystemCJKFontsAvailable()
@@ -368,6 +364,7 @@ struct MusicPlayerView: View {
                     onOpenDrawer()
                 }
             )
+            .matchedGeometryEffect(id: "cover", in: coverSpace, properties: reduceMotion ? [] : .frame)
             .frame(height: sleeveSide + 24)
 
             Spacer(minLength: 14)
@@ -803,9 +800,10 @@ struct MusicPlayerView: View {
         let image = dynamicArtworkImage ?? residentArtwork(key)
         let displayKey = dynamicArtworkImage == nil ? key : dynamicArtworkURL
         let fullBleed = layout.fullBleed(for: image?.size)
+        let pull = reduceMotion ? 0 : min(1, pullDistance / max(180, size.height * 0.36))
         let cover = ZStack {
             FluidCinemaCoverStageView(
-                artworkImage: image, artworkURL: displayKey, fluidColors: fluidMeshColors,
+                artworkImage: image,
                 isPlaying: motionActive, gyro: gyroObserver, fullBleed: fullBleed,
                 dragOffsetX: dynamicSwipeOffset, motionIntensity: dynamicMotionIntensity
             )
@@ -816,6 +814,11 @@ struct MusicPlayerView: View {
 
         // Follow one bounded drag. The gesture resets even if the system cancels it.
         let coverSwipeGesture = DragGesture(minimumDistance: 14)
+            .updating($pullDistance) { value, distance, transaction in
+                guard coverAxis == .vertical, !beganUpward, !reduceMotion else { return }
+                transaction.animation = nil
+                distance = max(0, value.translation.height)
+            }
             .updating($trackingCover) { _, active, _ in active = true }
             .onChanged { value in
                 let delta = value.translation
@@ -845,15 +848,17 @@ struct MusicPlayerView: View {
                 } else if coverAxis == .vertical {
                     if beganUpward {
                         onPlaylistDrag(-dy, -value.predictedEndTranslation.height)
-                    } else if dy > 42 {
-                        onOpenDrawer()
+                    } else if dy > 84 || (dy > 28 && value.predictedEndTranslation.height > 165) {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.88)) {
+                            store.toggleFullScreenDynamicCover()
+                        }
                     }
                 }
             }
 
         let coverInteractiveStage = ZStack {
             Color.clear
-            if !fullBleed { cover }
+            if !fullBleed { cover.scaleEffect(1 - pull * 0.15).offset(y: pull * 48) }
         }
         .overlay(alignment: .bottom) {
             if abs(dynamicSwipeOffset) > 16,
@@ -864,7 +869,7 @@ struct MusicPlayerView: View {
                     .lineLimit(1)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
-                    .kinoLiquidGlass(tint: coverTint.opacity(0.3), in: Capsule())
+                    .background(Color.black.opacity(0.72), in: Capsule())
                     .padding(.horizontal, 24)
                     .padding(.bottom, 12)
                     .allowsHitTesting(false)
@@ -967,21 +972,28 @@ struct MusicPlayerView: View {
         .frame(width: layout.consoleWidth)
 
         return ZStack {
-            if fullBleed { cover }
-
-            // A continuous falloff across the entire canvas keeps the type readable
-            // on bright artwork without drawing any surface behind individual lines.
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0.16),
-                    .init(color: Color.black.opacity(fullBleed ? 0.64 : 0.24), location: 0.48),
-                    .init(color: Color.black.opacity(fullBleed ? 0.76 : 0.36), location: 1)
-                ],
-                startPoint: landscape ? .leading : .top,
-                endPoint: landscape ? .trailing : .bottom
-            )
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
+            if fullBleed {
+                VStack(spacing: 0) {
+                    cover
+                        .mask(LinearGradient(stops: [
+                            .init(color: .black, location: 0.50),
+                            .init(color: .clear, location: 1)
+                        ], startPoint: .top, endPoint: .bottom))
+                        .matchedGeometryEffect(id: "cover", in: coverSpace, properties: reduceMotion ? [] : .frame)
+                        .frame(height: size.height * 0.78)
+                        .scaleEffect(1 - pull * 0.28, anchor: .top)
+                        .offset(y: pull * 100)
+                    Spacer(minLength: 0)
+                }
+                .ignoresSafeArea(edges: .top)
+                .allowsHitTesting(false)
+                LinearGradient(stops: [
+                    .init(color: .clear, location: 0.22),
+                    .init(color: .black.opacity(0.58), location: compact ? 0.37 : 0.49),
+                    .init(color: .black.opacity(0.18), location: 0.82)
+                ], startPoint: .top, endPoint: .bottom)
+                .allowsHitTesting(false)
+            }
 
             if landscape {
                 HStack(spacing: layout.gap) {
@@ -991,7 +1003,6 @@ struct MusicPlayerView: View {
                 .padding(.horizontal, layout.inset)
             } else {
                 VStack(spacing: 0) {
-                    broadsheetTopTrim(height: compact ? 4 : 12)
                     coverInteractiveStage
                     consoleBlock
                 }
@@ -1038,7 +1049,7 @@ struct MusicPlayerView: View {
             handleExtractedPalette(.fallback)
             return
         }
-        withAnimation(.easeInOut(duration: reduceMotion ? 0.12 : 0.38)) {
+        withAnimation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.9)) {
             dynamicArtworkURL = key
             dynamicArtworkImage = image
         }
@@ -1766,82 +1777,84 @@ struct MusicLyricView: View {
     // MARK: - Borderless Floating Header (Micro-Cover + Title + Back-to-Vinyl + Metronome Sync Trigger)
 
     private var floatingHeader: some View {
-        HStack(spacing: 12) {
-            Button {
-                KinoHaptics.shared.selection()
-                onDismiss()
-            } label: {
-                HStack(spacing: 11) {
-                    MusicArtworkImage(
-                        urlString: coordinator.currentTrack?.artworkURL,
-                        maxPixelSize: 160,
-                        isDarkCanvas: palette.isDark,
-                        residentImage: coordinator.currentArtworkImage
-                    )
-                    .frame(width: 36, height: 36)
-                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .strokeBorder(palette.paperInnerBorder, lineWidth: 0.5)
-                    )
+        KinoGlassGroup(spacing: 6) {
+            HStack(spacing: 12) {
+                Button {
+                    KinoHaptics.shared.selection()
+                    onDismiss()
+                } label: {
+                    HStack(spacing: 11) {
+                        MusicArtworkImage(
+                            urlString: coordinator.currentTrack?.artworkURL,
+                            maxPixelSize: 160,
+                            isDarkCanvas: palette.isDark,
+                            residentImage: coordinator.currentArtworkImage
+                        )
+                        .frame(width: 36, height: 36)
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .strokeBorder(palette.paperInnerBorder, lineWidth: 0.5)
+                        )
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        let titleText = coordinator.currentTrack?.title ?? ""
-                        Text(titleText)
-                            .font(typography.font(for: .songTitle, size: 15.5))
-                            .tracking(MusicTypographyRegistry.tracking(for: .songTitle, size: 15.5, text: titleText))
-                            .foregroundStyle(palette.titleInk)
-                            .lineLimit(1)
-                        Text(artistAlbumLine)
-                            .font(typography.font(for: .subtitle, size: 14))
-                            .tracking(MusicTypographyRegistry.tracking(for: .subtitle, size: 14, text: artistAlbumLine))
-                            .foregroundStyle(palette.subtitleInk)
-                            .lineLimit(1)
+                        VStack(alignment: .leading, spacing: 2) {
+                            let titleText = coordinator.currentTrack?.title ?? ""
+                            Text(titleText)
+                                .font(typography.font(for: .songTitle, size: 15.5))
+                                .tracking(MusicTypographyRegistry.tracking(for: .songTitle, size: 15.5, text: titleText))
+                                .foregroundStyle(palette.titleInk)
+                                .lineLimit(1)
+                            Text(artistAlbumLine)
+                                .font(typography.font(for: .subtitle, size: 14))
+                                .tracking(MusicTypographyRegistry.tracking(for: .subtitle, size: 14, text: artistAlbumLine))
+                                .foregroundStyle(palette.subtitleInk)
+                                .lineLimit(1)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Spacer(minLength: 8)
+
+                // Subtle top-right metronome sync trigger (hides offset controls inside a precision tick-wheel sheet)
+                Button {
+                    KinoHaptics.shared.selection()
+                    showingSyncSheet = true
+                } label: {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "metronome")
+                            .font(.system(size: 14.5, weight: .regular))
+                            .foregroundStyle(abs(coordinator.lyricTimeOffset) >= 0.05 ? palette.vermilion : palette.iconPrimary.opacity(0.55))
+                            .frame(width: 44, height: 44)
+                            .kinoLiquidGlass(interactive: true, in: Circle())
+                            .contentShape(Circle())
+                        if abs(coordinator.lyricTimeOffset) >= 0.05 {
+                            Circle()
+                                .fill(palette.vermilion)
+                                .frame(width: 4.5, height: 4.5)
+                                .offset(x: -5, y: 6)
+                        }
                     }
                 }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+                .buttonStyle(.plain)
+                .accessibilityLabel("歌词同步微调")
 
-            Spacer(minLength: 8)
-
-            // Subtle top-right metronome sync trigger (hides offset controls inside a precision tick-wheel sheet)
-            Button {
-                KinoHaptics.shared.selection()
-                showingSyncSheet = true
-            } label: {
-                ZStack(alignment: .topTrailing) {
-                    Image(systemName: "metronome")
-                        .font(.system(size: 14.5, weight: .regular))
-                        .foregroundStyle(abs(coordinator.lyricTimeOffset) >= 0.05 ? palette.vermilion : palette.iconPrimary.opacity(0.55))
+                // Subtle back-to-vinyl icon
+                Button {
+                    KinoHaptics.shared.selection()
+                    onDismiss()
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(palette.iconPrimary.opacity(0.55))
                         .frame(width: 44, height: 44)
                         .kinoLiquidGlass(interactive: true, in: Circle())
                         .contentShape(Circle())
-                    if abs(coordinator.lyricTimeOffset) >= 0.05 {
-                        Circle()
-                            .fill(palette.vermilion)
-                            .frame(width: 4.5, height: 4.5)
-                            .offset(x: -5, y: 6)
-                    }
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("返回唱片封面")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("歌词同步微调")
-
-            // Subtle back-to-vinyl icon
-            Button {
-                KinoHaptics.shared.selection()
-                onDismiss()
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(palette.iconPrimary.opacity(0.55))
-                    .frame(width: 44, height: 44)
-                    .kinoLiquidGlass(interactive: true, in: Circle())
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("返回唱片封面")
         }
     }
 

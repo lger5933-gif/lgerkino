@@ -476,32 +476,34 @@ struct DiscoverTabletHeroBannerStage: View {
                             }
                         }
 
-                        HStack(spacing: 10) {
-                            Button {
-                                KinoHaptics.shared.tap()
-                                onSelect(current)
-                            } label: {
-                                Label("查看详情", systemImage: "info.circle.fill")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(Color(hex: 0xFAF8F4))
-                                    .padding(.horizontal, 20)
-                                    .padding(.vertical, 10)
-                                    .kinoLiquidGlass(tint: accentColor.opacity(0.20), interactive: true, in: Capsule()).environment(\.colorScheme, .dark)
-                            }
-                            .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
+                        KinoGlassGroup(spacing: 6) {
+                            HStack(spacing: 10) {
+                                Button {
+                                    KinoHaptics.shared.tap()
+                                    onSelect(current)
+                                } label: {
+                                    Label("查看详情", systemImage: "info.circle.fill")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(Color(hex: 0xFAF8F4))
+                                        .padding(.horizontal, 20)
+                                        .padding(.vertical, 10)
+                                        .kinoLiquidGlass(tint: accentColor.opacity(0.20), interactive: true, in: Capsule()).environment(\.colorScheme, .dark)
+                                }
+                                .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
 
-                            Button {
-                                KinoHaptics.shared.success()
-                                onToggleWatchlist(current)
-                            } label: {
-                                Label(watched ? "已在想看" : "想看", systemImage: watched ? "checkmark" : "plus")
-                                    .font(.system(size: 13.5, weight: .semibold))
-                                    .foregroundStyle(KinoTheme.Palette.onMediaPrimary)
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 10)
-                                    .kinoLiquidGlass(interactive: true, in: Capsule()).environment(\.colorScheme, .dark)
+                                Button {
+                                    KinoHaptics.shared.success()
+                                    onToggleWatchlist(current)
+                                } label: {
+                                    Label(watched ? "已在想看" : "想看", systemImage: watched ? "checkmark" : "plus")
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundStyle(KinoTheme.Palette.onMediaPrimary)
+                                        .padding(.horizontal, 16)
+                                        .padding(.vertical, 10)
+                                        .kinoLiquidGlass(interactive: true, in: Capsule()).environment(\.colorScheme, .dark)
+                                }
+                                .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
                             }
-                            .buttonStyle(KinoPressButtonStyle(scale: 0.96, triggerHaptic: false))
                         }
                         .padding(.top, 4)
                     }

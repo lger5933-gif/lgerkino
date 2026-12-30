@@ -153,6 +153,7 @@ struct MusicLibraryView: View {
     }
 
     private var topEditorialBar: some View {
+        KinoGlassGroup(spacing: 6) {
         HStack(spacing: 8) {
             KinoGlassSegments(items: LibrarySegment.allCases, selected: segment, tint: palette.vermilion, select: { segment = $0 }) { item, selected in
                 Text(item.rawValue)
@@ -181,6 +182,7 @@ struct MusicLibraryView: View {
             }
             .foregroundStyle(palette.iconPrimary)
             .buttonStyle(.plain)
+        }
         }
         .environment(\.colorScheme, palette.preferredColorScheme)
     }
@@ -440,7 +442,7 @@ struct MusicLibraryView: View {
                     TextField("例如 https://music.163.com/playlist?id=3778678", text: $importLinkInput)
                         .textFieldStyle(.plain)
                         .padding(14)
-                        .kinoLiquidGlass(in: RoundedRectangle(cornerRadius: 14))
+                        .kinoGlassCard(cornerRadius: 14)
                         .foregroundStyle(palette.textPrimary)
 
                     if let importError {
@@ -582,35 +584,37 @@ struct MusicPlaylistDetailView: View {
                             Text(isUnifiedFavorites ? "\(tracks.count) 首 · 统一红心歌单" : "\(max(playlist.displayCount, tracks.count)) 首")
                                 .font(.system(size: 13))
                                 .foregroundStyle(palette.textSecondary)
-                            HStack(spacing: 8) {
-                                Button {
-                                    coordinator.play(tracks: tracks, startingAt: 0)
-                                    onPlayAndReturn()
-                                } label: {
-                                    ViewThatFits(in: .horizontal) {
-                                        Text("全部播放").fixedSize().padding(.horizontal, 12)
-                                        Image(systemName: "play.fill")
-                                    }
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(palette.textPrimary)
-                                    .frame(minWidth: 44, minHeight: 44)
-                                    .kinoLiquidGlass(tint: palette.vermilion.opacity(0.20), interactive: true, in: Capsule())
-                                }
-                                .buttonStyle(KinoPressButtonStyle(scale: 0.96))
-                                .accessibilityLabel("全部播放")
-
-                                Button {
-                                    coordinator.play(tracks: tracks.shuffled(), startingAt: 0)
-                                    onPlayAndReturn()
-                                } label: {
-                                    Image(systemName: "shuffle")
-                                        .font(.subheadline.weight(.medium))
+                            KinoGlassGroup(spacing: 6) {
+                                HStack(spacing: 8) {
+                                    Button {
+                                        coordinator.play(tracks: tracks, startingAt: 0)
+                                        onPlayAndReturn()
+                                    } label: {
+                                        ViewThatFits(in: .horizontal) {
+                                            Text("全部播放").fixedSize().padding(.horizontal, 12)
+                                            Image(systemName: "play.fill")
+                                        }
+                                        .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(palette.textPrimary)
-                                        .frame(width: 44, height: 44)
-                                        .kinoLiquidGlass(interactive: true, in: Circle())
+                                        .frame(minWidth: 44, minHeight: 44)
+                                        .kinoLiquidGlass(tint: palette.vermilion.opacity(0.20), interactive: true, in: Capsule())
+                                    }
+                                    .buttonStyle(KinoPressButtonStyle(scale: 0.96))
+                                    .accessibilityLabel("全部播放")
+
+                                    Button {
+                                        coordinator.play(tracks: tracks.shuffled(), startingAt: 0)
+                                        onPlayAndReturn()
+                                    } label: {
+                                        Image(systemName: "shuffle")
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(palette.textPrimary)
+                                            .frame(width: 44, height: 44)
+                                            .kinoLiquidGlass(interactive: true, in: Circle())
+                                    }
+                                    .buttonStyle(KinoPressButtonStyle(scale: 0.96))
+                                    .accessibilityLabel("随机播放")
                                 }
-                                .buttonStyle(KinoPressButtonStyle(scale: 0.96))
-                                .accessibilityLabel("随机播放")
                             }
                             .disabled(tracks.isEmpty)
                             .opacity(tracks.isEmpty ? 0.52 : 1)

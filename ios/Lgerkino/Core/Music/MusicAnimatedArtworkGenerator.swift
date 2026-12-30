@@ -81,7 +81,7 @@ public actor MusicAnimatedArtworkGenerator {
             guard let files = try? fileMgr.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
             for file in files {
                 let name = file.lastPathComponent
-                guard name.hasSuffix(".mp4"), !name.hasPrefix("v7-") else { continue }
+                guard name.hasSuffix(".mp4"), !name.hasPrefix("v8-") else { continue }
                 if name.hasPrefix(".tmp-") || name.hasPrefix("tmp-") {
                     guard let created = try? file.resourceValues(forKeys: [.creationDateKey]).creationDate,
                           created < sessionStart.addingTimeInterval(-3600) else { continue }
@@ -124,7 +124,6 @@ public actor MusicAnimatedArtworkGenerator {
     ) -> UIImage {
         guard let cgSource = normalizedCGImage(from: source) else { return source }
         let size = aspect.pixelSize
-        let palette = extractVibrantPalette(from: cgSource)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1.0
         format.opaque = true
@@ -134,10 +133,8 @@ public actor MusicAnimatedArtworkGenerator {
                 in: ctx.cgContext,
                 canvasSize: size,
                 source: cgSource,
-                palette: palette,
                 isDark: isDark,
-                phase: 0,
-                isTall: aspect == .tall3x4
+                phase: 0
             )
         }
     }
@@ -158,7 +155,7 @@ public actor MusicAnimatedArtworkGenerator {
     }
 
     nonisolated static func variantID(_ key: String, aspect: MusicAnimatedArtworkAspect, isDark: Bool) -> String {
-        "v7-" + sha256Hex("\(key)|\(aspect.rawValue)|\(isDark)")
+        "v8-" + sha256Hex("\(key)|\(aspect.rawValue)|\(isDark)")
     }
 
     /// Returns a cached or newly encoded seamless looping MP4 URL for `MPMediaItemAnimatedArtwork`.
@@ -253,12 +250,6 @@ public actor MusicAnimatedArtworkGenerator {
 
     // MARK: - CoreGraphics + AVAssetWriter Seamless 4.0s (96 frames) H.264 Synthesis
 
-    private struct LockScreenPalette {
-        let primary: (r: CGFloat, g: CGFloat, b: CGFloat)
-        let secondary: (r: CGFloat, g: CGFloat, b: CGFloat)
-        let accent: (r: CGFloat, g: CGFloat, b: CGFloat)
-    }
-
     /// Draws a `CGImage` right-side up inside a flipped (UIKit top-left origin) `CGContext`.
     private nonisolated static func drawUprightCGImage(_ image: CGImage, in rect: CGRect, context ctx: CGContext) {
         ctx.saveGState()
@@ -287,7 +278,6 @@ public actor MusicAnimatedArtworkGenerator {
         let height = Int(size.height)
         let fps: Int32 = 24
         let totalFrames = 96
-        let palette = extractVibrantPalette(from: cgSource)
         let isTall = aspect == .tall3x4
 
         guard let writer = try? AVAssetWriter(outputURL: tempURL, fileType: .mp4) else {
@@ -429,10 +419,8 @@ public actor MusicAnimatedArtworkGenerator {
                                 in: cgCtx,
                                 canvasSize: size,
                                 source: cgSource,
-                                palette: palette,
                                 isDark: isDark,
-                                phase: phase,
-                                isTall: isTall
+                                phase: phase
                             )
                         }
                         CVPixelBufferUnlockBaseAddress(pb, [])
@@ -490,285 +478,24 @@ public actor MusicAnimatedArtworkGenerator {
         in ctx: CGContext,
         canvasSize: CGSize,
         source: CGImage,
-        palette: LockScreenPalette,
         isDark: Bool,
-        phase: Double,
-        isTall: Bool
+        phase: Double
     ) {
         let w = canvasSize.width
         let h = canvasSize.height
-        let rect = CGRect(origin: .zero, size: canvasSize)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-
-        let sinP = CGFloat(sin(phase))
-        let cosP = CGFloat(cos(phase))
-        let sin2P = CGFloat(sin(phase * 2.0))
-        let cos2P = CGFloat(cos(phase * 2.0))
-
-        let beatKick = lightPulse(phase: phase)
-        let grooveWave = CGFloat(0.5 + 0.5 * sin(phase * 2.0))
-
-        if isDark {
-            ctx.setFillColor(red: 0.032, green: 0.030, blue: 0.042, alpha: 1.0)
-        } else {
-            ctx.setFillColor(red: 0.95, green: 0.92, blue: 0.86, alpha: 1.0)
-        }
-        ctx.fill(rect)
-
-        let p1 = palette.primary
-        let p2 = palette.secondary
-        let p3 = palette.accent
-
-        let imgW = CGFloat(max(1, source.width))
-        let imgH = CGFloat(max(1, source.height))
-        let sourceRatio = imgW / imgH
-        // Full-bleed artwork covers these three gradients completely.
-        if isTall && sourceRatio >= 0.85 {
-            let orb1Center = CGPoint(
-                x: w * (0.24 + 0.34 * cosP),
-                y: h * (0.22 + 0.24 * sinP)
-            )
-            let orb2Center = CGPoint(
-                x: w * (0.76 - 0.32 * sinP),
-                y: h * (0.68 - 0.26 * cosP)
-            )
-            let orb3Center = CGPoint(
-                x: w * (0.50 + 0.30 * sin2P),
-                y: h * (0.44 + 0.22 * cos2P)
-            )
-
-            let beatBoost: CGFloat = 1.0 + beatKick * 0.34
-            drawRadialOrb(
-                in: ctx,
-                colorSpace: colorSpace,
-                center: orb1Center,
-                radius: max(w, h) * (0.68 + beatKick * 0.14),
-                rgb: p1,
-                alpha: min(0.95, 0.72 * beatBoost)
-            )
-            drawRadialOrb(
-                in: ctx,
-                colorSpace: colorSpace,
-                center: orb2Center,
-                radius: max(w, h) * (0.66 + grooveWave * 0.12),
-                rgb: p2,
-                alpha: min(0.92, 0.66 * beatBoost)
-            )
-            drawRadialOrb(
-                in: ctx,
-                colorSpace: colorSpace,
-                center: orb3Center,
-                radius: max(w, h) * (0.52 + beatKick * 0.16),
-                rgb: p3,
-                alpha: min(0.82, 0.48 + beatKick * 0.28)
-            )
-
-            // Restrained, silky floating album sleeve with soft optical floor reflection
-            let baseSide = w * 0.82
-            let pulseScale: CGFloat = 1.0 + beatKick * 0.012 + grooveWave * 0.016
-            let sleeveSide = baseSide * pulseScale
-            let sleeveWidth = sleeveSide * min(1, sourceRatio)
-            let sleeveHeight = sleeveSide * min(1, 1 / sourceRatio)
-            let centerX = w * 0.5 + sinP * 9.0
-            let centerY = h * 0.425 + cos2P * 7.0 - beatKick * 2.5
-            let tiltAngle = sinP * 0.032 + sin2P * 0.010
-
-            // Subtle optical floor reflection beneath the floating album sleeve
-            let reflTop = centerY + sleeveHeight * 0.5 + 14.0
-            let reflH = min(sleeveHeight * 0.34, max(40, h - reflTop - 24))
-            let reflRect = CGRect(x: centerX - sleeveWidth * 0.48, y: reflTop, width: sleeveWidth * 0.96, height: reflH)
-            ctx.saveGState()
-            let reflPath = UIBezierPath(roundedRect: reflRect, cornerRadius: sleeveSide * 0.06).cgPath
-            ctx.addPath(reflPath)
-            ctx.clip()
-            ctx.setAlpha(0.24)
-            // Intentional optical mirror flip (directly drawing CGImage in flipped CGContext mirrors top<->bottom)
-            ctx.draw(source, in: CGRect(x: reflRect.minX, y: reflRect.minY, width: reflRect.width, height: sleeveHeight * 0.96))
-            ctx.setAlpha(1.0)
-            if let reflFade = CGGradient(
-                colorsSpace: colorSpace,
-                colors: [
-                    UIColor(red: 0.032, green: 0.030, blue: 0.042, alpha: 0.25).cgColor,
-                    UIColor(red: 0.032, green: 0.030, blue: 0.042, alpha: 0.92).cgColor
-                ] as CFArray,
-                locations: [0.0, 1.0]
-            ) {
-                ctx.drawLinearGradient(
-                    reflFade,
-                    start: CGPoint(x: reflRect.midX, y: reflRect.minY),
-                    end: CGPoint(x: reflRect.midX, y: reflRect.maxY),
-                    options: []
-                )
-            }
-            ctx.restoreGState()
-
-            // Rotating beat-breathing album sleeve
-            ctx.saveGState()
-            ctx.translateBy(x: centerX, y: centerY)
-            ctx.rotate(by: tiltAngle)
-
-            let sleeveRect = CGRect(x: -sleeveWidth * 0.5, y: -sleeveHeight * 0.5,
-                                    width: sleeveWidth, height: sleeveHeight)
-            let radius = sleeveSide * 0.07
-            let clipPath = UIBezierPath(roundedRect: sleeveRect, cornerRadius: radius).cgPath
-
-            // Soft pigment ambient shadow
-            ctx.saveGState()
-            ctx.setShadow(
-                offset: CGSize(width: -sinP * 5, height: 16),
-                blur: 32 + beatKick * 10,
-                color: UIColor(red: p1.r, green: p1.g, blue: p1.b, alpha: 0.58).cgColor
-            )
-            ctx.addPath(clipPath)
-            ctx.setFillColor(UIColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1).cgColor)
-            ctx.fillPath()
-            ctx.restoreGState()
-
-            ctx.saveGState()
-            ctx.addPath(clipPath)
-            ctx.clip()
-            drawUprightCGImage(source, in: sleeveRect, context: ctx)
-
-            // Sweeping holographic prism sheen across sleeve glass
-            let sheenShift = sinP * sleeveSide * 0.72
-            if let sheen = CGGradient(
-                colorsSpace: colorSpace,
-                colors: [
-                    UIColor.white.withAlphaComponent(0).cgColor,
-                    UIColor.white.withAlphaComponent(0.08 + beatKick * 0.05).cgColor,
-                    UIColor.white.withAlphaComponent(0).cgColor
-                ] as CFArray,
-                locations: [0.0, 0.5, 1.0]
-            ) {
-                ctx.drawLinearGradient(
-                    sheen,
-                    start: CGPoint(x: sleeveRect.minX - sleeveSide * 0.3 + sheenShift, y: sleeveRect.minY),
-                    end: CGPoint(x: sleeveRect.maxX + sleeveSide * 0.3 + sheenShift, y: sleeveRect.maxY),
-                    options: []
-                )
-            }
-            ctx.restoreGState()
-
-            // Two highlights move in opposite directions around the polished bevel.
-            ctx.saveGState()
-            ctx.addPath(clipPath)
-            ctx.setLineWidth(5)
-            ctx.replacePathWithStrokedPath()
-            ctx.clip()
-            if let rim = CGGradient(colorsSpace: colorSpace, colors: [
-                UIColor.white.withAlphaComponent(0.95).cgColor,
-                UIColor.white.withAlphaComponent(0.10).cgColor,
-                UIColor(red: p3.r, green: p3.g, blue: p3.b, alpha: 0.66).cgColor,
-                UIColor.white.withAlphaComponent(0.94).cgColor
-            ] as CFArray, locations: [0, 0.35, 0.65, 1]) {
-                let x = cosP * sleeveSide * 0.54
-                let y = sinP * sleeveSide * 0.54
-                ctx.drawLinearGradient(rim, start: CGPoint(x: -x, y: -y), end: CGPoint(x: x, y: y),
-                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-            }
-            ctx.restoreGState()
-            ctx.restoreGState()
-        } else {
-            // 1:1 Lock Screen widget/compact slot or tall 3:4 full-bleed cover: restrained beat breathing + sway
-            let scale: CGFloat = 1.075 + beatKick * 0.010 + grooveWave * 0.015
-            let coverScale = max(w / imgW, h / imgH) * scale
-            let drawW = imgW * coverScale
-            let drawH = imgH * coverScale
-            let swayX = sinP * w * 0.022
-            let swayY = cos2P * h * 0.015
-            let tiltAngle = CGFloat(sin(phase)) * 0.014
-
-            ctx.saveGState()
-            ctx.translateBy(x: w * 0.5 + swayX, y: h * 0.5 + swayY)
-            ctx.rotate(by: tiltAngle)
-            let drawRect = CGRect(
-                x: -drawW * 0.5,
-                y: isTall ? (-h * 0.535) : (-drawH * 0.5),
-                width: drawW,
-                height: drawH
-            )
-            drawUprightCGImage(source, in: drawRect, context: ctx)
-            ctx.restoreGState()
-
-            // Luminous sweeping aurora light leak over the cover on every beat
-            let sweepX = sinP * w * 0.55
-            if let sheen = CGGradient(
-                colorsSpace: colorSpace,
-                colors: [
-                    UIColor.clear.cgColor,
-                    UIColor(red: p3.r, green: p3.g, blue: p3.b, alpha: 0.10 + beatKick * 0.06).cgColor,
-                    UIColor.white.withAlphaComponent(0.06 + beatKick * 0.04).cgColor,
-                    UIColor.clear.cgColor
-                ] as CFArray,
-                locations: [0.0, 0.42, 0.55, 1.0]
-            ) {
-                ctx.saveGState()
-                ctx.setBlendMode(.screen)
-                ctx.drawLinearGradient(
-                    sheen,
-                    start: CGPoint(x: -w * 0.25 + sweepX, y: 0),
-                    end: CGPoint(x: w * 1.25 + sweepX, y: h),
-                    options: []
-                )
-                ctx.restoreGState()
-            }
-
-            // A travelling caustic preserves the centre of the photographed subject.
-            ctx.saveGState()
-            ctx.setBlendMode(.screen)
-            drawRadialOrb(in: ctx, colorSpace: colorSpace,
-                center: CGPoint(x: w * (0.5 + cosP * 0.51), y: h * (0.5 + sinP * 0.49)),
-                radius: w * 0.42, rgb: p2, alpha: 0.42 + 0.12 * beatKick)
-            ctx.restoreGState()
-
-            if isTall {
-                let darkFloor = UIColor(red: 0.04, green: 0.04, blue: 0.05, alpha: 1)
-                if let vignette = CGGradient(
-                    colorsSpace: colorSpace,
-                    colors: [
-                        darkFloor.withAlphaComponent(0.0).cgColor,
-                        darkFloor.withAlphaComponent(0.0).cgColor,
-                        darkFloor.withAlphaComponent(0.50).cgColor,
-                        darkFloor.withAlphaComponent(0.88).cgColor
-                    ] as CFArray,
-                    locations: [0.0, 0.62, 0.84, 1.0]
-                ) {
-                    ctx.drawLinearGradient(
-                        vignette,
-                        start: CGPoint(x: w * 0.5, y: 0),
-                        end: CGPoint(x: w * 0.5, y: h),
-                        options: []
-                    )
-                }
-            }
-        }
-    }
-
-    private nonisolated static func drawRadialOrb(
-        in ctx: CGContext,
-        colorSpace: CGColorSpace,
-        center: CGPoint,
-        radius: CGFloat,
-        rgb: (r: CGFloat, g: CGFloat, b: CGFloat),
-        alpha: CGFloat
-    ) {
-        guard let grad = CGGradient(
-            colorsSpace: colorSpace,
-            colors: [
-                UIColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: alpha).cgColor,
-                UIColor(red: rgb.r * 0.7, green: rgb.g * 0.7, blue: rgb.b * 0.7, alpha: alpha * 0.35).cgColor,
-                UIColor(red: rgb.r, green: rgb.g, blue: rgb.b, alpha: 0).cgColor
-            ] as CFArray,
-            locations: [0.0, 0.45, 1.0]
-        ) else { return }
-        ctx.drawRadialGradient(
-            grad,
-            startCenter: center,
-            startRadius: 0,
-            endCenter: center,
-            endRadius: radius,
-            options: [.drawsAfterEndLocation]
-        )
+        let width = CGFloat(source.width)
+        let height = CGFloat(source.height)
+        // Periodic position and velocity, with enough overscan for the largest drift.
+        let scale = max(w / width, h / height) * (1.036 - 0.022 * CGFloat(cos(phase)))
+        let frame = CGRect(x: (w - width * scale) / 2 + w * 0.005 * CGFloat(sin(phase)),
+                           y: (h - height * scale) / 2 + h * 0.005 * CGFloat(sin(2 * phase)),
+                           width: width * scale, height: height * scale)
+        ctx.interpolationQuality = .high
+        ctx.setFillColor(gray: isDark ? 0 : 1, alpha: 1)
+        ctx.fill(CGRect(origin: .zero, size: canvasSize))
+        drawUprightCGImage(source, in: frame, context: ctx)
+        ctx.setFillColor(gray: 0, alpha: 0.036 * (1 - lightPulse(phase: phase)))
+        ctx.fill(CGRect(origin: .zero, size: canvasSize))
     }
 
     private nonisolated static func normalizedCGImage(from image: UIImage) -> CGImage? {
@@ -788,81 +515,6 @@ public actor MusicAnimatedArtworkGenerator {
             image.draw(in: CGRect(origin: .zero, size: targetSize))
         }
         return rendered.cgImage
-    }
-
-    private nonisolated static func extractVibrantPalette(from cgImage: CGImage) -> LockScreenPalette {
-        let side = 16
-        var pixels = [UInt8](repeating: 0, count: side * side * 4)
-        let space = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(
-            data: &pixels,
-            width: side,
-            height: side,
-            bitsPerComponent: 8,
-            bytesPerRow: side * 4,
-            space: space,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return LockScreenPalette(
-                primary: (0.76, 0.32, 0.26),
-                secondary: (0.24, 0.44, 0.78),
-                accent: (0.90, 0.56, 0.32)
-            )
-        }
-        ctx.interpolationQuality = .low
-        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
-
-        var rSum: Double = 0
-        var gSum: Double = 0
-        var bSum: Double = 0
-        var wSum: Double = 0
-        for i in stride(from: 0, to: pixels.count, by: 4) {
-            let r = Double(pixels[i]) / 255.0
-            let g = Double(pixels[i + 1]) / 255.0
-            let b = Double(pixels[i + 2]) / 255.0
-            let maxC = max(r, max(g, b))
-            let minC = min(r, min(g, b))
-            let sat = maxC > 0 ? (maxC - minC) / maxC : 0
-            let weight = 0.22 + sat * 1.85
-            rSum += r * weight
-            gSum += g * weight
-            bSum += b * weight
-            wSum += weight
-        }
-        guard wSum > 0 else {
-            return LockScreenPalette(
-                primary: (0.76, 0.32, 0.26),
-                secondary: (0.24, 0.44, 0.78),
-                accent: (0.90, 0.56, 0.32)
-            )
-        }
-
-        let avgR = CGFloat(rSum / wSum)
-        let avgG = CGFloat(gSum / wSum)
-        let avgB = CGFloat(bSum / wSum)
-
-        var h: CGFloat = 0
-        var s: CGFloat = 0
-        var v: CGFloat = 0
-        var a: CGFloat = 0
-        UIColor(red: avgR, green: avgG, blue: avgB, alpha: 1).getHue(&h, saturation: &s, brightness: &v, alpha: &a)
-
-        // Boost chromatic energy so even muted/monochrome covers produce rich concert-stage lighting
-        let boostedS = max(0.42, min(0.88, s * 1.45 + 0.18))
-        let boostedV = max(0.52, min(0.86, v * 1.15 + 0.14))
-        let primary = rgbTuple(hue: h, saturation: boostedS, brightness: boostedV)
-        let secondary = rgbTuple(hue: (h + 0.14).truncatingRemainder(dividingBy: 1.0), saturation: min(0.90, boostedS * 1.05), brightness: max(0.48, boostedV * 0.88))
-        let accent = rgbTuple(hue: (h + 0.88).truncatingRemainder(dividingBy: 1.0), saturation: min(0.94, boostedS * 1.12), brightness: min(0.94, boostedV * 1.12))
-        return LockScreenPalette(primary: primary, secondary: secondary, accent: accent)
-    }
-
-    private nonisolated static func rgbTuple(hue: CGFloat, saturation: CGFloat, brightness: CGFloat) -> (r: CGFloat, g: CGFloat, b: CGFloat) {
-        var r: CGFloat = 0
-        var g: CGFloat = 0
-        var b: CGFloat = 0
-        var a: CGFloat = 0
-        UIColor(hue: hue, saturation: saturation, brightness: brightness, alpha: 1).getRed(&r, green: &g, blue: &b, alpha: &a)
-        return (r, g, b)
     }
 
     private nonisolated static func sha256Hex(_ input: String) -> String {

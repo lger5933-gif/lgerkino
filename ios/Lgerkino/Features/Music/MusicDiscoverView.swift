@@ -53,7 +53,7 @@ struct MusicDiscoverView: View {
             PaperListeningCanvasBackground(palette: palette)
 
             VStack(spacing: 0) {
-                // Top persistent cross-source search bar + layout editor button
+                KinoGlassGroup(spacing: 8) {
                 HStack(spacing: 12) {
                     Button {
                         KinoHaptics.shared.selection()
@@ -111,6 +111,7 @@ struct MusicDiscoverView: View {
                             .kinoLiquidGlass(interactive: true, in: Circle())
                     }
                     .buttonStyle(.plain)
+                }
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 12)

@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 #endif
 
-// MARK: - iOS 26 Native Liquid Glass Container & Modifiers (with iOS 16-18 Frosted Glass Fallback)
+// MARK: - iOS 26 Native Liquid Glass Container & Modifiers (with iOS 16-18 Solid Fallback)
 
 /// Groups adjacent Liquid Glass elements so they optically merge on iOS 26+ via `GlassEffectContainer`.
 public struct KinoGlassGroup<Content: View>: View {
@@ -30,47 +30,29 @@ private struct KinoLiquidSurface<S: InsettableShape>: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var solid
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var enabled
-    @Environment(\.kinoGlassTheme) private var theme
-    @Environment(\.colorScheme) private var scheme
     let tint: Color?
     let interactive: Bool
     let clear: Bool
     let shape: S
 
-    private var supportsNativeGlass: Bool {
-        if #available(iOS 26.0, *) { return true }
-        return false
-    }
-
     func body(content: Content) -> some View {
-        let role: KinoGlassRole = interactive ? .card : .navigation
-        let resolved = theme.resolved(for: scheme)
-        if KinoGlassRole.materialPath(solid: solid, native: supportsNativeGlass) == .solid {
-            content.background {
-                shape.fill(role.base(scheme == .dark ? .obsidian : .daylight))
-                if let tint { shape.fill(tint.opacity(0.16)) }
-            }
-        } else if #available(iOS 26.0, *) {
-            content.glassEffect(
-                KinoGlassBuilder.makeGlass(tint: tint, interactive: interactive && enabled && !reduceMotion),
-                in: shape
-            )
-        } else {
-            content.background {
-                ZStack {
-                    shape.fill(.ultraThinMaterial)
-                    shape.fill((tint ?? role.base(resolved)).opacity(clear ? 0.14 : 0.36))
-                    shape.fill(LinearGradient(colors: [.white.opacity(0.19), .clear, .black.opacity(0.045)],
-                                              startPoint: .topLeading, endPoint: .bottomTrailing))
-                    shape.strokeBorder(KinoTheme.Palette.glassRim(for: resolved), lineWidth: 1)
+        if #available(iOS 26.0, *), !solid {
+            if interactive && enabled && !reduceMotion {
+                if let tint {
+                    content.glassEffect(.regular.tint(tint).interactive(), in: shape)
+                } else {
+                    content.glassEffect(.regular.interactive(), in: shape)
                 }
+            } else {
+                content.glassEffect(.regular, in: shape)
             }
+        } else {
+            content.background(KinoTheme.Palette.surfaceElevated, in: shape)
         }
     }
 }
 
 public extension View {
-    /// Applies native iOS 26 `.glassEffect` when available, falling back to crystal-clear frosted glass on iOS 16-18.
     @ViewBuilder
     func kinoLiquidGlass<S: InsettableShape>(
         tint: Color? = nil,
@@ -97,22 +79,6 @@ public extension View {
     }
 }
 
-@available(iOS 26.0, *)
-private enum KinoGlassBuilder {
-    static func makeGlass(tint: Color?, interactive: Bool) -> Glass {
-        var glass = Glass.clear
-        if let tint {
-            glass = glass.tint(tint)
-        }
-        if interactive {
-            glass = glass.interactive()
-        }
-        return glass
-    }
-}
-
-/// Keep all labels outside the glass container so the moving lens samples
-/// the underlying scene without refracting text or accessibility content.
 struct KinoGlassSelectionRail<Lens: View>: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
@@ -185,9 +151,7 @@ struct KinoGlassSegments<Item: Hashable, Label: View>: View {
             }
             .background {
                 KinoGlassSelectionRail(count: items.count, active: active, spacing: 0) {
-                    Color.clear
-                        .kinoLiquidGlass(tint: tint.opacity(0.25), interactive: true, in: Capsule())
-                        .kinoGlassEffectID("selection", in: lens)
+                    Capsule().fill(tint.opacity(0.22))
                         .scaleEffect(preview != nil && !reduceMotion ? 1.07 : 1)
                 }
             }
@@ -214,7 +178,7 @@ struct KinoGlassSegments<Item: Hashable, Label: View>: View {
         }
         .frame(height: 44)
         .padding(3)
-        .background { Color.clear.kinoLiquidGlass(in: Capsule()) }
+        .kinoLiquidGlass(interactive: true, in: Capsule())
     }
 }
 

@@ -77,7 +77,7 @@ struct BilibiliCommentsSheet: View {
                                         }
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 12)
-                                        .kinoLiquidGlass(interactive: true, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        .kinoGlassCard(cornerRadius: 12)
                                     }
                                     .buttonStyle(.plain)
                                     .disabled(isLoading)
@@ -209,7 +209,7 @@ struct BilibiliCommentsSheet: View {
             }
         }
         .padding(12)
-        .kinoLiquidGlass(interactive: false, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .kinoGlassCard(cornerRadius: 14)
     }
 
     private func loadComments(reset: Bool) async {

@@ -88,7 +88,7 @@ struct OfflineDownloadsView: View {
             if manager.indexSaveFailed {
                 Button("离线列表未保存，请检查剩余空间并轻点重试") { manager.persistIndex() }
                     .font(.footnote).padding(10).frame(minHeight: 44)
-                    .kinoLiquidGlass(interactive: true, in: RoundedRectangle(cornerRadius: 14))
+                    .kinoGlassCard(cornerRadius: 14)
                     .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
             }
         }
@@ -178,7 +178,7 @@ struct OfflineDownloadsView: View {
         .padding(18)
         .background(LinearGradient(colors: [accentPalette.glow, .clear], startPoint: .topLeading, endPoint: .bottomTrailing),
                     in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .kinoLiquidGlass(interactive: false, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .kinoGlassCard(cornerRadius: 22)
     }
 
     private func statusCount(_ title: String, count: Int, icon: String, tint: Color) -> some View {
@@ -312,7 +312,7 @@ struct OfflineDownloadsView: View {
             }
         }
         .padding(12)
-        .kinoLiquidGlass(interactive: false, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .kinoGlassCard(cornerRadius: 16)
     }
 
     private func statusDescription(_ record: OfflineDownloadRecord) -> String {

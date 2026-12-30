@@ -40,7 +40,7 @@ struct MusicModeRootView: View {
             panelMounted = open
             panelCovered = open
         }
-        withAnimation(.easeOut(duration: reduceMotion ? 0.14 : 0.28)) {
+        withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.88)) {
             progress = target
             activeSpace = open ? .playlist : .player
         }

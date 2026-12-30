@@ -356,7 +356,7 @@ struct CloudFilesBrowserView: View {
                     .foregroundStyle(KinoTheme.Palette.textTertiary)
             }
             .padding(12)
-            .kinoLiquidGlass(interactive: true, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .kinoGlassCard(cornerRadius: 14)
         }
         .buttonStyle(KinoPressButtonStyle(scale: 0.98, triggerHaptic: false))
     }

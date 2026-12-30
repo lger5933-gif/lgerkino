@@ -904,39 +904,41 @@ private struct DiscoverContent: View {
     // MARK: - Footer & Loading States
 
     private var footerControlsSection: some View {
-        HStack(spacing: 10) {
-            Button {
-                KinoHaptics.shared.tap()
-                showingLayoutEditor = true
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "slider.horizontal.3")
-                    Text("编辑发现页布局")
-                }
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(primaryInk)
-                .padding(.horizontal, 15)
-                .padding(.vertical, 9.5)
-                .kinoLiquidGlass(interactive: true, in: Capsule())
-            }
-            .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
-
-            if container.tmdbToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        KinoGlassGroup(spacing: 6) {
+            HStack(spacing: 10) {
                 Button {
                     KinoHaptics.shared.tap()
-                    showingFilterSheet = true
+                    showingLayoutEditor = true
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "key.fill")
-                        Text("配置 TMDB")
+                        Image(systemName: "slider.horizontal.3")
+                        Text("编辑发现页布局")
                     }
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(accentColor)
-                    .padding(.horizontal, 14)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(primaryInk)
+                    .padding(.horizontal, 15)
                     .padding(.vertical, 9.5)
                     .kinoLiquidGlass(interactive: true, in: Capsule())
                 }
                 .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
+
+                if container.tmdbToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button {
+                        KinoHaptics.shared.tap()
+                        showingFilterSheet = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "key.fill")
+                            Text("配置 TMDB")
+                        }
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(accentColor)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9.5)
+                        .kinoLiquidGlass(interactive: true, in: Capsule())
+                    }
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
+                }
             }
         }
         .frame(maxWidth: .infinity)
