@@ -179,7 +179,7 @@ final class ArtworkLayoutTests: XCTestCase {
         XCTAssertEqual(last, MusicAnimatedArtworkGenerator.lightPulse(phase: step), accuracy: 0.0001)
         XCTAssertLessThan(abs(last - start), 0.04)
         XCTAssertEqual(start, 1)
-        XCTAssertEqual(MusicAnimatedArtworkGenerator.lightPulse(phase: .pi / 4), 0, accuracy: 0.0001)
+        XCTAssertEqual(MusicAnimatedArtworkGenerator.lightPulse(phase: .pi / 2), 0, accuracy: 0.0001)
     }
 
     func testMusicArtworkFitsRemainingSpaceWithoutCropping() {

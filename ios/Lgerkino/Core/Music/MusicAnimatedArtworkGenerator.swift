@@ -81,7 +81,7 @@ public actor MusicAnimatedArtworkGenerator {
             guard let files = try? fileMgr.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
             for file in files {
                 let name = file.lastPathComponent
-                guard name.hasSuffix(".mp4"), !name.hasPrefix("v8-") else { continue }
+                guard name.hasSuffix(".mp4"), !name.hasPrefix("v9-") else { continue }
                 if name.hasPrefix(".tmp-") || name.hasPrefix("tmp-") {
                     guard let created = try? file.resourceValues(forKeys: [.creationDateKey]).creationDate,
                           created < sessionStart.addingTimeInterval(-3600) else { continue }
@@ -155,7 +155,7 @@ public actor MusicAnimatedArtworkGenerator {
     }
 
     nonisolated static func variantID(_ key: String, aspect: MusicAnimatedArtworkAspect, isDark: Bool) -> String {
-        "v8-" + sha256Hex("\(key)|\(aspect.rawValue)|\(isDark)")
+        "v9-" + sha256Hex("\(key)|\(aspect.rawValue)|\(isDark)")
     }
 
     /// Returns a cached or newly encoded seamless looping MP4 URL for `MPMediaItemAnimatedArtwork`.
@@ -470,7 +470,7 @@ public actor MusicAnimatedArtworkGenerator {
 
     /// Continuous at both ends of the loop, including the speed of the pulse.
     nonisolated static func lightPulse(phase: Double) -> CGFloat {
-        let wave = 0.5 + 0.5 * cos(phase * 4)
+        let wave = 0.5 + 0.5 * cos(phase * 2)
         return CGFloat(wave * wave)
     }
 
@@ -494,7 +494,7 @@ public actor MusicAnimatedArtworkGenerator {
         ctx.setFillColor(gray: isDark ? 0 : 1, alpha: 1)
         ctx.fill(CGRect(origin: .zero, size: canvasSize))
         drawUprightCGImage(source, in: frame, context: ctx)
-        ctx.setFillColor(gray: 0, alpha: 0.036 * (1 - lightPulse(phase: phase)))
+        ctx.setFillColor(gray: 0, alpha: 0.058 * (1 - lightPulse(phase: phase)))
         ctx.fill(CGRect(origin: .zero, size: canvasSize))
     }
 

@@ -401,7 +401,7 @@ final class FluidCinemaAndDiscoverTests: XCTestCase {
         XCTAssertGreaterThan(top1.r, top1.b + 60, "1:1 preview top must be red, got \(top1)")
         XCTAssertGreaterThan(bot1.b, bot1.r + 60, "1:1 preview bottom must be blue, got \(bot1)")
 
-        // 2. Verify 3:4 preview orientation (floating sleeve centered around y=0.42, height ~0.57)
+        // 2. Verify 3:4 preview orientation (edge-to-edge artwork)
         let p34 = MusicAnimatedArtworkGenerator.renderPreviewImage(from: splitSource, aspect: .tall3x4, isDark: true)
         let cg34 = try XCTUnwrap(p34.cgImage)
         let top34 = sampleRGB(cg34, xNorm: 0.5, yNorm: 0.28)
@@ -430,6 +430,9 @@ final class FluidCinemaAndDiscoverTests: XCTestCase {
         let bottom = sampleRGB(first, xNorm: 0.5, yNorm: 0.56)
         XCTAssertGreaterThan(top.r, top.b + 50)
         XCTAssertGreaterThan(bottom.b, bottom.r + 50)
+        // Allow for H.264 color conversion while checking the preview against frame zero.
+        XCTAssertLessThan(abs(top.r - top34.r), 24)
+        XCTAssertLessThan(abs(bottom.b - bot34.b), 24)
         let a = sampleRGB(first, xNorm: 0.1, yNorm: 0.08)
         let b = sampleRGB(middle, xNorm: 0.1, yNorm: 0.08)
         XCTAssertGreaterThan(abs(a.r - b.r) + abs(a.g - b.g) + abs(a.b - b.b), 5)
