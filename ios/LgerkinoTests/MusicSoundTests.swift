@@ -71,10 +71,18 @@ final class MusicSoundTests: XCTestCase {
         }
         tone.prepare(rate: 48000)
         tone.publish(MusicVoicing.bass.tuning)
-        let surround = try buffer(channels: 6)
-        surround.floatChannelData?[0][0] = 0.25
-        process(surround, tone)
-        XCTAssertEqual(surround.floatChannelData?[0][0], 0.25)
+        // Supply a six-channel interleaved buffer directly. AVAudioFormat's
+        // channel-count initializer only infers mono and stereo layouts.
+        var surround = (0..<(64 * 6)).map { Float($0) / 512 }
+        let original = surround
+        surround.withUnsafeMutableBytes { bytes in
+            let buffer = AudioBuffer(mNumberChannels: 6, mDataByteSize: UInt32(bytes.count), mData: bytes.baseAddress)
+            var list = AudioBufferList(mNumberBuffers: 1, mBuffers: buffer)
+            withUnsafeMutablePointer(to: &list) { pointer in
+                tone.render(UnsafeMutableAudioBufferListPointer(pointer), frames: 64, discontinuity: false)
+            }
+        }
+        XCTAssertEqual(surround, original)
         XCTAssertEqual(tone.channels, 0)
     }
 

@@ -1,4 +1,5 @@
-#pragma once
+#ifndef LGERKINO_TONE_H
+#define LGERKINO_TONE_H
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -11,3 +12,5 @@ int KinoToneChannels(KinoTone *tone);
 // Prepare and process are serialized by the owning audio tap.
 void KinoTonePrepare(KinoTone *tone, double rate);
 void KinoToneRender(KinoTone *tone, float *left, float *right, int stride, int frames, bool discontinuity);
+
+#endif
