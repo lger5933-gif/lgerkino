@@ -25,12 +25,14 @@ final class MusicSoundTests: XCTestCase {
             let pcm = try buffer()
             let samples = try XCTUnwrap(pcm.floatChannelData)
             for channel in 0..<2 {
-                for i in 0..<Int(pcm.frameLength) { samples[channel][i] = 0 }
+                for i in 0..<Int(pcm.frameLength) {
+                    samples[channel][i] = Float(0.15 * sin(Double(i) * Double.pi / 64))
+                }
             }
             let disk = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 48000,
                                                   channels: 2, interleaved: true))
             let file = try AVAudioFile(forWriting: url, settings: disk.settings)
-            for _ in 0..<24 { try file.write(from: pcm) }
+            for _ in 0..<144 { try file.write(from: pcm) }
         }
         let item = AVPlayerItem(url: url)
         let player = AVPlayer(playerItem: item)
@@ -52,6 +54,21 @@ final class MusicSoundTests: XCTestCase {
             throw XCTSkip("Simulator audio clock did not start")
         }
         XCTAssertEqual(sound.channels, 2)
+        let tone = try XCTUnwrap(sound.current)
+        XCTAssertTrue(tone.beginClip())
+        var captured: ListeningClip?
+        for _ in 0..<200 {
+            if let value = tone.takeClip() { captured = value; break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let clip = try XCTUnwrap(captured)
+        XCTAssertEqual(Double(clip.frames) / clip.rate, 5, accuracy: 0.001)
+        XCTAssertGreaterThan(clip.level.rms, 0.01)
+        let taste = ListeningTaste()
+        let pair = try XCTUnwrap(clip.matchedPair(taste.tuning(for: .buds, trial: 1),
+                                                  taste.tuning(for: .buds, trial: -1)))
+        let audition = try AVAudioPlayer(data: pair[0])
+        XCTAssertEqual(audition.duration, 5, accuracy: 0.001)
     }
 
     func testBypassPreservesSamplesAndRejectsSurround() throws {
@@ -116,6 +133,154 @@ final class MusicSoundTests: XCTestCase {
             process(pcm, tone, reset: true)
             XCTAssertEqual(l[0], -0.8)
         }
+    }
+
+    @MainActor
+    func testDeviceMemoryAndConfirmationGate() throws {
+        let id = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
+        defer { defaults.removePersistentDomain(forName: id) }
+        let speaker = SoundOutput(id: "speaker", name: "iPad")
+        let buds = SoundOutput(id: "bt-1", name: "AirPods Pro")
+        let sound = MusicSound(defaults: defaults, output: speaker)
+        sound.tune { $0.steps[2] = -4 }
+        let manual = sound.profile
+        sound.bind(.pad)
+        XCTAssertEqual(sound.selection, MusicTuning(steps: [1, -3, 2, 3, 2], width: 116))
+        sound.setPersonal(true)
+        sound.setPersonal(true, result: ListeningTaste(votes: [1, 2, -1]))
+        XCTAssertFalse(sound.personal)
+        let taste = ListeningTaste(votes: [1, 0, -1])
+        sound.setPersonal(true, result: taste)
+        XCTAssertTrue(sound.personal)
+        XCTAssertEqual(sound.selection.steps, [3, -2, 2, 2, 0])
+        sound.setEnabled(false)
+        sound.connect(buds)
+        XCTAssertNil(sound.device)
+        sound.bind(.buds)
+        XCTAssertEqual(sound.selection, MusicTuning(steps: [3, -2, 1, 2, 3], width: 106))
+        XCTAssertFalse(sound.personal)
+        sound.setPersonal(true, result: ListeningTaste(votes: [0, 0, 0]))
+        sound.bind(.pad)
+        XCTAssertNil(sound.taste)
+        sound.bind(.buds)
+        XCTAssertTrue(sound.personal)
+        sound.connect(SoundOutput(id: "bt-2", name: buds.name))
+        XCTAssertNil(sound.device)
+        let restored = MusicSound(defaults: defaults, output: speaker)
+        XCTAssertEqual(restored.device, .pad)
+        XCTAssertFalse(restored.enabled)
+        XCTAssertEqual(restored.taste, taste)
+        restored.setPersonal(false)
+        XCTAssertEqual(restored.selection, MusicDevice.pad.tuning)
+        restored.setPersonal(true)
+        XCTAssertTrue(restored.enabled)
+        restored.bind(nil)
+        XCTAssertEqual(restored.profile, manual)
+        XCTAssertEqual(restored.selection, manual.selection)
+        restored.connect(buds)
+        XCTAssertEqual(restored.device, .buds)
+        XCTAssertTrue(restored.personal)
+    }
+
+    func testAdaptiveSpectrumSilenceResetAndSongIsolation() throws {
+        let bass = MusicToneProcessor()
+        let treble = MusicToneProcessor()
+        let base = MusicDevice.buds.tuning
+        let pcm = try buffer()
+        let data = try XCTUnwrap(pcm.floatChannelData)
+        func feed(_ tone: MusicToneProcessor, frequency: Double, level: Double = 0.4) {
+            let omega = 2 * Double.pi * frequency / 48000
+            let samples = (0..<4096).map { Float(level * sin(Double($0) * omega)) }
+            for _ in 0..<72 {
+                samples.withUnsafeBufferPointer { values in
+                    for c in 0..<2 { data[c].update(from: values.baseAddress!, count: values.count) }
+                }
+                process(pcm, tone)
+            }
+        }
+        for tone in [bass, treble] {
+            tone.prepare(rate: 48000)
+            tone.publish(base, adaptive: true)
+        }
+        feed(bass, frequency: 0)
+        XCTAssertNil(bass.analysis)
+        feed(bass, frequency: 70)
+        feed(treble, frequency: 10000, level: 2)
+        let a = try XCTUnwrap(bass.analysis)
+        let b = try XCTUnwrap(treble.analysis)
+        XCTAssertLessThan(a.steps[0], b.steps[0])
+        XCTAssertLessThan(b.steps[4], a.steps[4])
+        XCTAssertTrue((0..<4096).allSatisfy { abs(data[1][$0]) < 0.981 })
+        for target in [a, b] {
+            for i in 0..<5 { XCTAssertTrue((-2...1).contains(target.steps[i] - base.steps[i])) }
+        }
+        process(pcm, bass, reset: true)
+        XCTAssertNil(bass.analysis)
+        XCTAssertEqual(treble.analysis, b)
+        treble.publish(base, adaptive: true, bypass: true)
+        process(pcm, treble)
+        XCTAssertEqual(treble.analysis, b)
+        treble.publish(.flat)
+        process(pcm, treble)
+        XCTAssertNil(treble.analysis)
+    }
+
+    func testClipIsDryAndCancelledPartialCannotLeak() throws {
+        let tone = MusicToneProcessor()
+        tone.prepare(rate: 48000)
+        tone.publish(MusicVoicing.voice.tuning)
+        let pcm = try buffer(channels: 1)
+        let data = try XCTUnwrap(pcm.floatChannelData)[0]
+        func feed(_ sample: Float) {
+            for i in 0..<4096 { data[i] = sample }
+            process(pcm, tone)
+        }
+        feed(0)
+        XCTAssertTrue(tone.beginClip())
+        feed(0.7)
+        tone.cancelClip()
+        XCTAssertNil(tone.takeClip())
+        XCTAssertTrue(tone.beginClip())
+        for _ in 0..<59 { feed(-0.25) }
+        let clip = try XCTUnwrap(tone.takeClip())
+        XCTAssertEqual(clip.frames, 240000)
+        XCTAssertEqual(clip.channels, 1)
+        XCTAssertTrue(clip.samples.allSatisfy { $0 == -0.25 })
+        XCTAssertNil(tone.takeClip())
+    }
+
+    func testBlindPairIsDecodableMatchedAndFaded() throws {
+        let taste = ListeningTaste()
+        let a = taste.tuning(for: .pad, trial: -1)
+        let b = taste.tuning(for: .pad, trial: 1)
+        var samples = [Float]()
+        for i in 0..<48000 {
+            let t = Double(i) * 2 * Double.pi / 48000
+            let low = Float(0.25 * sin(t * 70))
+            let high = Float(0.1 * sin(t * 3200))
+            samples.append(low + high)
+            samples.append(low - high)
+        }
+        let clip = ListeningClip(samples: samples, channels: 2, rate: 48000)
+        let pair = try XCTUnwrap(clip.matchedPair(a, b))
+        XCTAssertNotEqual(pair[0], pair[1])
+        var levels = [Double]()
+        for wave in pair {
+            let player = try AVAudioPlayer(data: wave)
+            XCTAssertEqual(player.duration, 1, accuracy: 0.001)
+            let decoded = wave.dropFirst(44).withUnsafeBytes { bytes in
+                bytes.bindMemory(to: Int16.self).map { Float($0) / 32767 }
+            }
+            XCTAssertEqual(decoded.first, 0)
+            XCTAssertEqual(decoded.last, 0)
+            let measured = ListeningClip(samples: decoded, channels: 2, rate: 48000).level
+            levels.append(measured.rms)
+            XCTAssertLessThan(measured.peak, 0.981)
+        }
+        XCTAssertLessThan(abs(20 * log10(levels[0] / levels[1])), 0.1)
+        let silent = ListeningClip(samples: [Float](repeating: 0, count: 4800), channels: 1, rate: 48000)
+        XCTAssertNil(silent.matchedPair(a, b))
     }
 
     func testFallbackQualityWinsBeforeSourcePriority() {

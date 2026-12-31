@@ -59,10 +59,35 @@ final class MusicToneProcessor: @unchecked Sendable {
     deinit { KinoToneDestroy(handle) }
     var channels: Int { Int(KinoToneChannels(handle)) }
 
-    func publish(_ tuning: MusicTuning) {
+    var analysis: MusicTuning? {
+        var word = KinoToneAnalysis(handle)
+        guard word != 0 else { return nil }
+        var values = [Int]()
+        for _ in 0..<5 {
+            values.append(Int(word & 31) - 12)
+            word >>= 5
+        }
+        return MusicTuning(steps: values, width: Int(word) * 2)
+    }
+
+    func beginClip() -> Bool { KinoToneBeginClip(handle) }
+    func cancelClip() { KinoToneCancelClip(handle) }
+    func takeClip() -> ListeningClip? {
+        var frames: Int32 = 0, count: Int32 = 0, rate = 0.0
+        guard let samples = KinoToneClip(handle, &frames, &count, &rate) else { return nil }
+        let copy = Array(UnsafeBufferPointer(start: samples, count: Int(frames * count)))
+        cancelClip()
+        return ListeningClip(samples: copy, channels: Int(count), rate: rate)
+    }
+
+    func publish(_ tuning: MusicTuning, adaptive: Bool = false, bypass: Bool = false) {
         let safe = tuning.validated
         let v = safe.steps
-        KinoToneSet(handle, Int32(v[0]), Int32(v[1]), Int32(v[2]), Int32(v[3]), Int32(v[4]), Int32(safe.width))
+        if adaptive {
+            KinoToneSetAdaptive(handle, Int32(v[0]), Int32(v[1]), Int32(v[2]), Int32(v[3]), Int32(v[4]), Int32(safe.width), bypass)
+        } else {
+            KinoToneSet(handle, Int32(v[0]), Int32(v[1]), Int32(v[2]), Int32(v[3]), Int32(v[4]), Int32(safe.width))
+        }
     }
 
     func prepare(rate: Double) { KinoTonePrepare(handle, rate) }
@@ -90,16 +115,145 @@ final class MusicToneProcessor: @unchecked Sendable {
     }
 }
 
+enum MusicDevice: String, CaseIterable, Codable {
+    case pad = "iPad Air 5 外放"
+    case buds = "AirPods Pro 2"
+
+    var tuning: MusicTuning {
+        switch self {
+        case .pad: return MusicTuning(steps: [1, -3, 2, 3, 2], width: 116)
+        case .buds: return MusicTuning(steps: [3, -2, 1, 2, 3], width: 106)
+        }
+    }
+}
+
+struct ListeningTaste: Codable, Equatable {
+    // Signed preferences for body, vocal presence and treble respectively.
+    var votes: [Int] = []
+    var complete: Bool { votes.count == 3 && votes.allSatisfy { (-1...1).contains($0) } }
+
+    var summary: String {
+        guard complete else { return "尚未完成测试" }
+        let names = [["低频轻盈", "低频均衡", "低频饱满"],
+                     ["人声舒缓", "人声自然", "人声靠前"],
+                     ["高音柔和", "高音均衡", "高音通透"]]
+        return votes.enumerated().map { names[$0.offset][$0.element + 1] }.joined(separator: " · ")
+    }
+
+    func tuning(for device: MusicDevice, trial: Int? = nil) -> MusicTuning {
+        var value = device.tuning
+        // Use a wider difference in the blind test than in long-term playback.
+        let axes = [[2, 1, 0, 0, 0], [0, 0, 2, 1, 0], [0, 0, 0, 1, 2]]
+        var factors = votes
+        if let trial { factors.append(2 * trial) }
+        for (axis, factor) in zip(axes, factors) {
+            for i in 0..<5 { value.steps[i] += axis[i] * factor }
+        }
+        return value.validated
+    }
+}
+
+struct SoundOutput: Equatable {
+    let id: String
+    let name: String
+
+    static var live: SoundOutput {
+        guard let port = AVAudioSession.sharedInstance().currentRoute.outputs.first else {
+            return SoundOutput(id: "", name: "未连接")
+        }
+        // Display names can be changed or duplicated. Never infer an AirPods
+        // generation from a Bluetooth type or a substring in the name.
+        return SoundOutput(id: port.uid.isEmpty ? "" : port.portType.rawValue + "|" + port.uid,
+                           name: port.portName)
+    }
+}
+
+private struct RouteSound: Codable, Equatable {
+    var device: MusicDevice?
+    var enabled = true
+    var tastes: [String: ListeningTaste] = [:]
+    var automatic = Set<String>()
+}
+
 @MainActor
 final class MusicSound: ObservableObject {
     private static let key = "music.sound.profile.v1"
     private let defaults: UserDefaults
     private weak var previous: MusicToneProcessor?
-    private weak var current: MusicToneProcessor?
+    private(set) weak var current: MusicToneProcessor?
+    private static let routesKey = "music.sound.outputs.v1"
+    @Published private(set) var output: SoundOutput
+    @Published private var routes: [String: RouteSound]
+    private var route: RouteSound { routes[output.id] ?? RouteSound() }
+    var device: MusicDevice? { route.device }
+    var enabled: Bool { device == nil ? profile.enabled : route.enabled }
+    var taste: ListeningTaste? {
+        guard let device, let result = route.tastes[device.rawValue], result.complete else { return nil }
+        return result
+    }
+    var personal: Bool {
+        guard let device, taste != nil else { return false }
+        return route.automatic.contains(device.rawValue)
+    }
+    var selection: MusicTuning {
+        guard let device else { return profile.selection }
+        if personal, let taste { return taste.tuning(for: device) }
+        return device.tuning
+    }
+    var analysis: MusicTuning? { enabled && personal ? current?.analysis : nil }
+
+    func connect(_ next: SoundOutput) {
+        guard output != next else { return }
+        output = next
+        apply()
+    }
+
+    private func changeRoute(_ edit: (inout RouteSound) -> Void) {
+        guard !output.id.isEmpty else { return }
+        var value = route
+        edit(&value)
+        routes[output.id] = value
+        if let data = try? JSONEncoder().encode(routes) {
+            defaults.set(data, forKey: Self.routesKey)
+        }
+        apply()
+    }
+
+    func bind(_ device: MusicDevice?) {
+        changeRoute { $0.device = device; $0.enabled = true }
+    }
+
+    func setEnabled(_ value: Bool) {
+        if device == nil { update { $0.enabled = value } }
+        else { changeRoute { $0.enabled = value } }
+    }
+
+    func setPersonal(_ value: Bool, result: ListeningTaste? = nil) {
+        guard let device, !value || (result ?? taste)?.complete == true else { return }
+        changeRoute {
+            if value {
+                if let result { $0.tastes[device.rawValue] = result }
+                $0.automatic.insert(device.rawValue)
+                $0.enabled = true
+            } else {
+                $0.automatic.remove(device.rawValue)
+            }
+        }
+    }
+
+    private func apply() {
+        let value: MusicTuning = enabled || personal ? selection : .flat
+        current?.publish(value, adaptive: personal, bypass: !enabled)
+        previous?.publish(value, adaptive: personal, bypass: !enabled)
+    }
     @Published private(set) var profile: MusicSoundProfile
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, output: SoundOutput = .live) {
         self.defaults = defaults
+        self.output = output
+        routes = defaults.data(forKey: Self.routesKey).flatMap {
+            try? JSONDecoder().decode([String: RouteSound].self, from: $0)
+        } ?? [:]
         profile = defaults.data(forKey: Self.key).flatMap {
             try? JSONDecoder().decode(MusicSoundProfile.self, from: $0)
         } ?? MusicSoundProfile()
@@ -113,8 +267,8 @@ final class MusicSound: ObservableObject {
     }
 
     func attach(_ processor: MusicToneProcessor) {
-        processor.publish(profile.effective)
         current = processor
+        apply()
     }
 
     func update(_ edit: (inout MusicSoundProfile) -> Void) {
@@ -122,9 +276,8 @@ final class MusicSound: ObservableObject {
         edit(&next)
         next.custom = next.custom.validated
         guard next != profile else { return }
-        current?.publish(next.effective)
-        previous?.publish(next.effective)
         profile = next
+        apply()
         if let data = try? JSONEncoder().encode(next) {
             defaults.set(data, forKey: Self.key)
         }

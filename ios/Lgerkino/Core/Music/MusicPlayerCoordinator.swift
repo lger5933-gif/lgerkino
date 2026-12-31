@@ -81,6 +81,39 @@ public final class MusicPlayerCoordinator: ObservableObject {
     @Published public private(set) var playbackRate: Float = 1.0
     @Published public private(set) var isPrivateFM: Bool = false
     let sound = MusicSound()
+    let listeningTest = MusicListeningTest()
+
+    var canStartListeningTest: Bool {
+        guard let item = soundItem, item.status == .readyToPlay, sound.device != nil,
+              sound.channels > 0, !isCrossfading, !isAppInBackground, !isBuffering,
+              pendingSeekTarget == nil, clock.scrubbingTime == nil, duckFadeTask == nil,
+              isPlaying, player?.timeControlStatus == .playing else { return false }
+        return (item.asset as? AVURLAsset)?.url.pathExtension.lowercased() != "m3u8"
+    }
+
+    func refreshSoundOutput() {
+        let output = SoundOutput.live
+        if output != sound.output {
+            listeningTest.cancel(resume: false, reason: "输出设备已切换，未保存这次试听。")
+            sound.connect(output)
+        }
+    }
+
+    func pauseForListeningTest() {
+        player?.pause()
+        isPlaying = false
+        lastListeningTickAt = nil
+        updateNowPlayingInfo()
+    }
+
+    func resumeFromListeningTest() {
+        guard !isPlaying, player?.currentItem?.status == .readyToPlay else { return }
+        player?.playImmediately(atRate: playbackRate)
+        isPlaying = true
+        lastListeningTickAt = Date()
+        updateNowPlayingInfo()
+    }
+
     @Published public private(set) var activeQualityLabel: String = ""
     @Published public private(set) var activeSourceLabel: String = ""
     @Published public private(set) var statusBanner: String?
@@ -697,6 +730,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private var pauseRevision = 0
 
     public func togglePlayPause() {
+        listeningTest.cancel(resume: false)
         KinoHaptics.shared.tap()
         if isPlaying && (resolveTask != nil || switchDebounceTask != nil) {
             pause()
@@ -733,6 +767,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     }
 
     public func pause() {
+        listeningTest.cancel(resume: false)
         pauseRevision &+= 1
         stopRadioRequests()
         resolveTask?.cancel()
@@ -771,6 +806,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     /// Smoothly fades out audio volume over `duration` (default 400ms linear fade) before pausing,
     /// recording the paused track so the shell can offer a subtle resume toast once video playback ends.
     public func fadeOutAndPauseForVideo(duration: TimeInterval = 0.40) {
+        listeningTest.cancel(resume: false)
         videoOwnsNowPlaying = true
         if resolveTask != nil || switchDebounceTask != nil || player?.currentItem == nil {
             pauseForCinemaMode()
@@ -1042,6 +1078,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     }
 
     private func cancelAllInFlightTrackTasks(stopPlayer: Bool) {
+        listeningTest.cancel(resume: false)
         switchDebounceTask?.cancel()
         switchDebounceTask = nil
         cancelDuckFadeAndRestoreVolume()
@@ -1070,6 +1107,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         // cancellation here can kill the new song's already running requests.
 
         if stopPlayer {
+            sound.startItem()
             teardownObservers()
             player?.pause()
             teardownCurrentItem(player?.currentItem)
@@ -1130,6 +1168,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     }
 
     public func seek(to seconds: TimeInterval) {
+        listeningTest.cancel(resume: false)
         cancelActiveCrossfade()
         clock.scrubbingTime = nil
         let effectiveDuration = max(duration, currentTrack?.duration ?? 0)
@@ -2284,6 +2323,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         }
         do {
             try session.setActive(true)
+            refreshSoundOutput()
             UIApplication.shared.beginReceivingRemoteControlEvents()
             return true
         } catch {
@@ -2318,6 +2358,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         ) { [weak self] notification in
             let rawReason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue
             Task { @MainActor [weak self] in
+                self?.refreshSoundOutput()
                 guard let self, let rawReason,
                       let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason) else { return }
                 if reason == .oldDeviceUnavailable && self.isPlaying {
@@ -2333,6 +2374,8 @@ public final class MusicPlayerCoordinator: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                self.listeningTest.cancel(resume: false)
+                self.refreshSoundOutput()
                 self.configureRemoteCommands()
                 if self.isPlaying || self.wasPlayingBeforeInterruption {
                     self.activateAudioSession()
@@ -2350,6 +2393,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     public func handleAudioInterruption(type: AVAudioSession.InterruptionType, options: AVAudioSession.InterruptionOptions) {
         switch type {
         case .began:
+            listeningTest.cancel(resume: false)
             interruptionResumeTask?.cancel()
             interruptionResumeTask = nil
             let activelyPlaying = isPlaying || player?.timeControlStatus == .playing || player?.timeControlStatus == .waitingToPlayAtSpecifiedRate
@@ -2462,6 +2506,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     }
 
     private func handleEnteredBackground() {
+        listeningTest.cancel()
         isAppInBackground = true
         refreshClockCadence()
         MusicRhythmEngine.shared.setBackgrounded(true)
@@ -2469,6 +2514,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     }
 
     private func handleReturnedToForeground() {
+        refreshSoundOutput()
         isAppInBackground = false
         refreshClockCadence()
         MusicRhythmEngine.shared.setBackgrounded(false)

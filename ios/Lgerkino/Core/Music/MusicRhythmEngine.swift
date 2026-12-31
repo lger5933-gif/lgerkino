@@ -131,7 +131,6 @@ public final class MusicRhythmEngine: @unchecked Sendable {
 
         if let asset = item.asset as? AVURLAsset, asset.url.pathExtension.lowercased() == "m3u8" { return }
         let state = TapCookie()
-        sound.attach(state.tone)
         var callbacks = MTAudioProcessingTapCallbacks(
             version: kMTAudioProcessingTapCallbacksVersion_0,
             clientInfo: Unmanaged.passRetained(state).toOpaque(),
@@ -258,6 +257,7 @@ public final class MusicRhythmEngine: @unchecked Sendable {
         params.audioTapProcessor = tap
         let mix = AVMutableAudioMix()
         mix.inputParameters = [params]
+        sound.attach(state.tone)
         item.audioMix = mix
     }
 
