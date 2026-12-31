@@ -65,7 +65,7 @@ struct MusicDiscoverView: View {
                             .frame(width: 44, height: 44)
                             .kinoLiquidGlass(interactive: true, in: Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
 
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass")
@@ -92,7 +92,7 @@ struct MusicDiscoverView: View {
                                     .contentShape(Rectangle())
                             }
                             .accessibilityLabel("清空搜索")
-                            .buttonStyle(.plain)
+                            .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                         }
                     }
                     .padding(.leading, 14)
@@ -110,7 +110,7 @@ struct MusicDiscoverView: View {
                             .frame(width: 44, height: 44)
                             .kinoLiquidGlass(interactive: true, in: Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                 }
                 }
                 .padding(.horizontal, 18)
@@ -221,7 +221,7 @@ struct MusicDiscoverView: View {
             } else {
                 ScrollView(showsIndicators: false) {
                     LazyVStack(spacing: 0) {
-                        ForEach(Array(visible.enumerated()), id: \.element.id) { idx, track in
+                        ForEach(KinoIndexed(visible), id: \.element.id) { idx, track in
                             Button {
                                 // Play the row's own snapshot even if a faster provider inserts above it.
                                 coordinator.play(tracks: visible, startingAt: idx)
@@ -372,7 +372,7 @@ struct MusicDiscoverView: View {
                 let cardSize: CGFloat = style == .largeCard ? 154 : 114
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 18) {
-                        ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
+                        ForEach(KinoIndexed(tracks), id: \.element.id) { idx, track in
                             Button {
                                 coordinator.play(tracks: tracks, startingAt: idx)
                                 onDismissToPlayer()
@@ -406,7 +406,7 @@ struct MusicDiscoverView: View {
 
             case .compactList:
                 VStack(spacing: 0) {
-                    ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
+                    ForEach(KinoIndexed(tracks), id: \.element.id) { idx, track in
                         let isCurrent = coordinator.currentTrack?.id == track.id
                         Button {
                             coordinator.play(tracks: tracks, startingAt: idx)
@@ -442,7 +442,7 @@ struct MusicDiscoverView: View {
                             .background(isCurrent ? palette.vermilion.opacity(0.08) : Color.clear)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                         .kinoStaggeredReveal(index: idx)
                     }
                 }
@@ -491,7 +491,7 @@ struct MusicDiscoverView: View {
                             }
                             .frame(width: 134, alignment: .leading)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                     }
                 }
                 .padding(.horizontal, 24)
@@ -573,7 +573,7 @@ struct MusicDiscoverView: View {
                                     Text(list.title).font(.subheadline).foregroundStyle(palette.textPrimary)
                                         .multilineTextAlignment(.leading).lineLimit(2)
                                 }.frame(width: 132)
-                            }.buttonStyle(.plain)
+                            }.buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                         }
                     }.padding(.horizontal, 24)
                 }
@@ -654,7 +654,7 @@ private struct RecommendedListView: View {
                                 coordinator.play(tracks: tracks)
                                 onPlay()
                             }
-                            ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
+                            ForEach(KinoIndexed(tracks), id: \.offset) { index, track in
                                 Button {
                                     coordinator.play(tracks: tracks, startingAt: index)
                                     onPlay()

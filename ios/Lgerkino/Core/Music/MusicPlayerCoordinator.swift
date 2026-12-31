@@ -59,6 +59,16 @@ public final class MusicPlaybackClock: ObservableObject {
     }
 }
 
+enum MusicClockCadence {
+    static func interval(visible: Bool, background: Bool, remaining: TimeInterval,
+                         crossfade: TimeInterval) -> TimeInterval {
+        // Return to fine timing before a fade can begin, including on the lock screen.
+        if visible && !background { return 0.06 }
+        if crossfade >= 1, remaining > 0, remaining <= crossfade + 2 { return 0.06 }
+        return 0.5
+    }
+}
+
 // MARK: - Unified Music Player Coordinator (Single Source of Truth)
 
 @MainActor
@@ -104,7 +114,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
     public var currentTime: TimeInterval {
         get { clock.currentTime }
-        set { clock.currentTime = newValue }
+        set { if clock.currentTime != newValue { clock.currentTime = newValue } }
     }
 
     public var duration: TimeInterval {
@@ -157,6 +167,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private var switchDebounceTask: Task<Void, Never>?
 
     private var timeObserverToken: Any?
+    private var clockInterval: TimeInterval = 0
+    private var clockConsumers = Set<UUID>()
+    private var clockRevision: UInt64 = 0
     private var endObserver: NSObjectProtocol?
     private var failedToEndObserver: NSObjectProtocol?
     private var itemStatusObserver: NSKeyValueObservation?
@@ -1902,14 +1915,36 @@ public final class MusicPlayerCoordinator: ObservableObject {
         isCrossfading = false
     }
 
-    private func attachObservers(to item: AVPlayerItem) {
-        guard let player else { return }
+    func setClockConsumer(_ id: UUID, active: Bool) {
+        let wasEmpty = clockConsumers.isEmpty
+        if active { clockConsumers.insert(id) } else { clockConsumers.remove(id) }
+        if wasEmpty != clockConsumers.isEmpty { refreshClockCadence() }
+    }
+
+    private var requestedClockInterval: TimeInterval {
+        MusicClockCadence.interval(visible: !clockConsumers.isEmpty, background: isAppInBackground,
+                                   remaining: duration - livePlaybackTime,
+                                   crossfade: store.config.effectiveCrossfadeSeconds)
+    }
+
+    private func refreshClockCadence() {
+        guard timeObserverToken != nil, let item = player?.currentItem,
+              clockInterval != requestedClockInterval else { return }
+        installPlaybackClock(for: item)
+    }
+
+    private func installPlaybackClock(for item: AVPlayerItem) {
+        guard let player, player.currentItem === item else { return }
+        clockRevision &+= 1
+        let revision = clockRevision
+        if let token = timeObserverToken { player.removeTimeObserver(token) }
         let gen = playGeneration
-        // Precision 16Hz clock directly on main queue (zero Task hop lag -> razor-sharp mobile lyric sync)
-        let interval = CMTime(seconds: 0.06, preferredTimescale: 600)
+        clockInterval = requestedClockInterval
+        let interval = CMTime(seconds: clockInterval, preferredTimescale: 600)
         timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self, weak item] time in
             MainActor.assumeIsolated {
-                guard let self, self.playGeneration == gen, let item, self.player?.currentItem === item else { return }
+                guard let self, self.clockRevision == revision, self.playGeneration == gen,
+                      let item, self.player?.currentItem === item else { return }
                 let sec = CMTimeGetSeconds(time)
                 if sec.isFinite && sec >= 0 {
                     if let pending = self.pendingSeekTarget {
@@ -1961,9 +1996,21 @@ public final class MusicPlayerCoordinator: ObservableObject {
                         self.triggerAutoCrossfadeIfReady(remaining: remaining)
                     }
                 }
+                if self.clockInterval != self.requestedClockInterval {
+                    // Never replace a periodic observer inside its own callback.
+                    Task { @MainActor [weak self] in
+                        guard let self, self.clockRevision == revision else { return }
+                        self.refreshClockCadence()
+                    }
+                }
             }
         }
+    }
 
+    private func attachObservers(to item: AVPlayerItem) {
+        guard let player else { return }
+        let gen = playGeneration
+        installPlaybackClock(for: item)
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
             object: item,
@@ -2105,6 +2152,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private func teardownObservers() {
         startupWatchdogTask?.cancel()
         startupWatchdogTask = nil
+        clockRevision &+= 1
         if let token = timeObserverToken, let player {
             player.removeTimeObserver(token)
             timeObserverToken = nil
@@ -2396,12 +2444,14 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
     private func handleEnteredBackground() {
         isAppInBackground = true
+        refreshClockCadence()
         MusicRhythmEngine.shared.setBackgrounded(true)
         flushCheckpointNow()
     }
 
     private func handleReturnedToForeground() {
         isAppInBackground = false
+        refreshClockCadence()
         MusicRhythmEngine.shared.setBackgrounded(false)
         if let player, let cmTime = player.currentItem?.currentTime() {
             let sec = CMTimeGetSeconds(cmTime)

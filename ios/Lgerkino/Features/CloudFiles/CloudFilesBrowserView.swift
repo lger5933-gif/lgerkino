@@ -260,7 +260,7 @@ struct CloudFilesBrowserView: View {
     private var mountSelectorBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(Array(availableMounts.enumerated()), id: \.element.id) { idx, mount in
+                ForEach(KinoIndexed(availableMounts), id: \.element.id) { idx, mount in
                     Button {
                         KinoHaptics.shared.selection()
                         selectedMountIndex = idx
@@ -292,7 +292,7 @@ struct CloudFilesBrowserView: View {
     private var breadcrumbBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                ForEach(Array(breadcrumbs.enumerated()), id: \.offset) { idx, crumb in
+                ForEach(KinoIndexed(breadcrumbs), id: \.offset) { idx, crumb in
                     if idx > 0 {
                         Image(systemName: "chevron.right")
                             .font(.system(size: 10, weight: .bold))

@@ -664,7 +664,7 @@ struct DiscoverDetailView: View {
                             if !matchedVodSources.isEmpty && !matchedBiliTargets.isEmpty {
                                 Divider().frame(height: 30).padding(.horizontal, 4)
                             }
-                            ForEach(Array(matchedBiliTargets.enumerated()), id: \.offset) { _, biliEntry in
+                            ForEach(KinoIndexed(matchedBiliTargets), id: \.offset) { _, biliEntry in
                                 Button {
                                     KinoHaptics.shared.tap()
                                     selectedBiliTarget = biliEntry.target
@@ -767,7 +767,7 @@ struct DiscoverDetailView: View {
                             .frame(width: 40, height: 36)
                             .kinoLiquidGlass(interactive: true, in: Capsule(style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                     .accessibilityLabel(showsEpisodeStills ? "切换到数字选集" : "切换到剧照选集")
 
                     if !seasons.isEmpty {
@@ -847,7 +847,7 @@ struct DiscoverDetailView: View {
                                                 : primaryInk.opacity(0.08))
                                     )
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                         }
                     }
                 }

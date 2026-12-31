@@ -25,6 +25,11 @@ struct MusicModeRootView: View {
     @State private var panelMounted = false
 
     @State private var pendingOpen = false
+    @State private var clockConsumer = UUID()
+    @Environment(\.kinoIsTabActive) private var tabActive
+    private var playerVisible: Bool {
+        tabActive && !panelCovered && !showingDrawer && !showingSettings && !showingShareCard
+    }
 
     private func settlePlaylist(_ open: Bool) {
         // Mount at the hidden endpoint before a button-triggered animation.
@@ -96,9 +101,10 @@ struct MusicModeRootView: View {
                     }
                 }
             )
-            .modifier(KinoArtworkMotionPolicy(
-                visible: !panelCovered && !showingDrawer && !showingSettings && !showingShareCard
-            ))
+            .modifier(KinoArtworkMotionPolicy(visible: playerVisible))
+            .onAppear { coordinator.setClockConsumer(clockConsumer, active: playerVisible) }
+            .onChange(of: playerVisible) { coordinator.setClockConsumer(clockConsumer, active: $0) }
+            .onDisappear { coordinator.setClockConsumer(clockConsumer, active: false) }
             .overlay(alignment: .trailing) {
                 Color.clear
                     .frame(width: 34)

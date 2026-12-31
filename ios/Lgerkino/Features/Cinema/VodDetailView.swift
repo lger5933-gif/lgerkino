@@ -537,7 +537,7 @@ struct VodDetailView: View {
                                 .frame(width: 28, height: 28)
                                 .kinoGlassCard(cornerRadius: 14, tintOpacity: 0.6)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                     }
                 }
 
@@ -678,7 +678,7 @@ struct VodDetailView: View {
 
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            ForEach(Array(routes.enumerated()), id: \.offset) { idx, route in
+                            ForEach(KinoIndexed(routes), id: \.offset) { idx, route in
                                 let selected = idx == selectedRouteIndex
                                 let cloudProvider = route.episodes.first.flatMap { CloudDriveProvider.detect(fromURL: $0.url) }
                                     ?? CloudDriveProvider.detect(fromRouteName: route.name)
@@ -758,7 +758,7 @@ struct VodDetailView: View {
                         .fixedSize()
                         .frame(minHeight: 36)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                 if !tmdbEpisodes.isEmpty, route.episodes.count > 1 {
                     Button {
                         KinoHaptics.shared.selection()
@@ -772,7 +772,7 @@ struct VodDetailView: View {
                             .padding(7)
                             .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.65)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                 }
                 if route.episodes.count > 1 {
                     Button {
@@ -1347,7 +1347,7 @@ private struct ShowMemoryEditorSheet: View {
                                                     .fill(isSel ? AnyShapeStyle(KinoTheme.Palette.amberButtonGradient) : AnyShapeStyle(KinoTheme.Palette.surfaceElevated))
                                             }
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                                 }
                             }
                         }
@@ -1407,7 +1407,7 @@ private struct ShowMemoryEditorSheet: View {
                                 .fill(active ? AnyShapeStyle(KinoTheme.Palette.amberButtonGradient) : AnyShapeStyle(KinoTheme.Palette.surfaceElevated))
                         }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
             }
         }
     }

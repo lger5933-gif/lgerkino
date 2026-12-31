@@ -265,7 +265,7 @@ struct ConfigCenterSheet: View {
 
             // Yingxia-style Cloud Drive Accounts list with direct Web Sign-In button per provider
             VStack(spacing: 0) {
-                ForEach(Array(CloudDriveProvider.allCases.enumerated()), id: \.element.id) { index, provider in
+                ForEach(KinoIndexed(CloudDriveProvider.allCases), id: \.element.id) { index, provider in
                     cloudDriveAccountRow(provider)
                     if index < CloudDriveProvider.allCases.count - 1 {
                         Rectangle()
@@ -308,7 +308,7 @@ struct ConfigCenterSheet: View {
                     .padding(14)
                     .kinoGlassCard(cornerRadius: KinoTheme.Radius.medium, tintOpacity: 0.74, highlighted: showManualEditor)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
 
                 if showManualEditor {
                     providerEditorCard
@@ -394,7 +394,7 @@ struct ConfigCenterSheet: View {
                     .foregroundStyle(isSelected && showManualEditor ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary)
                     .padding(5)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
             .accessibilityLabel("手动编辑 \(provider.displayName)")
         }
         .padding(.horizontal, 14)
@@ -425,7 +425,7 @@ struct ConfigCenterSheet: View {
                                         .fill(sel ? AnyShapeStyle(KinoTheme.Palette.amberButtonGradient) : AnyShapeStyle(KinoTheme.Palette.surfaceElevated))
                                 }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                     }
                 }
             }
@@ -944,7 +944,7 @@ struct ConfigCenterSheet: View {
                             .padding(.vertical, 10)
                             .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.66)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                 }
             }
             .padding(16)

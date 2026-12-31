@@ -326,7 +326,8 @@ struct SearchView: View {
     @ViewBuilder
     private var incompleteSources: some View {
         let incomplete = aggregator.sourceProgress.filter {
-            $0.status.canRetry && (scope == .all || $0.kind.scope == scope)
+            $0.status.canRetry && !aggregator.isSourceExcluded($0.sourceId) &&
+                (scope == .all || $0.kind.scope == scope)
         }
         if !incomplete.isEmpty && !aggregator.isSearching {
             DisclosureGroup {
@@ -359,11 +360,12 @@ struct SearchView: View {
     }
 
     private var streamingTelemetryStrip: some View {
-        let relevantProgress = scope == .all
-            ? aggregator.sourceProgress
-            : aggregator.sourceProgress.filter { $0.kind.scope == scope }
-        let completed = relevantProgress.filter { $0.status.isTerminal }.count
-        let total = relevantProgress.count
+        let counts = aggregator.sourceProgress.reduce(into: (completed: 0, total: 0)) { counts, row in
+            guard scope == .all || row.kind.scope == scope else { return }
+            counts.total += 1
+            if row.status.isTerminal { counts.completed += 1 }
+        }
+        let (completed, total) = counts
         let hits = aggregator.hitCount(for: scope)
 
         return HStack(spacing: 10) {
@@ -1138,7 +1140,7 @@ private struct SearchSourceExclusionSheet: View {
                                 }
 
                                 VStack(spacing: 0) {
-                                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, src in
+                                    ForEach(KinoIndexed(items), id: \.element.id) { idx, src in
                                         let isEnabled = !aggregator.isSourceExcluded(src.id)
                                         Button {
                                             KinoHaptics.shared.selection()

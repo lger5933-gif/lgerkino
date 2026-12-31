@@ -1723,6 +1723,7 @@ struct MusicLyricView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     private var shouldBreathe: Bool { coordinator.isPlaying && !reduceMotion && scenePhase == .active }
+    @State private var clockConsumer = UUID()
     @State private var dotBreathing: Bool = false
     @State private var resumeAutoScrollTask: Task<Void, Never>?
 
@@ -1754,12 +1755,14 @@ struct MusicLyricView: View {
             }
             .musicSwipeRightToReturn(isEnabled: true, edgeOnly: false, onDismiss: onDismiss)
             .onAppear {
+                coordinator.setClockConsumer(clockConsumer, active: true)
                 dotBreathing = shouldBreathe
             }
             .onChange(of: shouldBreathe) { enabled in
                 dotBreathing = enabled
             }
             .onDisappear {
+                coordinator.setClockConsumer(clockConsumer, active: false)
                 resumeAutoScrollTask?.cancel()
             }
             .sheet(isPresented: $showingSyncSheet) {
@@ -1813,7 +1816,7 @@ struct MusicLyricView: View {
                     }
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
 
                 Spacer(minLength: 8)
 
@@ -1837,7 +1840,7 @@ struct MusicLyricView: View {
                         }
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                 .accessibilityLabel("歌词同步微调")
 
                 // Subtle back-to-vinyl icon
@@ -1852,7 +1855,7 @@ struct MusicLyricView: View {
                         .kinoLiquidGlass(interactive: true, in: Circle())
                         .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                 .accessibilityLabel("返回唱片封面")
             }
         }
@@ -1978,7 +1981,7 @@ struct MusicLyricView: View {
                     VStack(alignment: centeredAlignment ? .center : .leading, spacing: 28) {
                         Color.clear.frame(height: 110)
 
-                        ForEach(Array(coordinator.lyrics.lines.enumerated()), id: \.offset) { idx, line in
+                        ForEach(KinoIndexed(coordinator.lyrics.lines), id: \.offset) { idx, line in
                             let isActive = idx == activeIdx
                             let distance = activeIdx.map { abs(idx - $0) } ?? (idx == 0 ? 0 : min(3, idx))
 
@@ -2000,7 +2003,7 @@ struct MusicLyricView: View {
                                     centeredAlignment: centeredAlignment
                                 )
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                             .id(idx)
                         }
 
@@ -2350,7 +2353,7 @@ private struct MusicLyricSyncSheet: View {
                             Capsule().strokeBorder(showTranslation ? palette.vermilion.opacity(0.42) : palette.hairline, lineWidth: 0.5)
                         )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                 }
             }
             .padding(.horizontal, 24)
@@ -2371,6 +2374,6 @@ private struct MusicLyricSyncSheet: View {
                 .kinoLiquidGlass(interactive: true, in: Capsule())
                 .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.5))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
     }
 }

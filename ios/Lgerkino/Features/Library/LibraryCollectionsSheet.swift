@@ -277,7 +277,7 @@ struct DanmuConfigSheet: View {
                             KinoSectionHeader("弹幕接口源", badge: "\(settings.servers.count) 源")
 
                             VStack(spacing: 8) {
-                                ForEach(Array(settings.servers.enumerated()), id: \.element.id) { idx, srv in
+                                ForEach(KinoIndexed(settings.servers), id: \.element.id) { idx, srv in
                                     HStack(spacing: 10) {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(srv.name)

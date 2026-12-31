@@ -113,7 +113,7 @@ public struct PlayerLabSheet: View {
                                             .fill(active ? AnyShapeStyle(KinoTheme.Palette.amberButtonGradient) : AnyShapeStyle(KinoTheme.Palette.surfaceElevated))
                                     }
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                         }
                     }
                 }

@@ -201,7 +201,7 @@ public struct KinoPeopleCarouselSection: View {
                 KinoSectionHeader(title)
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 17) {
-                        ForEach(Array(people.enumerated()), id: \.element.id) { idx, person in
+                        ForEach(KinoIndexed(people), id: \.element.id) { idx, person in
                             Group {
                                 if let onSelectPerson {
                                     Button {
@@ -316,7 +316,7 @@ public struct KinoGenreChipsSection: View {
                     alignment: .leading,
                     spacing: 8
                 ) {
-                    ForEach(Array(genres.enumerated()), id: \.offset) { _, genre in
+                    ForEach(KinoIndexed(genres), id: \.offset) { _, genre in
                         Text(genre)
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(KinoTheme.Palette.textPrimary)

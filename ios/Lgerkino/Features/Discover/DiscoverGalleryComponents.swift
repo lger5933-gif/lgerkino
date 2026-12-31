@@ -231,7 +231,7 @@ struct DiscoverCinemaHeroCarousel: View {
                                 .frame(width: current ? 32 : 21, height: 44)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                         .accessibilityLabel("第 \(idx + 1) 张，\(items[idx].title)")
                         .accessibilityAddTraits(current ? .isSelected : [])
                     }
@@ -1104,14 +1104,14 @@ struct DiscoverAnimeBroadcastBoard: View {
                 .padding(.horizontal, profile.horizontalPadding)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
 
             if isMultiColumn {
                 LazyVGrid(
                     columns: KinoLayoutMetrics.gridColumns(count: 2, spacing: 12),
                     spacing: 10
                 ) {
-                    ForEach(Array(displayed.enumerated()), id: \.element.id) { idx, item in
+                    ForEach(KinoIndexed(displayed), id: \.element.id) { idx, item in
                         Button {
                             KinoHaptics.shared.tap()
                             onSelect(item)
@@ -1136,7 +1136,7 @@ struct DiscoverAnimeBroadcastBoard: View {
                 .padding(.horizontal, profile.horizontalPadding)
             } else {
                 VStack(spacing: 0) {
-                    ForEach(Array(displayed.enumerated()), id: \.element.id) { idx, item in
+                    ForEach(KinoIndexed(displayed), id: \.element.id) { idx, item in
                         Button {
                             KinoHaptics.shared.tap()
                             onSelect(item)
@@ -1179,7 +1179,7 @@ struct DiscoverAnimeBroadcastBoard: View {
                             .padding(.vertical, 11)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                     }
                 }
                 .kinoGlassCard(cornerRadius: 18)
@@ -1321,7 +1321,7 @@ struct DiscoverRankedSpotlightShelf: View {
                 .padding(.horizontal, hPad)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
 
             VStack(spacing: 12) {
                 // #01 Editorial Spotlight Feature Card
@@ -1427,7 +1427,7 @@ struct DiscoverRankedSpotlightShelf: View {
                         columns: KinoLayoutMetrics.gridColumns(count: 3, spacing: 11),
                         spacing: 12
                     ) {
-                        ForEach(Array(runnersUp.enumerated()), id: \.element.id) { idx, item in
+                        ForEach(KinoIndexed(runnersUp), id: \.element.id) { idx, item in
                             Button {
                                 KinoHaptics.shared.tap()
                                 onSelect(item)

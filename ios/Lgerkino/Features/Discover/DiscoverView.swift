@@ -219,7 +219,7 @@ private struct DiscoverContent: View {
                                     .padding(.bottom, 20)
                             }
 
-                            ForEach(Array(activeShelves.enumerated()), id: \.element.0.id) { shelfIdx, entry in
+                            ForEach(KinoIndexed(activeShelves), id: \.element.0.id) { shelfIdx, entry in
                                 shelfRow(shelf: entry.0, items: entry.1, hPad: hPad)
                                     .padding(.bottom, KinoTheme.Spacing.sectionGap)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -547,7 +547,7 @@ private struct DiscoverContent: View {
                     .frame(maxWidth: .infinity)
             } else {
                 LazyVGrid(columns: KinoLayoutMetrics.gridColumns(count: profile.seeAllGridColumns, spacing: 12), spacing: 16) {
-                    ForEach(Array(filteredCatalogItems.enumerated()), id: \.element.id) { idx, item in
+                    ForEach(KinoIndexed(filteredCatalogItems), id: \.element.id) { idx, item in
                         Button {
                             KinoHaptics.shared.tap()
                             navPath.append(.detail(item))
@@ -898,7 +898,7 @@ private struct DiscoverContent: View {
             .padding(.horizontal, hPad)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
     }
 
     // MARK: - Footer & Loading States
@@ -1027,7 +1027,7 @@ private struct DiscoverShelfSeeAllView: View {
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 16) {
                     LazyVGrid(columns: gridColumns, spacing: 16) {
-                        ForEach(Array(displayItems.enumerated()), id: \.element.id) { idx, item in
+                        ForEach(KinoIndexed(displayItems), id: \.element.id) { idx, item in
                             Button {
                                 KinoHaptics.shared.tap()
                                 onSelect(item)
@@ -1434,7 +1434,7 @@ private struct DiscoverLayoutEditorSheet: View {
                                 .font(.system(size: 20))
                                 .foregroundStyle(isVisible ? accentPalette.primary : KinoTheme.Palette.textTertiary)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text(shelf.title)

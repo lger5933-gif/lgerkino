@@ -574,44 +574,46 @@ private struct MicroSpinningVinylThumb: View {
 
     var body: some View {
         let shouldAnimate = isPlaying && scenePhase == .active && !reduceMotion
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !shouldAnimate)) { context in
-            let angle = shouldAnimate
-                ? Angle.degrees(context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 12.0) * 30.0)
-                : .zero
+        sleeve
+            .rotationEffect(.degrees(spinning ? 360 : 0))
+            .animation(spinning ? .linear(duration: 12).repeatForever(autoreverses: false) : nil, value: spinning)
+            .onAppear { spinning = shouldAnimate }
+            .onChange(of: shouldAnimate) { spinning = $0 }
+            .onDisappear { spinning = false }
+    }
 
-            ZStack {
-                Circle()
-                    .fill(Color(hex: 0x1A1816))
+    @State private var spinning = false
 
-                if let urlString, !urlString.isEmpty {
-                    KinoPosterImage(
-                        urlString: urlString,
-                        cornerRadius: 15,
-                        placeholderIcon: "music.note",
-                        maxPixelSize: 120,
-                        showBorder: false
-                    )
-                    .clipShape(Circle())
-                    .padding(1.5)
-                } else {
-                    Image(systemName: "music.note")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Color(hex: 0xF4F0E8).opacity(0.75))
-                }
-
-                // Subtle center spindle hole
-                Circle()
-                    .fill(Color(hex: 0xFBF9F4).opacity(0.88))
-                    .frame(width: 5, height: 5)
-                Circle()
-                    .fill(Color(hex: 0x1F1C19))
-                    .frame(width: 2, height: 2)
+    private var sleeve: some View {
+        ZStack {
+            Circle()
+                .fill(Color(hex: 0x1A1816))
+            if let urlString, !urlString.isEmpty {
+                KinoPosterImage(
+                    urlString: urlString,
+                    cornerRadius: 15,
+                    placeholderIcon: "music.note",
+                    maxPixelSize: 120,
+                    showBorder: false
+                )
+                .clipShape(Circle())
+                .padding(1.5)
+            } else {
+                Image(systemName: "music.note")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color(hex: 0xF4F0E8).opacity(0.75))
             }
-            .overlay {
-                Circle()
-                    .strokeBorder(Color(hex: 0x1F1C19).opacity(0.16), lineWidth: 0.5)
-            }
-            .rotationEffect(angle)
+            // Subtle center spindle hole
+            Circle()
+                .fill(Color(hex: 0xFBF9F4).opacity(0.88))
+                .frame(width: 5, height: 5)
+            Circle()
+                .fill(Color(hex: 0x1F1C19))
+                .frame(width: 2, height: 2)
+        }
+        .overlay {
+            Circle()
+                .strokeBorder(Color(hex: 0x1F1C19).opacity(0.16), lineWidth: 0.5)
         }
     }
 }
@@ -652,7 +654,7 @@ private struct MusicResumeToast: View {
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
 
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
@@ -661,7 +663,7 @@ private struct MusicResumeToast: View {
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
             .accessibilityLabel("关闭提示")
         }
         .padding(.leading, 16)

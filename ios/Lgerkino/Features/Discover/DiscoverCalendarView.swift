@@ -97,7 +97,7 @@ struct DiscoverCalendarView: View {
                         emptyCalendarState
                     } else {
                         LazyVGrid(columns: gridColumns, spacing: 16) {
-                            ForEach(Array(displayedItems.enumerated()), id: \.element.id) { idx, item in
+                            ForEach(KinoIndexed(displayedItems), id: \.element.id) { idx, item in
                                 Button {
                                     KinoHaptics.shared.tap()
                                     selectedDetailItem = item

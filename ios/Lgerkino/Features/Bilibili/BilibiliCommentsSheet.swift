@@ -79,7 +79,7 @@ struct BilibiliCommentsSheet: View {
                                         .padding(.vertical, 12)
                                         .kinoGlassCard(cornerRadius: 12)
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                                     .disabled(isLoading)
                                 }
                             }
@@ -137,7 +137,7 @@ struct BilibiliCommentsSheet: View {
                                 }
                             }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                 }
             }
         }

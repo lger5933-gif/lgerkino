@@ -29,7 +29,8 @@ struct PlayerHUDView: View {
     @State private var skipForwardSpin: Double = 0
     @State private var followHeartPop: Bool = false
     @State private var showSpeedPicker: Bool = false
-    @State private var scrubPreviewTime: TimeInterval?
+    // Keep per-pixel drag changes out of the HUD. Only the time pill observes this reference.
+    @State private var scrubPreview = PlayerScrubPreview()
 
     private enum PlayerDrawer: String, Identifiable {
         case danmu
@@ -305,14 +306,11 @@ struct PlayerHUDView: View {
         }
         .onChange(of: activeDrawer) { drawer in
             danmuEngine.shouldPublishRenderStats = false
-            isTransientControlOpen = drawer != nil || showSpeedPicker
+            isTransientControlOpen = drawer != nil || showSpeedPicker || scrubPreview.time != nil
         }
         .onChange(of: showSpeedPicker) { _ in
-            isTransientControlOpen = activeDrawer != nil || showSpeedPicker
+            isTransientControlOpen = activeDrawer != nil || showSpeedPicker || scrubPreview.time != nil
             if showSpeedPicker { onInteraction() }
-        }
-        .onChange(of: scrubPreviewTime) { preview in
-            isTransientControlOpen = activeDrawer != nil || showSpeedPicker || preview != nil
         }
         .sheet(item: $activeDrawer) { drawer in
             drawerContent(for: drawer)
@@ -418,42 +416,42 @@ struct PlayerHUDView: View {
                     .frame(width: 0.5, height: 20)
             }
 
-            playerChromeIcon("airplayvideo", active: castManager.activeDevice != nil) {
+            playerChromeIcon("airplayvideo", label: "投屏", active: castManager.activeDevice != nil) {
                 castManager.startDiscovery()
                 activeDrawer = .cast
             }
 
             if coordinator.isPiPPossible {
-                playerChromeIcon(coordinator.isPiPActive ? "pip.exit" : "pip.enter", active: coordinator.isPiPActive) {
+                playerChromeIcon(coordinator.isPiPActive ? "pip.exit" : "pip.enter", label: coordinator.isPiPActive ? "退出画中画" : "画中画", active: coordinator.isPiPActive) {
                     coordinator.togglePiP()
                 }
             }
 
             if !compact {
-                playerChromeIcon("aspectratio", active: coordinator.aspectMode != .fit) {
+                playerChromeIcon("aspectratio", label: "画面比例", active: coordinator.aspectMode != .fit) {
                     coordinator.cycleAspectMode()
                 }
             }
 
             playerChromeIcon(
                 danmuEngine.settings.enabled ? "captions.bubble.fill" : "captions.bubble",
-                active: danmuEngine.settings.enabled
+                label: "弹幕设置", active: danmuEngine.settings.enabled
             ) {
                 activeDrawer = .danmu
             }
 
             playerChromeIcon(
                 coordinator.subtitleTracks.isEmpty && coordinator.audioTracks.isEmpty && !subtitleManager.hasSubtitle ? "text.bubble" : "text.bubble.fill",
-                active: !coordinator.subtitleTracks.isEmpty || !coordinator.audioTracks.isEmpty || subtitleManager.hasSubtitle
+                label: "字幕与音轨", active: !coordinator.subtitleTracks.isEmpty || !coordinator.audioTracks.isEmpty || subtitleManager.hasSubtitle
             ) {
                 activeDrawer = .tracks
             }
 
-            playerChromeIcon("rectangle.portrait.rotate", active: false) {
+            playerChromeIcon("rectangle.portrait.rotate", label: isLandscape ? "切换竖屏" : "切换横屏", active: false) {
                 orientation.toggleOrientation(currentlyLandscape: isLandscape)
             }
 
-            playerChromeIcon("gearshape.fill", active: activeDrawer == .settings) {
+            playerChromeIcon("gearshape.fill", label: "播放设置", active: activeDrawer == .settings) {
                 activeDrawer = .settings
             }
         }
@@ -461,7 +459,7 @@ struct PlayerHUDView: View {
         .playerChromeGlass(in: Capsule(style: .continuous))
     }
 
-    private func playerChromeIcon(_ icon: String, active: Bool, action: @escaping () -> Void) -> some View {
+    private func playerChromeIcon(_ icon: String, label: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button {
             KinoHaptics.shared.tap()
             action()
@@ -470,10 +468,11 @@ struct PlayerHUDView: View {
             Image(systemName: icon)
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(active ? KinoTheme.Palette.amberBright : Color.white.opacity(0.94))
-                .frame(width: 36, height: 36)
+                .frame(width: 36, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(KinoPressButtonStyle(scale: 0.90, triggerHaptic: false))
+        .accessibilityLabel(label)
     }
 
     private func centerTransportCluster(isLandscape: Bool) -> some View {
@@ -572,7 +571,7 @@ struct PlayerHUDView: View {
                         timeline: coordinator.timelineState,
                         isLive: isLive,
                         compact: viewportWidth < 600,
-                        previewTime: scrubPreviewTime
+                        preview: scrubPreview
                     )
 
                     Spacer(minLength: 4)
@@ -584,7 +583,10 @@ struct PlayerHUDView: View {
             if !isLive {
                 PlayerCinemaScrubberBar(
                     timeline: coordinator.timelineState,
-                    previewTime: $scrubPreviewTime,
+                    preview: scrubPreview,
+                    onEditingChanged: { editing in
+                        isTransientControlOpen = editing || activeDrawer != nil || showSpeedPicker
+                    },
                     onSeekCommit: { target in
                         coordinator.seek(to: target, autoPlay: coordinator.isPlaying)
                         KinoHaptics.shared.soft()
@@ -619,7 +621,7 @@ struct PlayerHUDView: View {
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, itemHPad)
-                        .frame(height: 36)
+                        .frame(height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
@@ -637,7 +639,7 @@ struct PlayerHUDView: View {
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, itemHPad)
-                        .frame(height: 36)
+                        .frame(height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
@@ -655,7 +657,7 @@ struct PlayerHUDView: View {
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, itemHPad)
-                        .frame(height: 36)
+                        .frame(height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
@@ -677,7 +679,7 @@ struct PlayerHUDView: View {
                     }
                     .foregroundStyle(.white.opacity(0.95))
                     .padding(.horizontal, itemHPad)
-                    .frame(height: 36)
+                    .frame(height: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
@@ -693,7 +695,7 @@ struct PlayerHUDView: View {
                     Image(systemName: "forward.end.fill")
                         .font(.system(size: 13.5, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: compact ? 34 : 38, height: 36)
+                        .frame(width: compact ? 34 : 38, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
@@ -1218,8 +1220,12 @@ struct PlayerHUDView: View {
                             .foregroundStyle(KinoTheme.Palette.textSecondary)
                             .frame(width: 24, height: 24)
                             .kinoLiquidGlass(interactive: true, in: Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
+                    .accessibilityLabel("减小\(title)")
+                    .disabled(value.wrappedValue <= range.lowerBound)
 
                     Text(valueLabel)
                         .font(KinoTheme.Typography.telemetry)
@@ -1235,11 +1241,17 @@ struct PlayerHUDView: View {
                             .foregroundStyle(KinoTheme.Palette.textSecondary)
                             .frame(width: 24, height: 24)
                             .kinoLiquidGlass(interactive: true, in: Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(KinoPressButtonStyle(triggerHaptic: false))
+                    .accessibilityLabel("增大\(title)")
+                    .disabled(value.wrappedValue >= range.upperBound)
                 }
             }
             Slider(value: value, in: range, step: step)
+                .accessibilityLabel(title)
+                .accessibilityValue(valueLabel)
                 .tint(KinoTheme.Palette.amber)
         }
     }
@@ -1499,7 +1511,7 @@ struct PlayerHUDView: View {
             KinoSectionHeader("选集")
 
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
-                ForEach(Array(episodes.enumerated()), id: \.element.id) { idx, ep in
+                ForEach(KinoIndexed(episodes), id: \.element.id) { idx, ep in
                     let isCurrent = idx == activeIdx
                     Button {
                         KinoHaptics.shared.tap()
@@ -1535,7 +1547,7 @@ struct PlayerHUDView: View {
             case .iptv(_, _, _, let channelName, _, let lines, let activeIdx, _):
                 VStack(alignment: .leading, spacing: 12) {
                     KinoSectionHeader(channelName)
-                    ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
+                    ForEach(KinoIndexed(lines), id: \.offset) { idx, line in
                         let isCurrent = idx == activeIdx
                         let title = (line.label?.isEmpty == false) ? line.label! : "线路 \(idx + 1)"
                         Button {
@@ -1564,14 +1576,14 @@ struct PlayerHUDView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     KinoSectionHeader(platformName)
 
-                    ForEach(Array(routes.enumerated()), id: \.offset) { rIdx, route in
+                    ForEach(KinoIndexed(routes), id: \.offset) { rIdx, route in
                         VStack(alignment: .leading, spacing: 8) {
                             Text(route.displayName)
                                 .font(KinoTheme.Typography.metaMedium)
                                 .foregroundStyle(rIdx == activeRIdx ? KinoTheme.Palette.amberBright : KinoTheme.Palette.textSecondary)
 
                             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
-                                ForEach(Array(route.qualitys.enumerated()), id: \.offset) { qIdx, quality in
+                                ForEach(KinoIndexed(route.qualitys), id: \.offset) { qIdx, quality in
                                     let isCurrent = rIdx == activeRIdx && qIdx == activeQIdx
                                     Button {
                                         KinoHaptics.shared.tap()
@@ -1757,14 +1769,24 @@ private struct PlayerSystemStatusCluster: View {
 
 // MARK: - Isolated 5Hz Timeline Pills
 
+final class PlayerScrubPreview: ObservableObject {
+    @Published private(set) var time: TimeInterval?
+
+    func update(_ target: TimeInterval?) {
+        // The pill displays whole seconds. Keep the exact time local to the thumb.
+        let second = target.map { floor($0) }
+        if time != second { time = second }
+    }
+}
+
 private struct PlayerTimePillView: View {
     @ObservedObject var timeline: PlayerTimelineState
     let isLive: Bool
     var compact: Bool = false
-    let previewTime: TimeInterval?
+    @ObservedObject var preview: PlayerScrubPreview
 
     var body: some View {
-        let current = previewTime ?? timeline.currentTime
+        let current = preview.time ?? timeline.currentTime
         HStack(spacing: 5) {
             if isLive {
                 KinoPulseDot(color: KinoTheme.Palette.liveRed, size: 5.5)
@@ -1789,12 +1811,14 @@ private struct PlayerTimePillView: View {
 private struct PlayerCinemaScrubberBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var timeline: PlayerTimelineState
-    @Binding var previewTime: TimeInterval?
+    let preview: PlayerScrubPreview
+    let onEditingChanged: (Bool) -> Void
     let onSeekCommit: (TimeInterval) -> Void
     let onScrubInteract: () -> Void
 
     @GestureState private var touching = false
-    @State private var isDragging = false
+    @State private var dragGeneration: UInt64?
+    private var isDragging: Bool { dragGeneration == timeline.generation }
     @State private var dragTime: TimeInterval = 0
     @State private var dragStartOrigin: TimeInterval = 0
     @State private var lastInteractPing: TimeInterval = 0
@@ -1876,11 +1900,12 @@ private struct PlayerCinemaScrubberBar: View {
                     .updating($touching) { _, active, _ in active = true }
                     .onChanged { value in
                         guard timeline.duration > 0, timeline.duration.isFinite else { return }
-                        let now = Date().timeIntervalSinceReferenceDate
+                        guard dragGeneration == nil || isDragging else { return }
+                        let now = ProcessInfo.processInfo.systemUptime
                         if !isDragging {
                             dragStartOrigin = timeline.currentTime
-                            dragTime = timeline.currentTime
-                            isDragging = true
+                            dragGeneration = timeline.generation
+                            onEditingChanged(true)
                             lastInteractPing = now
                             onScrubInteract()
                         } else if now - lastInteractPing > 0.55 {
@@ -1889,23 +1914,23 @@ private struct PlayerCinemaScrubberBar: View {
                         }
                         let fraction = min(max(value.location.x / width, 0), 1)
                         dragTime = Double(fraction) * timeline.duration
-                        previewTime = dragTime
+                        preview.update(dragTime)
                     }
                     .onEnded { value in
-                        guard isDragging else { return }
+                        defer { finishScrub() }
+                        guard isDragging, timeline.duration.isFinite, timeline.duration > 0 else { return }
                         let fraction = min(max(value.location.x / width, 0), 1)
                         let target = Double(fraction) * timeline.duration
-                        isDragging = false
-                        previewTime = nil
                         onSeekCommit(target)
                     }
             )
         }
         .frame(height: 44)
         .onChange(of: touching) { active in
-            if !active { isDragging = false; previewTime = nil }
+            if !active { finishScrub() }
         }
-        .onDisappear { isDragging = false; previewTime = nil }
+        .onChange(of: timeline.generation) { _ in preview.update(nil) }
+        .onDisappear { finishScrub() }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("播放进度")
         .accessibilityAdjustableAction { direction in
@@ -1917,6 +1942,13 @@ private struct PlayerCinemaScrubberBar: View {
             }
         }
         .accessibilityValue(Text("\(PlayerTimeFormatter.formatCompact(active)) / \(PlayerTimeFormatter.formatCompact(timeline.duration))"))
+    }
+
+    private func finishScrub() {
+        guard dragGeneration != nil else { return }
+        dragGeneration = nil
+        preview.update(nil)
+        onEditingChanged(false)
     }
 }
 

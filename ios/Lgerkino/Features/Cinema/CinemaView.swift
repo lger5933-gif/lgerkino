@@ -418,7 +418,7 @@ struct CinemaView: View {
 
         return VStack(spacing: 0) {
             TabView(selection: $heroIndex) {
-                ForEach(Array(candidates.enumerated()), id: \.element.item.id) { idx, route in
+                ForEach(KinoIndexed(candidates), id: \.element.item.id) { idx, route in
                     premiereHeroSlide(route: route, height: cardHeight, isRegularWide: isRegularWide)
                         .tag(idx)
                 }
@@ -459,7 +459,7 @@ struct CinemaView: View {
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                         .accessibilityLabel("第 \(idx + 1) 张，\(candidates[idx].item.vodName)")
                         .accessibilityAddTraits(current ? .isSelected : [])
                     }
@@ -956,7 +956,7 @@ struct CinemaView: View {
                         .frame(width: 30, height: 30)
                         .kinoGlassCard(cornerRadius: 15, tintOpacity: 0.6)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
             }
 
             if isLoading && items.isEmpty {
@@ -1121,7 +1121,7 @@ struct CinemaView: View {
                         .frame(width: 30, height: 30)
                         .kinoGlassCard(cornerRadius: 15, tintOpacity: 0.6)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
             }
 
             if let errorMessage, displayedSingleSiteItems.isEmpty {
@@ -1132,7 +1132,7 @@ struct CinemaView: View {
                 emptyResultsCard
             } else {
                 LazyVGrid(columns: gridColumns, spacing: 14) {
-                    ForEach(Array(displayedSingleSiteItems.enumerated()), id: \.element.id) { index, vod in
+                    ForEach(KinoIndexed(displayedSingleSiteItems), id: \.element.id) { index, vod in
                         posterCard(vod, sourceCount: 1, alternatives: [vod])
                             .onAppear {
                                 if selectedCategoryId != "__HOME__",

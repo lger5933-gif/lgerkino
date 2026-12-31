@@ -135,7 +135,7 @@ struct SubtitlePanelSection: View {
                                 .contentShape(Rectangle())
                                 .accessibilityLabel("移除外挂字幕")
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                     }
                     Toggle("显示外挂字幕", isOn: $manager.isEnabled)
                         .font(KinoTheme.Typography.body)

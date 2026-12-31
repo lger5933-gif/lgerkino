@@ -309,7 +309,7 @@ struct AngelLiveConfigSheet: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
             }
         }
         .padding(14)
@@ -321,7 +321,7 @@ struct AngelLiveConfigSheet: View {
             KinoSectionHeader("平台登录 Cookie 金库", badge: "Keychain 加密")
 
             VStack(spacing: 0) {
-                ForEach(Array(knownCookiePlatforms.enumerated()), id: \.element.id) { idx, item in
+                ForEach(KinoIndexed(knownCookiePlatforms), id: \.element.id) { idx, item in
                     let hasCookie = !container.angelLiveManager.resolvedCookie(for: item.id).isEmpty
                     let supportsQR = item.id == "bilibili" || AngelLiveWebLoginProfile.profile(for: item.id) != nil
                     HStack(spacing: 8) {
@@ -355,7 +355,7 @@ struct AngelLiveConfigSheet: View {
                                 )
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
 
                         if supportsQR {
                             Button {
@@ -372,7 +372,7 @@ struct AngelLiveConfigSheet: View {
                                 .frame(width: 50, height: 46)
                                 .background(KinoTheme.Palette.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                         }
                     }
                     .padding(13)
@@ -731,7 +731,7 @@ struct IPTVSourceManagerSheet: View {
                                     .font(KinoTheme.Typography.metaMedium)
                                     .foregroundStyle(KinoTheme.Palette.liveRed)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                         }
                     }
                     .padding(14)

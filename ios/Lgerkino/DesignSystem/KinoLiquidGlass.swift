@@ -139,7 +139,7 @@ struct KinoGlassSegments<Item: Hashable, Label: View>: View {
             let width = proxy.size.width
             let active = preview ?? items.firstIndex(of: selected) ?? -1
             HStack(spacing: 0) {
-                ForEach(Array(items.enumerated()), id: \.element) { index, item in
+                ForEach(KinoIndexed(items), id: \.element) { index, item in
                     Button { commit(item) } label: {
                         label(item, active == index)
                             .frame(width: width / CGFloat(max(1, items.count)), height: 44)

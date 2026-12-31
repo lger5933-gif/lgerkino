@@ -445,7 +445,7 @@ struct MoreHubView: View {
                         }
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
 
                     Rectangle()
                         .fill(PassportPalette.hairlineSubtle)
@@ -468,7 +468,7 @@ struct MoreHubView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
 
                         Rectangle()
                             .fill(PassportPalette.hairlineSubtle)
@@ -489,7 +489,7 @@ struct MoreHubView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -523,7 +523,7 @@ struct MoreHubView: View {
                     }
                     .foregroundStyle(PassportPalette.cinnabar)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
@@ -902,7 +902,7 @@ struct MoreHubView: View {
                 rowDivider
 
                 HStack(spacing: 8) {
-                    ForEach(Array(container.dockTabs.enumerated()), id: \.offset) { index, tab in
+                    ForEach(KinoIndexed(container.dockTabs), id: \.offset) { index, tab in
                         Menu {
                             ForEach(AppTab.cinemaTabs) { candidate in
                                 Button {

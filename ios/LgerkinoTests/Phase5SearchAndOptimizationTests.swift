@@ -1,4 +1,5 @@
 import XCTest
+import Combine
 @testable import Lgerkino
 
 final class Phase5SearchAndOptimizationTests: XCTestCase {
@@ -44,6 +45,31 @@ final class Phase5SearchAndOptimizationTests: XCTestCase {
     }
 
     // MARK: - Global Concurrent Streaming Search Tests
+
+    @MainActor
+    func testBulkExclusionPublishesOnceAndRejectsLateResults() async {
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sites = (0..<8).map { makeSite(id: String($0), name: "Site \($0)") }
+        let providers = SearchSourceProviders(
+            listVodSites: { sites }, listLivePlugins: { [] },
+            searchVodSite: { site, keyword in
+                [VodItem(siteId: site.id, siteName: site.name, vodId: "1", vodName: keyword, vodPic: "")]
+            },
+            searchLivePlugin: { _, _ in [] }, searchBiliVideos: { _ in [] }, searchBiliBangumi: { _ in [] }
+        )
+        let aggregator = SearchAggregator(providers: providers, userDefaults: defaults)
+        var updates = 0
+        let token = aggregator.$excludedSourceIds.dropFirst().sink { _ in updates += 1 }
+        aggregator.search(keyword: "Example", scope: .vod)
+        aggregator.setSourcesEnabled(sites.dropFirst().map { "vod::\($0.id)" }, enabled: false)
+        await aggregator.waitForCurrentSearch()
+        withExtendedLifetime(token) {
+            XCTAssertEqual(updates, 1)
+            XCTAssertEqual(aggregator.groups.map(\.sourceId), ["vod::0"])
+            XCTAssertEqual(aggregator.completedSourceCount, aggregator.totalSourceCount)
+        }
+    }
 
     @MainActor
     func testConcurrentStreamingAggregationAcrossVodLiveAndBilibili() async {

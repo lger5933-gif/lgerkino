@@ -3,6 +3,82 @@ import Combine
 @testable import Lgerkino
 
 final class ResponsivenessTests: XCTestCase {
+    func testIndexedListDoesNotEagerlyReadElementsOrShiftSliceIDs() {
+        var reads = 0
+        let rows = Array(0..<10000)[500...].lazy.map { value -> Int in
+            reads += 1
+            return value
+        }
+        let list = KinoIndexed(rows)
+        XCTAssertEqual(list.count, 9500)
+        XCTAssertEqual(reads, 0)
+        XCTAssertEqual(list[0].element, 500)
+        XCTAssertEqual(list[9499].element, 9999)
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(list[12].offset, 12)
+        XCTAssertTrue(KinoIndexed([Int]()).isEmpty)
+    }
+
+    @MainActor
+    func testScrubPublishesOnlyDisplayedSecondsAndInvalidatesOnMediaChange() {
+        let preview = PlayerScrubPreview()
+        let timeline = PlayerTimelineState()
+        let generation = timeline.generation
+        var updates = [TimeInterval?]()
+        let token = preview.$time.dropFirst().sink { updates.append($0) }
+        withExtendedLifetime(token) {
+            for sample in 0..<240 { preview.update(Double(sample) / 120) }
+            preview.update(nil)
+            preview.update(nil)
+            XCTAssertEqual(updates, [0, 1, nil])
+        }
+        timeline.reset(currentTime: 17)
+        XCTAssertNotEqual(timeline.generation, generation)
+        XCTAssertEqual(timeline.currentTime, 17)
+    }
+
+    func testClockRetainsPrecisionForLyricsAndCrossfade() {
+        func cadence(_ visible: Bool, _ background: Bool, _ remaining: Double, _ fade: Double = 4) -> Double {
+            MusicClockCadence.interval(visible: visible, background: background, remaining: remaining, crossfade: fade)
+        }
+        XCTAssertEqual(cadence(true, false, 100), 0.06)
+        XCTAssertEqual(cadence(true, true, 100), 0.5)
+        XCTAssertEqual(cadence(false, false, 100), 0.5)
+        XCTAssertEqual(cadence(false, true, 6), 0.06)
+        XCTAssertEqual(cadence(false, false, 2, 0), 0.5)
+        XCTAssertEqual(cadence(false, true, 0), 0.5)
+    }
+
+    func testAudioAnalysisFollowsActualArtworkDemand() {
+        XCTAssertFalse(MusicRhythmEngine.needsAnalysis(background: false, lastSample: 0, now: 0.1))
+        XCTAssertFalse(MusicRhythmEngine.needsAnalysis(background: true, lastSample: 7, now: 7.01))
+        XCTAssertFalse(MusicRhythmEngine.needsAnalysis(background: false, lastSample: 7, now: 7.4))
+        XCTAssertTrue(MusicRhythmEngine.needsAnalysis(background: false, lastSample: 7, now: 7.03))
+    }
+
+    @MainActor
+    func testIdleDanmuWakesFromTimelineAndSleepsAfterSeek() {
+        let engine = DanmuEngine()
+        engine.settings.enabled = true
+        engine.loadTimeline([DanmuItem(time: 30, text: "A")], label: "Local")
+        let timeline = PlayerTimelineState()
+        let canvas = DanmuCanvasUIView()
+        canvas.bind(engine: engine, timeline: timeline)
+        defer { canvas.teardown() }
+        canvas.updateState(settings: engine.settings, playbackTime: 0, isPlaying: true)
+        XCTAssertFalse(canvas.isFrameClockRunning)
+        timeline.currentTime = 29.75
+        XCTAssertTrue(canvas.isFrameClockRunning)
+        canvas.updateState(settings: engine.settings, playbackTime: 50, isPlaying: true)
+        XCTAssertFalse(canvas.isFrameClockRunning)
+        timeline.currentTime = 29.8
+        XCTAssertTrue(canvas.isFrameClockRunning)
+        canvas.updateState(settings: engine.settings, playbackTime: 29.8, isPlaying: false)
+        XCTAssertFalse(canvas.isFrameClockRunning)
+        XCTAssertTrue(DanmuFrameDemand.needsFrames(active: true, next: nil, time: 1, rate: 1))
+        XCTAssertTrue(DanmuFrameDemand.needsFrames(active: false, next: 2, time: 1, rate: 2))
+    }
+
     private func track(_ id: String, apple: Bool = false) -> MusicTrack {
         MusicTrack(sourceKind: apple ? .appleMusic : .netease, sourceID: id, title: "Example", artists: ["Artist"])
     }

@@ -31,7 +31,7 @@ struct DiscoverStreamingHubStrip: View {
                     columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: hubs.count),
                     spacing: 10
                 ) {
-                    ForEach(Array(hubs.enumerated()), id: \.element.id) { idx, hub in
+                    ForEach(KinoIndexed(hubs), id: \.element.id) { idx, hub in
                         compactVerticalTile(hub: hub)
                             .kinoStaggeredReveal(index: idx)
                     }
@@ -43,7 +43,7 @@ struct DiscoverStreamingHubStrip: View {
                     columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 9), count: 3),
                     spacing: 9
                 ) {
-                    ForEach(Array(hubs.enumerated()), id: \.element.id) { idx, hub in
+                    ForEach(KinoIndexed(hubs), id: \.element.id) { idx, hub in
                         studioPlaqueTile(hub: hub)
                             .kinoStaggeredReveal(index: idx)
                     }
@@ -204,7 +204,7 @@ struct DiscoverCuratedCollectionsSection: View {
                 columns: KinoLayoutMetrics.gridColumns(count: cols, spacing: 10),
                 spacing: 10
             ) {
-                ForEach(Array(collections.enumerated()), id: \.element.id) { idx, col in
+                ForEach(KinoIndexed(collections), id: \.element.id) { idx, col in
                     collectionFolioCard(col, index: idx + 1)
                         .kinoStaggeredReveal(index: idx)
                 }
@@ -316,7 +316,7 @@ struct DiscoverRankedMatrixShelf: View {
                 .padding(.horizontal, profile.horizontalPadding)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 18) {
@@ -330,7 +330,7 @@ struct DiscoverRankedMatrixShelf: View {
                             columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3),
                             spacing: 10
                         ) {
-                            ForEach(Array(slice.enumerated()), id: \.element.id) { localIdx, item in
+                            ForEach(KinoIndexed(slice), id: \.element.id) { localIdx, item in
                                 let rank = start + localIdx + 1
                                 Button {
                                     KinoHaptics.shared.tap()
@@ -644,7 +644,7 @@ struct DiscoverCatalogFilterMatrix: View {
                                     .padding(.vertical, 5.5)
                                     .background(accentColor.opacity(0.12), in: Capsule())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                         }
                     }
                 }
@@ -775,7 +775,7 @@ struct DiscoverHubOrCollectionView: View {
                         }
                     } else {
                         LazyVGrid(columns: KinoLayoutMetrics.gridColumns(count: profile.seeAllGridColumns, spacing: 12), spacing: 16) {
-                            ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                            ForEach(KinoIndexed(items), id: \.element.id) { idx, item in
                                 Button {
                                     KinoHaptics.shared.tap()
                                     onSelect(item)

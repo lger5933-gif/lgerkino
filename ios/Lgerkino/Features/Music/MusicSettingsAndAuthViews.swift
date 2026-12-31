@@ -775,7 +775,7 @@ struct MusicLyricShareSheet: View {
                                     .padding(.horizontal, 24)
                                     .padding(.vertical, 8)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                             }
                         }
                     }
@@ -883,7 +883,7 @@ struct LocalAndCloudMusicView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 } else {
-                    ForEach(Array(container.musicCoordinator.store.localImportedTracks.enumerated()), id: \.element.id) { idx, track in
+                    ForEach(KinoIndexed(container.musicCoordinator.store.localImportedTracks), id: \.element.id) { idx, track in
                         Button {
                             container.musicCoordinator.play(
                                 tracks: container.musicCoordinator.store.localImportedTracks,

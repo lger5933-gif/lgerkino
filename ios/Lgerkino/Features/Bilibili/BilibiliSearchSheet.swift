@@ -258,7 +258,7 @@ struct BilibiliSearchView: View {
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(KinoTheme.Palette.textTertiary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
             }
 
             BiliHistoryFlowLayout(spacing: 8) {
@@ -275,7 +275,7 @@ struct BilibiliSearchView: View {
                                 .foregroundStyle(KinoTheme.Palette.textPrimary)
                                 .lineLimit(1)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
 
                         Button {
                             KinoHaptics.shared.selection()
@@ -288,7 +288,7 @@ struct BilibiliSearchView: View {
                                 .foregroundStyle(KinoTheme.Palette.textTertiary)
                                 .padding(2)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                         .accessibilityLabel("删除历史 \(term)")
                     }
                     .padding(.leading, 11)
@@ -345,7 +345,7 @@ struct BilibiliSearchView: View {
                                     .padding(.vertical, 5)
                                     .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.78, highlighted: selected)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                         }
                     }
                     .padding(.horizontal, 16)

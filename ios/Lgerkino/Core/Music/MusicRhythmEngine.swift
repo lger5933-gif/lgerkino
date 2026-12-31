@@ -91,6 +91,18 @@ public final class MusicRhythmEngine: @unchecked Sendable {
         return isBackgrounded
     }
 
+    // The audio callback must always forward the PCM buffers. Skip only visual
+    // analysis when no surface has sampled recently, or the render lock is busy.
+    static func needsAnalysis(background: Bool, lastSample: CFTimeInterval, now: CFTimeInterval) -> Bool {
+        !background && lastSample > 0 && now >= lastSample && now - lastSample < 0.35
+    }
+
+    private func shouldAnalyzeFrame() -> Bool {
+        guard lock.try() else { return false }
+        defer { lock.unlock() }
+        return Self.needsAnalysis(background: isBackgrounded, lastSample: lastSampleTime, now: CACurrentMediaTime())
+    }
+
     public func reset() {
         lock.lock()
         liveBass = 0
@@ -148,7 +160,7 @@ public final class MusicRhythmEngine: @unchecked Sendable {
 
                 let storage = MTAudioProcessingTapGetStorage(tap)
                 let cookie = Unmanaged<TapCookie>.fromOpaque(storage).takeUnretainedValue()
-                guard cookie.isFloat, !MusicRhythmEngine.shared.isCurrentlyBackgrounded else { return }
+                guard cookie.isFloat, MusicRhythmEngine.shared.shouldAnalyzeFrame() else { return }
 
                 let buffers = UnsafeMutableAudioBufferListPointer(bufferListInOut)
                 guard let firstBuf = buffers.first,
@@ -236,7 +248,7 @@ public final class MusicRhythmEngine: @unchecked Sendable {
 
     fileprivate func ingestAudioFrame(bass: Float, mid: Float, high: Float, energy: Float) {
         let now = CACurrentMediaTime()
-        lock.lock()
+        guard lock.try() else { return }
         // Smooth attack / faster release for punchy visual bounce
         liveBass = bass > liveBass ? (liveBass * 0.25 + bass * 0.75) : (liveBass * 0.78 + bass * 0.22)
         liveMid = mid > liveMid ? (liveMid * 0.30 + mid * 0.70) : (liveMid * 0.80 + mid * 0.20)

@@ -215,7 +215,7 @@ struct MusicToolDrawerView: View {
                                             .frame(height: 44)
                                             .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                                     .accessibilityAddTraits(active ? .isSelected : [])
                                 }
                             }
@@ -275,7 +275,7 @@ struct MusicToolDrawerView: View {
                 .frame(maxWidth: .infinity, minHeight: 62)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
             .accessibilityAddTraits(highlighted ? .isSelected : [])
         }
     }
@@ -403,7 +403,7 @@ struct MusicToolDrawerView: View {
                     .font(.system(size: 13))
                     .foregroundStyle(labelInk)
             } else {
-                ForEach(Array(coordinator.queue.enumerated()), id: \.element.id) { idx, track in
+                ForEach(KinoIndexed(coordinator.queue), id: \.element.id) { idx, track in
                     let isCurrent = idx == coordinator.currentIndex
                     HStack(spacing: 12) {
                         Button {
@@ -427,7 +427,7 @@ struct MusicToolDrawerView: View {
                             }
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
 
                         Button {
                             coordinator.removeFromQueue(at: IndexSet(integer: idx))
@@ -437,7 +437,7 @@ struct MusicToolDrawerView: View {
                                 .foregroundStyle(labelInk)
                                 .padding(6)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                     }
                     .padding(.vertical, 4)
                 }
@@ -469,7 +469,7 @@ struct MusicToolDrawerView: View {
                     .padding(.vertical, 8)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
             }
         }
     }
@@ -493,7 +493,7 @@ struct MusicToolDrawerView: View {
                             .padding(.vertical, 9)
                             .kinoLiquidGlass(tint: selected ? palette.vermilion.opacity(0.14) : nil, interactive: true, in: Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                 }
             }
         }
@@ -518,7 +518,7 @@ struct MusicToolDrawerView: View {
                             .padding(.vertical, 9)
                             .kinoLiquidGlass(tint: selected ? palette.vermilion.opacity(0.14) : nil, interactive: true, in: Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                 }
             }
         }
@@ -541,7 +541,7 @@ struct MusicToolDrawerView: View {
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(palette.vermilion)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                 }
             }
             if let remembered {
@@ -585,7 +585,7 @@ struct MusicToolDrawerView: View {
                         .padding(.vertical, 6)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                 }
             }
         }

@@ -181,7 +181,7 @@ struct MusicLibraryView: View {
                 .accessibilityLabel("返回播放页")
             }
             .foregroundStyle(palette.iconPrimary)
-            .buttonStyle(.plain)
+            .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
         }
         }
         .environment(\.colorScheme, palette.preferredColorScheme)
@@ -255,7 +255,7 @@ struct MusicLibraryView: View {
                 } else {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(alignment: .top, spacing: 24) {
-                            ForEach(Array(shelfLists.enumerated()), id: \.element.id) { idx, pl in
+                            ForEach(KinoIndexed(shelfLists), id: \.element.id) { idx, pl in
                                 Button {
                                     navPath.append(pl)
                                 } label: {
@@ -298,7 +298,7 @@ struct MusicLibraryView: View {
                     HandDrawnInkDivider(palette: palette)
                         .padding(.horizontal, 24)
 
-                    ForEach(Array(indexLists.enumerated()), id: \.element.id) { offset, pl in
+                    ForEach(KinoIndexed(indexLists), id: \.element.id) { offset, pl in
                         let displayNum = offset + 6
                         Button {
                             navPath.append(pl)
@@ -373,7 +373,7 @@ struct MusicLibraryView: View {
                     .padding(.top, 28)
             } else {
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
+                    ForEach(KinoIndexed(tracks), id: \.element.id) { idx, track in
                         Button {
                             coordinator.play(tracks: tracks, startingAt: idx)
                             onDismissToPlayer()
@@ -668,7 +668,7 @@ struct MusicPlaylistDetailView: View {
                             .padding(.horizontal, 24)
                     } else {
                         LazyVStack(spacing: 0) {
-                            ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
+                            ForEach(KinoIndexed(tracks), id: \.element.id) { idx, track in
                                 HStack(spacing: 12) {
                                     Button {
                                         coordinator.play(tracks: tracks, startingAt: idx)

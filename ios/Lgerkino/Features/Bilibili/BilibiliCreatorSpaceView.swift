@@ -113,7 +113,7 @@ struct BilibiliCreatorSpaceView: View {
                                     .padding(.vertical, 12)
                                     .kinoGlassCard(cornerRadius: 14)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                                 .disabled(isLoading)
                             }
                         }
@@ -250,7 +250,7 @@ struct BilibiliCreatorSpaceView: View {
                             }
                         }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
             }
         }
     }

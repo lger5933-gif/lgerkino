@@ -669,7 +669,7 @@ struct BilibiliDetailView: View {
                         }
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
 
                 Spacer(minLength: 6)
 
@@ -864,7 +864,7 @@ struct BilibiliDetailView: View {
                                 .padding(.vertical, 7)
                                 .kinoGlassCard(cornerRadius: KinoTheme.Radius.pill, tintOpacity: 0.68, highlighted: isSelected)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                     }
                 }
             }
@@ -954,7 +954,7 @@ struct BilibiliDetailView: View {
                 Group {
                     if isRegular {
                         let grid = LazyVGrid(columns: regularEpisodeGridColumns, spacing: 10) {
-                            ForEach(Array(detail.parts.enumerated()), id: \.element.id) { idx, part in
+                            ForEach(KinoIndexed(detail.parts), id: \.element.id) { idx, part in
                                 let isSelected = isCurrentPlayingPart(part, in: detail, isSeasonList: false)
                                 Button {
                                     KinoHaptics.shared.selection()
@@ -970,7 +970,7 @@ struct BilibiliDetailView: View {
                                 } label: {
                                     episodePartCardLabel(indexLabel: "P\(idx + 1)", part: part, isSelected: isSelected, fillWidth: true)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                                 .id(part.id)
                             }
                         }
@@ -985,7 +985,7 @@ struct BilibiliDetailView: View {
                     } else {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 10) {
-                                ForEach(Array(detail.parts.enumerated()), id: \.element.id) { idx, part in
+                                ForEach(KinoIndexed(detail.parts), id: \.element.id) { idx, part in
                                     let isSelected = isCurrentPlayingPart(part, in: detail, isSeasonList: false)
                                     Button {
                                         KinoHaptics.shared.selection()
@@ -1001,7 +1001,7 @@ struct BilibiliDetailView: View {
                                     } label: {
                                         episodePartCardLabel(indexLabel: "P\(idx + 1)", part: part, isSelected: isSelected, fillWidth: false)
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                                     .id(part.id)
                                 }
                             }
@@ -1035,7 +1035,7 @@ struct BilibiliDetailView: View {
                 Group {
                     if isRegular {
                         let grid = LazyVGrid(columns: regularEpisodeGridColumns, spacing: 10) {
-                            ForEach(Array(detail.seasonEpisodes.enumerated()), id: \.element.id) { idx, part in
+                            ForEach(KinoIndexed(detail.seasonEpisodes), id: \.element.id) { idx, part in
                                 let isSelected = isCurrentPlayingPart(part, in: detail, isSeasonList: true)
                                 Button {
                                     KinoHaptics.shared.selection()
@@ -1062,7 +1062,7 @@ struct BilibiliDetailView: View {
                                         fillWidth: true
                                     )
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                                 .id(part.id)
                             }
                         }
@@ -1077,7 +1077,7 @@ struct BilibiliDetailView: View {
                     } else {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 10) {
-                                ForEach(Array(detail.seasonEpisodes.enumerated()), id: \.element.id) { idx, part in
+                                ForEach(KinoIndexed(detail.seasonEpisodes), id: \.element.id) { idx, part in
                                     let isSelected = isCurrentPlayingPart(part, in: detail, isSeasonList: true)
                                     Button {
                                         KinoHaptics.shared.selection()
@@ -1104,7 +1104,7 @@ struct BilibiliDetailView: View {
                                             fillWidth: false
                                         )
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
                                     .id(part.id)
                                 }
                             }

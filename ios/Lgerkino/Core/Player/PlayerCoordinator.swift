@@ -544,7 +544,10 @@ public final class PlayerTimelineState: ObservableObject {
     @Published public var duration: TimeInterval = 0
     @Published public var bufferedTime: TimeInterval = 0
 
+    private(set) var generation: UInt64 = 0
+
     public func reset(currentTime: TimeInterval = 0) {
+        generation &+= 1
         self.currentTime = currentTime
         self.duration = 0
         self.bufferedTime = 0
@@ -2265,7 +2268,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
 
         avStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.avPlayer?.currentItem === observed else { return }
                 switch observed.status {
                 case .readyToPlay:
                     self.isBuffering = false
@@ -2307,7 +2310,7 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
 
         avTimeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] observed, _ in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.avPlayer === observed else { return }
                 switch observed.timeControlStatus {
                 case .playing:
                     self.isPlaying = true
@@ -2325,20 +2328,20 @@ public final class PlayerCoordinator: NSObject, ObservableObject {
         }
 
         let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
-        avTimeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            Task { @MainActor in
-                guard let self else { return }
+        avTimeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self, weak player] time in
+            MainActor.assumeIsolated {
+                guard let self, let player, self.avPlayer === player else { return }
                 let sec = time.seconds
                 if sec.isFinite {
                     self.evaluateResume(at: sec)
                     self.currentTime = sec
-                    self.timelineState.currentTime = sec
+                    if self.timelineState.currentTime != sec { self.timelineState.currentTime = sec }
                     self.emitProgressCheckpoint(force: false)
                     self.evaluateAutoOutroSkip(currentTime: sec)
                 }
                 if let range = self.avPlayer?.currentItem?.loadedTimeRanges.first?.timeRangeValue {
                     let end = CMTimeGetSeconds(CMTimeAdd(range.start, range.duration))
-                    if end.isFinite {
+                    if end.isFinite && end != self.bufferedTime {
                         self.bufferedTime = end
                         self.timelineState.bufferedTime = end
                     }

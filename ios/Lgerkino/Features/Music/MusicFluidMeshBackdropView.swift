@@ -538,8 +538,9 @@ private struct MetalFluidMeshRepresentable: UIViewRepresentable {
 
 @MainActor
 final class FluidCoverGyroObserver: ObservableObject {
-    @Published private(set) var tiltX: Double = 0 // -1...1 (left/right roll)
-    @Published private(set) var tiltY: Double = 0 // -1...1 (forward/back pitch)
+    @Published private var tilt = SIMD2<Double>.zero
+    var tiltX: Double { tilt.x }
+    var tiltY: Double { tilt.y }
 
     #if canImport(CoreMotion)
     private let manager = CMMotionManager()
@@ -594,8 +595,7 @@ final class FluidCoverGyroObserver: ObservableObject {
             let nextX = self.tiltX + (mappedX - self.tiltX) * alpha
             let nextY = self.tiltY + (mappedY - self.tiltY) * alpha
             if abs(nextX - self.tiltX) > 0.004 || abs(nextY - self.tiltY) > 0.004 {
-                self.tiltX = nextX
-                self.tiltY = nextY
+                self.tilt = SIMD2(nextX, nextY)
             }
         }
         #endif
@@ -606,8 +606,7 @@ final class FluidCoverGyroObserver: ObservableObject {
         guard isRunning else { return }
         isRunning = false
         manager.stopDeviceMotionUpdates()
-        tiltX = 0
-        tiltY = 0
+        if tilt != .zero { tilt = .zero }
         baselinePitch = nil
         baselineRoll = nil
         #endif
@@ -655,7 +654,8 @@ struct MusicCoverLayout {
 struct FluidCinemaCoverStageView: View {
     let artworkImage: UIImage?
     let isPlaying: Bool
-    @ObservedObject var gyro: FluidCoverGyroObserver
+    // Sample both axes on the existing artwork timeline instead of redrawing on sensor delivery.
+    let gyro: FluidCoverGyroObserver
     let fullBleed: Bool
     var dragOffsetX: CGFloat = 0
     var motionIntensity: MusicDynamicMotionIntensity = .standard
@@ -663,7 +663,7 @@ struct FluidCinemaCoverStageView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     private var effectiveMotionScale: Double {
-        isPlaying && !reduceMotion && scenePhase == .active ? motionIntensity.multiplier : 0
+        artworkImage != nil && isPlaying && !reduceMotion && scenePhase == .active ? motionIntensity.multiplier : 0
     }
 
     var body: some View {

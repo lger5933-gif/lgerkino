@@ -333,54 +333,43 @@ struct MusicInteractiveSwipeBackModifier: ViewModifier {
     let edgeOnly: Bool
     let onDismiss: () -> Void
 
-    @State private var dragX: CGFloat = 0
-    @State private var isTracking: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @GestureState(resetTransaction: Transaction(animation: KinoTheme.Motion.glide))
+    private var dragX: CGFloat = 0
 
     func body(content: Content) -> some View {
         content
-            .offset(x: max(0, dragX))
+            .offset(x: reduceMotion || !isEnabled ? 0 : dragX)
             .overlay(alignment: .leading) {
                 if isEnabled && edgeOnly {
                     Color.clear
                         .frame(width: 34)
                         .contentShape(Rectangle())
-                        .gesture(swipeBackGesture(requireLeftEdge: false))
+                        .gesture(swipeBackGesture)
                 }
             }
             .simultaneousGesture(
-                swipeBackGesture(requireLeftEdge: false),
-                including: (isEnabled && !edgeOnly) ? .all : .none
+                swipeBackGesture,
+                including: (isEnabled && !edgeOnly) ? .all : .subviews
             )
     }
 
-    private func swipeBackGesture(requireLeftEdge: Bool) -> some Gesture {
+    private var swipeBackGesture: some Gesture {
         DragGesture(minimumDistance: 14, coordinateSpace: .global)
-            .onChanged { value in
-                if requireLeftEdge && value.startLocation.x > 52 { return }
+            .updating($dragX) { value, distance, transaction in
                 let dx = value.translation.width
-                let dy = value.translation.height
-                if !isTracking {
-                    guard dx > 12 && abs(dx) > abs(dy) * 1.35 else { return }
-                    isTracking = true
-                }
-                dragX = max(0, dx)
+                guard !reduceMotion, distance > 0 || dx > max(12, abs(value.translation.height) * 1.35) else { return }
+                transaction.animation = nil
+                distance = max(0, dx)
             }
             .onEnded { value in
-                defer { isTracking = false }
-                guard isTracking || dragX > 0 else { return }
                 let dx = value.translation.width
-                let predicted = value.predictedEndTranslation.width
-                if dx > 76 || predicted > 180 {
-                    KinoHaptics.shared.selection()
-                    withAnimation(.easeOut(duration: 0.20)) {
-                        dragX = 0
-                    }
-                    onDismiss()
-                } else {
-                    withAnimation(.interactiveSpring(response: 0.30, dampingFraction: 0.84)) {
-                        dragX = 0
-                    }
-                }
+                guard isEnabled, dx > abs(value.translation.height) * 1.35,
+                      MusicPanelGesture.commitsTrackSwipe(dx, value.translation.height,
+                                                         value.predictedEndTranslation.width,
+                                                         distance: 76, flick: 180) else { return }
+                KinoHaptics.shared.selection()
+                onDismiss()
             }
     }
 }
@@ -1389,7 +1378,7 @@ struct HandDrawnRadioButton: View {
             .padding(.vertical, 8)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
         .animation(.spring(response: 0.34, dampingFraction: 0.72), value: isActiveFM)
         .accessibilityLabel(isActiveFM ? "私人 FM 已开启，轻点切回标准播放" : "切换到私人 FM")
     }
@@ -1479,6 +1468,6 @@ struct HandDrawnPlayTriangleButton: View {
             .padding(6)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
     }
 }

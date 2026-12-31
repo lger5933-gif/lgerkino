@@ -300,6 +300,7 @@ final class MusicTypographyRegistry: ObservableObject {
         let baseFont = shared.font(for: role, size: size)
         let latinFont = shared.latinUprightFont(for: role, size: size)
         let fullText = words.map(\.text).joined()
+        let useLatin = !lineIsMixed && containsLatin(fullText) && !containsCJK(fullText)
         let kerning = tracking(for: role, size: size, text: fullText)
 
         var composed = Text("")
@@ -351,7 +352,6 @@ final class MusicTypographyRegistry: ObservableObject {
                     previousTailClass = isLatinScalar(lastSig)
                 }
             } else {
-                let useLatin = containsLatin(fullText) && !containsCJK(fullText)
                 composed = composed + Text(word.text)
                     .font(useLatin ? latinFont : baseFont)
                     .kerning(kerning)

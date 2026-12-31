@@ -110,11 +110,21 @@ struct DanmuFrameClock {
     }
 }
 
+/// Wake a little before the next comment using the existing media clock, even after a seek.
+enum DanmuFrameDemand {
+    static func needsFrames(active: Bool, next: TimeInterval?, time: TimeInterval, rate: Float) -> Bool {
+        if active { return true }
+        guard let next else { return false }
+        return next - time <= max(0.5, Double(rate) * 0.5)
+    }
+}
+
 public struct DanmuRendererView: UIViewRepresentable {
     @ObservedObject var engine: DanmuEngine
     var currentTime: TimeInterval
     var isPlaying: Bool
     var playbackRate: Float
+    var timeline: PlayerTimelineState?
     var timeProvider: (() -> TimeInterval)?
 
     public init(
@@ -122,12 +132,14 @@ public struct DanmuRendererView: UIViewRepresentable {
         currentTime: TimeInterval = 0,
         isPlaying: Bool,
         playbackRate: Float = 1,
+        timeline: PlayerTimelineState? = nil,
         timeProvider: (() -> TimeInterval)? = nil
     ) {
         self.playbackRate = playbackRate
         self.engine = engine
         self.currentTime = currentTime
         self.isPlaying = isPlaying
+        self.timeline = timeline
         self.timeProvider = timeProvider
     }
 
@@ -137,7 +149,7 @@ public struct DanmuRendererView: UIViewRepresentable {
         canvas.isUserInteractionEnabled = false
         canvas.clipsToBounds = true
         canvas.playbackTimeProvider = timeProvider
-        canvas.bind(engine: engine)
+        canvas.bind(engine: engine, timeline: timeline)
         return canvas
     }
 
@@ -190,6 +202,7 @@ public final class DanmuCanvasUIView: UIView {
     private var cancellables: Set<AnyCancellable> = []
 
     private var displayLink: CADisplayLink?
+    var isFrameClockRunning: Bool { displayLink?.isPaused == false }
     private var frameClock = DanmuFrameClock()
     private var playbackRate: Float = 1
     private var currentSettings: DanmuSettings = .default
@@ -220,15 +233,26 @@ public final class DanmuCanvasUIView: UIView {
     private var droppedCount = 0
     private var lastStatReportTime: CFTimeInterval = 0
 
-    public func bind(engine: DanmuEngine) {
+    public func bind(engine: DanmuEngine, timeline: PlayerTimelineState? = nil) {
         self.engine = engine
         cancellables.removeAll()
+        // The inline session already calls updateUIView on its own clock. Full screen
+        // receives the same signal here without invalidating the SwiftUI player.
+        timeline?.$currentTime.sink { [weak self] time in
+            guard let self, self.displayLink?.isPaused == true,
+                  self.currentSettings.enabled, !self.isAppInBackground, time.isFinite,
+                  self.engine?.timelineItems.isEmpty == false else { return }
+            self.updatePlaybackPosition(time)
+            self.syncDisplayLinkPauseState()
+        }.store(in: &cancellables)
 
         engine.realtimeBulletSubject
             .receive(on: DispatchQueue.main)
             .sink { [weak self] item in
-                self?.spawn(item: item)
-                self?.syncDisplayLinkPauseState()
+                guard let self, !self.isAppInBackground else { return }
+                let needsWake = self.activeBullets.isEmpty
+                self.spawn(item: item)
+                if needsWake { self.syncDisplayLinkPauseState() }
             }
             .store(in: &cancellables)
 
@@ -283,13 +307,18 @@ public final class DanmuCanvasUIView: UIView {
     }
 
     private func syncDisplayLinkPauseState() {
-        let hasTimelineWork = !(engine?.timelineItems.isEmpty ?? true)
-        let shouldRun = isPlaying && !isAppInBackground && currentSettings.enabled && (!activeBullets.isEmpty || hasTimelineWork)
-        displayLink?.isPaused = !shouldRun
+        guard let displayLink else { return }
+        let timeline = engine?.timelineItems ?? []
+        let next = timeline.indices.contains(timelineCursor) ? timeline[timelineCursor].time : nil
+        let shouldRun = isPlaying && !isAppInBackground && currentSettings.enabled &&
+            DanmuFrameDemand.needsFrames(active: !activeBullets.isEmpty, next: next,
+                                         time: playbackTime + currentSettings.timeOffset, rate: playbackRate)
+        guard isFrameClockRunning != shouldRun else { return }
+        displayLink.isPaused = !shouldRun
         if !shouldRun {
             frameClock.suspend()
-        } else if let link = displayLink {
-            configureAdaptiveFrameRate(for: link)
+        } else {
+            configureAdaptiveFrameRate(for: displayLink)
         }
     }
 
@@ -344,14 +373,16 @@ public final class DanmuCanvasUIView: UIView {
             rebuildLaneCapacities()
         }
 
-        // Detect seek jumps (> 1.5s backward or > 2.5s forward) and realign timeline cursor cleanly
-        let delta = playbackTime - lastPlaybackTime
-        if delta < -1.5 || delta > 2.5 {
-            resetForSeek(to: playbackTime)
-        }
-        self.playbackTime = playbackTime
-        self.lastPlaybackTime = playbackTime
+        updatePlaybackPosition(playbackTime, realign: previous.timeOffset != settings.timeOffset || !previous.enabled)
         syncDisplayLinkPauseState()
+    }
+
+    private func updatePlaybackPosition(_ time: TimeInterval, realign: Bool = false) {
+        guard time.isFinite else { return }
+        let delta = time - lastPlaybackTime
+        if realign || delta < -1.5 || delta > 2.5 { resetForSeek(to: time) }
+        playbackTime = time
+        lastPlaybackTime = time
     }
 
     public func teardown() {
@@ -382,35 +413,13 @@ public final class DanmuCanvasUIView: UIView {
     private func startDisplayLink() {
         displayLink?.invalidate()
         let link = CADisplayLink(target: self, selector: #selector(stepFrame(_:)))
-        configureAdaptiveFrameRate(for: link)
+        link.isPaused = true
         link.add(to: .main, forMode: .common)
         displayLink = link
+        syncDisplayLinkPauseState()
     }
 
-    private var isLowFrequencyWaitMode: Bool = false
-
     private func configureAdaptiveFrameRate(for link: CADisplayLink) {
-        // When no bullets are currently on screen and the next timeline bullet is >1.2s away,
-        // drop the display link to 10Hz instead of waking the main thread 120 times/sec for nothing.
-        if activeBullets.isEmpty {
-            let timeline = engine?.timelineItems ?? []
-            let nextDueDelta: TimeInterval
-            if timelineCursor < timeline.count {
-                let effectiveTime = playbackTime + currentSettings.timeOffset
-                nextDueDelta = timeline[timelineCursor].time - effectiveTime
-            } else {
-                nextDueDelta = .infinity
-            }
-            if nextDueDelta > 1.2 * Double(playbackRate) {
-                if !isLowFrequencyWaitMode {
-                    isLowFrequencyWaitMode = true
-                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 5, maximum: 15, preferred: 10)
-                }
-                return
-            }
-        }
-        isLowFrequencyWaitMode = false
-
         let screenMax = UIScreen.main.maximumFramesPerSecond
         let thermalState = ProcessInfo.processInfo.thermalState
         let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -437,24 +446,10 @@ public final class DanmuCanvasUIView: UIView {
         }
 
         if isPlaying {
-            let wasEmpty = activeBullets.isEmpty
-            if let provider = playbackTimeProvider {
-                let latest = provider()
-                let delta = latest - lastPlaybackTime
-                if delta < -1.5 || delta > 2.5 {
-                    resetForSeek(to: latest)
-                }
-                playbackTime = latest
-                lastPlaybackTime = latest
-            }
+            if let provider = playbackTimeProvider { updatePlaybackPosition(provider()) }
             advanceActiveBullets(dt: dt)
             drainTimelineBullets()
-            if wasEmpty != activeBullets.isEmpty {
-                configureAdaptiveFrameRate(for: link)
-            }
-            if activeBullets.isEmpty && (engine?.timelineItems.isEmpty ?? true) {
-                syncDisplayLinkPauseState()
-            }
+            if activeBullets.isEmpty { syncDisplayLinkPauseState() }
         } else if activeBullets.isEmpty {
             syncDisplayLinkPauseState()
         }

@@ -133,14 +133,15 @@ public final class InlineWatchSession: ObservableObject {
 
         let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
         timeObserverToken = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self, weak avPlayer] cmTime in
-            Task { @MainActor [weak self, weak avPlayer] in
+            MainActor.assumeIsolated {
                 guard let self, let avPlayer, self.player === avPlayer else { return }
                 let sec = cmTime.seconds
-                if sec.isFinite && sec >= 0 { self.currentTime = sec }
-                if let dur = avPlayer.currentItem?.duration.seconds, dur.isFinite, dur > 0 {
+                if sec.isFinite && sec >= 0 && sec != self.currentTime { self.currentTime = sec }
+                if let dur = avPlayer.currentItem?.duration.seconds, dur.isFinite, dur > 0, dur != self.duration {
                     self.duration = dur
                 }
-                self.isPlaying = avPlayer.rate > 0.01
+                let playing = avPlayer.rate > 0.01
+                if self.isPlaying != playing { self.isPlaying = playing }
                 self.checkpoint(force: false)
             }
         }
@@ -316,7 +317,7 @@ struct InlineWatchPlayerView: View {
 
     @State private var showHUD: Bool = true
     @State private var isScrubbing: Bool = false
-    @State private var scrubValue: TimeInterval = 0
+    @State private var scrubPreview = PlayerScrubPreview()
     @State private var hudHideTask: Task<Void, Never>?
 
     var body: some View {
@@ -382,9 +383,16 @@ struct InlineWatchPlayerView: View {
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    withAnimation(.easeInOut(duration: 0.22)) {
+                    withAnimation(reduceMotion ? nil : KinoTheme.Motion.control) {
                         showHUD.toggle()
                     }
+                    if showHUD { scheduleHUDAutoHide() }
+                }
+                .accessibilityElement()
+                .accessibilityLabel(showHUD ? "隐藏播放控制" : "显示播放控制")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction {
+                    showHUD.toggle()
                     if showHUD { scheduleHUDAutoHide() }
                 }
 
@@ -586,7 +594,7 @@ struct InlineWatchPlayerView: View {
             // Bottom time pill + scrub slider + speed + fullscreen expand
             VStack(spacing: compact ? 0 : 6) {
                 HStack(spacing: 8) {
-                    Text("\(formatClock(isScrubbing ? scrubValue : session.currentTime)) / \(formatClock(session.duration))")
+                    InlineTimeReadout(preview: scrubPreview, currentTime: session.currentTime, duration: session.duration)
                         .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
                         .foregroundStyle(.white)
                         .padding(.horizontal, 9)
@@ -607,7 +615,7 @@ struct InlineWatchPlayerView: View {
                             .padding(.vertical, 4)
                             .kinoLiquidGlass(tint: nil, interactive: true, clear: true, in: Capsule(style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
 
                     Button {
                         KinoHaptics.shared.tap()
@@ -626,15 +634,17 @@ struct InlineWatchPlayerView: View {
                 }
 
                 InlineCinemaScrubber(
-                    value: $scrubValue,
+                    preview: scrubPreview,
                     isEditing: $isScrubbing,
                     currentTime: session.currentTime,
-                    duration: max(1, session.duration),
+                    duration: session.duration,
                     onCommit: { target in
                         session.seek(to: target)
                         scheduleHUDAutoHide()
                     }
                 )
+                .id(session.player.map { ObjectIdentifier($0) })
+                .disabled(!session.duration.isFinite || session.duration <= 0)
             }
             .padding(.horizontal, 12)
             .padding(.bottom, compact ? 2 : 8)
@@ -659,7 +669,7 @@ struct InlineWatchPlayerView: View {
                 .frame(width: 32, height: 30)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(KinoPressButtonStyle(scale: 0.985, triggerHaptic: false))
     }
 
     private func scheduleHUDAutoHide() {
@@ -667,25 +677,27 @@ struct InlineWatchPlayerView: View {
         hudHideTask = Task {
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             guard !Task.isCancelled, session.isPlaying, !isScrubbing else { return }
-            withAnimation(.easeInOut(duration: 0.25)) {
+            withAnimation(reduceMotion ? nil : KinoTheme.Motion.control) {
                 showHUD = false
             }
         }
     }
 
-    private func formatClock(_ seconds: TimeInterval) -> String {
-        guard seconds.isFinite, seconds > 0 else { return "0:00" }
-        let total = Int(seconds.rounded())
-        let h = total / 3600
-        let m = (total % 3600) / 60
-        let s = total % 60
-        if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
-        return String(format: "%d:%02d", m, s)
+}
+
+private struct InlineTimeReadout: View {
+    @ObservedObject var preview: PlayerScrubPreview
+    let currentTime: TimeInterval
+    let duration: TimeInterval
+
+    var body: some View {
+        Text("\(PlayerTimeFormatter.formatCompact(preview.time ?? currentTime)) / \(PlayerTimeFormatter.formatCompact(duration))")
     }
 }
 
 private struct InlineCinemaScrubber: View {
-    @Binding var value: TimeInterval
+    let preview: PlayerScrubPreview
+    @State private var value: TimeInterval = 0
     @Binding var isEditing: Bool
     @GestureState private var touching = false
     let currentTime: TimeInterval
@@ -696,7 +708,7 @@ private struct InlineCinemaScrubber: View {
         GeometryReader { geometry in
             let width = max(geometry.size.width, 1)
             let shown = isEditing ? value : currentTime
-            let fraction = min(max(shown / duration, 0), 1)
+            let fraction = duration > 0 && duration.isFinite ? min(max(shown / duration, 0), 1) : 0
             let thumbSize: CGFloat = isEditing ? 16 : 12
             let trackHeight: CGFloat = isEditing ? 5 : 3.5
             let thumbX = min(width - thumbSize, max(0, CGFloat(fraction) * width - thumbSize / 2))
@@ -719,22 +731,27 @@ private struct InlineCinemaScrubber: View {
                 DragGesture(minimumDistance: 0)
                     .updating($touching) { _, active, _ in active = true }
                     .onChanged { gesture in
-                        isEditing = true
+                        guard duration.isFinite, duration > 0 else { return }
+                        if !isEditing { isEditing = true }
                         let pct = min(max(gesture.location.x / width, 0), 1)
                         value = Double(pct) * duration
+                        preview.update(value)
                     }
                     .onEnded { gesture in
+                        guard duration.isFinite, duration > 0 else { return }
                         let pct = min(max(gesture.location.x / width, 0), 1)
                         let target = Double(pct) * duration
-                        value = target
+                        preview.update(nil)
                         isEditing = false
                         onCommit(target)
                     }
             )
         }
         .frame(height: 28)
-        .onChange(of: touching) { active in if !active { isEditing = false } }
-        .onDisappear { isEditing = false }
+        .onChange(of: touching) { active in
+            if !active { preview.update(nil); isEditing = false }
+        }
+        .onDisappear { preview.update(nil); isEditing = false }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("播放进度")
         .accessibilityValue("\(PlayerTimeFormatter.formatCompact(currentTime)) / \(PlayerTimeFormatter.formatCompact(duration))")

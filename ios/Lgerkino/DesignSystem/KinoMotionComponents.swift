@@ -4,10 +4,22 @@ import Combine
 import UIKit
 #endif
 
+/// Preserve the element IDs of a SwiftUI list without eagerly allocating all
+/// (offset, element) pairs each time its parent changes. Slices start at offset 0.
+struct KinoIndexed<Base: RandomAccessCollection>: RandomAccessCollection {
+    typealias Element = (offset: Int, element: Base.Element)
+    private let base: Base
+    init(_ base: Base) { self.base = base }
+    var startIndex: Int { 0 }
+    var endIndex: Int { base.count }
+    subscript(position: Int) -> Element {
+        (position, base[base.index(base.startIndex, offsetBy: position)])
+    }
+}
+
 // MARK: - Module 6: Unified Motion, Skeleton, Numeric Transition & Empty State Components
 
-/// Diagonal sheen skeleton block driven by a lightweight shared TimelineView clock.
-/// Automatically freezes on a static placeholder when `accessibilityReduceMotion` is enabled or tab is inactive.
+/// Animate only the highlight transform, without a per-block SwiftUI frame clock.
 public struct KinoSkeletonBlock: View {
     @Environment(\.scenePhase) private var scenePhase
     public var cornerRadius: CGFloat = KinoTheme.Radius.card
@@ -27,27 +39,33 @@ public struct KinoSkeletonBlock: View {
             ? Color(hex: 0xFBF9F4, opacity: 0.72)
             : Color.white.opacity(0.11)
 
-        if reduceMotion || !isTabActive || scenePhase != .active {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(baseColor)
-        } else {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
-                let period: Double = 1.45
-                let t = context.date.timeIntervalSinceReferenceDate
-                    .truncatingRemainder(dividingBy: period) / period
-                let sweepOffset = CGFloat(t * 1.64 - 0.32)
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(baseColor)
-                    .overlay {
-                        LinearGradient(
-                            colors: [.clear, highlightColor, .clear],
-                            startPoint: UnitPoint(x: sweepOffset - 0.28, y: 0.44),
-                            endPoint: UnitPoint(x: sweepOffset + 0.28, y: 0.56)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                    }
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        shape.fill(baseColor)
+            .overlay {
+                if !reduceMotion && isTabActive && scenePhase == .active {
+                    SkeletonSweep(highlight: highlightColor)
+                        .clipShape(shape)
+                        .allowsHitTesting(false)
+                }
             }
+    }
+}
+
+private struct SkeletonSweep: View {
+    let highlight: Color
+    @State private var moving = false
+
+    var body: some View {
+        GeometryReader { proxy in
+            LinearGradient(colors: [.clear, highlight, .clear],
+                           startPoint: UnitPoint(x: 0, y: 0.44),
+                           endPoint: UnitPoint(x: 1, y: 0.56))
+                .frame(width: proxy.size.width * 0.56)
+                .offset(x: proxy.size.width * (moving ? 1.04 : -0.60))
+                .animation(moving ? .linear(duration: 1.45).repeatForever(autoreverses: false) : nil, value: moving)
         }
+        .onAppear { moving = true }
+        .onDisappear { moving = false }
     }
 }
 

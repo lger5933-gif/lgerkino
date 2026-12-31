@@ -412,7 +412,7 @@ public final class SearchAggregator: ObservableObject {
     }
 
     public var completedSourceCount: Int {
-        sourceProgress.filter { $0.status.isTerminal }.count
+        sourceProgress.lazy.filter { $0.status.isTerminal }.count
     }
 
     public var totalSourceCount: Int {
@@ -505,16 +505,11 @@ public final class SearchAggregator: ObservableObject {
     /// Bulk-enables or bulk-excludes a list of source IDs under custom selection mode.
     public func setSourcesEnabled(_ sourceIds: [String], enabled: Bool) {
         hasCustomSourceSelection = true
-        if enabled {
-            for id in sourceIds {
-                excludedSourceIds.remove(id)
-            }
-        } else {
-            for id in sourceIds {
-                excludedSourceIds.insert(id)
-            }
-            let excludedSet = Set(sourceIds)
-            groups.removeAll { excludedSet.contains($0.sourceId) }
+        let ids = Set(sourceIds)
+        let next = enabled ? excludedSourceIds.subtracting(ids) : excludedSourceIds.union(ids)
+        if next != excludedSourceIds { excludedSourceIds = next }
+        if !enabled && groups.contains(where: { ids.contains($0.sourceId) }) {
+            groups.removeAll { ids.contains($0.sourceId) }
         }
         persistExcludedSources()
     }
@@ -802,6 +797,9 @@ public final class SearchAggregator: ObservableObject {
         query: String
     ) async {
         guard !Task.isCancelled, generation == runGeneration else { return }
+        // Progress rows keep their order for this generation, including retries of a subset.
+        var progressIndex = [String: Int]()
+        for index in sourceProgress.indices { progressIndex[sourceProgress[index].sourceId] = index }
         await withTaskGroup(of: SourceOutcome.self) { group in
             var nextIndex = 0
             let initialBatch = min(maxConcurrency, jobs.count)
@@ -820,7 +818,9 @@ public final class SearchAggregator: ObservableObject {
                     return
                 }
 
-                self.ingest(outcome: outcome, generation: runGeneration)
+                if let index = progressIndex[outcome.sourceId] {
+                    self.ingest(outcome: outcome, progressIndex: index)
+                }
 
                 if nextIndex < jobs.count {
                     let nextJob = jobs[nextIndex]
@@ -894,12 +894,13 @@ public final class SearchAggregator: ObservableObject {
         }
     }
 
-    private func ingest(outcome: SourceOutcome, generation runGeneration: UInt64) {
-        guard self.generation == runGeneration else { return }
-
-        if let idx = sourceProgress.firstIndex(where: { $0.sourceId == outcome.sourceId }) {
-            sourceProgress[idx].status = outcome.status
+    private func ingest(outcome: SourceOutcome, progressIndex: Int) {
+        // A source can be deselected while its network request is in flight.
+        guard !excludedSourceIds.contains(outcome.sourceId) else {
+            sourceProgress[progressIndex].status = .skipped("已停用")
+            return
         }
+        sourceProgress[progressIndex].status = outcome.status
 
         if !outcome.items.isEmpty {
             let newGroup = SearchSourceGroup(

@@ -65,6 +65,7 @@ public struct FullScreenPlayerView: View {
                         engine: danmuEngine,
                         isPlaying: coordinator.isPlaying && !coordinator.isBuffering,
                         playbackRate: coordinator.effectiveRate,
+                        timeline: coordinator.timelineState,
                         timeProvider: { [weak coordinator] in coordinator?.currentTime ?? 0 }
                     )
                     .frame(width: screenGeo.size.width, height: screenGeo.size.height)

@@ -413,7 +413,7 @@ struct BilibiliView: View {
                 )
             } else {
                 LazyVGrid(columns: videoGridColumns, spacing: 14) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, card in
+                    ForEach(KinoIndexed(items), id: \.element.id) { idx, card in
                         Button {
                             KinoHaptics.shared.tap()
                             openCard(card)
