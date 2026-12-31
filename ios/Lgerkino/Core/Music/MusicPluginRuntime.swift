@@ -1817,7 +1817,7 @@ public actor MusicPluginRuntime {
 
     private static func runMusicFreeMediaSource(track: MusicTrack, quality: MusicAudioQuality, plugin: MusicPluginRecord, urlSession: URLSession) async -> MusicStreamResolution? {
         if let direct = track.streamURL, !direct.isEmpty, let url = URL(string: direct) {
-            return MusicStreamResolution(url: url, qualityLabel: quality.shortBadge, sourceLabel: plugin.name, matchedTrack: track)
+            return MusicStreamResolution(url: url, qualityLabel: "直连", sourceLabel: plugin.name, matchedTrack: track)
         }
 
         let itemJSON: String
@@ -1898,7 +1898,7 @@ public actor MusicPluginRuntime {
             return MusicStreamResolution(
                 url: url,
                 headers: headers,
-                qualityLabel: q == "super" ? "FLAC" : quality.shortBadge,
+                qualityLabel: ["super": "FLAC", "high": "320K", "standard": "HQ", "low": "STD"][q] ?? q,
                 sourceLabel: plugin.name,
                 isTrial: false,
                 matchedTrack: track
@@ -2174,6 +2174,20 @@ public enum MusicSourceFilter {
         selectRoutingPlan(from: plugins).allActiveSearchPlugins
     }
 
+    // When no lossless candidate arrives, compare the returned tier before
+    // source priority. An unknown tier must not displace a known 320k stream.
+    static func fallbackRank(_ label: String, primary: Bool) -> Int {
+        let name = label.uppercased()
+        let tier: Int
+        if isLosslessQualityLabel(name) { tier = 5 }
+        else if name.contains("320") || name == "EXHIGH" { tier = 4 }
+        else if name.contains("256") { tier = 3 }
+        else if name.contains("192") || name == "HIGHER" || name == "HQ" { tier = 2 }
+        else if name.contains("128") || name == "STANDARD" || name == "STD" { tier = 1 }
+        else { tier = 0 }
+        return tier * 2 + (primary ? 1 : 0)
+    }
+
     public static func isLosslessQualityLabel(_ label: String) -> Bool {
         let up = label.uppercased()
         return up.contains("FLAC") || up.contains("HI-RES") || up.contains("HIRES") || up.contains("无损") || up.contains("ALAC")
@@ -2228,12 +2242,16 @@ public final class MusicSourceRouter {
         }
 
         // 1. Offline downloaded or local imported file
-        if excludingURLs.isEmpty, let localURL = store.localPlayableURL(for: track) {
+        if excludingURLs.isEmpty, let localURL = store.savedAudioURL(for: track) {
             return MusicStreamResolution(
                 url: localURL,
                 qualityLabel: "离线",
                 sourceLabel: track.sourceKind == .localFile ? "本机" : "已下载"
             )
+        }
+
+        if excludingURLs.isEmpty, let url = store.cachedAudioURL(for: track, quality: quality) {
+            return MusicStreamResolution(url: url, qualityLabel: "已缓存", sourceLabel: "自动缓存")
         }
 
         // 2. Direct stream (e.g. WebDAV / Alist / CloudDrive)
@@ -2484,6 +2502,7 @@ public final class MusicSourceRouter {
             }
 
             var bestFallback: MusicStreamResolution?
+            var bestRank = -1
             var stageTrial: MusicStreamResolution?
             var graceStarted = false
 
@@ -2491,12 +2510,18 @@ public final class MusicSourceRouter {
                 switch outcome {
                 case .resolved(let res, let isLossless, let isPrimaryTier):
                     pendingCount -= 1
-                    if isLossless || !preferLossless || pendingCount <= 0 {
+                    if isLossless || !preferLossless {
                         group.cancelAll()
                         return (res, stageTrial)
                     }
-                    if bestFallback == nil || isPrimaryTier {
+                    let rank = MusicSourceFilter.fallbackRank(res.qualityLabel, primary: isPrimaryTier)
+                    if rank > bestRank {
+                        bestRank = rank
                         bestFallback = res
+                    }
+                    if pendingCount <= 0 {
+                        group.cancelAll()
+                        return (bestFallback, stageTrial)
                     }
                     if !graceStarted {
                         graceStarted = true
@@ -2545,6 +2570,10 @@ public final class MusicSourceRouter {
         }
         if let t = race.trial {
             trialFallback = trialFallback ?? t
+        }
+
+        if excludingURLs.isEmpty, let url = store.localPlayableURL(for: track) {
+            return MusicStreamResolution(url: url, qualityLabel: "缓存回退", sourceLabel: "自动缓存")
         }
 
         // 6. Last-resort preview fallback so playback fails gracefully only if literally every active source missed

@@ -29,7 +29,7 @@ public struct MusicRhythmSnapshot: Sendable, Equatable {
 // MARK: - Unified Real-Time Audio Tap + Musical Groove Rhythm Engine
 
 /// Extracts live bass / mid / high / beat-pulse energy from `AVPlayerItem` PCM buffers via
-/// `MTAudioProcessingTap` (zero audio modification, hardware-speed `vDSP`) and seamlessly
+/// `MTAudioProcessingTap` (shared with the playback equalizer) and seamlessly
 /// falls back to a per-track BPM-seeded organic groove generator when a stream format (e.g. HLS)
 /// does not expose raw PCM frames to the tap.
 public final class MusicRhythmEngine: @unchecked Sendable {
@@ -119,17 +119,19 @@ public final class MusicRhythmEngine: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// Attaches a non-destructive pass-through `MTAudioProcessingTap` to a ready `AVPlayerItem`.
+    /// Attaches a shared listening and visualization `MTAudioProcessingTap` to a ready `AVPlayerItem`.
     /// Uses tracks already loaded by `AVPlayer` (zero extra network requests) so rapid track
     /// switches never compete with stream startup or exhaust CDN connection limits.
     @MainActor
-    public func attachAudioTap(to item: AVPlayerItem) {
+    func attachAudioTap(to item: AVPlayerItem, sound: MusicSound) {
         guard item.status == .readyToPlay, item.audioMix == nil else { return }
         guard let audioTrack = item.tracks.compactMap(\.assetTrack).first(where: { $0.mediaType == .audio }) else {
             return
         }
 
+        if let asset = item.asset as? AVURLAsset, asset.url.pathExtension.lowercased() == "m3u8" { return }
         let state = TapCookie()
+        sound.attach(state.tone)
         var callbacks = MTAudioProcessingTapCallbacks(
             version: kMTAudioProcessingTapCallbacksVersion_0,
             clientInfo: Unmanaged.passRetained(state).toOpaque(),
@@ -143,10 +145,20 @@ public final class MusicRhythmEngine: @unchecked Sendable {
             prepare: { tap, _, processingFormat in
                 let storage = MTAudioProcessingTapGetStorage(tap)
                 let cookie = Unmanaged<TapCookie>.fromOpaque(storage).takeUnretainedValue()
-                cookie.sampleRate = Float(processingFormat.pointee.mSampleRate)
-                cookie.isFloat = (processingFormat.pointee.mFormatFlags & kAudioFormatFlagIsFloat) != 0
+                let format = processingFormat.pointee
+                cookie.sampleRate = Float(format.mSampleRate)
+                let planar = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
+                cookie.isFloat = format.mFormatID == kAudioFormatLinearPCM &&
+                    format.mFormatFlags & kAudioFormatFlagIsFloat != 0 &&
+                    format.mFormatFlags & kAudioFormatFlagIsBigEndian == 0 &&
+                    format.mBitsPerChannel == 32 && (1...2).contains(format.mChannelsPerFrame) &&
+                    format.mBytesPerFrame == (planar ? 4 : 4 * format.mChannelsPerFrame)
+                cookie.tone.prepare(rate: cookie.isFloat ? format.mSampleRate : 0)
             },
-            unprepare: { _ in },
+            unprepare: { tap in
+                let storage = MTAudioProcessingTapGetStorage(tap)
+                Unmanaged<TapCookie>.fromOpaque(storage).takeUnretainedValue().tone.prepare(rate: 0)
+            },
             process: { tap, numberFrames, _, bufferListInOut, numberFramesOut, flagsOut in
                 let status = MTAudioProcessingTapGetSourceAudio(
                     tap,
@@ -160,9 +172,12 @@ public final class MusicRhythmEngine: @unchecked Sendable {
 
                 let storage = MTAudioProcessingTapGetStorage(tap)
                 let cookie = Unmanaged<TapCookie>.fromOpaque(storage).takeUnretainedValue()
-                guard cookie.isFloat, MusicRhythmEngine.shared.shouldAnalyzeFrame() else { return }
-
+                guard cookie.isFloat else { return }
                 let buffers = UnsafeMutableAudioBufferListPointer(bufferListInOut)
+                // Audio processing also runs when locked. Only the visual meter may sleep.
+                cookie.tone.render(buffers, frames: Int(numberFramesOut.pointee),
+                                   discontinuity: flagsOut.pointee & kMTAudioProcessingTapFlag_StartOfStream != 0)
+                guard MusicRhythmEngine.shared.shouldAnalyzeFrame() else { return }
                 guard let firstBuf = buffers.first,
                       let rawData = firstBuf.mData else {
                     return
@@ -358,6 +373,7 @@ public final class MusicRhythmEngine: @unchecked Sendable {
 }
 
 private final class TapCookie: @unchecked Sendable {
+    let tone = MusicToneProcessor()
     var sampleRate: Float = 44_100
     var isFloat: Bool = true
     var lpState: Float = 0

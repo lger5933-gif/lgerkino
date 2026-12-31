@@ -80,6 +80,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
     @Published public private(set) var playbackMode: MusicPlaybackMode = .listLoop
     @Published public private(set) var playbackRate: Float = 1.0
     @Published public private(set) var isPrivateFM: Bool = false
+    let sound = MusicSound()
     @Published public private(set) var activeQualityLabel: String = ""
     @Published public private(set) var activeSourceLabel: String = ""
     @Published public private(set) var statusBanner: String?
@@ -1196,12 +1197,16 @@ public final class MusicPlayerCoordinator: ObservableObject {
         showBanner(clamped > 0 ? String(format: "无缝过渡 %.0f 秒", clamped) : "已关闭无缝过渡")
     }
 
+    var soundItem: AVPlayerItem? { player?.currentItem }
+
     public func setQuality(_ quality: MusicAudioQuality) {
+        guard quality != store.config.preferredQuality else { return }
         store.updateConfig { $0.preferredQuality = quality }
+        invalidatePreloadedNext()
         showBanner("音质已设为 \(quality.displayName)")
-        if currentTrack != nil && isPlaying {
-            let resumeAt = currentTime
-            startCurrentTrack(autoplay: true, resumeAt: resumeAt)
+        if let track = currentTrack, player?.currentItem != nil || isBuffering,
+           store.savedAudioURL(for: track) == nil {
+            startCurrentTrack(autoplay: isPlaying, resumeAt: currentTime)
         }
     }
 
@@ -1556,6 +1561,14 @@ public final class MusicPlayerCoordinator: ObservableObject {
             guard !Task.isCancelled, let self, self.playGeneration == gen else { return }
             self.resolveTask?.cancel()
             self.resolveTask = nil
+            if excluded.isEmpty, let url = self.store.localPlayableURL(for: track) {
+                self.currentResolution = MusicStreamResolution(url: url, qualityLabel: "缓存回退", sourceLabel: "自动缓存")
+                self.activeQualityLabel = "缓存回退"
+                self.activeSourceLabel = "自动缓存"
+                self.mountAVPlayer(url: url, headers: [:], autoplay: autoplay, resumeAt: self.currentTime)
+                self.showBanner("网络超时，已改用本机缓存")
+                return
+            }
             self.isBuffering = false
             self.isPlaying = false
             self.endTrackTransitionBackgroundTask()
@@ -1638,7 +1651,9 @@ public final class MusicPlayerCoordinator: ObservableObject {
             options["AVURLAssetHTTPHeaderFieldsKey"] = headers
         }
         let asset = AVURLAsset(url: url, options: options)
+        sound.startItem()
         let item = AVPlayerItem(asset: asset)
+        item.audioTimePitchAlgorithm = .spectral
         item.preferredForwardBufferDuration = bufferDuration
         return item
     }
@@ -2041,7 +2056,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 switch status {
                 case .readyToPlay:
                     // Attach audio rhythm tap ONLY after AVPlayer has loaded tracks (zero competing HTTP requests).
-                    MusicRhythmEngine.shared.attachAudioTap(to: observedItem)
+                    MusicRhythmEngine.shared.attachAudioTap(to: observedItem, sound: self.sound)
                 case .failed:
                     self.handleCurrentItemFailure(expectedGeneration: gen)
                 default:
@@ -2062,6 +2077,10 @@ public final class MusicPlayerCoordinator: ObservableObject {
                 }
                 switch controlStatus {
                 case .playing:
+                    // Some assets expose tracks after readyToPlay. Retry once playback starts.
+                    if item.audioMix == nil {
+                        MusicRhythmEngine.shared.attachAudioTap(to: item, sound: self.sound)
+                    }
                     self.isBuffering = false
                     self.startupWatchdogTask?.cancel()
                     self.startupWatchdogTask = nil
@@ -2102,7 +2121,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
 
             if currentRes.url.isFileURL {
                 // Evict any corrupt auto-cached file so the next attempt resolves cleanly online.
-                store.removeAutoCache(for: track)
+                store.removeAutoCache(for: track, matching: currentRes.url)
             } else {
                 Task { [pluginRuntime] in
                     await pluginRuntime.invalidateAllCachedURLs(forURL: deadURLStr)

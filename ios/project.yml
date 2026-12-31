@@ -48,6 +48,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: Lgerkino
+        SWIFT_OBJC_BRIDGING_HEADER: Lgerkino/Core/Music/KinoTone.h
         PRODUCT_BUNDLE_IDENTIFIER: com.lgerkino.app
         INFOPLIST_FILE: Lgerkino/Resources/Info.plist
         CODE_SIGN_IDENTITY: "-"

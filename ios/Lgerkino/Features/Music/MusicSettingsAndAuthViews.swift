@@ -18,6 +18,7 @@ struct MusicSettingsSheet: View {
     let onPlayLocalOrCloudTrack: () -> Void
     @Environment(\.dismiss) private var dismiss
 
+    @State private var showingSound = false
     @State private var showingNeteaseLogin: Bool = false
     @State private var showingPlugins: Bool = false
     @State private var showingLocalAndCloud: Bool = false
@@ -113,6 +114,9 @@ struct MusicSettingsSheet: View {
 
                 // Quality, Crossfade & Auto Cache
                 Section("音质、无缝过渡与缓存") {
+                    Button { showingSound = true } label: {
+                        Label("音质与调音", systemImage: "slider.horizontal.3")
+                    }
                     Picker("默认优先音质", selection: Binding(
                         get: { coordinator.store.config.preferredQuality },
                         set: { q in coordinator.setQuality(q) }
@@ -191,6 +195,9 @@ struct MusicSettingsSheet: View {
             }
             .onAppear {
                 cacheSizeText = coordinator.store.formattedAutoCacheSize()
+            }
+            .sheet(isPresented: $showingSound) {
+                MusicSoundSheet(coordinator: coordinator, palette: palette)
             }
             .sheet(isPresented: $showingNeteaseLogin) {
                 NeteaseLoginSheet(netease: coordinator.netease, palette: palette)

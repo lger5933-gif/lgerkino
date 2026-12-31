@@ -38,6 +38,7 @@ struct MusicToolDrawerView: View {
     }
 
     @AppStorage(MusicDynamicMotionIntensity.storageKey) private var dynamicMotionIntensityRaw: String = MusicDynamicMotionIntensity.standard.rawValue
+    @State private var showingSound = false
     @State private var activePanel: InlinePanel = .none
     @State private var alternateCandidates: [MusicTrack] = []
     @State private var isLoadingAlternates: Bool = false
@@ -188,6 +189,21 @@ struct MusicToolDrawerView: View {
                     .padding(.horizontal, 12)
                     .padding(.top, 12)
 
+                    Button { showingSound = true } label: {
+                        HStack {
+                            Label("音质与调音", systemImage: "slider.horizontal.3")
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Text("均衡器 · 声场").font(.footnote)
+                            Image(systemName: "chevron.right").font(.caption)
+                        }
+                        .foregroundStyle(labelInk)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                        .padding(.horizontal, 20)
+                    }
+                    .buttonStyle(.plain)
+
                     if coordinator.store.config.isFullScreenDynamicCoverEnabled {
                         HStack(spacing: 8) {
                             Text("律动强度")
@@ -249,6 +265,9 @@ struct MusicToolDrawerView: View {
         // Keep one continuous tint over the native sheet, including its safe area.
         // Refraction can sample light artwork even when the console behind it is dark.
         .background(palette.canvas.opacity(palette.isDark ? 0.58 : 0.56).ignoresSafeArea())
+        .sheet(isPresented: $showingSound) {
+            MusicSoundSheet(coordinator: coordinator, palette: palette)
+        }
         .modifier(MusicSheetSurface(palette: palette))
     }
 

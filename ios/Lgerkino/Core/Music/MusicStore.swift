@@ -652,6 +652,10 @@ public final class MusicStore: ObservableObject {
     }
 
     public func localPlayableURL(for track: MusicTrack) -> URL? {
+        savedAudioURL(for: track) ?? existingValidAutoCacheURL(for: track)
+    }
+
+    func savedAudioURL(for track: MusicTrack) -> URL? {
         if let rel = track.localRelativePath {
             let candidate = baseDirectory.appendingPathComponent(rel)
             if fm.fileExists(atPath: candidate.path) {
@@ -665,26 +669,46 @@ public final class MusicStore: ObservableObject {
                 return candidate
             }
         }
-        if let cachedURL = existingValidAutoCacheURL(for: track) {
-            return cachedURL
-        }
         return nil
     }
 
-    public func removeAutoCache(for track: MusicTrack) {
-        let stem = Self.stableHash(track.id)
-        for ext in Self.autoCacheExtensions {
-            let candidate = autoCacheDirectory.appendingPathComponent("\(stem).\(ext)")
-            if fm.fileExists(atPath: candidate.path) {
-                try? fm.removeItem(at: candidate)
+    private static let autoCacheExtensions = ["flac", "mp3", "m4a", "mp4", "aac", "audio"]
+
+    private func cacheStem(_ track: MusicTrack, quality: MusicAudioQuality) -> String {
+        Self.stableHash(track.id) + "-" + quality.rawValue
+    }
+
+    private func allStems(_ track: MusicTrack) -> [String] {
+        let base = Self.stableHash(track.id)
+        let preferred = document.config.preferredQuality
+        let others = MusicAudioQuality.allCases.reversed().filter { $0 != preferred }
+        return ([preferred] + others).map { base + "-" + $0.rawValue } + [base]
+    }
+
+    public func removeAutoCache(for track: MusicTrack, matching failedURL: URL? = nil) {
+        for stem in allStems(track) {
+            for ext in Self.autoCacheExtensions {
+                let candidate = autoCacheDirectory.appendingPathComponent("\(stem).\(ext)")
+                if let failedURL, failedURL.standardizedFileURL != candidate.standardizedFileURL { continue }
+                if fm.fileExists(atPath: candidate.path) { try? fm.removeItem(at: candidate) }
             }
         }
     }
 
-    private static let autoCacheExtensions: [String] = ["flac", "mp3", "m4a", "mp4", "aac", "audio"]
+    // Only reuse a matching request for immediate playback. Retain older
+    // caches (including unversioned files) for offline fallback.
+    func cachedAudioURL(for track: MusicTrack, quality: MusicAudioQuality) -> URL? {
+        validFile(stem: cacheStem(track, quality: quality))
+    }
 
     private func existingValidAutoCacheURL(for track: MusicTrack) -> URL? {
-        let stem = Self.stableHash(track.id)
+        for stem in allStems(track) {
+            if let url = validFile(stem: stem) { return url }
+        }
+        return nil
+    }
+
+    private func validFile(stem: String) -> URL? {
         for ext in Self.autoCacheExtensions {
             let candidate = autoCacheDirectory.appendingPathComponent("\(stem).\(ext)")
             guard fm.fileExists(atPath: candidate.path) else { continue }
@@ -778,7 +802,8 @@ public final class MusicStore: ObservableObject {
     public func cacheStreamInBackground(track: MusicTrack, url: URL, headers: [String: String]) {
         let limitMB = document.config.autoCacheLimitMB
         guard limitMB > 0, !url.isFileURL else { return }
-        guard existingValidAutoCacheURL(for: track) == nil else { return }
+        let quality = document.config.preferredQuality
+        guard cachedAudioURL(for: track, quality: quality) == nil else { return }
         if activeAutoCacheTrackID == track.id, activeAutoCacheTask != nil {
             return
         }
@@ -786,7 +811,7 @@ public final class MusicStore: ObservableObject {
         activeAutoCacheTrackID = track.id
 
         let cacheDir = autoCacheDirectory
-        let stem = Self.stableHash(track.id)
+        let stem = cacheStem(track, quality: quality)
         let session = autoCacheSession
         let targetTrackID = track.id
 

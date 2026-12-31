@@ -317,6 +317,10 @@ final class ArtworkLayoutTests: XCTestCase {
             .environment(\.colorScheme, dark ? .dark : .light)
             .background(LinearGradient(colors: [.white, .black], startPoint: .leading, endPoint: .trailing))
             try await capture(drawer, width: dark ? 393 : 320, height: 420, name: dark ? "toolsDark" : "toolsLight")
+            let sound = MusicSoundSheet(coordinator: player.coordinator, palette: MusicCanvasPalette(isDark: dark))
+                .environment(\.colorScheme, dark ? .dark : .light)
+            try await capture(sound, width: dark ? 393 : 320, height: dark ? 790 : 568,
+                              name: dark ? "soundDark" : "soundLight")
         }
         try await capture(makePlayer(for: url, id: "sleeve", dark: false), width: 393, height: 760, name: "sleeve")
     }

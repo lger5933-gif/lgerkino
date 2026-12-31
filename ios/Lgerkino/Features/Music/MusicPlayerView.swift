@@ -24,6 +24,7 @@ struct MusicPlayerView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(MusicDynamicMotionIntensity.storageKey) private var dynamicMotionIntensityRaw: String = MusicDynamicMotionIntensity.standard.rawValue
+    @State private var showingSound = false
     @State private var showingLyrics: Bool = false
     @State private var ambientWashTint: MusicAmbientWashTint = .warmParchmentFallback
     @State private var fluidMeshColors: FluidMeshColorQuad = .obsidianCinemaFallback
@@ -89,8 +90,11 @@ struct MusicPlayerView: View {
         Button { onOpenDiscover() } label: {
             Label("搜索音乐", systemImage: "magnifyingglass")
         }
+        Button { showingSound = true } label: {
+            Label("音质与调音", systemImage: "slider.horizontal.3")
+        }
         Button { onOpenDrawer() } label: {
-            Label("播放工具", systemImage: "slider.horizontal.3")
+            Label("播放工具", systemImage: "square.grid.2x2")
         }
     }
 
@@ -164,6 +168,9 @@ struct MusicPlayerView: View {
             }
             .animation(reduceMotion ? nil : .spring(response: 0.46, dampingFraction: 0.88), value: isFullScreenDynamicMode)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: coordinator.statusBanner)
+            .sheet(isPresented: $showingSound) {
+                MusicSoundSheet(coordinator: coordinator, palette: palette)
+            }
             .onAppear {
                 typography.ensureSystemCJKFontsAvailable()
                 syncCachedAmbientWash()
@@ -1066,130 +1073,6 @@ struct MusicPlayerView: View {
             return "\(track.artistDisplay) · \(track.album)"
         }
         return track.artistDisplay
-    }
-}
-
-// MARK: - Audio Decoding Signal Chain Bottom Sheet
-
-private struct MusicSignalChainSheet: View {
-    @ObservedObject var coordinator: MusicPlayerCoordinator
-    let palette: MusicCanvasPalette
-
-    private var sourceValue: String {
-        let active = coordinator.activeSourceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !active.isEmpty { return active }
-        return coordinator.currentTrack?.sourceLabel ?? "未知来源"
-    }
-
-    private var formatValue: String {
-        let active = coordinator.activeQualityLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-        let tag = (coordinator.currentTrack?.qualityTag ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !active.isEmpty && !tag.isEmpty && active != tag {
-            return "\(active) (\(tag))"
-        }
-        if !active.isEmpty { return active }
-        if !tag.isEmpty { return tag }
-        return coordinator.store.config.preferredQuality.displayName
-    }
-
-    private var outputSampleValue: String {
-        let session = AVAudioSession.sharedInstance()
-        let rateKHz = session.sampleRate > 0 ? session.sampleRate / 1000.0 : 48.0
-        let channels = max(1, session.outputNumberOfChannels)
-        let channelLabel = channels == 2 ? "Stereo" : "\(channels)CH"
-        let formattedRate: String = rateKHz.truncatingRemainder(dividingBy: 1) == 0
-            ? String(format: "%.0f kHz", rateKHz)
-            : String(format: "%.1f kHz", rateKHz)
-        return "PCM · \(formattedRate) · \(channelLabel)"
-    }
-
-    private var hardwareRouteValue: String {
-        let route = AVAudioSession.sharedInstance().currentRoute
-        if let first = route.outputs.first, !first.portName.isEmpty {
-            return first.portName
-        }
-        return "系统音频输出"
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("音频解码信号链路")
-                        .font(MusicTypographyRegistry.shared.font(for: .songTitle, size: 17))
-                        .foregroundStyle(palette.titleInk)
-                    Text("SIGNAL CHAIN TELEMETRY")
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .tracking(1.1)
-                        .foregroundStyle(palette.textTertiary)
-                }
-                Spacer()
-                #if canImport(UIKit)
-                MusicAirPlayRoutePicker(
-                    tint: palette.isDark
-                        ? UIColor(red: 0.957, green: 0.941, blue: 0.910, alpha: 0.85)
-                        : UIColor(red: 0.122, green: 0.110, blue: 0.098, alpha: 0.72)
-                )
-                .frame(width: 30, height: 30)
-                #endif
-            }
-            .padding(.horizontal, 24)
-            .padding(.top, 22)
-            .padding(.bottom, 18)
-
-            VStack(spacing: 0) {
-                chainRow(index: "01", label: "源头", value: sourceValue, isLast: false)
-                chainRow(index: "02", label: "格式 / 码率", value: formatValue, isLast: false)
-                chainRow(index: "03", label: "输出采样", value: outputSampleValue, isLast: false)
-                chainRow(index: "04", label: "硬件输出", value: hardwareRouteValue, isLast: true)
-            }
-            .padding(.horizontal, 24)
-
-            Spacer(minLength: 14)
-
-            Text("采样率与输出路径实时读取自 AVAudioSession 硬件总线。")
-                .font(.system(size: 11, weight: .regular, design: .serif))
-                .foregroundStyle(palette.textTertiary)
-                .padding(.horizontal, 24)
-                .padding(.bottom, 18)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .modifier(MusicSheetSurface(palette: palette))
-    }
-
-    private func chainRow(index: String, label: String, value: String, isLast: Bool) -> some View {
-        HStack(alignment: .top, spacing: 14) {
-            VStack(spacing: 0) {
-                Circle()
-                    .fill(isLast ? palette.vermilion : palette.iconPrimary.opacity(0.65))
-                    .frame(width: 7, height: 7)
-                    .padding(.top, 6)
-                if !isLast {
-                    Rectangle()
-                        .fill(palette.hairline.opacity(1.3))
-                        .frame(width: 0.8, height: 34)
-                        .padding(.vertical, 3)
-                }
-            }
-            .frame(width: 12)
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(index)
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced).monospacedDigit())
-                        .foregroundStyle(palette.vermilion.opacity(0.85))
-                    Text(label)
-                        .font(.system(size: 11.5, weight: .regular, design: .serif))
-                        .foregroundStyle(palette.textSecondary)
-                }
-                Text(value)
-                    .font(.system(size: 13.5, weight: .medium, design: .monospaced).monospacedDigit())
-                    .foregroundStyle(palette.titleInk)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 0)
-        }
     }
 }
 
