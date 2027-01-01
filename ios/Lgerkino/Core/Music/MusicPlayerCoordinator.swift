@@ -1169,13 +1169,15 @@ public final class MusicPlayerCoordinator: ObservableObject {
         refreshNowPlayingArtwork(for: track, generation: gen)
         loadLyrics(for: track, matchedNeteaseID: nil, matchedTrack: nil, generation: gen)
 
-        // Delay non-critical HD cover enrichment & adjacent artwork prewarm by 2.0s so rapid skipping incurs zero wasted requests.
-        prewarmTask?.cancel()
-        prewarmTask = Task { [weak self] in
+        // Local poster preparation can start independently of speculative network
+        // requests. Reordering the queue must not cancel the current HD upgrade.
+        prewarmAdjacentArtwork(deferNetwork: true)
+        artworkEnrichTask?.cancel()
+        artworkEnrichTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             guard !Task.isCancelled, let self, self.playGeneration == gen, self.currentTrack?.id == track.id else { return }
+            self.artworkEnrichTask = nil
             self.enrichHDArtworkIfNeeded(for: track, generation: gen)
-            self.prewarmAdjacentArtwork()
         }
 
         store.recordHistory(track)
@@ -2686,6 +2688,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         upcomingPoster = nil
         lockArtwork.reset()
         if currentArtworkImage != nil { updateNowPlayingInfo() }
+        if isPlaying { prewarmAdjacentArtwork(deferNetwork: true) }
         #endif
     }
 
@@ -2800,7 +2803,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         return next
     }
 
-    private func prewarmAdjacentArtwork() {
+    private func prewarmAdjacentArtwork(deferNetwork: Bool = false) {
         #if canImport(UIKit)
         prewarmTask?.cancel()
         let next = predictedArtworkTrack
@@ -2825,7 +2828,12 @@ public final class MusicPlayerCoordinator: ObservableObject {
             if let next, !alreadyPrepared, !Task.isCancelled {
                 let normalized = Self.normalizedHTTPSURLString(next.artworkURL ?? "")
                 let image: UIImage?
-                if !normalized.isEmpty {
+                if let resident = KinoImageCache.shared.memoryCachedImage(for: normalized, maxPixelSize: 1024) {
+                    image = resident
+                } else if !normalized.isEmpty {
+                    if deferNetwork {
+                        do { try await Task.sleep(nanoseconds: 600_000_000) } catch { return }
+                    }
                     image = await KinoImageCache.shared.loadImage(from: normalized, maxPixelSize: 1024, isPrefetch: true)
                 } else if local != nil && !aspects.isEmpty {
                     image = await Self.fetchArtworkImage(urlString: "", fallbackRawURL: "", localFileURL: local)
@@ -2842,10 +2850,19 @@ public final class MusicPlayerCoordinator: ObservableObject {
                           !self.videoOwnsNowPlaying, !UIAccessibility.isReduceMotionEnabled else { return }
                     self.upcomingPoster = UpcomingPoster(trackID: next.id, rawURL: next.artworkURL,
                                                         poster: poster, square: square)
-                    _ = await poster.movie(preferred)
+                    if await poster.movie(preferred) == nil, !Task.isCancelled {
+                        // The current artwork may have preempted this early warm-up.
+                        // Retry behind it, only while the prediction is still valid.
+                        guard self.isPlaying, !self.videoOwnsNowPlaying, self.playGeneration == generation,
+                              self.upcomingPoster?.poster.key == poster.key else { return }
+                        _ = await poster.movie(preferred)
+                    }
                 }
             }
             if let previous, !Task.isCancelled, !previous.isEmpty, self?.isAppInBackground == false {
+                if deferNetwork {
+                    do { try await Task.sleep(nanoseconds: 600_000_000) } catch { return }
+                }
                 _ = await KinoImageCache.shared.loadImage(from: Self.normalizedHTTPSURLString(previous),
                                                           maxPixelSize: 1024, isPrefetch: true)
             }

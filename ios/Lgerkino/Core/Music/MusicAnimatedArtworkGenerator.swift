@@ -371,14 +371,17 @@ public actor MusicAnimatedArtworkGenerator {
             }
         }
         let state = EncodeState()
-        // A writer can stop requesting buffers after a background interruption.
-        // Bound that wait so it cannot permanently occupy the only encoder.
-        Self.encoderQueue.asyncAfter(deadline: .now() + 12) { [weak state] in
-            guard let state, state.claimFinish(), let completion = state.completion else { return }
+        // Measure time *without progress*, not total encoding time. The queue
+        // also serializes the timer with appends, cancellation and completion.
+        let watchdog = DispatchSource.makeTimerSource(queue: Self.encoderQueue)
+        watchdog.setEventHandler { [weak state] in
+            guard let state, let completion = state.completion, state.claimFinish() else { return }
             state.markCancelled()
             state.completion = nil
             completion.resume(returning: false)
         }
+        watchdog.schedule(deadline: .now() + 8)
+        watchdog.resume()
 
         let fedAllFrames: Bool = await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
@@ -399,13 +402,7 @@ public actor MusicAnimatedArtworkGenerator {
                             }
                             return
                         }
-                        if state.frameIndex >= totalFrames {
-                            if state.claimFinish() {
-                                input.markAsFinished()
-                                continuation.resume(returning: true)
-                            }
-                            return
-                        }
+                        guard state.frameIndex < totalFrames else { return }
 
                         let frameIdx = state.frameIndex
                         state.frameIndex += 1
@@ -464,6 +461,15 @@ public actor MusicAnimatedArtworkGenerator {
                             if state.claimFinish() { continuation.resume(returning: false) }
                             return
                         }
+                        if state.frameIndex == totalFrames {
+                            // Don't wait for another ready callback after the last buffer.
+                            if state.claimFinish() {
+                                input.markAsFinished()
+                                continuation.resume(returning: true)
+                            }
+                            return
+                        }
+                        watchdog.schedule(deadline: .now() + 8)
                     }
                 }
             }
@@ -477,6 +483,7 @@ public actor MusicAnimatedArtworkGenerator {
             }
         }
 
+        watchdog.cancel()
         guard fedAllFrames, !Task.isCancelled, !state.isCancelled else {
             writer.cancelWriting()
             try? fm.removeItem(at: tempURL)
