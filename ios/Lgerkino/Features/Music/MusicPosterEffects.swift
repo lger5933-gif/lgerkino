@@ -40,8 +40,8 @@ struct MusicPosterBackplate: View {
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .task(id: scene == .active ? key : "") {
-            guard scene == .active, let image, !key.isEmpty else { return }
+        .task(id: scene == .background ? "" : key) {
+            guard scene != .background, let image, !key.isEmpty else { return }
             let pair = await FluidArtworkBlurCache.shared.preparePair(for: key, source: image)
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.24)) { backdrop = pair?.heavy }
@@ -116,5 +116,26 @@ struct MusicJacketSurface: ViewModifier {
             .rotationEffect(.degrees(Double(turn) * 2.4))
             .offset(y: abs(turn) * side * 0.034)
             .opacity(pose.opacity)
+    }
+}
+
+/// A cached track can replace the texture in the same SwiftUI transaction.
+/// Ease the new print into focus without transforming the console or backdrop.
+private struct MusicPrintArrival: ViewModifier {
+    let turn: Double
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(1 + abs(turn) * 0.085)
+            .rotation3DEffect(.degrees(8 * turn), axis: (x: 0, y: 1, z: 0), perspective: 0.42)
+            .opacity(1 - abs(turn))
+    }
+}
+
+extension AnyTransition {
+    static func musicPrint(fromLeading: Bool) -> AnyTransition {
+        .asymmetric(insertion: .modifier(
+            active: MusicPrintArrival(turn: fromLeading ? 1 : -1),
+            identity: MusicPrintArrival(turn: 0)
+        ), removal: .opacity)
     }
 }

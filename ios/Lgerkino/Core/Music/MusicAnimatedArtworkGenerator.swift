@@ -526,11 +526,32 @@ public actor MusicAnimatedArtworkGenerator {
             ctx.setFillColor(gray: dark ? 0 : 1, alpha: 1)
             ctx.fill(CGRect(origin: .zero, size: size))
             ctx.interpolationQuality = .high
-            if rect.maxY < h, let edge = source.cropping(to: CGRect(x: 0, y: sh - 1, width: sw, height: 1)) {
-                drawUprightCGImage(edge, in: CGRect(x: rect.minX, y: rect.maxY - 2,
-                    width: rect.width, height: h - rect.maxY + 2), context: ctx)
+            if rect.maxY < h, let fade = CGGradient(colorSpace: CGColorSpaceCreateDeviceGray(),
+                colorComponents: [1, 1, 1, 0], locations: nil, count: 2) {
+                // Diffuse a wide band, not the last scanline: a single stroke
+                // or piece of lettering must never become a vertical streak.
+                let band = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 2), format: format).image { tile in
+                    tile.cgContext.interpolationQuality = .high
+                    tile.cgContext.setFillColor(gray: dark ? 0 : 1, alpha: 1)
+                    tile.cgContext.fill(CGRect(x: 0, y: 0, width: 8, height: 2))
+                    drawUprightCGImage(source, in: CGRect(x: 0, y: -8, width: 8, height: 10), context: tile.cgContext)
+                }
+                if let colors = band.cgImage {
+                    drawUprightCGImage(colors, in: CGRect(x: rect.minX, y: rect.maxY - h * 0.26,
+                        width: rect.width, height: h * 0.26 + h - rect.maxY), context: ctx)
+                }
+                ctx.saveGState()
+                ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+                drawUprightCGImage(source, in: rect, context: ctx)
+                ctx.setBlendMode(.destinationIn)
+                ctx.drawLinearGradient(fade, start: CGPoint(x: 0, y: rect.maxY - h * 0.22),
+                                       end: CGPoint(x: 0, y: rect.maxY - 1),
+                                       options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+                ctx.endTransparencyLayer()
+                ctx.restoreGState()
+            } else {
+                drawUprightCGImage(source, in: rect, context: ctx)
             }
-            drawUprightCGImage(source, in: rect, context: ctx)
             if aspect == .tall3x4, let shade = CGGradient(colorSpace: CGColorSpaceCreateDeviceGray(), colorComponents: [0, 0, 0, 0.72], locations: nil, count: 2) {
                 ctx.drawLinearGradient(shade, start: CGPoint(x: 0, y: h * 0.60), end: CGPoint(x: 0, y: h), options: [])
             }

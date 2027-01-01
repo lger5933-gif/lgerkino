@@ -216,6 +216,24 @@ final class ArtworkLayoutTests: XCTestCase {
         }
     }
 
+    func testTallPosterDoesNotStretchLastScanline() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let source = UIGraphicsImageRenderer(size: CGSize(width: 600, height: 600), format: format).image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 600, height: 600))
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 277, y: 597, width: 46, height: 3))
+        }
+        let preview = MusicAnimatedArtworkGenerator.renderPreviewImage(from: source, aspect: .tall3x4, isDark: true)
+        let stripe = try XCTUnwrap(preview.cgImage?.cropping(to: CGRect(x: 278, y: 743, width: 44, height: 16)))
+        let sample = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+            bytesPerRow: 1, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        sample.draw(stripe, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let intensity = try XCTUnwrap(sample.data).assumingMemoryBound(to: UInt8.self).pointee
+        XCTAssertLessThan(intensity, 48)
+    }
+
     func testJacketDepthMirrorsAndReturnsFlush() {
         for i in 0...100 {
             let p = CGFloat(i) / 100

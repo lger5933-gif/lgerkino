@@ -70,11 +70,12 @@ final class MusicLockScreenArtwork {
             ready[Self.property(aspect)] = MPMediaItemAnimatedArtwork(
                 artworkID: variant,
                 previewImageRequestHandler: { _ in preview },
-                videoAssetFileURLRequestHandler: { _ in
+                videoAssetFileURLRequestHandler: { [weak self] _ in
                     // Join the warm-up if it is still running. A purged file or a
                     // failed preflight is rebuilt by this same single-flight path.
+                    guard await self?.installedKey == id else { return nil }
                     if let file = await poster.movie(aspect) { return file }
-                    guard !Task.isCancelled else { return nil }
+                    guard !Task.isCancelled, await self?.installedKey == id else { return nil }
                     return await poster.movie(aspect)
                 }
             )

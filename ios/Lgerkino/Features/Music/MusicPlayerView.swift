@@ -42,6 +42,7 @@ struct MusicPlayerView: View {
     #if canImport(UIKit)
     @State private var dynamicArtworkImage: UIImage?
     @State private var dynamicArtworkURL: String = ""
+    @State private var arrivingFromLeading = false
     #endif
 
     private var dynamicMotionIntensity: MusicDynamicMotionIntensity {
@@ -817,8 +818,9 @@ struct MusicPlayerView: View {
                 dragOffsetX: dynamicSwipeOffset, motionIntensity: dynamicMotionIntensity
             )
             .id(displayKey)
-            .transition(.opacity)
+            .transition(reduceMotion ? .opacity : .musicPrint(fromLeading: arrivingFromLeading))
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.32), value: displayKey)
         .accessibilityHidden(true)
 
         // Follow one bounded drag. The gesture resets even if the system cancels it.
@@ -852,6 +854,7 @@ struct MusicPlayerView: View {
                 defer { coverAxis = nil }
                 if coverAxis == .horizontal {
                     guard MusicPanelGesture.commitsTrackSwipe(dx, dy, predictedX, distance: 54, flick: 150) else { return }
+                    arrivingFromLeading = dx > 0
                     if dx < 0 { coordinator.nextTrack(userInitiated: true) }
                     else { coordinator.previousTrack() }
                 } else if coverAxis == .vertical {
@@ -1439,6 +1442,8 @@ private struct VinylAlbumCarousel: View {
                 palette: palette,
                 onTintExtracted: onTintExtracted
             )
+            .id(currentTrack?.id)
+            .transition(reduceMotion ? .opacity : .musicPrint(fromLeading: false))
             .modifier(MusicJacketSurface(position: progress, side: sleeveSide))
             .offset(x: dragOffset)
             .zIndex(absP > 0.5 ? 1 : 2)
@@ -1453,6 +1458,9 @@ private struct VinylAlbumCarousel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
+        // Manual commits disable this animation after the adjacent sleeve has
+        // already reached center. Remote and automatic changes still settle in.
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: currentTrack?.id)
         .gesture(carouselGesture)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("查看歌词")
