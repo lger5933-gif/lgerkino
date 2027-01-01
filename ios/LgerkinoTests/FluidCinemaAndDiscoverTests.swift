@@ -410,11 +410,15 @@ final class FluidCinemaAndDiscoverTests: XCTestCase {
         XCTAssertGreaterThan(bot34.b, bot34.r + 50, "3:4 preview bottom sleeve must be blue, got \(bot34)")
 
         let tallKey = "portrait-test-" + UUID().uuidString
+        let coldStart = CACurrentMediaTime()
         let encoded = await MusicAnimatedArtworkGenerator.shared.videoURL(
             for: splitSource, cacheKey: tallKey, aspect: .tall3x4, isDark: true)
         let tallURL = try XCTUnwrap(encoded)
+        let warmStart = CACurrentMediaTime()
         let cached = await MusicAnimatedArtworkGenerator.shared.videoURL(
             for: splitSource, cacheKey: tallKey, aspect: .tall3x4, isDark: true)
+        let warmEnd = CACurrentMediaTime()
+        print("Kino MP4 3x4 cold_ms=\((warmStart - coldStart) * 1000) cached_ms=\((warmEnd - warmStart) * 1000)")
         XCTAssertEqual(tallURL, cached)
         let movie = AVURLAsset(url: tallURL)
         let duration = try await movie.load(.duration)

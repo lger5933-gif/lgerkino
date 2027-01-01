@@ -1,3 +1,4 @@
+import MediaPlayer
 import MetalKit
 import SwiftUI
 import UIKit
@@ -21,6 +22,7 @@ final class ArtworkLayoutTests: XCTestCase {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("No Metal device") }
         let library = try XCTUnwrap(device.makeDefaultLibrary())
         XCTAssertTrue(library.functionNames.contains("kinoEmulsion"))
+        XCTAssertTrue(library.functionNames.contains("kinoPosterLight"))
     }
 
     func testPanelTravelAndInterruptedCompletion() {
@@ -182,6 +184,94 @@ final class ArtworkLayoutTests: XCTestCase {
         XCTAssertEqual(MusicAnimatedArtworkGenerator.lightPulse(phase: .pi / 2), 0, accuracy: 0.0001)
     }
 
+    func testPanoramaCoversTheTabletAndKeepsPortraitSubject() {
+        let square = CGSize(width: 1024, height: 1024)
+        for size in [CGSize(width: 1024, height: 768), CGSize(width: 1180, height: 820), CGSize(width: 1366, height: 1024)] {
+            let layout = MusicCoverLayout(size: size)
+            XCTAssertTrue(layout.panoramic)
+            let plate = MusicPosterLayout.plate(in: size, art: square, panoramic: layout.panoramic)
+            XCTAssertEqual(plate.height, size.height)
+            XCTAssertGreaterThan(plate.width, size.width - layout.inset - layout.consoleWidth)
+            XCTAssertLessThan(plate.width / 2, size.width - layout.inset - layout.consoleWidth)
+        }
+        let phone = CGSize(width: 393, height: 760)
+        let plate = MusicPosterLayout.plate(in: phone, art: square, panoramic: false)
+        XCTAssertEqual(plate.width, phone.width)
+        XCTAssertLessThan(plate.height / plate.width, 1.25)
+    }
+
+    func testPosterMotionStartsImmediatelyAndWrapsWithoutEdges() {
+        let first = MusicPosterPose(phase: 0)
+        let second = MusicPosterPose(phase: 2 * .pi / 96)
+        XCTAssertGreaterThan(second.push, first.push)
+        XCTAssertGreaterThan(second.light, first.light)
+        let last = MusicPosterPose(phase: 2 * .pi)
+        XCTAssertEqual(first.x, last.x, accuracy: 0.000001)
+        XCTAssertEqual(first.y, last.y, accuracy: 0.000001)
+        XCTAssertEqual(first.push, last.push, accuracy: 0.000001)
+        XCTAssertEqual(first.light, last.light, accuracy: 0.000001)
+        for frame in 0..<96 {
+            let pose = MusicPosterPose(phase: 2 * .pi * Double(frame) / 96)
+            XCTAssertLessThan(max(abs(pose.x), abs(pose.y)), pose.push / 2)
+        }
+    }
+
+    func testJacketDepthMirrorsAndReturnsFlush() {
+        for i in 0...100 {
+            let p = CGFloat(i) / 100
+            let left = MusicJacketPose(position: -p, side: 320, reduced: false)
+            let right = MusicJacketPose(position: p, side: 320, reduced: false)
+            XCTAssertEqual(left.spine, -right.spine)
+            XCTAssertEqual(left.turn, -right.turn)
+            XCTAssertEqual(left.scale, right.scale)
+            XCTAssertGreaterThanOrEqual(left.opacity, 0.67)
+        }
+        for pose in [MusicJacketPose(position: 0, side: 320, reduced: false),
+                     MusicJacketPose(position: 1, side: 320, reduced: true)] {
+            XCTAssertEqual(pose.scale, 1)
+            XCTAssertEqual(pose.spine, 0)
+            XCTAssertEqual(pose.turn, 0)
+            XCTAssertEqual(pose.opacity, 1)
+        }
+    }
+
+    @MainActor
+    func testLockHandlersAvailableBeforeEncodingAndAfterRapidReplacement() throws {
+        guard #available(iOS 26.0, *) else { throw XCTSkip("iOS 26 animated artwork") }
+        let lock = MusicLockScreenArtwork()
+        let shapes: [MusicAnimatedArtworkAspect] = [.tall3x4, .square1x1]
+        func makePoster(_ color: UIColor) -> MusicPoster {
+            let rect = CGRect(x: 0, y: 0, width: 92, height: 92)
+            let source = UIGraphicsImageRenderer(size: rect.size).image { ctx in
+                color.setFill()
+                ctx.fill(rect)
+            }
+            return MusicPoster(image: source, dark: true, aspects: shapes)
+        }
+        let first = makePoster(.red)
+        let second = makePoster(.blue)
+        let tall = MPNowPlayingInfoProperty3x4AnimatedArtwork
+        let square = MPNowPlayingInfoProperty1x1AnimatedArtwork
+        var previous: MPMediaItemAnimatedArtwork?
+        for poster in [first, second, first] {
+            lock.install(poster, aspects: shapes)
+            var info: [String: Any] = [:]
+            lock.apply(to: &info)
+            let portrait = try XCTUnwrap(info[tall] as? MPMediaItemAnimatedArtwork)
+            XCTAssertFalse(previous === portrait)
+            previous = portrait
+            XCTAssertNotNil(info[square])
+            lock.install(poster, aspects: shapes)
+            var updated: [String: Any] = [:]
+            lock.apply(to: &updated)
+            XCTAssertTrue(portrait === (updated[tall] as? MPMediaItemAnimatedArtwork))
+        }
+        lock.reset()
+        var empty: [String: Any] = [:]
+        lock.apply(to: &empty)
+        XCTAssertTrue(empty.isEmpty)
+    }
+
     func testMusicArtworkFitsRemainingSpaceWithoutCropping() {
         let portrait = CGSize(width: 900, height: 1200)
         for size in [CGSize(width: 320, height: 548), CGSize(width: 393, height: 760),
@@ -189,8 +279,8 @@ final class ArtworkLayoutTests: XCTestCase {
                      CGSize(width: 768, height: 1024), CGSize(width: 1194, height: 834)] {
             let layout = MusicCoverLayout(size: size)
             XCTAssertEqual(layout.landscape, size.width > size.height)
-            XCTAssertEqual(layout.fullBleed(for: portrait), !layout.landscape)
-            XCTAssertEqual(layout.fullBleed(for: CGSize(width: 900, height: 900)), !layout.landscape)
+            XCTAssertEqual(layout.fullBleed(for: portrait), !layout.landscape || layout.panoramic)
+            XCTAssertEqual(layout.fullBleed(for: CGSize(width: 900, height: 900)), !layout.landscape || layout.panoramic)
             XCTAssertFalse(layout.fullBleed(for: .zero))
             XCTAssertGreaterThanOrEqual(layout.consoleWidth, 262)
             XCTAssertLessThanOrEqual(layout.consoleWidth + 2 * layout.inset, size.width)
@@ -302,6 +392,15 @@ final class ArtworkLayoutTests: XCTestCase {
         try await capture(player, width: 320, height: 548, name: "compact")
         try await capture(player, width: 568, height: 300, name: "landscape")
         try await capture(player, width: 393, height: 760, name: "portrait")
+        try await capture(player, width: 1180, height: 820, name: "panorama")
+        try await capture(
+            MusicArtworkImage(urlString: url, residentImage: image)
+                .frame(width: 280, height: 280)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .modifier(MusicJacketSurface(position: -0.68, side: 280))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(white: 0.08)),
+            width: 393, height: 380, name: "jacket")
         let tallURL = "https://example.invalid/cover/960x1280.jpg"
         KinoImageCache.shared.storeDecodedImage(cover(height: 1280), for: tallURL)
         try await capture(makePlayer(for: tallURL, id: "tall"), width: 393, height: 760, name: "tall")

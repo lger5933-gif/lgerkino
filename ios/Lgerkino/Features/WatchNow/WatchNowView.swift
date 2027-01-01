@@ -315,6 +315,8 @@ public enum WatchNowAggregator {
 // MARK: - Watch Now Home View (Paper & Obsidian Editorial Framing)
 
 struct WatchNowView: View {
+    @Namespace private var posters
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.kinoGlassTheme) private var rawGlassTheme
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var container: AppContainer
@@ -476,6 +478,7 @@ struct WatchNowView: View {
                 switch route {
                 case .vodDetail(let payload):
                     VodDetailView(item: payload.item, initialAlternatives: payload.initialAlternatives, autoplay: payload.autoplay)
+                        .kinoPosterDestination(payload.posterSource, in: posters, reduced: reduceMotion)
                 case .resumeBili(let target, let position):
                     BilibiliDetailView(target: target, resumePosition: position)
                 case .biliDetail(let target):
@@ -487,9 +490,9 @@ struct WatchNowView: View {
                         navPath.append(.biliDetail(target))
                     }
                 case .cinema:
-                    CinemaView(isEmbedded: true) { payload in
+                    CinemaView(isEmbedded: true, onOpenDetail: { payload in
                         navPath.append(.vodDetail(payload))
-                    }
+                    }, parentPosters: posters)
                 case .bilibili:
                     BilibiliView(
                         isEmbedded: true,
@@ -961,9 +964,12 @@ struct WatchNowView: View {
                         }
                         .frame(width: cardWidth, alignment: .leading)
                         .contentShape(Rectangle())
+                        .kinoPosterSource("favorite|" + fav.asVodItem.id, in: posters, reduced: reduceMotion)
                         .onTapGesture {
                             KinoHaptics.shared.tap()
-                            navPath.append(.vodDetail(VodDetailRoute(item: fav.asVodItem)))
+                            var route = VodDetailRoute(item: fav.asVodItem)
+                            route.posterSource = "favorite|" + route.item.id
+                            navPath.append(.vodDetail(route))
                         }
                     }
 

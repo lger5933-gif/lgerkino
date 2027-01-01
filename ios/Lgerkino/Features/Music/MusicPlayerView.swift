@@ -788,13 +788,14 @@ struct MusicPlayerView: View {
         let luminousPalette = MusicCanvasPalette(isDark: true)
         let layout = MusicCoverLayout(size: size)
         let landscape = layout.landscape
-        let spacious = landscape && size.height >= 550
+        let panoramic = layout.panoramic
+        let spacious = panoramic && size.height >= 550
         let short = size.height < 480
         let compact = size.height < 650 && !landscape
         let titleText = coordinator.currentTrack?.title ?? "轻点播放开始听歌"
         let subtitleText = artistSubtitle
-        let titleSize: CGFloat = spacious ? 30 : (isPadPortrait ? 27 : (short || compact ? 21 : 24))
-        let subtitleSize: CGFloat = spacious ? 17 : (short ? 14 : 16)
+        let titleSize: CGFloat = spacious ? 34 : (isPadPortrait ? 27 : (short || compact ? 21 : 24))
+        let subtitleSize: CGFloat = spacious ? 18 : (short ? 14 : 16)
         let lyricLines = short || compact ? 2 : (spacious ? 5 : (isPadPortrait ? 4 : 3))
         let lyricHeight: CGFloat = short || compact ? 54 : (spacious ? 184 : (isPadPortrait ? 144 : 102))
         let playSize: CGFloat = short || compact ? 48 : (isPadPortrait ? 56 : 52)
@@ -804,8 +805,9 @@ struct MusicPlayerView: View {
         // A new request alone must never recreate the visible cover.
         // A cold presentation can draw before SwiftUI starts the artwork task.
         // Use the resident cover on that first frame without hitting disk or the network.
-        let image = dynamicArtworkImage ?? residentArtwork(key)
-        let displayKey = dynamicArtworkImage == nil ? key : dynamicArtworkURL
+        let resident = dynamicArtworkURL == key ? nil : residentArtwork(key)
+        let image = resident ?? dynamicArtworkImage ?? residentArtwork(key)
+        let displayKey = resident != nil || dynamicArtworkImage == nil ? key : dynamicArtworkURL
         let fullBleed = layout.fullBleed(for: image?.size)
         let pull = reduceMotion ? 0 : min(1, pullDistance / max(180, size.height * 0.36))
         let cover = ZStack {
@@ -980,25 +982,28 @@ struct MusicPlayerView: View {
 
         return ZStack {
             if fullBleed {
-                VStack(spacing: 0) {
+                MusicPosterBackplate(image: image, key: displayKey, panoramic: panoramic)
+                GeometryReader { geo in
+                    let plate = MusicPosterLayout.plate(in: geo.size, art: image?.size, panoramic: panoramic)
                     cover
+                        .frame(width: plate.width, height: plate.height)
                         .mask(LinearGradient(stops: [
-                            .init(color: .black, location: 0.50),
+                            .init(color: .black, location: panoramic ? 0.43 : 0.56),
+                            .init(color: .black.opacity(0.82), location: panoramic ? 0.58 : 0.71),
                             .init(color: .clear, location: 1)
-                        ], startPoint: .top, endPoint: .bottom))
+                        ], startPoint: panoramic ? .leading : .top, endPoint: panoramic ? .trailing : .bottom))
                         .matchedGeometryEffect(id: "cover", in: coverSpace, properties: reduceMotion ? [] : .frame)
-                        .frame(height: size.height * 0.78)
-                        .scaleEffect(1 - pull * 0.28, anchor: .top)
-                        .offset(y: pull * 100)
-                    Spacer(minLength: 0)
+                        .scaleEffect(1 - pull * 0.22, anchor: .top)
+                        .offset(y: pull * 86)
                 }
-                .ignoresSafeArea(edges: .top)
+                .ignoresSafeArea()
                 .allowsHitTesting(false)
                 LinearGradient(stops: [
-                    .init(color: .clear, location: 0.22),
-                    .init(color: .black.opacity(0.58), location: compact ? 0.37 : 0.49),
-                    .init(color: .black.opacity(0.18), location: 0.82)
-                ], startPoint: .top, endPoint: .bottom)
+                    .init(color: .clear, location: panoramic ? 0.32 : (compact ? 0.19 : 0.31)),
+                    .init(color: .black.opacity(0.61), location: panoramic ? 0.56 : (compact ? 0.37 : 0.49)),
+                    .init(color: .black.opacity(0.10), location: 0.86)
+                ], startPoint: panoramic ? .leading : .top, endPoint: panoramic ? .trailing : .bottom)
+                .ignoresSafeArea()
                 .allowsHitTesting(false)
             }
 
@@ -1020,7 +1025,7 @@ struct MusicPlayerView: View {
         .task(id: key) {
             // Bound how long an old cover can remain on slow or artwork-less tracks.
             guard dynamicArtworkURL != key, dynamicArtworkImage != nil else { return }
-            do { try await Task.sleep(nanoseconds: 1_500_000_000) }
+            do { try await Task.sleep(nanoseconds: 420_000_000) }
             catch { return }
             guard !Task.isCancelled, normalizedCurrentArtworkURL == key, dynamicArtworkURL != key else { return }
             withAnimation(.easeOut(duration: 0.2)) {
@@ -1372,6 +1377,7 @@ private struct VinylAlbumCarousel: View {
     @State private var axisLock: DragAxis = .none
     @GestureState private var dragging = false
     @State private var pendingDirection: CGFloat?
+    @State private var commitID: UInt64 = 0
     private var isCommitting: Bool { pendingDirection != nil }
 
     private var pageSpan: CGFloat {
@@ -1386,19 +1392,8 @@ private struct VinylAlbumCarousel: View {
         let progress = max(-1, min(1, dragOffset / span))
         let absP = abs(progress)
 
-        let centerScale = 1.0 - absP * 0.10
-        let centerOpacity = 1.0 - absP * 0.36
-        let centerTilt = Double(progress) * (isWideLandscape ? 2.2 : 3.2)
-
         let nextFocus = max(0, -progress)
-        let nextScale = 0.88 + nextFocus * 0.12
-        let nextOpacity = (isWideLandscape ? 0.48 : 0.50) + nextFocus * (isWideLandscape ? 0.52 : 0.50)
-        let nextTilt = (1.0 - nextFocus) * (isWideLandscape ? 0.0 : 2.6)
-
         let prevFocus = max(0, progress)
-        let prevScale = 0.88 + prevFocus * 0.12
-        let prevOpacity = (isWideLandscape ? 0.48 : 0.50) + prevFocus * (isWideLandscape ? 0.52 : 0.50)
-        let prevTilt = -(1.0 - prevFocus) * (isWideLandscape ? 0.0 : 2.6)
 
         ZStack {
             if let prev = prevTrack {
@@ -1409,13 +1404,7 @@ private struct VinylAlbumCarousel: View {
                     palette: palette
                 )
                 .id("prev_\(prev.id)_\(prev.artworkURL ?? "")")
-                .scaleEffect(prevScale)
-                .opacity(prevOpacity)
-                .rotationEffect(.degrees(prevTilt))
-                .rotation3DEffect(
-                    .degrees(isWideLandscape ? Double(1.0 - prevFocus) * 14.0 : 0),
-                    axis: (x: 0, y: 1, z: 0)
-                )
+                .modifier(MusicJacketSurface(position: progress - 1, side: sleeveSide))
                 .offset(x: -span + dragOffset)
                 .zIndex(prevFocus > 0.5 ? 2 : 1)
                 .onTapGesture {
@@ -1432,13 +1421,7 @@ private struct VinylAlbumCarousel: View {
                     palette: palette
                 )
                 .id("next_\(next.id)_\(next.artworkURL ?? "")")
-                .scaleEffect(nextScale)
-                .opacity(nextOpacity)
-                .rotationEffect(.degrees(nextTilt))
-                .rotation3DEffect(
-                    .degrees(isWideLandscape ? -Double(1.0 - nextFocus) * 14.0 : 0),
-                    axis: (x: 0, y: 1, z: 0)
-                )
+                .modifier(MusicJacketSurface(position: progress + 1, side: sleeveSide))
                 .offset(x: span + dragOffset)
                 .zIndex(nextFocus > 0.5 ? 2 : 1)
                 .onTapGesture {
@@ -1456,9 +1439,7 @@ private struct VinylAlbumCarousel: View {
                 palette: palette,
                 onTintExtracted: onTintExtracted
             )
-            .scaleEffect(centerScale)
-            .opacity(centerOpacity)
-            .rotationEffect(.degrees(centerTilt))
+            .modifier(MusicJacketSurface(position: progress, side: sleeveSide))
             .offset(x: dragOffset)
             .zIndex(absP > 0.5 ? 1 : 2)
             .onTapGesture {
@@ -1557,14 +1538,16 @@ private struct VinylAlbumCarousel: View {
             return
         }
         pendingDirection = direction
+        commitID &+= 1
+        let token = commitID
         let target = direction * pageSpan
         if #available(iOS 17.0, *) {
             let remaining = min(1, abs(target - dragOffset) / max(1, pageSpan))
-            let animation = Animation.easeOut(duration: 0.10 + 0.10 * Double(remaining))
+            let animation = Animation.timingCurve(0.19, 0.72, 0.24, 1, duration: 0.13 + 0.15 * Double(remaining))
             withAnimation(animation, completionCriteria: .logicallyComplete) {
                 dragOffset = target
             } completion: {
-                guard pendingDirection == direction else { return }
+                guard pendingDirection == direction, token == commitID else { return }
                 finishSwitch(direction)
             }
         } else {
@@ -1582,6 +1565,7 @@ private struct VinylAlbumCarousel: View {
     }
 
     private func resetCarousel() {
+        commitID &+= 1
         pendingDirection = nil
         axisLock = .none
         dragOffset = 0

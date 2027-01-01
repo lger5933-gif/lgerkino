@@ -2,80 +2,105 @@
 import MediaPlayer
 import UIKit
 
-/// Holds the exact preview and video for the current artwork. Playback clock, rate and
-/// seek updates reuse the same MediaPlayer objects and never restart an encoder.
+/// Built off the main thread. The same preview, identity and local movie are used
+/// whether a song starts cold or is promoted from the play queue.
+struct MusicPoster: @unchecked Sendable {
+    let image: UIImage
+    let key: String
+    let dark: Bool
+    let previews: [MusicAnimatedArtworkAspect: UIImage]
+
+    init(image: UIImage, dark: Bool, aspects: [MusicAnimatedArtworkAspect]) {
+        self.image = image
+        self.dark = dark
+        key = MusicAnimatedArtworkGenerator.sourceKey(image)
+        previews = Dictionary(uniqueKeysWithValues: aspects.map { aspect in
+            (aspect, MusicAnimatedArtworkGenerator.renderPreviewImage(from: image, aspect: aspect, isDark: dark))
+        })
+    }
+
+    func movie(_ aspect: MusicAnimatedArtworkAspect) async -> URL? {
+        await MusicAnimatedArtworkGenerator.shared.videoURL(
+            for: image, cacheKey: key, aspect: aspect, isDark: dark
+        )
+    }
+}
+
 @MainActor
 final class MusicLockScreenArtwork {
+    typealias Aspect = MusicAnimatedArtworkAspect
     private var task: Task<Void, Never>?
     private var ready: [String: Any] = [:]
-    private var retryAfter = Date.distantPast
-    private var didRetry = false
+    private var installedKey: String?
+
+    @available(iOS 26.0, *)
+    static var supported: [Aspect] {
+        let keys = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
+        return [Aspect.tall3x4, .square1x1].filter { keys.contains(property($0)) }
+    }
+
+    @available(iOS 26.0, *)
+    private static func property(_ aspect: Aspect) -> String {
+        aspect == .tall3x4 ? MPNowPlayingInfoProperty3x4AnimatedArtwork : MPNowPlayingInfoProperty1x1AnimatedArtwork
+    }
 
     func reset() {
         task?.cancel()
         task = nil
         ready.removeAll()
-        retryAfter = .distantPast
-        didRetry = false
+        installedKey = nil
     }
 
     func apply(to info: inout [String: Any]) {
         for (key, value) in ready { info[key] = value }
     }
 
+    /// Install both handlers in one metadata update. No movie or filesystem
+    /// access is needed to expand the artwork and show the correct first frame.
+    @available(iOS 26.0, *)
+    func install(_ poster: MusicPoster, aspects: [Aspect]) {
+        guard let first = aspects.first, poster.previews[first] != nil else { return }
+        let id = MusicAnimatedArtworkGenerator.variantID(poster.key, aspect: first, isDark: poster.dark)
+        guard installedKey != id || ready.count != aspects.count else { return }
+        reset()
+        installedKey = id
+        for aspect in aspects {
+            guard let preview = poster.previews[aspect] else { continue }
+            let variant = MusicAnimatedArtworkGenerator.variantID(poster.key, aspect: aspect, isDark: poster.dark)
+            ready[Self.property(aspect)] = MPMediaItemAnimatedArtwork(
+                artworkID: variant,
+                previewImageRequestHandler: { _ in preview },
+                videoAssetFileURLRequestHandler: { _ in
+                    // Join the warm-up if it is still running. A purged file or a
+                    // failed preflight is rebuilt by this same single-flight path.
+                    if let file = await poster.movie(aspect) { return file }
+                    guard !Task.isCancelled else { return nil }
+                    return await poster.movie(aspect)
+                }
+            )
+        }
+        task = Task(priority: .userInitiated) {
+            guard !Task.isCancelled else { return }
+            await MusicAnimatedArtworkGenerator.shared.selectCurrent(poster.key, dark: poster.dark)
+            for aspect in aspects {
+                guard !Task.isCancelled else { return }
+                _ = await poster.movie(aspect)
+            }
+        }
+    }
+
     @available(iOS 26.0, *)
     func prepare(_ image: UIImage, dark: Bool, changed: @escaping @MainActor () -> Void) {
-        guard task == nil, Date() >= retryAfter else { return }
-        let supported = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
-        let variants: [(String, MusicAnimatedArtworkAspect)] = [
-            (MPNowPlayingInfoProperty3x4AnimatedArtwork, .tall3x4),
-            (MPNowPlayingInfoProperty1x1AnimatedArtwork, .square1x1)
-        ]
-        let missing = variants.filter { supported.contains($0.0) && ready[$0.0] == nil }
-        guard !missing.isEmpty else { return }
-        task = Task(priority: .utility) { [weak self] in
-            // Skip transient thumbnails and rapid skips. This also works for a new song
-            // promoted while the device is already locked and audio is playing.
-            do { try await Task.sleep(nanoseconds: 260_000_000) } catch { return }
-            let key = await Task.detached(priority: .utility) {
-                MusicAnimatedArtworkGenerator.sourceKey(image)
+        guard task == nil else { return }
+        let aspects = Self.supported
+        guard !aspects.isEmpty else { return }
+        task = Task { [weak self] in
+            let poster = await Task.detached(priority: .userInitiated) {
+                MusicPoster(image: image, dark: dark, aspects: aspects)
             }.value
-            for (property, aspect) in missing {
-                guard !Task.isCancelled, self != nil else { return }
-                guard let url = await MusicAnimatedArtworkGenerator.shared.videoURL(
-                    for: image, cacheKey: key, aspect: aspect, isDark: dark, prioritizeCurrent: true
-                ) else { continue }
-                guard !Task.isCancelled else { return }
-                let preview = await Task.detached(priority: .utility) {
-                    MusicAnimatedArtworkGenerator.renderPreviewImage(from: image, aspect: aspect, isDark: dark)
-                }.value
-                guard !Task.isCancelled, let self else { return }
-                self.ready[property] = MPMediaItemAnimatedArtwork(
-                    artworkID: url.deletingPathExtension().lastPathComponent,
-                    previewImageRequestHandler: { _ in preview },
-                    videoAssetFileURLRequestHandler: { _ in
-                        if FileManager.default.fileExists(atPath: url.path) { return url }
-                        return await MusicAnimatedArtworkGenerator.shared.videoURL(
-                            for: image, cacheKey: key, aspect: aspect, isDark: dark
-                        )
-                    }
-                )
-                changed()
-            }
-            guard !Task.isCancelled else { return }
-            // A transient writer or background lease failure may outlast the last
-            // metadata change. Give missing variants one retry without a new seek.
-            guard let self else { return }
-            if !self.didRetry && missing.contains(where: { self.ready[$0.0] == nil }) {
-                self.didRetry = true
-                do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
-                guard !Task.isCancelled else { return }
-                self.task = nil
-                changed()
-            } else {
-                self.retryAfter = Date().addingTimeInterval(5)
-                self.task = nil
-            }
+            guard !Task.isCancelled, let self else { return }
+            self.install(poster, aspects: aspects)
+            changed()
         }
     }
 

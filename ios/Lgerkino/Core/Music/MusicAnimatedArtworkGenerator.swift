@@ -8,6 +8,22 @@ import Foundation
 import UIKit
 #endif
 
+/// Continuous position and velocity at the loop boundary. Offsets are fractions
+/// of the canvas, bounded by half the overscan even at minimum zoom.
+struct MusicPosterPose {
+    let push: CGFloat
+    let x: CGFloat
+    let y: CGFloat
+    let light: CGFloat
+
+    init(phase: Double) {
+        push = 0.043 + 0.02 * sin(phase)
+        x = 0.008 * sin(phase + 0.4)
+        y = 0.005 * sin(2 * phase - 0.7)
+        light = 0.48 + 0.34 * sin(phase - 0.35)
+    }
+}
+
 // MARK: - Lock Screen Animated Artwork Aspect Ratio (iPhone & iPad iOS 26+)
 
 public enum MusicAnimatedArtworkAspect: String, Sendable {
@@ -59,6 +75,19 @@ public actor MusicAnimatedArtworkGenerator {
     private let fm = FileManager.default
     private var inflight: [String: Task<URL?, Never>] = [:]
     private let maxCachedFiles = 28
+    private var currentVariants: Set<String> = []
+
+    // A system callback for either shape can race promotion. Only the player,
+    // never a late callback, may preempt a different song's encoding.
+    func selectCurrent(_ key: String, dark: Bool) {
+        guard !Task.isCancelled else { return }
+        currentVariants = Set([MusicAnimatedArtworkAspect.tall3x4, .square1x1].map {
+            Self.variantID(key, aspect: $0, isDark: dark)
+        })
+        for (variant, job) in inflight where !currentVariants.contains(variant) {
+            job.cancel()
+        }
+    }
     private var isEncoding: Bool = false
     private var encodeWaiters: [CheckedContinuation<Void, Never>] = []
     private nonisolated static let encoderQueue = DispatchQueue(
@@ -81,7 +110,7 @@ public actor MusicAnimatedArtworkGenerator {
             guard let files = try? fileMgr.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
             for file in files {
                 let name = file.lastPathComponent
-                guard name.hasSuffix(".mp4"), !name.hasPrefix("v9-") else { continue }
+                guard name.hasSuffix(".mp4"), !name.hasPrefix("v10-") else { continue }
                 if name.hasPrefix(".tmp-") || name.hasPrefix("tmp-") {
                     guard let created = try? file.resourceValues(forKeys: [.creationDateKey]).creationDate,
                           created < sessionStart.addingTimeInterval(-3600) else { continue }
@@ -122,7 +151,7 @@ public actor MusicAnimatedArtworkGenerator {
         aspect: MusicAnimatedArtworkAspect,
         isDark: Bool
     ) -> UIImage {
-        guard let cgSource = normalizedCGImage(from: source) else { return source }
+        guard let cgSource = posterMaster(source, aspect: aspect, dark: isDark) else { return source }
         let size = aspect.pixelSize
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1.0
@@ -133,7 +162,6 @@ public actor MusicAnimatedArtworkGenerator {
                 in: ctx.cgContext,
                 canvasSize: size,
                 source: cgSource,
-                isDark: isDark,
                 phase: 0
             )
         }
@@ -155,7 +183,7 @@ public actor MusicAnimatedArtworkGenerator {
     }
 
     nonisolated static func variantID(_ key: String, aspect: MusicAnimatedArtworkAspect, isDark: Bool) -> String {
-        "v9-" + sha256Hex("\(key)|\(aspect.rawValue)|\(isDark)")
+        "v10-" + sha256Hex("\(key)|\(aspect.rawValue)|\(isDark)")
     }
 
     /// Returns a cached or newly encoded seamless looping MP4 URL for `MPMediaItemAnimatedArtwork`.
@@ -170,7 +198,7 @@ public actor MusicAnimatedArtworkGenerator {
         let safeKey = Self.variantID(cacheKey, aspect: aspect, isDark: isDark)
         let targetURL = cacheDirectory.appendingPathComponent("\(safeKey).mp4")
         if prioritizeCurrent {
-            for (key, job) in inflight where key != safeKey { job.cancel() }
+            selectCurrent(cacheKey, dark: isDark)
         }
 
         if fm.fileExists(atPath: targetURL.path),
@@ -183,22 +211,21 @@ public actor MusicAnimatedArtworkGenerator {
 
         if let existing = inflight[safeKey] {
             let value = await existing.value
-            if !existing.isCancelled || Task.isCancelled { return value }
+            if !existing.isCancelled || Task.isCancelled || !currentVariants.contains(safeKey) { return value }
             // A rapid A → B → A may rejoin a cancelled job before its owner unwinds.
             if inflight[safeKey] == existing { inflight[safeKey] = nil }
             return await videoURL(for: source, cacheKey: cacheKey, aspect: aspect, isDark: isDark, prioritizeCurrent: prioritizeCurrent)
         }
 
-        guard !Task.isCancelled, let cgSource = Self.normalizedCGImage(from: source) else { return nil }
+        guard !Task.isCancelled, let cgSource = Self.posterMaster(source, aspect: aspect, dark: isDark) else { return nil }
         let dir = cacheDirectory
-        let task = Task<URL?, Never>(priority: .utility) {
+        let task = Task<URL?, Never>(priority: currentVariants.contains(safeKey) ? .userInitiated : .utility) {
             guard await self.acquireEncoderSlot() else { return nil }
             defer { self.releaseEncoderSlot() }
             // Keep only one encoder alive during lock, within the system's execution allowance.
             let lease = await ArtworkBackgroundLease(key: safeKey)
             guard await lease.canEncode else { return nil }
             let encoded = await Self.encodeLoopingMP4Async(
-                isDark: isDark,
                 cgSource: cgSource,
                 aspect: aspect,
                 destinationURL: targetURL,
@@ -243,7 +270,7 @@ public actor MusicAnimatedArtworkGenerator {
             let rd = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
             return ld > rd
         }
-        for stale in sorted.dropFirst(maxCachedFiles) {
+        for stale in sorted.dropFirst(maxCachedFiles) where !currentVariants.contains(stale.deletingPathExtension().lastPathComponent) {
             try? fm.removeItem(at: stale)
         }
     }
@@ -260,7 +287,6 @@ public actor MusicAnimatedArtworkGenerator {
     }
 
     private nonisolated static func encodeLoopingMP4Async(
-        isDark: Bool,
         cgSource: CGImage,
         aspect: MusicAnimatedArtworkAspect,
         destinationURL: URL,
@@ -293,6 +319,7 @@ public actor MusicAnimatedArtworkGenerator {
                 AVVideoAverageBitRateKey: isTall ? 1_900_000 : 1_650_000,
                 AVVideoExpectedSourceFrameRateKey: Int(fps),
                 AVVideoMaxKeyFrameIntervalKey: Int(fps),
+                AVVideoAllowFrameReorderingKey: false,
                 AVVideoProfileLevelKey: AVVideoProfileLevelH264MainAutoLevel
             ]
         ]
@@ -344,6 +371,14 @@ public actor MusicAnimatedArtworkGenerator {
             }
         }
         let state = EncodeState()
+        // A writer can stop requesting buffers after a background interruption.
+        // Bound that wait so it cannot permanently occupy the only encoder.
+        Self.encoderQueue.asyncAfter(deadline: .now() + 12) { [weak state] in
+            guard let state, state.claimFinish(), let completion = state.completion else { return }
+            state.markCancelled()
+            state.completion = nil
+            completion.resume(returning: false)
+        }
 
         let fedAllFrames: Bool = await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
@@ -419,7 +454,6 @@ public actor MusicAnimatedArtworkGenerator {
                                 in: cgCtx,
                                 canvasSize: size,
                                 source: cgSource,
-                                isDark: isDark,
                                 phase: phase
                             )
                         }
@@ -474,28 +508,61 @@ public actor MusicAnimatedArtworkGenerator {
         return CGFloat(wave * wave)
     }
 
+    // Downsample the source and compose the lower edge once, outside the 96-frame
+    // loop. A square cover keeps more of its sides in the tall presentation.
+    private nonisolated static func posterMaster(_ image: UIImage, aspect: MusicAnimatedArtworkAspect, dark: Bool) -> CGImage? {
+        guard let source = normalizedCGImage(from: image) else { return nil }
+        let size = aspect.pixelSize
+        let w = size.width, h = size.height
+        let sw = CGFloat(source.width), sh = CGFloat(source.height)
+        let scale = max(w / sw, (aspect == .tall3x4 ? h * 0.89 : h) / sh)
+        let rect = CGRect(x: (w - sw * scale) / 2, y: min(0, (h - sh * scale) * 0.42),
+                          width: sw * scale, height: sh * scale)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
+            let ctx = context.cgContext
+            ctx.setFillColor(gray: dark ? 0 : 1, alpha: 1)
+            ctx.fill(CGRect(origin: .zero, size: size))
+            ctx.interpolationQuality = .high
+            if rect.maxY < h, let edge = source.cropping(to: CGRect(x: 0, y: sh - 1, width: sw, height: 1)) {
+                drawUprightCGImage(edge, in: CGRect(x: rect.minX, y: rect.maxY - 2,
+                    width: rect.width, height: h - rect.maxY + 2), context: ctx)
+            }
+            drawUprightCGImage(source, in: rect, context: ctx)
+            if aspect == .tall3x4, let shade = CGGradient(colorSpace: CGColorSpaceCreateDeviceGray(), colorComponents: [0, 0, 0, 0.72], locations: nil, count: 2) {
+                ctx.drawLinearGradient(shade, start: CGPoint(x: 0, y: h * 0.60), end: CGPoint(x: 0, y: h), options: [])
+            }
+        }.cgImage
+    }
+
     private nonisolated static func drawFrame(
         in ctx: CGContext,
         canvasSize: CGSize,
         source: CGImage,
-        isDark: Bool,
         phase: Double
     ) {
         let w = canvasSize.width
         let h = canvasSize.height
         let width = CGFloat(source.width)
         let height = CGFloat(source.height)
-        // Periodic position and velocity, with enough overscan for the largest drift.
-        let scale = max(w / width, h / height) * (1.036 - 0.022 * CGFloat(cos(phase)))
-        let frame = CGRect(x: (w - width * scale) / 2 + w * 0.005 * CGFloat(sin(phase)),
-                           y: (h - height * scale) / 2 + h * 0.005 * CGFloat(sin(2 * phase)),
+        let pose = MusicPosterPose(phase: phase)
+        let scale = max(w / width, h / height) * (1 + pose.push)
+        let frame = CGRect(x: (w - width * scale) / 2 + w * pose.x,
+                           y: (h - height * scale) / 2 + h * pose.y,
                            width: width * scale, height: height * scale)
-        ctx.interpolationQuality = .high
-        ctx.setFillColor(gray: isDark ? 0 : 1, alpha: 1)
-        ctx.fill(CGRect(origin: .zero, size: canvasSize))
+        ctx.interpolationQuality = .medium
         drawUprightCGImage(source, in: frame, context: ctx)
-        ctx.setFillColor(gray: 0, alpha: 0.058 * (1 - lightPulse(phase: phase)))
-        ctx.fill(CGRect(origin: .zero, size: canvasSize))
+        // Oblique, asymmetric side lighting; the center stays legible and the
+        // highlight crosses the image without a flash or a stationary first beat.
+        let shadow = 0.085 * (1 - lightPulse(phase: phase))
+        if let light = CGGradient(colorSpace: CGColorSpaceCreateDeviceRGB(),
+            colorComponents: [0,0,0,shadow, 1,0.94,0.83,0.08, 0,0,0,0.045],
+            locations: [0, pose.light, 1], count: 3) {
+            ctx.drawLinearGradient(light, start: .zero, end: CGPoint(x: w, y: h * 0.28),
+                                   options: [.drawsAfterEndLocation])
+        }
     }
 
     private nonisolated static func normalizedCGImage(from image: UIImage) -> CGImage? {

@@ -119,7 +119,7 @@ jobs:
           for case in json.loads((src / "manifest.json").read_text()):
               if case["testIdentifier"] == "ArtworkLayoutTests/testArtworkPreviews()":
                   for item in case["attachments"]:
-                      for label in ("hero", "compact", "landscape", "portrait", "lock", "tablet", "tall", "paper", "obsidian", "toolsDark", "toolsLight", "soundDark", "soundLight", "sleeve"):
+                      for label in ("hero", "compact", "landscape", "portrait", "lock", "tablet", "tall", "paper", "obsidian", "toolsDark", "toolsLight", "soundDark", "soundLight", "sleeve", "panorama", "jacket"):
                           if item["suggestedHumanReadableName"].startswith(f"artwork-{label}_"):
                               shutil.copyfile(src / item["exportedFileName"], dest / f"artwork-{label}.png")
               if case["testIdentifier"] != "OfflineLayoutTests/testCompactAndRegularDownloadLayouts()":
@@ -129,7 +129,7 @@ jobs:
                       if item["suggestedHumanReadableName"].startswith(f"kino-layout-{width}_"):
                           shutil.copyfile(src / item["exportedFileName"], dest / f"offline-{width}.png")
           assert len(list(dest.glob("offline-*.png"))) == 2
-          assert len(list(dest.glob("artwork-*.png"))) == 14
+          assert len(list(dest.glob("artwork-*.png"))) == 16
           PY
 
       - name: Upload layout previews

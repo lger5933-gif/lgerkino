@@ -6,6 +6,7 @@ public struct VodDetailRoute: Hashable, Sendable {
     public let initialAlternatives: [VodItem]
     public let initialEpisodeIndex: Int?
     let autoplay: Bool
+    var posterSource: String? = nil
 
     public init(
         item: VodItem,

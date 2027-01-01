@@ -18,6 +18,9 @@ struct CinemaView: View {
     var isEmbedded: Bool = false
     var onOpenDetail: ((VodDetailRoute) -> Void)? = nil
 
+    @Namespace private var localPosters
+    var parentPosters: Namespace.ID? = nil
+    private var posters: Namespace.ID { parentPosters ?? localPosters }
     @State private var navPath: [VodDetailRoute] = []
 
     // Single-site state
@@ -169,6 +172,7 @@ struct CinemaView: View {
                     cinemaScrollBody
                         .navigationDestination(for: VodDetailRoute.self) { route in
                             VodDetailView(item: route.item, initialAlternatives: route.initialAlternatives)
+                                .kinoPosterDestination(route.posterSource, in: posters, reduced: reduceMotion)
                         }
                 }
             }
@@ -1168,7 +1172,7 @@ struct CinemaView: View {
         }
     }
 
-    private func openVodOrConfig(_ vod: VodItem, alternatives: [VodItem] = []) {
+    private func openVodOrConfig(_ vod: VodItem, alternatives: [VodItem] = [], posterSource: String? = nil) {
         if vod.vodId.lowercased().hasPrefix("msearch:") {
             container.triggerVodSearch(keyword: vod.vodName)
             return
@@ -1187,7 +1191,9 @@ struct CinemaView: View {
             )
             return
         }
-        pushVodDetail(VodDetailRoute(item: vod, initialAlternatives: alternatives))
+        var route = VodDetailRoute(item: vod, initialAlternatives: alternatives)
+        route.posterSource = posterSource
+        pushVodDetail(route)
     }
 
     private func catPawConfigBannerCard(site: SiteConfig, directURL: URL?) -> some View {
@@ -1212,7 +1218,7 @@ struct CinemaView: View {
         let hasTopBadges = sourceCount > 1 || !(vod.vodRemarks?.isEmpty ?? true)
         return Button {
             KinoHaptics.shared.tap()
-            openVodOrConfig(vod, alternatives: alternatives)
+            openVodOrConfig(vod, alternatives: alternatives, posterSource: "cinema|" + vod.id)
         } label: {
             VStack(alignment: .leading, spacing: 7) {
                 ZStack(alignment: .top) {
@@ -1257,6 +1263,8 @@ struct CinemaView: View {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .strokeBorder(KinoTheme.Palette.hairline, lineWidth: 0.6)
                 }
+
+                .kinoPosterSource("cinema|" + vod.id, in: posters, reduced: reduceMotion)
 
                 KinoPosterTitle(title: vod.vodName, ink: KinoTheme.Palette.textPrimary)
                 let facts = [vod.vodYear, vod.typeName, vod.vodArea, vod.siteName]

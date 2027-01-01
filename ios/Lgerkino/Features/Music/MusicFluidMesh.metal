@@ -174,3 +174,25 @@ fragment float4 fluid_mesh_fragment(KinoFluidVertexOut in [[stage_in]], constant
     rgb += (float(pixel.a) - rgb) * tint * saturate((light + reflection) * gain);
     return half4(half3(rgb), pixel.a);
 }
+
+// Grazing light on printed artwork. Derive the surface normal from the print
+// itself, never displace the sampled photo, faces, or lettering.
+[[ stitchable ]] half4 kinoPosterLight(float2 position, SwiftUI::Layer layer,
+                                        float4 bounds, float travel, float angle, float energy) {
+    float2 uv = (position - bounds.xy) / max(bounds.zw, float2(1.0));
+    half4 ink = layer.sample(position);
+    const half3 luminance = half3(0.2126h, 0.7152h, 0.0722h);
+    half l = dot(ink.rgb, luminance);
+    half dx = dot(layer.sample(position + float2(1.25, 0.0)).rgb, luminance) - l;
+    half dy = dot(layer.sample(position + float2(0.0, 1.25)).rgb, luminance) - l;
+    float d = uv.x + (uv.y - 0.5) * angle - travel;
+    half beam = half(exp2(-d*d*10.0));
+    half rim = half(exp2(-d*d*54.0));
+    half relief = clamp(3.0h * dx + half(angle) * dy, -0.32h, 0.42h);
+    half3 warmth = half3(1.0h, 0.88h, 0.70h);
+    half3 fill = half3(0.56h, 0.76h, 1.0h);
+    half3 sheen = warmth * (beam * 0.115h + rim * (0.038h + relief * 0.48h))
+                + fill * half(smoothstep(0.18, 0.8, -d)) * 0.045h;
+    half3 result = ink.rgb + sheen * half(energy) * (0.19h + l) * max(half3(0.0h), ink.a - ink.rgb);
+    return half4(result, ink.a);
+}

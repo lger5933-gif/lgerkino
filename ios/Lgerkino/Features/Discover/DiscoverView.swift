@@ -35,13 +35,14 @@ private struct DiscoverContent: View {
     private var glassTheme: KinoGlassTheme { rawGlassTheme.resolved(for: colorScheme) }
 
     private enum Route: Hashable {
-        case detail(DiscoverItem)
+        case detail(DiscoverItem, source: String? = nil)
         case calendar(DiscoverCalendarView.CalendarMode)
         case seeAll(DiscoverShelfKind)
         case hub(StreamingBrandHub)
         case collection(EditorialCuratedCollection)
     }
 
+    @Namespace private var posters
     @State private var navPath: [Route] = []
     let viewportSize: CGSize
     @State private var selectedHeroIndex: Int = 0
@@ -287,8 +288,9 @@ private struct DiscoverContent: View {
             .kinoPageEntrance(offsetY: 8)
             .navigationDestination(for: Route.self) { route in
                 switch route {
-                case .detail(let item):
+                case .detail(let item, let source):
                     DiscoverDetailView(item: item)
+                        .kinoPosterDestination(source, in: posters, reduced: reduceMotion)
                 case .calendar(let mode):
                     DiscoverCalendarView(initialMode: mode)
                 case .seeAll(let shelf):
@@ -676,7 +678,7 @@ private struct DiscoverContent: View {
                         glassTheme: glassTheme,
                         accentColor: accentColor,
                         isWatchlisted: { container.store.isInDiscoverWatchlist(id: $0.id) },
-                        onSelect: { item in navPath.append(.detail(item)) },
+                        onSelect: { item in navPath.append(.detail(item, source: "hero")) },
                         onToggleWatchlist: { item in _ = container.store.toggleDiscoverWatchlist(item) }
                     )
                 } else {
@@ -691,7 +693,7 @@ private struct DiscoverContent: View {
                         isWatchlisted: { container.store.isInDiscoverWatchlist(id: $0.id) },
                         onToggleWatchlist: { item in _ = container.store.toggleDiscoverWatchlist(item) },
                         onSelect: { item in
-                            navPath.append(.detail(item))
+                            navPath.append(.detail(item, source: "hero"))
                         }
                     )
                 }
@@ -720,6 +722,7 @@ private struct DiscoverContent: View {
                 .padding(.horizontal, hPad)
             }
         }
+        .kinoPosterSource("hero", in: posters, reduced: reduceMotion)
     }
 
     // MARK: - 120Hz Magazine Gallery Shelves (Anime Timeline + Serif Ranked Trending + 2-Line Posters)
@@ -811,9 +814,10 @@ private struct DiscoverContent: View {
                     spacing: 10
                 ) {
                     ForEach(Array(items.prefix(wideLimit).enumerated()), id: \.element.id) { idx, item in
+                        let source = "\(shelf.id)|\(item.id)|\(idx)"
                         Button {
                             KinoHaptics.shared.tap()
-                            navPath.append(.detail(item))
+                            navPath.append(.detail(item, source: source))
                         } label: {
                             DiscoverGalleryWideCard(
                                 item: item,
@@ -823,6 +827,7 @@ private struct DiscoverContent: View {
                             .equatable()
                         }
                         .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
+                        .kinoPosterSource(source, in: posters, reduced: reduceMotion)
                         .kinoStaggeredReveal(index: idx)
                     }
                 }
@@ -846,9 +851,10 @@ private struct DiscoverContent: View {
                     spacing: 14
                 ) {
                     ForEach(Array(items.prefix(posterLimit).enumerated()), id: \.element.id) { idx, item in
+                        let source = "\(shelf.id)|\(item.id)|\(idx)"
                         Button {
                             KinoHaptics.shared.tap()
-                            navPath.append(.detail(item))
+                            navPath.append(.detail(item, source: source))
                         } label: {
                             DiscoverGalleryPosterCard(
                                 item: item,
@@ -859,6 +865,7 @@ private struct DiscoverContent: View {
                             .equatable()
                         }
                         .buttonStyle(KinoPressButtonStyle(scale: 0.97, triggerHaptic: false))
+                        .kinoPosterSource(source, in: posters, reduced: reduceMotion)
                         .kinoStaggeredReveal(index: idx)
                     }
                 }

@@ -723,8 +723,28 @@ public enum KinoMotion {
     }
 }
 
-/// Lightweight GPU-only page entrance transition (opacity + subtle 8pt glide) tied to tab activation.
-/// Respects Reduce Motion by degrading to pure opacity fade.
+extension View {
+    @ViewBuilder
+    func kinoPosterSource(_ source: String, in space: Namespace.ID, reduced: Bool) -> some View {
+        if #available(iOS 18.0, *), !reduced {
+            matchedTransitionSource(id: source, in: space)
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func kinoPosterDestination(_ source: String?, in space: Namespace.ID, reduced: Bool) -> some View {
+        if #available(iOS 18.0, *), let source, !reduced {
+            navigationTransition(.zoom(sourceID: source, in: space))
+        } else {
+            self
+        }
+    }
+}
+
+/// Re-arm on each activation without destroying a tab's scroll position or
+/// briefly hiding the entire page on navigation back from detail.
 public struct KinoPageEntranceModifier: ViewModifier {
     @Environment(\.kinoIsTabActive) private var isTabActive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -737,19 +757,12 @@ public struct KinoPageEntranceModifier: ViewModifier {
 
     public func body(content: Content) -> some View {
         content
-            .opacity(revealed || reduceMotion ? 1 : 0)
+            .opacity(revealed || reduceMotion ? 1 : 0.84)
+            .scaleEffect(revealed || reduceMotion ? 1 : 0.984, anchor: .top)
             .offset(y: (revealed || reduceMotion) ? 0 : offsetY)
-            .animation(KinoMotion.resolve(Animation.easeOut(duration: 0.14), reduceMotion: reduceMotion), value: revealed)
-            .onAppear {
-                if isTabActive && !revealed {
-                    revealed = true
-                }
-            }
-            .onChange(of: isTabActive) { active in
-                if active && !revealed {
-                    revealed = true
-                }
-            }
+            .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.92), value: revealed)
+            .onAppear { revealed = isTabActive }
+            .onChange(of: isTabActive) { active in revealed = active }
     }
 }
 

@@ -106,6 +106,7 @@ private struct PassportCollageItem: Identifiable {
 /// Cinema/Bilibili/Music/Cloud portals, Cloud/Sync Config, Theme & Dock Customizer (4/5-slot resilient),
 /// and playback/storage preferences.
 struct MoreHubView: View {
+    @Namespace private var posters
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var container: AppContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -183,9 +184,9 @@ struct MoreHubView: View {
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .cinema:
-                    CinemaView(isEmbedded: true) { payload in
+                    CinemaView(isEmbedded: true, onOpenDetail: { payload in
                         navPath.append(.vodDetail(payload))
-                    }
+                    }, parentPosters: posters)
                 case .bilibili:
                     BilibiliView(
                         isEmbedded: true,
@@ -202,6 +203,7 @@ struct MoreHubView: View {
                     }
                 case .vodDetail(let payload):
                     VodDetailView(item: payload.item, initialAlternatives: payload.initialAlternatives)
+                        .kinoPosterDestination(payload.posterSource, in: posters, reduced: reduceMotion)
                 case .biliDetail(let target):
                     BilibiliDetailView(target: target)
                 case .offlineDownloads:

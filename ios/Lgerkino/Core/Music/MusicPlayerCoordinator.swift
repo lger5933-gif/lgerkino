@@ -259,6 +259,18 @@ public final class MusicPlayerCoordinator: ObservableObject {
     private var cachedArtworkURL: String?
     #if canImport(UIKit)
     private let lockArtwork = MusicLockScreenArtwork()
+    // One queue prediction only. No library-wide video downloads or encodes.
+    private struct UpcomingPoster {
+        let trackID: String
+        let rawURL: String?
+        let poster: MusicPoster
+        let square: MPMediaItemArtwork
+
+        func matches(_ track: MusicTrack, dark: Bool) -> Bool {
+            trackID == track.id && rawURL == track.artworkURL && poster.dark == dark
+        }
+    }
+    private var upcomingPoster: UpcomingPoster?
     private var cachedNowPlayingArtwork: MPMediaItemArtwork?
     private var cachedArtworkImage: UIImage?
     private var cachedArtworkIsHD1024: Bool = false
@@ -1135,6 +1147,19 @@ public final class MusicPlayerCoordinator: ObservableObject {
         cachedArtworkImage = nil
         cachedArtworkIsHD1024 = false
         artworkRevision &+= 1
+        let warm = upcomingPoster
+        upcomingPoster = nil
+        if #available(iOS 26.0, *), isPlaying, !videoOwnsNowPlaying, let warm,
+           warm.matches(track, dark: animatedArtworkThemeIsDark),
+           !UIAccessibility.isReduceMotionEnabled {
+            cachedNowPlayingArtwork = warm.square
+            cachedArtworkImage = warm.poster.image
+            // Prepared with the same full-size cache request as fetchArtworkImage.
+            cachedArtworkIsHD1024 = true
+            lockArtwork.install(warm.poster, aspects: MusicLockScreenArtwork.supported)
+            updateNowPlayingInfo()
+            return
+        }
         #endif
         updateNowPlayingInfo(skipArtwork: true)
     }
@@ -1812,6 +1837,10 @@ public final class MusicPlayerCoordinator: ObservableObject {
             self.preloadedNextSlot = PreloadedNextSlot(track: nextTrack, resolution: resolved,
                                                        lyrics: .empty, resolvedAt: Date())
             self.isNextTrackPreloaded = true
+            if let match = MusicArtworkURLNormalizer.upgradeToHD(resolved.matchedTrack?.artworkURL),
+               MusicArtworkURLNormalizer.shouldUpgrade(existing: nextTrack.artworkURL, with: match) {
+                self.prewarmAdjacentArtwork()
+            }
             let document = await lyrics
             guard !Task.isCancelled, self.preloadedNextSlot?.track.id == nextTrack.id else { return }
             self.preloadedNextSlot?.lyrics = document
@@ -2568,6 +2597,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
                                        object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.currentTrack != nil else { return }
+                self.upcomingPoster = nil
                 self.lockArtwork.reset()
                 self.updateNowPlayingInfo()
             }
@@ -2653,6 +2683,7 @@ public final class MusicPlayerCoordinator: ObservableObject {
         #if canImport(UIKit)
         guard animatedArtworkThemeIsDark != isDark else { return }
         animatedArtworkThemeIsDark = isDark
+        upcomingPoster = nil
         lockArtwork.reset()
         if currentArtworkImage != nil { updateNowPlayingInfo() }
         #endif
@@ -2727,12 +2758,26 @@ public final class MusicPlayerCoordinator: ObservableObject {
     #if canImport(UIKit)
     private func installArtwork(_ image: UIImage, for track: MusicTrack, generation: UInt64, final: Bool) async {
         guard !Task.isCancelled else { return }
-        let artwork = await Task.detached(priority: .userInitiated) {
-            Self.makeNowPlayingArtwork(from: image)
+        let dark = animatedArtworkThemeIsDark
+        let aspects: [MusicAnimatedArtworkAspect]
+        if #available(iOS 26.0, *), isPlaying, !videoOwnsNowPlaying, !UIAccessibility.isReduceMotionEnabled {
+            aspects = MusicLockScreenArtwork.supported
+        } else {
+            aspects = []
+        }
+        let (artwork, poster) = await Task.detached(priority: .userInitiated) {
+            let square = Self.makeNowPlayingArtwork(from: image)
+            let poster = aspects.isEmpty ? nil : MusicPoster(image: image, dark: dark, aspects: aspects)
+            return (square, poster)
         }.value
         guard !Task.isCancelled, playGeneration == generation, currentTrack?.id == track.id,
               currentTrack?.artworkURL == track.artworkURL else { return }
-        lockArtwork.reset()
+        if #available(iOS 26.0, *), let poster, dark == animatedArtworkThemeIsDark,
+           isPlaying, !videoOwnsNowPlaying, !UIAccessibility.isReduceMotionEnabled {
+            lockArtwork.install(poster, aspects: aspects)
+        } else {
+            lockArtwork.reset()
+        }
         cachedArtworkTrackID = track.id
         cachedArtworkURL = track.artworkURL
         cachedNowPlayingArtwork = artwork
@@ -2743,19 +2788,66 @@ public final class MusicPlayerCoordinator: ObservableObject {
     }
     #endif
 
+    // Mirror the artwork upgrade made by promotePreloadedSlot, without
+    // mutating the actual queue until the resolved song is selected.
+    private var predictedArtworkTrack: MusicTrack? {
+        guard var next = nextPreviewTrack else { return nil }
+        if let slot = preloadedNextSlot, slot.isFresh, slot.track.id == next.id,
+           let match = MusicArtworkURLNormalizer.upgradeToHD(slot.resolution.matchedTrack?.artworkURL),
+           MusicArtworkURLNormalizer.shouldUpgrade(existing: next.artworkURL, with: match) {
+            next.artworkURL = match
+        }
+        return next
+    }
+
     private func prewarmAdjacentArtwork() {
         #if canImport(UIKit)
-        guard !isAppInBackground else { return }
         prewarmTask?.cancel()
-        let urls: [String] = [previousPreviewTrack?.artworkURL, nextPreviewTrack?.artworkURL]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        guard !urls.isEmpty else { return }
-        prewarmTask = Task.detached(priority: .utility) {
-            for urlStr in urls {
-                if Task.isCancelled { return }
-                let normalized = Self.normalizedHTTPSURLString(urlStr)
-                _ = await KinoImageCache.shared.loadImage(from: normalized, maxPixelSize: 800, isPrefetch: true)
+        let next = predictedArtworkTrack
+        let background = isAppInBackground
+        let previous = background ? nil : previousPreviewTrack?.artworkURL
+        let dark = animatedArtworkThemeIsDark
+        let process = ProcessInfo.processInfo
+        let aspects: [MusicAnimatedArtworkAspect]
+        if #available(iOS 26.0, *), isPlaying, !videoOwnsNowPlaying, playbackMode != .singleLoop,
+           !UIAccessibility.isReduceMotionEnabled, !process.isLowPowerModeEnabled,
+           process.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue {
+            aspects = MusicLockScreenArtwork.supported
+        } else {
+            aspects = []
+        }
+        guard !background || !aspects.isEmpty else { return }
+        let local = next.flatMap { store.localPlayableURL(for: $0) }
+        let generation = playGeneration
+        let alreadyPrepared = next.map { upcomingPoster?.matches($0, dark: dark) == true } ?? false
+        if !alreadyPrepared { upcomingPoster = nil }
+        prewarmTask = Task(priority: .utility) { [weak self] in
+            if let next, !alreadyPrepared, !Task.isCancelled {
+                let normalized = Self.normalizedHTTPSURLString(next.artworkURL ?? "")
+                let image: UIImage?
+                if !normalized.isEmpty {
+                    image = await KinoImageCache.shared.loadImage(from: normalized, maxPixelSize: 1024, isPrefetch: true)
+                } else if local != nil && !aspects.isEmpty {
+                    image = await Self.fetchArtworkImage(urlString: "", fallbackRawURL: "", localFileURL: local)
+                } else {
+                    image = nil
+                }
+                if !Task.isCancelled, let image, let preferred = aspects.first {
+                    let (poster, square) = await Task.detached(priority: .utility) {
+                        (MusicPoster(image: image, dark: dark, aspects: aspects), Self.makeNowPlayingArtwork(from: image))
+                    }.value
+                    guard !Task.isCancelled, let self, self.playGeneration == generation,
+                          self.predictedArtworkTrack?.id == next.id, self.predictedArtworkTrack?.artworkURL == next.artworkURL,
+                          self.animatedArtworkThemeIsDark == dark, self.isPlaying,
+                          !self.videoOwnsNowPlaying, !UIAccessibility.isReduceMotionEnabled else { return }
+                    self.upcomingPoster = UpcomingPoster(trackID: next.id, rawURL: next.artworkURL,
+                                                        poster: poster, square: square)
+                    _ = await poster.movie(preferred)
+                }
+            }
+            if let previous, !Task.isCancelled, !previous.isEmpty, self?.isAppInBackground == false {
+                _ = await KinoImageCache.shared.loadImage(from: Self.normalizedHTTPSURLString(previous),
+                                                          maxPixelSize: 1024, isPrefetch: true)
             }
         }
         #endif

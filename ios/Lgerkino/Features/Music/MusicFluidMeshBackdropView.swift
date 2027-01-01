@@ -616,12 +616,14 @@ final class FluidCoverGyroObserver: ObservableObject {
 /// Sizes the console from the safe-area proposal. The cover uses the space left after lyrics.
 struct MusicCoverLayout {
     let landscape: Bool
+    let panoramic: Bool
     let inset: CGFloat
     let gap: CGFloat
     let consoleWidth: CGFloat
 
     init(size: CGSize) {
         landscape = size.width > size.height && size.width >= 480
+        panoramic = Self.usesWideGallery(size)
         inset = landscape ? (size.height < 480 ? 16 : 36) : (size.width < 360 ? 16 : 26)
         gap = landscape ? (size.height < 480 ? 16 : 36) : 0
         let available = max(0, size.width - 2 * inset)
@@ -637,7 +639,7 @@ struct MusicCoverLayout {
     }
 
     func fullBleed(for art: CGSize?) -> Bool {
-        guard !landscape, let art, art.width > 0, art.height > 1 else { return false }
+        guard (!landscape || panoramic), let art, art.width > 0, art.height > 1 else { return false }
         return true
     }
 
@@ -666,35 +668,53 @@ struct FluidCinemaCoverStageView: View {
         artworkImage != nil && isPlaying && !reduceMotion && scenePhase == .active ? motionIntensity.multiplier : 0
     }
 
+    @State private var started = Date()
+    @State private var elapsed: TimeInterval = 0
+
     var body: some View {
         GeometryReader { proxy in
             let slot = proxy.size
             let size = fullBleed ? slot : MusicCoverLayout.sleeve(in: slot, artwork: artworkImage?.size)
             TimelineView(.animation(minimumInterval: 1.0 / 30, paused: effectiveMotionScale == 0)) { timeline in
-                let gain = min(1.5, effectiveMotionScale)
-                let bass = gain > 0 ? Double(MusicRhythmEngine.shared.sample(isPlaying: true).bass) : 0
-                let phase = timeline.date.timeIntervalSinceReferenceDate * .pi / 12
-                let zoom = 1 + gain * (0.045 - 0.024 * cos(phase))
-                let x = (sin(phase) + gyro.tiltX) * gain * 0.004
-                let y = (cos(phase) + gyro.tiltY) * gain * 0.004
-                ZStack {
-                    if let artworkImage {
-                        Image(uiImage: artworkImage)
-                            .resizable().scaledToFill()
-                            .frame(width: size.width, height: size.height)
-                            .scaleEffect(CGFloat(zoom))
-                            .offset(x: size.width * CGFloat(x), y: size.height * CGFloat(y))
-                            .brightness(min(0.06, bass * gain * 0.045))
-                    } else {
-                        Image(systemName: "music.note").font(.largeTitle).foregroundStyle(.secondary)
-                    }
+                if let artworkImage {
+                    printLayer(artworkImage, size: size, now: timeline.date)
+                } else {
+                    Image(systemName: "music.note").font(.largeTitle).foregroundStyle(.secondary)
                 }
-                .frame(width: size.width, height: size.height)
-                .clipShape(RoundedRectangle(cornerRadius: fullBleed ? 0 : 16, style: .continuous))
-                .offset(x: fullBleed ? 0 : dragOffsetX)
-                .frame(width: slot.width, height: slot.height)
+            }
+            .frame(width: size.width, height: size.height)
+            .clipShape(RoundedRectangle(cornerRadius: fullBleed ? 0 : 16, style: .continuous))
+            .offset(x: fullBleed ? 0 : dragOffsetX)
+            .frame(width: slot.width, height: slot.height)
+            .onChange(of: effectiveMotionScale > 0) { running in
+                if running { started = Date() }
+                else { elapsed += max(0, Date().timeIntervalSince(started)) }
             }
         }
         .allowsHitTesting(false)
+    }
+
+    private func printLayer(_ image: UIImage, size: CGSize, now: Date) -> some View {
+        let moving = effectiveMotionScale > 0
+        let gain = reduceMotion ? CGFloat.zero : CGFloat(min(1.5, motionIntensity.multiplier))
+        let rhythm = moving ? MusicRhythmEngine.shared.sample(isPlaying: true) : .idle
+        let seconds = elapsed + (moving ? max(0, now.timeIntervalSince(started)) : 0)
+        let pose = MusicPosterPose(phase: seconds * .pi / 7.5)
+        let tilt = moving ? gyro.tiltX : 0
+        let drag = reduceMotion ? 0 : min(1, max(-1, dragOffsetX / max(1, size.width * 0.24)))
+        let zoom = 1 + (pose.push + 0.008) * gain + 0.18 * abs(drag)
+        let dx = (pose.x + CGFloat(tilt) * 0.005) * gain + drag * 0.044
+        let dy = (pose.y + (moving ? CGFloat(gyro.tiltY) * 0.005 : 0)) * gain
+        let sweep = 0.48 + 0.51 * sin(seconds * 0.78 - 0.56) + tilt * 0.10 + Double(drag) * 0.27
+        let angle = 0.34 + 0.16 * cos(seconds * 0.46)
+        let energy = Double(gain) * (0.95 + 0.34 * Double(rhythm.bass) + 0.17 * Double(rhythm.high))
+        return Image(uiImage: image)
+            .resizable().scaledToFill()
+            .frame(width: size.width, height: size.height)
+            .clipped()
+            .modifier(MusicPrintLight(travel: sweep, angle: angle, energy: moving ? energy : 0))
+            .scaleEffect(zoom)
+            .rotation3DEffect(.degrees(-Double(drag) * 10), axis: (x: 0, y: 1, z: 0), perspective: 0.48)
+            .offset(x: size.width * dx, y: size.height * dy)
     }
 }
