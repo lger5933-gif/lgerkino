@@ -103,6 +103,11 @@ struct MusicSoundSheet: View {
         }
         Divider()
         if sound.device != nil {
+            Text("听感风格 · \(sound.voicing.rawValue)").font(.headline)
+            presets
+            Text(sound.voicing == .natural ? "使用当前设备的基础调音。切换风格会保留你的盲听偏好。" : sound.voicing.detail)
+                .font(.subheadline).foregroundStyle(palette.textSecondary)
+            Divider()
             personalization
         } else {
             manual
@@ -161,7 +166,7 @@ struct MusicSoundSheet: View {
                 }
                 if let message = test.message { Text(message).font(.footnote) }
                 Divider()
-                Text(sound.personal ? "本曲调整" : "设备基础调音").font(.headline)
+                Text(sound.personal ? "本曲调整" : "当前调音").font(.headline)
                 let adjusted = sound.analysis
                 if !sound.enabled {
                     Text("正在对比原声，以下为保留的设置。").font(.footnote)
@@ -204,15 +209,23 @@ struct MusicSoundSheet: View {
         .font(.subheadline.monospacedDigit())
     }
 
+    private var listeningHint: String {
+        switch test.taste.votes.count {
+        case 0: return "留意鼓点的力度和贝斯的厚度。"
+        case 1: return "留意歌声与伴奏的前后距离。"
+        default: return "留意齿音、镲片和尾音的明暗。"
+        }
+    }
+
     @ViewBuilder private var audition: some View {
         Label(sound.device?.rawValue ?? sound.output.name, systemImage: "waveform").font(.headline)
         if let title = coordinator.currentTrack?.title { Text(title).font(.subheadline) }
         if test.stage == .result, let device = sound.device {
             Text("你的听感偏好").font(.title2.bold())
             Text(test.taste.summary).font(.body.weight(.medium))
-            Text("这是你在这台设备上的起点。播放时会根据每首歌微调，每个频段最多降低 1 dB 或提升 0.5 dB。")
+            Text("这是你在这台设备上的起点。播放时会根据每首歌微调，每个频段最多降低 2 dB 或提升 1.5 dB。")
                 .font(.subheadline).foregroundStyle(palette.textSecondary)
-            curve(test.taste.tuning(for: device))
+            curve(test.taste.tuning(for: device, mode: sound.voicing))
             Button { test.confirm() } label: {
                 Text("确认并开启逐曲调音").frame(maxWidth: .infinity, minHeight: 36)
             }.buttonStyle(.borderedProminent).foregroundStyle(Color.white)
@@ -221,7 +234,7 @@ struct MusicSoundSheet: View {
             Text("第 \(test.taste.votes.count + 1) 轮 / 共 3 轮").font(.title2.bold())
             ProgressView(value: Double(test.taste.votes.count), total: 3)
             if test.stage == .comparing {
-                Text("保持音量不变，听完两段再选。每轮顺序随机，可以反复回听。")
+                Text("\(listeningHint) 保持音量不变，听完两段再选。每轮顺序随机，可以反复回听。")
                     .font(.subheadline).foregroundStyle(palette.textSecondary)
                 HStack(spacing: 12) {
                     ForEach(0..<2, id: \.self) { index in
@@ -273,10 +286,10 @@ struct MusicSoundSheet: View {
 
     private var presets: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: typeSize.isAccessibilitySize ? 2 : 3)) {
-            ForEach(MusicVoicing.allCases, id: \.self) { voice in
-                let selected = voice == sound.profile.mode
+            ForEach(MusicVoicing.allCases.filter { $0 != .custom || sound.device == nil }, id: \.self) { voice in
+                let selected = voice == sound.voicing
                 Button {
-                    sound.update { $0.mode = voice; $0.enabled = true }
+                    sound.select(voice)
                 } label: {
                     HStack(spacing: 5) {
                         if selected { Image(systemName: "checkmark").font(.caption.bold()) }

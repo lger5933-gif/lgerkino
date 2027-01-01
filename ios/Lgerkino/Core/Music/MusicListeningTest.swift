@@ -85,11 +85,13 @@ final class MusicListeningTest: NSObject, ObservableObject, AVAudioPlayerDelegat
     private weak var processor: MusicToneProcessor?
     private var output: SoundOutput?
     private var device: MusicDevice?
+    private var mode = MusicVoicing.natural
 
     private var isCurrent: Bool {
         guard let owner, let item, let processor else { return false }
         return item === owner.soundItem && processor === owner.sound.current &&
-            output == SoundOutput.live && device == owner.sound.device && output == owner.sound.output
+            output == SoundOutput.live && device == owner.sound.device && output == owner.sound.output &&
+            mode == owner.sound.voicing
     }
 
     func start(_ coordinator: MusicPlayerCoordinator) {
@@ -106,6 +108,7 @@ final class MusicListeningTest: NSObject, ObservableObject, AVAudioPlayerDelegat
         processor = tone
         output = coordinator.sound.output
         device = coordinator.sound.device
+        mode = coordinator.sound.voicing
         taste = ListeningTaste()
         stage = .capturing
         let token = generation
@@ -133,8 +136,8 @@ final class MusicListeningTest: NSObject, ObservableObject, AVAudioPlayerDelegat
         candidates.removeAll()
         stage = .preparing
         sign = Bool.random() ? 1 : -1
-        let a = taste.tuning(for: device, trial: sign)
-        let b = taste.tuning(for: device, trial: -sign)
+        let a = taste.tuning(for: device, mode: mode, trial: sign)
+        let b = taste.tuning(for: device, mode: mode, trial: -sign)
         let token = generation
         work = Task { [weak self] in
             let pair = await Task.detached(priority: .userInitiated) { clip.matchedPair(a, b) }.value

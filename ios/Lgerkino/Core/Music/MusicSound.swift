@@ -24,11 +24,11 @@ enum MusicVoicing: String, CaseIterable, Codable {
 
     var tuning: MusicTuning {
         switch self {
-        case .natural: return .init(steps: [3, -2, 0, 2, 2], width: 100)
-        case .voice: return .init(steps: [-2, -3, 3, 5, 1], width: 96)
-        case .bass: return .init(steps: [9, 1, -2, 1, 3], width: 100)
-        case .wide: return .init(steps: [2, -2, 0, 1, 4], width: 122)
-        case .warm: return .init(steps: [3, 2, 0, -3, -5], width: 100)
+        case .natural: return .init(steps: [5, -3, 0, 2, 4], width: 108)
+        case .voice: return .init(steps: [-6, -4, 6, 7, -2], width: 84)
+        case .bass: return .init(steps: [12, 4, -4, -2, 1], width: 100)
+        case .wide: return .init(steps: [3, -5, -2, 3, 8], width: 150)
+        case .warm: return .init(steps: [4, 5, 1, -5, -10], width: 104)
         case .custom: return .flat
         }
     }
@@ -37,8 +37,8 @@ enum MusicVoicing: String, CaseIterable, Codable {
         switch self {
         case .natural: return "轻提两端，减轻中低频的浑浊感。"
         case .voice: return "收紧低频，让歌声和对白更靠前。"
-        case .bass: return "突出底鼓和贝斯的下潜。"
-        case .wide: return "适度拉开左右声场，保留中央人声。"
+        case .bass: return "加重底鼓和贝斯，突出节拍和厚度。"
+        case .wide: return "拉开两侧伴奏和混响，保留低频的定位。"
         case .warm: return "柔化高频和齿音，适合长时间聆听。"
         case .custom: return "调整后自动保存，切换预设也会保留。"
         }
@@ -121,9 +121,23 @@ enum MusicDevice: String, CaseIterable, Codable {
 
     var tuning: MusicTuning {
         switch self {
-        case .pad: return MusicTuning(steps: [1, -3, 2, 3, 2], width: 116)
-        case .buds: return MusicTuning(steps: [3, -2, 1, 2, 3], width: 106)
+        case .pad: return MusicTuning(steps: [3, -4, 3, 5, 3], width: 130)
+        case .buds: return MusicTuning(steps: [6, -3, 1, 3, 5], width: 114)
         }
+    }
+
+    func voiced(_ mode: MusicVoicing) -> MusicTuning {
+        guard mode != .natural, mode != .custom else { return tuning }
+        // Transfer the difference between the device and generic neutral
+        // curves to each preset. Keep some headroom for individual votes.
+        let neutral = MusicVoicing.natural.tuning
+        var result = mode.tuning
+        for i in 0..<5 {
+            let offset = tuning.steps[i] - neutral.steps[i]
+            result.steps[i] = max(-10, min(10, result.steps[i] + offset))
+        }
+        result.width += (tuning.width - neutral.width) / 2
+        return result.validated
     }
 }
 
@@ -140,12 +154,14 @@ struct ListeningTaste: Codable, Equatable {
         return votes.enumerated().map { names[$0.offset][$0.element + 1] }.joined(separator: " · ")
     }
 
-    func tuning(for device: MusicDevice, trial: Int? = nil) -> MusicTuning {
-        var value = device.tuning
-        // Use a wider difference in the blind test than in long-term playback.
-        let axes = [[2, 1, 0, 0, 0], [0, 0, 2, 1, 0], [0, 0, 0, 1, 2]]
+    func tuning(for device: MusicDevice, mode: MusicVoicing = .natural, trial: Int? = nil) -> MusicTuning {
+        var value = device.voiced(mode)
+        // Commit the same increment heard in the level-matched trial.
+        // Include upper bass on speakers with limited low-end extension.
+        let bass = device == .pad ? [5, 5, 0, 0, 0] : [7, 3, 0, 0, 0]
+        let axes = [bass, [0, -1, 6, 4, 0], [0, 0, 0, 2, 7]]
         var factors = votes
-        if let trial { factors.append(2 * trial) }
+        if let trial { factors.append(trial) }
         for (axis, factor) in zip(axes, factors) {
             for i in 0..<5 { value.steps[i] += axis[i] * factor }
         }
@@ -173,6 +189,7 @@ private struct RouteSound: Codable, Equatable {
     var enabled = true
     var tastes: [String: ListeningTaste] = [:]
     var automatic = Set<String>()
+    var voicings: [String: MusicVoicing]? // Missing in v1 profiles.
 }
 
 @MainActor
@@ -195,10 +212,29 @@ final class MusicSound: ObservableObject {
         guard let device, taste != nil else { return false }
         return route.automatic.contains(device.rawValue)
     }
+    var voicing: MusicVoicing {
+        guard let device else { return profile.mode }
+        return route.voicings?[device.rawValue] ?? .natural
+    }
+
+    func select(_ mode: MusicVoicing) {
+        guard let device else {
+            update { $0.mode = mode; $0.enabled = true }
+            return
+        }
+        guard mode != .custom else { return }
+        changeRoute {
+            var choices = $0.voicings ?? [:]
+            choices[device.rawValue] = mode
+            $0.voicings = choices
+            $0.enabled = true
+        }
+    }
+
     var selection: MusicTuning {
         guard let device else { return profile.selection }
-        if personal, let taste { return taste.tuning(for: device) }
-        return device.tuning
+        if personal, let taste { return taste.tuning(for: device, mode: voicing) }
+        return device.voiced(voicing)
     }
     var analysis: MusicTuning? { enabled && personal ? current?.analysis : nil }
 

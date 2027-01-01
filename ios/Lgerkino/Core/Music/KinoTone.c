@@ -15,7 +15,7 @@ typedef struct {
 typedef struct {
     Peak bands[5];
     int count;
-    double gain, width, envelope;
+    double gain, width, envelope, bassSide, bassBlend;
     bool dry;
 } Bank;
 
@@ -41,7 +41,7 @@ struct KinoTone {
     Clip clip;
     atomic_int channels;
     uint64_t applied, spectrumBase;
-    double rate, release;
+    double rate, release, adaptiveGain;
     int fadeLength, remaining, active;
     Bank banks[2];
 };
@@ -153,10 +153,35 @@ void KinoTonePrepare(KinoTone *tone, double rate) {
 
 static const double center[] = {70, 250, 1000, 3200, 10000};
 
-static void configure(Bank *bank, double rate, uint64_t setting, bool stereo) {
+// Estimate average power over logarithmically spaced bands. Leave room
+// for transients without turning the entire mix down by the largest EQ
+// boost. This reference is fixed per setting, independent of song level.
+static double referenceGain(const Bank *bank, double rate) {
+    const double hz[] = {40, 63, 100, 160, 250, 400, 630, 1000, 1600, 2500, 4000, 6300, 10000, 16000};
+    double total = 0, weight = 0;
+    for (unsigned i = 0; i < sizeof(hz) / sizeof(*hz) && hz[i] < 0.48 * rate; i++) {
+        double omega = 6.283185307179586 * hz[i] / rate;
+        double c = cos(omega), s = sin(omega);
+        double power = 1;
+        for (int k = 0; k < bank->count; k++) {
+            // Evaluate H(z) after multiplying numerator and denominator by z.
+            const Peak *p = &bank->bands[k];
+            double nr = (p->b0 + p->b2) * c + p->b1, ni = (p->b0 - p->b2) * s;
+            double dr = (1 + p->a2) * c + p->a1, di = (1 - p->a2) * s;
+            power *= (nr*nr + ni*ni) / (dr*dr + di*di);
+        }
+        double w = hz[i] < 60 || hz[i] > 12000 ? 0.5 : 1;
+        total += w * power;
+        weight += w;
+    }
+    // Reserve a small share for stereo ambience. Never make up cuts.
+    double widthPower = 1 + 0.18 * fmax(0, bank->width * bank->width - 1);
+    return 1 / sqrt(fmax(1, total / weight) * widthPower);
+}
+
+static void configure(Bank *bank, double rate, uint64_t setting, bool stereo, double adaptiveGain) {
     uint32_t word = (uint32_t)setting;
     memset(bank, 0, sizeof(*bank));
-    double boost = 0;
     for (int i = 0; i < 5; ++i, word >>= 5) {
         double db = ((int)(word & 31) - 12) * 0.5;
         if (db == 0 || center[i] >= rate * 0.48) continue;
@@ -164,21 +189,20 @@ static void configure(Bank *bank, double rate, uint64_t setting, bool stereo) {
         // low-frequency poles stay accurate on high sample-rate inputs.
         double w = 6.283185307179586 * center[i] / rate;
         double a = pow(10.0, db / 40.0);
-        double alpha = sin(w) / (2 * 0.9);
+        // Broader outer bands include the bass attack and cymbal overtones.
+        double q = (i == 0 || i == 4) ? 0.62 : 0.9;
+        double alpha = sin(w) / (2 * q);
         double scale = 1 / (1 + alpha / a);
         Peak *p = &bank->bands[bank->count++];
         p->b0 = (1 + alpha * a) * scale;
         p->b1 = p->a1 = -2 * cos(w) * scale;
         p->b2 = (1 - alpha * a) * scale;
         p->a2 = (1 - alpha / a) * scale;
-        boost = fmax(boost, db);
     }
     bank->width = stereo ? word / 50.0 : 1.0;
     bank->dry = !bank->count && bank->width == 1;
-    bank->gain = pow(10, -boost / 20) / fmax(1, bank->width);
-    // Keep the trim stable across song corrections, so changing timbre
-    // never rides the master volume. The linked limiter catches outliers.
-    if (setting & ADAPTIVE) bank->gain = 0.70;
+    bank->gain = (setting & ADAPTIVE) ? adaptiveGain : referenceGain(bank, rate);
+    bank->bassBlend = 1 - exp(-6.283185307179586 * 190 / rate);
     bank->envelope = 1;
 }
 
@@ -225,16 +249,18 @@ static uint32_t analyze(Spectrum *s, uint32_t base, double rate, float *l, float
             for (int k = 0; k < 5; k++)
                 s->average[k] += mix * (s->energy[k] / s->total - s->average[k]);
             s->spread += mix * (s->side / s->total - s->spread);
-            if (s->seconds >= 5 && s->seconds % 5 == 0) {
-                // Wide dead zones. Tame dominant bands by up to 1 dB;
+            if (s->seconds % 3 == 0) {
+                // Keep a neutral zone. Tame dominant bands by up to 2 dB;
                 // never boost a missing band or try to rebuild a codec cutoff.
                 const double high[] = {0.32, 0.27, 0.22, 0.15, 0.065};
                 const double low[] = {0.055, 0.045, 0.035, 0.023, 0.009};
                 int steps[5];
                 for (int k = 0; k < 5; k++, base >>= 5) {
                     double e = s->average[k];
-                    int delta = e > high[k]*1.6 ? -2 : e > high[k] ? -1 :
-                                (e < low[k] && e > low[k]*0.2 ? 1 : 0);
+                    int delta = e > high[k]*1.6 ? -4 : e > high[k]*1.25 ? -3 :
+                                e > high[k] ? -2 : 0;
+                    if (e < low[k] && e > low[k]*0.2)
+                        delta = e < low[k]*0.55 ? 3 : 2;
                     steps[k] = (int)(base & 31) - 12 + delta;
                 }
                 int width = r ? (int)base * 2 : 100;
@@ -262,7 +288,15 @@ static inline Pair sample(Bank *bank, Pair input, bool stereo, double release) {
     double l = filter(bank, 0, input.l);
     double r = stereo ? filter(bank, 1, input.r) : l;
     double mid = (l + r) * 0.5 * bank->gain;
-    double side = (l - r) * 0.5 * bank->gain * bank->width;
+    double side = (l - r) * 0.5 * bank->gain;
+    if (bank->width > 1) {
+        // Widen only the upper part of the difference signal. Keep the
+        // original low end and leave the mono sum entirely untouched.
+        bank->bassSide += bank->bassBlend * (side - bank->bassSide);
+        side += (side - bank->bassSide) * (bank->width - 1);
+    } else {
+        side *= bank->width;
+    }
     l = mid + side;
     r = mid - side;
     // Linked sample-peak protection preserves the stereo image on transients.
@@ -282,7 +316,13 @@ void KinoToneRender(KinoTone *tone, float *left, float *right, int stride, int f
     capture(&tone->clip, tone->rate, left, right, stride, frames, reset);
     uint32_t target = 0;
     if (word & ADAPTIVE) {
-        if (reset || tone->spectrumBase != word) resetSpectrum(&tone->spectrum, tone->rate);
+        if (reset || tone->spectrumBase != word) {
+            resetSpectrum(&tone->spectrum, tone->rate);
+            // Keep trim constant while the song analysis moves the bands.
+            Bank base;
+            configure(&base, tone->rate, (uint32_t)word, right != NULL, 1);
+            tone->adaptiveGain = base.gain;
+        }
         target = analyze(&tone->spectrum, (uint32_t)word, tone->rate, left, right, stride, frames);
     }
     tone->spectrumBase = word;
@@ -291,13 +331,13 @@ void KinoToneRender(KinoTone *tone, float *left, float *right, int stride, int f
     if (bypass) word = pack((int[5]){0}, 100);
     if (reset) {
         tone->remaining = 0;
-        configure(&tone->banks[tone->active], tone->rate, word, right != NULL);
+        configure(&tone->banks[tone->active], tone->rate, word, right != NULL, tone->adaptiveGain);
         tone->applied = word;
         atomic_store_explicit(&tone->channels, channels, memory_order_relaxed);
     } else if (!tone->remaining && word != tone->applied) {
         // Fade between stable filters instead of interpolating their poles.
         tone->active ^= 1;
-        configure(&tone->banks[tone->active], tone->rate, word, right != NULL);
+        configure(&tone->banks[tone->active], tone->rate, word, right != NULL, tone->adaptiveGain);
         tone->applied = word;
         tone->fadeLength = (int)(((word & ADAPTIVE) ? 0.25 : 0.025) * tone->rate);
         tone->remaining = tone->fadeLength;

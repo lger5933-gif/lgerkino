@@ -146,19 +146,19 @@ final class MusicSoundTests: XCTestCase {
         sound.tune { $0.steps[2] = -4 }
         let manual = sound.profile
         sound.bind(.pad)
-        XCTAssertEqual(sound.selection, MusicTuning(steps: [1, -3, 2, 3, 2], width: 116))
+        XCTAssertEqual(sound.selection, MusicTuning(steps: [3, -4, 3, 5, 3], width: 130))
         sound.setPersonal(true)
         sound.setPersonal(true, result: ListeningTaste(votes: [1, 2, -1]))
         XCTAssertFalse(sound.personal)
         let taste = ListeningTaste(votes: [1, 0, -1])
         sound.setPersonal(true, result: taste)
         XCTAssertTrue(sound.personal)
-        XCTAssertEqual(sound.selection.steps, [3, -2, 2, 2, 0])
+        XCTAssertEqual(sound.selection.steps, [8, 1, 3, 3, -4])
         sound.setEnabled(false)
         sound.connect(buds)
         XCTAssertNil(sound.device)
         sound.bind(.buds)
-        XCTAssertEqual(sound.selection, MusicTuning(steps: [3, -2, 1, 2, 3], width: 106))
+        XCTAssertEqual(sound.selection, MusicTuning(steps: [6, -3, 1, 3, 5], width: 114))
         XCTAssertFalse(sound.personal)
         sound.setPersonal(true, result: ListeningTaste(votes: [0, 0, 0]))
         sound.bind(.pad)
@@ -181,6 +181,84 @@ final class MusicSoundTests: XCTestCase {
         restored.connect(buds)
         XCTAssertEqual(restored.device, .buds)
         XCTAssertTrue(restored.personal)
+    }
+
+    @MainActor
+    func testLegacyRouteKeepsVotesAndStylesStayIndependent() throws {
+        let id = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
+        defer { defaults.removePersistentDomain(forName: id) }
+        let legacy = """
+        {"speaker":{"device":"iPad Air 5 外放","enabled":false,
+        "tastes":{"iPad Air 5 外放":{"votes":[1,-1,0]}},"automatic":["iPad Air 5 外放"]}}
+        """
+        defaults.set(Data(legacy.utf8), forKey: "music.sound.outputs.v1")
+        let speaker = SoundOutput(id: "speaker", name: "iPad")
+        let sound = MusicSound(defaults: defaults, output: speaker)
+        XCTAssertEqual(sound.device, .pad)
+        XCTAssertTrue(sound.personal)
+        XCTAssertFalse(sound.enabled)
+        XCTAssertEqual(sound.voicing, .natural)
+        sound.select(.bass)
+        XCTAssertTrue(sound.enabled)
+        XCTAssertEqual(sound.selection, ListeningTaste(votes: [1, -1, 0]).tuning(for: .pad, mode: .bass))
+        sound.bind(.buds)
+        XCTAssertEqual(sound.voicing, .natural)
+        sound.select(.warm)
+        sound.bind(.pad)
+        let restored = MusicSound(defaults: defaults, output: speaker)
+        XCTAssertEqual(restored.voicing, .bass)
+        XCTAssertEqual(restored.taste?.votes, [1, -1, 0])
+        restored.bind(.buds)
+        XCTAssertEqual(restored.voicing, .warm)
+        XCTAssertFalse(restored.personal)
+    }
+
+    func testBlindChoicesKeepTheirFullStrengthDuringPlayback() {
+        for device in MusicDevice.allCases {
+            for mode in MusicVoicing.allCases where mode != .custom {
+                var taste = ListeningTaste()
+                for (index, vote) in [1, -1, 1].enumerated() {
+                    let a = taste.tuning(for: device, mode: mode, trial: vote)
+                    let b = taste.tuning(for: device, mode: mode, trial: -vote)
+                    let band = index * 2
+                    XCTAssertGreaterThanOrEqual(abs(a.steps[band] - b.steps[band]), 7)
+                    taste.votes.append(vote)
+                    XCTAssertEqual(taste.tuning(for: device, mode: mode), a)
+                }
+            }
+        }
+    }
+
+    func testPresetContrastAndFrequencySelectiveWidth() throws {
+        // Measure settled PCM, including output trim, on both channels.
+        let pcm = try buffer()
+        let data = try XCTUnwrap(pcm.floatChannelData)
+        func gain(_ mode: MusicVoicing, _ hz: Double, side: Bool = false) -> Double {
+            let tone = MusicToneProcessor()
+            tone.prepare(rate: 48000)
+            tone.publish(mode.tuning)
+            var input = 0.0
+            for i in 0..<4096 {
+                let sample = 0.05 * sin(Double(i) * 2 * .pi * hz / 48000)
+                data[0][i] = Float(sample)
+                data[1][i] = Float(side ? -sample : sample)
+                if i >= 2048 { input += sample * sample }
+            }
+            process(pcm, tone)
+            var output = 0.0
+            for i in 2048..<4096 {
+                let sample = Double(data[0][i])
+                output += sample * sample
+            }
+            return 10 * log10(output / input)
+        }
+        XCTAssertGreaterThan(gain(.bass, 70), 3.5)
+        XCTAssertGreaterThan(gain(.bass, 70) - gain(.voice, 70), 7)
+        XCTAssertGreaterThan(gain(.voice, 1000) - gain(.bass, 1000), 5)
+        XCTAssertGreaterThan(gain(.wide, 10000) - gain(.warm, 10000), 7)
+        XCTAssertLessThan(abs(gain(.wide, 40, side: true) - gain(.wide, 40)), 0.6)
+        XCTAssertGreaterThan(gain(.wide, 3200, side: true) - gain(.wide, 3200), 3)
     }
 
     func testAdaptiveSpectrumSilenceResetAndSongIsolation() throws {
@@ -213,7 +291,7 @@ final class MusicSoundTests: XCTestCase {
         XCTAssertLessThan(b.steps[4], a.steps[4])
         XCTAssertTrue((0..<4096).allSatisfy { abs(data[1][$0]) < 0.981 })
         for target in [a, b] {
-            for i in 0..<5 { XCTAssertTrue((-2...1).contains(target.steps[i] - base.steps[i])) }
+            for i in 0..<5 { XCTAssertTrue((-4...3).contains(target.steps[i] - base.steps[i])) }
         }
         process(pcm, bass, reset: true)
         XCTAssertNil(bass.analysis)
